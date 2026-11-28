@@ -202,6 +202,10 @@ pub mod codes {
     /// a key it doesn't read, or a value that doesn't parse or resolve. At
     /// run time the emitter keeps its last good settings (or makes none).
     pub const BAD_EMITTER: &str = "bad-emitter";
+    /// A particle effect file (`*.particles.toml`) a scene can see, or a
+    /// folder holds, does not load (#1724): the loader skips it with one
+    /// warning, and a `particle_effect` naming it draws nothing.
+    pub const BAD_EFFECT: &str = "bad-effect";
 
     /// A game's Cargo workspace lacks a `[patch.crates-io]` line the engine
     /// it builds by path has (#982): cargo applies `[patch]` only from the
@@ -460,6 +464,11 @@ pub mod codes {
             BAD_EMITTER,
             Severity::Error,
             "an inline particle_emitter has a key it does not read or a value it cannot use",
+        ),
+        (
+            BAD_EFFECT,
+            Severity::Error,
+            "a particle effect file does not load: it is skipped, and a particle_effect naming it draws nothing",
         ),
         (
             MISSING_CARGO_PATCH,

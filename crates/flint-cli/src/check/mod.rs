@@ -28,6 +28,7 @@
 //! | entity and asset references (every `parent`, every field a schema types `entity` or `asset`; an `ik_two_bone.tip` that is not a child) | `flint_scene::diagnose` (#684; the tip, #687) | `unknown-entity` `missing-asset` `not-a-child` |
 //! | the scene builds | new | `scene-load` |
 //! | each inline `particle_emitter` against the emitter's reader (its keys, its values parse and resolve); replaces the schema's form checks of it | new (#690, [`scene`]) | `bad-emitter` |
+//! | every particle effect file a scene can see, and every one a folder holds, loads as the loader loads it; a `particle_effect` whose file doesn't is an error at the entity | new (#1724, [`effects`]) | `bad-effect` `missing-asset` |
 //! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`]) | `missing-asset` |
 //! | the procgen spec behind a model or texture parses | new | `bad-spec` |
 //! | the input config is there and parses | new | `missing-asset` `bad-input-config` |
@@ -48,6 +49,7 @@
 //! for the files they name ([`references`]).
 
 pub mod cargo;
+mod effects;
 mod looks;
 mod references;
 pub mod report;
@@ -564,6 +566,11 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
                     .filter(|key| references::is_scanned(key) && !key.ends_with(".scene.toml")),
             );
         }
+    }
+    if checks.schema {
+        // Every particle effect the subject holds, seen by a scene or not
+        // (#1724)
+        found.extend(effects::files(subject, &files, &mut memo.effects));
     }
     if checks.styles {
         // Every look the subject holds, named by a scene or not (#1272)
