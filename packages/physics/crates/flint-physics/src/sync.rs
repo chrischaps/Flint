@@ -284,6 +284,13 @@ impl PhysicsSync {
             let angular_damping = rb.f32("angular_damping", 0.0);
             let gravity_scale = rb.f32("gravity_scale", 1.0);
             let mode_2d = rb.bool("mode_2d", false);
+            // Continuous collision detection (#1765): a body moving further
+            // than a thin collider's thickness in one step goes through it
+            // unless `ccd` sweeps its path (Rapier's shape casts and
+            // substeps) or `soft_ccd` looks that far ahead with predictive
+            // contacts, the cheaper of the two.
+            let ccd = rb.bool("ccd", false);
+            let soft_ccd = rb.f32("soft_ccd", 0.0).max(0.0);
 
             // World rigid pose (parent chain applied), sprite lift, 2D clamp
             let iso = self.body_world_pose(world, entity_id, mode_2d);
@@ -306,7 +313,9 @@ impl PhysicsSync {
                 .position(iso)
                 .linear_damping(linear_damping)
                 .angular_damping(angular_damping)
-                .gravity_scale(gravity_scale);
+                .gravity_scale(gravity_scale)
+                .ccd_enabled(ccd)
+                .soft_ccd_prediction(soft_ccd);
 
             if mode_2d && body_type == "dynamic" {
                 builder = builder.enabled_rotations(false, false, true);

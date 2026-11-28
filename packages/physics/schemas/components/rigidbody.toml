@@ -11,3 +11,5 @@ linear_damping = { type = "f32", default = 0.0, min = 0.0, description = "Linear
 angular_damping = { type = "f32", default = 0.0, min = 0.0, description = "Angular velocity damping" }
 gravity_scale = { type = "f32", default = 1.0, description = "Gravity multiplier (0 = no gravity)" }
 mode_2d = { type = "bool", default = false, description = "Constrain to XY plane (Z=0, Z-rotation only)" }
+ccd = { type = "bool", default = false, description = "Continuous collision detection: sweep the body's path each step so it can't pass through a collider thinner than one step's travel (a bullet, a dropped coin, a fast marble). Costs shape casts and substeps for this body when it moves fast; leave off for bodies that never outrun their thinnest wall" }
+soft_ccd = { type = "f32", default = 0.0, min = 0.0, description = "Soft CCD: metres ahead of the body that contacts are predicted (0 = off). Cheaper than `ccd` (no substeps) and enough for moderately fast bodies; too short a distance still tunnels, and a large one widens the broad phase" }
