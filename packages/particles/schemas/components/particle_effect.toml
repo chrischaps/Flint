@@ -8,3 +8,4 @@ autoplay = { type = "bool", default = true, description = "Start playing on scen
 scale = { type = "f32", default = 1.0, min = 0.0, max = 100.0, description = "Uniform multiplier on particle size, speed and shape distances" }
 emission_scale = { type = "f32", default = 1.0, min = 0.0, max = 100.0, description = "Multiplier on every emitter's emission rate" }
 seed = { type = "i32", default = 0, min = 0, max = 2147483647, description = "RNG seed override (0 = derive from the effect's seed and this entity)" }
+prewarm = { type = "any", description = "In place of the effect's own prewarm: seconds every emitter naming none of its own has already run when the scene opens (0 to 120), or true for the effect's longest lifetime" }

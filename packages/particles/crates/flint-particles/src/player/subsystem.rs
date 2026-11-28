@@ -77,9 +77,14 @@ impl Particles {
                 handle,
                 name,
                 position,
+                prewarm,
             } => {
                 let pos = [position.0 as f32, position.1 as f32, position.2 as f32];
-                if !particles.sync.spawn_effect(*handle, name, pos) {
+                let prewarm = prewarm.map(|s| crate::effect::PrewarmDef::Seconds(s as f32));
+                if !particles
+                    .sync
+                    .spawn_effect_prewarmed(*handle, name, pos, prewarm)
+                {
                     tracing::warn!(
                         target: "script",
                         "play_effect: {}",

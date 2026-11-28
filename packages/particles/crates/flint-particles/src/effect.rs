@@ -34,6 +34,54 @@ use crate::emitter::{
 use crate::rand::ParticleRng;
 use serde::{Deserialize, Serialize};
 
+/// The longest `prewarm` a key gives, in seconds: a prewarm runs before the
+/// first frame, so this bounds the hitch a typo can cause (#1728).
+pub const MAX_PREWARM: f32 = 120.0;
+
+/// `prewarm`: how long an emitter has already run when it first appears
+/// (#1728): a number of seconds, `true` for the longest lifetime, or
+/// `false` for none. The seconds are simulated at the fixed
+/// [`PREWARM_DT`](crate::sync::PREWARM_DT) before the instance's first
+/// frame, through the same step as play, so a prewarmed effect is where
+/// that many seconds of play would have left it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PrewarmDef {
+    /// `true`: the longest lifetime; `false`: none.
+    Longest(bool),
+    /// Seconds, 0 to [`MAX_PREWARM`].
+    Seconds(f32),
+}
+
+impl PrewarmDef {
+    /// The seconds this asks for, `longest` being what `true` means where
+    /// it was written (the emitter's longest lifetime, or the effect's).
+    pub fn seconds(self, longest: f32) -> f32 {
+        let s = match self {
+            PrewarmDef::Longest(true) => longest,
+            PrewarmDef::Longest(false) => 0.0,
+            PrewarmDef::Seconds(s) => s,
+        };
+        if s.is_finite() {
+            s.clamp(0.0, MAX_PREWARM)
+        } else {
+            0.0
+        }
+    }
+
+    /// Why a written value can't be used, for the error at its key.
+    pub fn check(self) -> Result<(), String> {
+        match self {
+            PrewarmDef::Seconds(s) if !s.is_finite() || !(0.0..=MAX_PREWARM).contains(&s) => {
+                Err(format!(
+                    "{s} is not a prewarm: seconds from 0 to {MAX_PREWARM}, or true for the longest lifetime"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A scalar or a `[min, max]` pair.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(untagged)]
@@ -622,6 +670,10 @@ pub struct EmitterDef {
     pub playing: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bursts: Vec<BurstDef>,
+    /// Seconds this emitter has already run when it first appears, or
+    /// `true` for its longest lifetime (#1728).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prewarm: Option<PrewarmDef>,
 
     // --- Shape ---
     pub shape: ShapeField,
@@ -739,6 +791,7 @@ impl Default for EmitterDef {
             autoplay: true,
             playing: false,
             bursts: Vec::new(),
+            prewarm: None,
             shape: ShapeField::default(),
             shape_offset: [0.0; 3],
             shape_axis_u: [0.0; 3],
@@ -1022,6 +1075,9 @@ impl EmitterDef {
                 return Err(err("on_birth", "cannot target itself".into()));
             }
         }
+        if let Some(p) = self.prewarm {
+            p.check().map_err(|m| err("prewarm", m))?;
+        }
         if self.trail.is_some() {
             tracing::warn!(
                 "{}: `trail` is reserved and not implemented yet",
@@ -1042,6 +1098,7 @@ impl EmitterDef {
             autoplay: self.autoplay,
             playing: self.playing,
             bursts,
+            prewarm: self.prewarm,
             shape,
             shape_offset: self.shape_offset,
             shape_axis_u: self.shape_axis_u,
@@ -1125,6 +1182,7 @@ impl EmitterDef {
                     probability: b.probability,
                 })
                 .collect(),
+            prewarm: cfg.prewarm,
             shape: ShapeField::Def(match cfg.shape {
                 EmissionShape::Point => ShapeDef::Point,
                 EmissionShape::Sphere { radius } => ShapeDef::Sphere { radius },
@@ -1280,6 +1338,10 @@ pub struct ParticleEffect {
     /// Optional alive-particle cap for this effect instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
+    /// Every emitter's `prewarm` that names none of its own; `true` is the
+    /// effect's longest lifetime (#1728).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prewarm: Option<PrewarmDef>,
     #[serde(default)]
     pub emitters: Vec<EmitterDef>,
 }
@@ -1529,6 +1591,9 @@ impl ParticleEffect {
         if self.emitters.is_empty() {
             return Err("effect has no emitters".into());
         }
+        if let Some(p) = self.prewarm {
+            p.check().map_err(|m| format!("prewarm: {m}"))?;
+        }
         let mut seen = std::collections::HashSet::new();
         for (i, em) in self.emitters.iter().enumerate() {
             if em.name.is_empty() {
@@ -1585,6 +1650,7 @@ impl ParticleEffect {
             name: name.to_string(),
             seed: 0,
             budget: None,
+            prewarm: None,
             emitters: vec![emitter],
         }
     }
@@ -1849,7 +1915,7 @@ count = 4
         assert_eq!(EmitterDef::unknown_keys(table), Vec::<String>::new());
         assert_eq!(
             field_names::of::<ParticleEffect>(),
-            ["name", "seed", "budget", "emitters"]
+            ["name", "seed", "budget", "prewarm", "emitters"]
         );
 
         let schema = concat!(
