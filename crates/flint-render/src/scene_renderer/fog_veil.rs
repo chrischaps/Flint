@@ -51,7 +51,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Premultiplied "over" on the weights; the alpha keeps what still shows
 /// of what's behind: `a' = a x (1 - src.a)`.
-const FOG_VEIL_BLEND: wgpu::BlendState = wgpu::BlendState {
+pub(crate) const FOG_VEIL_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -205,6 +205,8 @@ impl FogVeilPipelines {
             VeilKind::WoozySkinned => &self.woozy.as_ref()?.skinned,
             VeilKind::Echo => &self.echoes,
             VeilKind::Particles => self.particles.as_ref()?,
+            // Its feature's own pipelines draw it (ADR 0141)
+            VeilKind::Feature => return None,
         };
         Some(pair.get(v.light))
     }
@@ -220,13 +222,20 @@ enum VeilKind {
     WoozySkinned,
     Echo,
     Particles,
+    /// A render feature's item whose kind draws its own coverage (ADR
+    /// 0141): drawn by its feature, a run at a time.
+    Feature,
 }
 
 impl VeilKind {
     fn woozy(self) -> bool {
         match self {
             VeilKind::WoozyMesh | VeilKind::WoozySkinned => true,
-            VeilKind::Mesh | VeilKind::Skinned | VeilKind::Echo | VeilKind::Particles => false,
+            VeilKind::Mesh
+            | VeilKind::Skinned
+            | VeilKind::Echo
+            | VeilKind::Particles
+            | VeilKind::Feature => false,
         }
     }
 }
@@ -255,6 +264,8 @@ impl VeilDraw {
             (VeilKind::Echo, true) => "fog veil echo (light)",
             (VeilKind::Particles, false) => "fog veil particle (covers)",
             (VeilKind::Particles, true) => "fog veil particle (light)",
+            (VeilKind::Feature, false) => "fog veil, its feature's own (covers)",
+            (VeilKind::Feature, true) => "fog veil, its feature's own (light)",
         }
     }
 }
@@ -283,6 +294,11 @@ impl SceneRenderer {
             Draw::Skinned(_) => VeilKind::Skinned,
             Draw::Echo(_) => VeilKind::Echo,
             Draw::Particles(_) => VeilKind::Particles,
+            // Its kind's answer (ADR 0141)
+            Draw::Feature(d) => match d.answers.coverage {
+                crate::feature::Coverage::Own => VeilKind::Feature,
+                crate::feature::Coverage::None => return None,
+            },
             // Billboards and terrain don't blend
             Draw::Billboard(_) | Draw::Terrain(_) => return None,
         };
@@ -293,10 +309,18 @@ impl SceneRenderer {
     /// [`veils`] keeps, with what it's drawn as and through, once its
     /// pipelines are made. The encode and the description's log both walk
     /// this, so they can't list different draws.
+    ///
+    /// A feature's item comes with no pipeline: its feature draws it.
     fn veil_draws<'a>(
         &'a self,
         pipelines: &'a FogVeilPipelines,
-    ) -> impl Iterator<Item = (&'a super::DrawItem, VeilDraw, &'a wgpu::RenderPipeline)> + 'a {
+    ) -> impl Iterator<
+        Item = (
+            &'a super::DrawItem,
+            VeilDraw,
+            Option<&'a wgpu::RenderPipeline>,
+        ),
+    > + 'a {
         self.draws.drawn().filter_map(move |item| {
             let v = self.veils(item)?;
             if let Draw::Particles(n) = &item.draw {
@@ -304,7 +328,10 @@ impl SceneRenderer {
                 self.particle_buffers.as_ref()?;
                 self.particle_draws.get(*n as usize)?;
             }
-            Some((item, v, pipelines.get(v)?))
+            if v.kind == VeilKind::Feature {
+                return Some((item, v, None));
+            }
+            Some((item, v, Some(pipelines.get(v)?)))
         })
     }
 
@@ -315,7 +342,11 @@ impl SceneRenderer {
             return;
         };
         for (item, v, _) in self.veil_draws(pipelines) {
-            pass.draws.push(self.logged_draw(item, None, v.name()));
+            let name = match &item.draw {
+                Draw::Feature(d) => d.answers.name,
+                _ => v.name(),
+            };
+            pass.draws.push(self.logged_draw(item, None, name));
         }
     }
 
@@ -519,7 +550,25 @@ impl SceneRenderer {
         // each layer back to front, so the "over" weights stack as the
         // colours did.
         let mut particles_bound = false;
+        // A run of a feature's items, handed over when the next item isn't
+        // of its kind (ADR 0141)
+        let mut own: Vec<&super::DrawItem> = Vec::new();
         for (item, _, pipeline) in self.veil_draws(pipelines) {
+            let feature = matches!(item.draw, Draw::Feature(_));
+            if !own.is_empty() && (!feature || own[0].slot() != item.slot()) {
+                self.features.draw_runs(
+                    &mut pass,
+                    crate::feature::PassKind::FogVeil,
+                    &own,
+                    &self.lights.bind_group,
+                );
+                own.clear();
+                particles_bound = false;
+            }
+            let Some(pipeline) = pipeline else {
+                own.push(item);
+                continue;
+            };
             pass.set_pipeline(pipeline);
             match &item.draw {
                 Draw::Static(d) => {
@@ -568,9 +617,15 @@ impl SceneRenderer {
                     let first = draw.first_instance;
                     pass.draw_indexed(0..6, 0, first..first + draw.instance_count);
                 }
-                Draw::Billboard(_) | Draw::Terrain(_) => {}
+                Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
             }
         }
+        self.features.draw_runs(
+            &mut pass,
+            crate::feature::PassKind::FogVeil,
+            &own,
+            &self.lights.bind_group,
+        );
         true
     }
 }

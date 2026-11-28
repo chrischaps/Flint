@@ -3,10 +3,11 @@
 //! Each method handles one stage of the multi-pass rendering pipeline.
 
 use super::helpers::identity_matrix;
-use super::{Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, SteppedPass};
+use super::{Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, Slot, Stage, SteppedPass};
 use crate::billboard_pipeline::BillboardUniforms;
 use crate::camera::Camera;
 use crate::debug::DebugMode;
+use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Redraw};
 use crate::gpu_counts::{CountedDevice, CountedQueue};
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::particle_pipeline::ParticleUniforms;
@@ -360,6 +361,12 @@ impl CasterPipe {
                 woozy: false,
                 double_sided: false,
             },
+            // A feature's mesh, through the core's vertex stage (ADR 0141
+            // section 4): it never drifts
+            Caster::Feature(m, _) => CasterPipe::Mesh {
+                woozy: false,
+                double_sided: m.double_sided,
+            },
         }
     }
 
@@ -464,6 +471,8 @@ enum Caster<'a> {
     Mesh(&'a super::DrawCall),
     Skinned(&'a super::SkinnedDrawCall),
     Terrain(&'a crate::terrain_pipeline::TerrainDrawCall),
+    /// A feature's item its kind casts as a mesh, with its bounds.
+    Feature(&'a crate::feature::MeshRef, Option<crate::feature::Aabb>),
 }
 
 impl Caster<'_> {
@@ -474,6 +483,9 @@ impl Caster<'_> {
             Caster::Mesh(d) => super::draw_visible(d, frustum),
             Caster::Skinned(_) => true,
             Caster::Terrain(d) => frustum.aabb_visible(d.aabb_min, d.aabb_max),
+            Caster::Feature(_, bounds) => {
+                bounds.is_none_or(|(min, max)| frustum.aabb_visible(min, max))
+            }
         }
     }
 
@@ -482,6 +494,7 @@ impl Caster<'_> {
             Caster::Mesh(d) => d.model,
             Caster::Skinned(d) => d.model,
             Caster::Terrain(d) => d.model,
+            Caster::Feature(m, _) => m.model,
         }
     }
 }
@@ -503,6 +516,13 @@ fn shadow_caster<'a>(
             && (item.blend == Blend::Opaque || d.soft_edge_only))
             .then_some(Caster::Skinned(d)),
         Draw::Terrain(n) => terrain.get(*n as usize).map(Caster::Terrain),
+        // Its kind's answer (ADR 0141): its mesh, or nothing
+        Draw::Feature(d) => match d.answers.shadow {
+            Redraw::AsMesh if item.casts_shadow => {
+                d.mesh.as_ref().map(|m| Caster::Feature(m, d.bounds))
+            }
+            Redraw::AsMesh | Redraw::None => None,
+        },
         // Translucent copies, cut-out sprites and particles cast nothing
         Draw::Echo(_) | Draw::Billboard(_) | Draw::Particles(_) => None,
     }
@@ -567,15 +587,16 @@ impl ShadowLayerDraw {
 /// The draw-list layer a pass is drawing, held open as a debug group
 /// (#1083) until a draw of another layer or [`leave`](Self::leave).
 #[derive(Default)]
-struct LayerGroup(Option<(Layer, PassGroup)>);
+struct LayerGroup(Option<(Slot, PassGroup)>);
 
 impl LayerGroup {
-    fn enter(&mut self, pass: &mut wgpu::RenderPass<'_>, layer: Layer) {
-        if self.0.as_ref().is_some_and(|(open, _)| *open == layer) {
+    fn enter(&mut self, pass: &mut wgpu::RenderPass<'_>, item: &DrawItem) {
+        let slot = item.slot();
+        if self.0.as_ref().is_some_and(|(open, _)| *open == slot) {
             return;
         }
         self.leave(pass);
-        self.0 = Some((layer, PassGroup::open(pass, layer.label())));
+        self.0 = Some((slot, PassGroup::open(pass, item.slot_label())));
     }
 
     fn leave(&mut self, pass: &mut wgpu::RenderPass<'_>) {
@@ -639,6 +660,7 @@ fn draw_caster<'p>(
             (&*d.vertex_buffer, &*d.index_buffer, d.index_count)
         }
         Caster::Terrain(d) => (&d.vertex_buffer, &d.index_buffer, d.index_count),
+        Caster::Feature(m, _) => (&*m.vertex, &*m.index, m.index_count),
     };
     pass.set_vertex_buffer(0, vertex.slice(..));
     pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
@@ -670,6 +692,12 @@ impl SceneRenderer {
             if grass_casts && layer < GRASS_SHADOW_CASCADES {
                 logged.pass.also.push("Grass".into());
             }
+            // The features placed in the shadow layers (ADR 0141)
+            logged.pass.also.extend(
+                self.features
+                    .at(Place::InShadows)
+                    .map(|p| p.label.to_string()),
+            );
             for (item, caster) in shadow_casters(&self.draws, &self.terrain.draws) {
                 let woozy = item.wooze().is_some() && woozy_pass;
                 let name = CasterPipe::of(&caster, woozy).name();
@@ -932,11 +960,11 @@ impl SceneRenderer {
                 // The terrain's chunks come first in the list; grass casts after them
                 while casters
                     .peek()
-                    .is_some_and(|(item, _)| item.layer() == super::Layer::Terrain)
+                    .is_some_and(|(item, _)| item.slot() == Slot::Layer(Layer::Terrain))
                 {
                     let (item, caster) = casters.next().expect("peeked");
                     if casts(item, &caster) {
-                        group.enter(&mut pass, Layer::Terrain);
+                        group.enter(&mut pass, item);
                         if marks {
                             self.draws.mark(&mut pass, &mut draw_label, item);
                         }
@@ -978,9 +1006,25 @@ impl SceneRenderer {
                     }
                 }
 
+                // The features placed in the shadow layers (ADR 0141), after
+                // the grass, with this view's matrix
+                for p in self.features.at(Place::InShadows) {
+                    group.leave(&mut pass);
+                    let feature_group = PassGroup::open(&mut pass, p.label);
+                    let mut cx = PassCx {
+                        pass: &mut pass,
+                        lights: &self.lights.bind_group,
+                        view_proj: view.view_proj,
+                        shadow_layer: Some(cascade),
+                    };
+                    self.features.list[p.feature as usize].draw(Place::InShadows, &mut cx);
+                    feature_group.close(&mut pass);
+                    bound = BoundPipeline::default();
+                }
+
                 for (item, caster) in casters {
                     if casts(item, &caster) {
-                        group.enter(&mut pass, item.layer());
+                        group.enter(&mut pass, item);
                         if marks {
                             self.draws.mark(&mut pass, &mut draw_label, item);
                         }
@@ -1101,6 +1145,8 @@ impl SceneRenderer {
                 }
                 // The particles' one uniform buffer is written below
                 Draw::Particles(_) => {}
+                // Its feature writes its own, at `camera` below
+                Draw::Feature(_) => {}
             }
         }
 
@@ -1225,6 +1271,20 @@ impl SceneRenderer {
             arena.upload(queue);
         }
         self.draw_bind_cache.arena = arena;
+
+        // Each render feature's uniforms for this camera (ADR 0141)
+        self.features.view_proj = view_proj;
+        if !self.features.is_empty() {
+            self.features_camera(&crate::feature::CameraCx {
+                queue,
+                view_proj,
+                camera_pos,
+                right: camera.right_vector(),
+                up: camera.up_vector(),
+                debug_mode: debug_mode_u32,
+                tonemapping: tonemapping_u32,
+            });
+        }
     }
 
     /// Execute the main render pass: skybox → terrain → entities → grid → sprites → particles → debug.
@@ -1354,7 +1414,8 @@ impl SceneRenderer {
                 | Draw::Echo(_)
                 | Draw::Billboard(_)
                 | Draw::Terrain(_)
-                | Draw::Particles(_) => continue,
+                | Draw::Particles(_)
+                | Draw::Feature(_) => continue,
             };
             let Some(wire_ib) = &draw.wire_index_buffer else {
                 continue;
@@ -1393,7 +1454,8 @@ impl SceneRenderer {
                 | Draw::Echo(_)
                 | Draw::Billboard(_)
                 | Draw::Terrain(_)
-                | Draw::Particles(_) => continue,
+                | Draw::Particles(_)
+                | Draw::Feature(_) => continue,
             };
             render_pass.set_pipeline(&self.pipelines.main.overlay_line_pipeline);
             render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
@@ -1434,130 +1496,135 @@ impl SceneRenderer {
         };
         // The frame's draw times count only the frame's own pass (#1203)
         let timer = twins.is_none().then_some(&self.draw_times);
-        // Terrain rendering (early in pass — fills depth buffer for occlusion)
-        if phase.draws_opaque() {
-            self.draw_layer(render_pass, Layer::Terrain, twins);
-
-            // Grass rendering (after terrain -- also writes depth)
-            if let (Some(gp), Some(render_bg), Some(instance_bg), Some(args)) = (
-                &self.pipelines.grass,
-                &self.grass.render_uniform_bind_group,
-                &self.grass.render_instance_bind_group,
-                &self.grass.draw_args_buffer,
-            ) {
-                if self.grass.drawing && !self.draws.grass_cut() {
-                    let group = PassGroup::open(render_pass, "Grass");
-                    let slot = timer.and_then(|t| t.before(render_pass));
-                    // Bind group 0 (transform): the grass's own view uniforms,
-                    // so grass on a game's ground draws with no terrain loaded
-                    if let Some(transform_bg) = &self.grass.transform_bind_group {
-                        render_pass.set_bind_group(0, transform_bg, &[]);
-                    }
-                    if let Some(p) = pick(&gp.render_pipeline) {
-                        render_pass.set_pipeline(p);
-                    }
-                    render_pass.set_bind_group(1, render_bg, &[]);
-                    render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
-                    render_pass.set_bind_group(3, instance_bg, &[]);
-                    render_pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
-                    render_pass.set_index_buffer(
-                        gp.blade_index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint16,
-                    );
-                    // The count is the compute pass's, culled to the view (ADR 0092)
-                    if pick(&gp.render_pipeline).is_some() {
-                        render_pass.draw_indexed_indirect(args, 0);
-                    }
-                    if let Some(t) = timer {
-                        t.after(render_pass, slot);
-                    }
-                    group.close(render_pass);
+        // The list's order (ADR 0141 section 2): each band's slots, the
+        // features' kinds and places among the core's by rank. A band draws
+        // in its phase: the ground and the opaque meshes before the ocean's
+        // grab and the fog veil's split, the sprites and the blended after.
+        for &(stage, slot) in self.draws.order() {
+            let now = match stage {
+                Stage::Ground | Stage::Opaque => phase.draws_opaque(),
+                Stage::Water => phase.draws_ocean(),
+                Stage::Sprites | Stage::Blended => phase.draws_rest(),
+            };
+            if !now {
+                continue;
+            }
+            match slot {
+                Slot::Layer(layer) => self.draw_layer(render_pass, layer, twins),
+                Slot::Kind(kind) => self.draw_kind(render_pass, kind, twins),
+                Slot::Placed { feature, band } => {
+                    self.draw_placed(render_pass, feature, band, twins)
                 }
-            } else if self.grass.drawing
-                && self.pipelines.grass.is_some()
-                && !self.draws.grass_cut()
-            {
-                // Listed (`log_scene_draws`) though not drawn
-                if let Some(t) = timer {
-                    t.skip(1);
+                // Grass rendering (after terrain -- also writes depth)
+                Slot::Grass => {
+                    if let (Some(gp), Some(render_bg), Some(instance_bg), Some(args)) = (
+                        &self.pipelines.grass,
+                        &self.grass.render_uniform_bind_group,
+                        &self.grass.render_instance_bind_group,
+                        &self.grass.draw_args_buffer,
+                    ) {
+                        if self.grass.drawing && !self.draws.grass_cut() {
+                            let group = PassGroup::open(render_pass, "Grass");
+                            let slot = timer.and_then(|t| t.before(render_pass));
+                            // Bind group 0 (transform): the grass's own view uniforms,
+                            // so grass on a game's ground draws with no terrain loaded
+                            if let Some(transform_bg) = &self.grass.transform_bind_group {
+                                render_pass.set_bind_group(0, transform_bg, &[]);
+                            }
+                            if let Some(p) = pick(&gp.render_pipeline) {
+                                render_pass.set_pipeline(p);
+                            }
+                            render_pass.set_bind_group(1, render_bg, &[]);
+                            render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
+                            render_pass.set_bind_group(3, instance_bg, &[]);
+                            render_pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
+                            render_pass.set_index_buffer(
+                                gp.blade_index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint16,
+                            );
+                            // The count is the compute pass's, culled to the view (ADR 0092)
+                            if pick(&gp.render_pipeline).is_some() {
+                                render_pass.draw_indexed_indirect(args, 0);
+                            }
+                            if let Some(t) = timer {
+                                t.after(render_pass, slot);
+                            }
+                            group.close(render_pass);
+                        }
+                    } else if self.grass.drawing
+                        && self.pipelines.grass.is_some()
+                        && !self.draws.grass_cut()
+                    {
+                        // Listed (`log_scene_draws`) though not drawn
+                        if let Some(t) = timer {
+                            t.skip(1);
+                        }
+                    }
+                }
+                // Ocean rendering (after all opaque — writes depth so fog applies;
+                // group 3 holds the grab-pass snapshots, or dummies when disabled)
+                Slot::Water => {
+                    if self.water_active() {
+                        let group = PassGroup::open(render_pass, "Water");
+                        match depth_twins {
+                            // The overdraw view: the water's depth alone, so what lies
+                            // beneath it is tested as in the frame
+                            Some(depth) => self.water.draw_through(
+                                render_pass,
+                                self.pipelines.ocean.as_deref(),
+                                &self.lights.bind_group,
+                                |p| depth.get(p),
+                            ),
+                            None => self.water.draw(
+                                render_pass,
+                                self.pipelines.ocean.as_deref(),
+                                &self.lights.bind_group,
+                            ),
+                        }
+                        group.close(render_pass);
+                    }
+                }
+                // 2D sprites (after billboards, instanced batched rendering)
+                Slot::Sprites => {
+                    if let Some(sp) = &self.pipelines.sprite2d {
+                        if !self.sprite2d_batches.is_empty() {
+                            let group = PassGroup::open(render_pass, "2D sprites");
+                            let pipeline = pick(&sp.pipeline);
+                            if let Some(p) = pipeline {
+                                render_pass.set_pipeline(p);
+                            }
+                            render_pass.set_index_buffer(
+                                sp.quad_index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            render_pass.set_bind_group(0, &sp.uniform_bind_group, &[]);
+                            let drawn = self.draws.sprites_drawn();
+                            for batch in self.sprite2d_batches.iter().take(drawn) {
+                                let slot = timer.and_then(|t| t.before(render_pass));
+                                render_pass.set_bind_group(1, &batch.instance_bind_group, &[]);
+                                render_pass.set_bind_group(2, &batch.texture_bind_group, &[]);
+                                if pipeline.is_some() {
+                                    render_pass.draw_indexed(0..6, 0, 0..batch.instance_count);
+                                }
+                                if let Some(t) = timer {
+                                    t.after(render_pass, slot);
+                                }
+                            }
+                            group.close(render_pass);
+                        }
+                    }
                 }
             }
-        } // end opaque phase (terrain + grass)
-
-        // Ocean rendering (after all opaque — writes depth so fog applies;
-        // group 3 holds the grab-pass snapshots, or dummies when disabled)
-        if self.water_active() && phase.draws_ocean() {
-            let group = PassGroup::open(render_pass, "Water");
-            match depth_twins {
-                // The overdraw view: the water's depth alone, so what lies
-                // beneath it is tested as in the frame
-                Some(depth) => self.water.draw_through(
-                    render_pass,
-                    self.pipelines.ocean.as_deref(),
-                    &self.lights.bind_group,
-                    |p| depth.get(p),
-                ),
-                None => self.water.draw(
-                    render_pass,
-                    self.pipelines.ocean.as_deref(),
-                    &self.lights.bind_group,
-                ),
-            }
-            group.close(render_pass);
-        }
-
-        if phase.draws_opaque() {
-            self.draw_layer(render_pass, Layer::OpaqueStatic, twins);
-            self.draw_layer(render_pass, Layer::OpaqueSkinned, twins);
-            // Billboard sprites (after geometry, uses depth test)
-            self.draw_layer(render_pass, Layer::Billboard, twins);
-
-            // After every opaque draw: an overlay, not geometry (#346)
-            if twins.is_none() {
+            // Billboard sprites end the opaque band; after every opaque
+            // draw, the grid: an overlay, not geometry (#346)
+            if slot == Slot::Layer(Layer::Billboard) && twins.is_none() {
                 self.draw_editor_grid(render_pass);
             }
-        } // end opaque phase (entities + skinned + billboards + grid)
+        }
 
         if !phase.draws_rest() {
             return;
         }
-
-        // 2D sprites (after billboards, instanced batched rendering)
-        if let Some(sp) = &self.pipelines.sprite2d {
-            if !self.sprite2d_batches.is_empty() {
-                let group = PassGroup::open(render_pass, "2D sprites");
-                let pipeline = pick(&sp.pipeline);
-                if let Some(p) = pipeline {
-                    render_pass.set_pipeline(p);
-                }
-                render_pass
-                    .set_index_buffer(sp.quad_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                render_pass.set_bind_group(0, &sp.uniform_bind_group, &[]);
-                let drawn = self.draws.sprites_drawn();
-                for batch in self.sprite2d_batches.iter().take(drawn) {
-                    let slot = timer.and_then(|t| t.before(render_pass));
-                    render_pass.set_bind_group(1, &batch.instance_bind_group, &[]);
-                    render_pass.set_bind_group(2, &batch.texture_bind_group, &[]);
-                    if pipeline.is_some() {
-                        render_pass.draw_indexed(0..6, 0, 0..batch.instance_count);
-                    }
-                    if let Some(t) = timer {
-                        t.after(render_pass, slot);
-                    }
-                }
-                group.close(render_pass);
-            }
-        }
-
-        // Blended PBR entities, then blended skinned ones (each sorted back to
-        // front, depth write off; alpha blend draws back faces then front
-        // faces so a mesh cannot blend over itself)
-        self.draw_layer(render_pass, Layer::BlendedStatic, twins);
-        self.draw_layer(render_pass, Layer::BlendedSkinned, twins);
-        // Living props' echoes (#228)
-        self.draw_layer(render_pass, Layer::Echo, twins);
-        // Particle systems (after billboards + transparent, before wireframe overlay)
-        self.draw_layer(render_pass, Layer::Particles, twins);
 
         // Wireframe overlay pass (on top of solid geometry)
         if self.debug_state.mode == DebugMode::WireframeOverlay && twins.is_none() {
@@ -1600,7 +1667,8 @@ impl SceneRenderer {
                     | Draw::Skinned(_)
                     | Draw::Echo(_)
                     | Draw::Billboard(_)
-                    | Draw::Particles(_) => None,
+                    | Draw::Particles(_)
+                    | Draw::Feature(_) => None,
                 })
         };
         render_pass.set_bind_group(1, material, &[]);
@@ -1737,6 +1805,80 @@ impl SceneRenderer {
         }
     }
 
+    /// A feature kind's items in the scene pass (ADR 0141): the ones this
+    /// camera draws, in the list's order, handed to their feature as one
+    /// run, inside a debug group of the kind's name. The lights go back at
+    /// group 2 after, for the band's next draw. The description lists each
+    /// item; the frame's draw times count them untimed. The overdraw view
+    /// counts the core's draws alone.
+    fn draw_kind<'a>(
+        &'a self,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        kind: u16,
+        twins: Option<&'a Twins>,
+    ) {
+        if twins.is_some() {
+            return;
+        }
+        let run: Vec<&FeatureDraw> = self
+            .draws
+            .slot(Slot::Kind(kind))
+            .iter()
+            .filter(|i| i.drawn())
+            .filter_map(|i| match &i.draw {
+                Draw::Feature(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        let Some(first) = run.first() else {
+            return;
+        };
+        self.draw_times.skip(run.len());
+        let group = PassGroup::open(render_pass, first.answers.name);
+        let mut cx = PassCx {
+            pass: &mut *render_pass,
+            lights: &self.lights.bind_group,
+            view_proj: self.features.view_proj,
+            shadow_layer: None,
+        };
+        self.feature_of(first)
+            .draw_items(PassKind::Scene, &mut cx, &run);
+        render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
+        group.close(render_pass);
+    }
+
+    /// A feature's draw at a scene band that is no item (ADR 0141): inside
+    /// a debug group of its place's label, the lights put back after.
+    fn draw_placed<'a>(
+        &'a self,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        feature: u16,
+        band: crate::feature::Band,
+        twins: Option<&'a Twins>,
+    ) {
+        if twins.is_some() {
+            return;
+        }
+        let place = Place::Scene(band);
+        for p in self
+            .features
+            .places
+            .iter()
+            .filter(|p| p.feature == feature && p.place == place)
+        {
+            let group = PassGroup::open(render_pass, p.label);
+            let mut cx = PassCx {
+                pass: &mut *render_pass,
+                lights: &self.lights.bind_group,
+                view_proj: self.features.view_proj,
+                shadow_layer: None,
+            };
+            self.features.list[feature as usize].draw(place, &mut cx);
+            render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
+            group.close(render_pass);
+        }
+    }
+
     /// Terrain chunk `n`, unless the camera can't see it.
     fn terrain_chunk_in_view(&self, n: u32) -> Option<&crate::terrain_pipeline::TerrainDrawCall> {
         chunk_in_view(&self.terrain.draws, self.camera_frustum.as_ref(), n)
@@ -1821,6 +1963,8 @@ impl SceneRenderer {
                 lighten: item.blend == Blend::Lighten,
             },
             Draw::Particles(n) => MainPipe::Particles(self.particle_draws.get(*n as usize)?.blend),
+            // A feature's kind draws through its own (`draw_kind`)
+            Draw::Feature(_) => return None,
         })
     }
 
@@ -1952,6 +2096,8 @@ impl SceneRenderer {
                 let first = draw.first_instance;
                 render_pass.draw_indexed(0..6, 0, first..first + draw.instance_count);
             }
+            // Drawn by its feature, a run at a time (`draw_kind`)
+            Draw::Feature(_) => {}
         }
     }
 
@@ -1989,6 +2135,12 @@ impl SceneRenderer {
                 Draw::Skinned(d) => d.world_aabb,
                 // Its quad under any turn of the camera (#1011)
                 Draw::Billboard(d) => Some(d.world_aabb),
+                // Its kind's answers (ADR 0141): masked as it is, where its
+                // bounds say (none: anywhere)
+                Draw::Feature(d) if d.answers.styled && d.answers.geometry != Redraw::None => {
+                    d.bounds
+                }
+                Draw::Feature(_) => continue,
                 // Not in the mask
                 Draw::Static(_) | Draw::Echo(_) | Draw::Particles(_) => continue,
             };
@@ -2682,6 +2834,10 @@ fn main_pass_draws(
     match &item.draw {
         Draw::Terrain(n) => chunk_in_view(terrain, frustum, *n).is_some(),
         Draw::Static(d) => item.blend == Blend::Opaque || !d.is_wireframe,
-        Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) | Draw::Particles(_) => true,
+        Draw::Skinned(_)
+        | Draw::Echo(_)
+        | Draw::Billboard(_)
+        | Draw::Particles(_)
+        | Draw::Feature(_) => true,
     }
 }

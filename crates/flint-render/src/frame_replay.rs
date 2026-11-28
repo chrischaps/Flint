@@ -159,6 +159,11 @@ pub struct ReplayRenderer {
     /// and the files under `replay/` that hold their textures
     /// ([`crate::stylize::history`]).
     pub style_history: Vec<crate::stylize::history::StyleHistoryState>,
+    /// Each render feature's section (ADR 0141 section 9), by its name:
+    /// what its `RenderFeature::capture` wrote. Left out when empty, so a
+    /// capture without features reads as it did.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, serde_json::Value>,
 }
 
 /// A palette copied in the frame's encoder, not yet read.
@@ -545,6 +550,8 @@ impl OwnedFrameInputs {
                 }),
             draw_controls: None,
             style_field: &s.style_field,
+            // A feature's input as its own section of a capture is #1737's
+            features: Default::default(),
         }
     }
 }

@@ -23,6 +23,7 @@ mod camera;
 mod context;
 mod debug;
 pub mod entity_style;
+pub mod feature;
 mod file_watch;
 pub mod frame_capture;
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,6 +78,7 @@ pub(crate) mod terrain_pipeline;
 mod texture_cache;
 mod trusted_shader;
 pub mod water_body;
+pub mod wgsl;
 mod wgsl_sources;
 mod wooze_pipeline;
 pub(crate) mod world_line_pipeline;
