@@ -245,6 +245,9 @@ fn draw_left_panel(
                                     ui.close();
                                 }
                             });
+                            if let Some(base) = &effect.emitters[i].extends {
+                                ui.weak(format!("\u{2190} {base}"));
+                            }
                             ui.weak(format!("{alive}/{cap}"));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -350,6 +353,9 @@ fn draw_left_panel(
                     let sibling_names: Vec<String> =
                         effect.emitters.iter().map(|e| e.name.clone()).collect();
                     if let Some(i) = *selected {
+                        if i < effect.emitters.len() && section_extends(ui, effect, i) {
+                            a.changed = true;
+                        }
                         if let Some(em) = effect.emitters.get_mut(i) {
                             let mut changed = false;
                             changed |= section_emission(ui, em);
@@ -1190,6 +1196,36 @@ fn sub_emitter_ui(
         }
     }
     c
+}
+
+/// The emitter this one extends (#1729), and which of its keys are its
+/// own: the rest are the base's, and follow it when the base is edited.
+fn section_extends(ui: &mut egui::Ui, effect: &mut ParticleEffect, i: usize) -> bool {
+    const NONE: &str = "(nothing)";
+    let mut choices = vec![NONE.to_string()];
+    choices.extend(
+        (0..effect.emitters.len())
+            .filter(|&b| b != i && effect.can_extend(i, b))
+            .map(|b| effect.emitters[b].name.clone()),
+    );
+    let targets: Vec<&str> = choices.iter().map(String::as_str).collect();
+    let mut pick = effect.emitters[i]
+        .extends
+        .clone()
+        .unwrap_or_else(|| NONE.to_string());
+    let changed = combo_str(ui, "extends", &mut pick, &targets);
+    if changed {
+        effect.emitters[i].extends = (pick != NONE).then_some(pick);
+    }
+    if let (Some(base), Some(own)) = (&effect.emitters[i].extends, effect.own_keys(i)) {
+        let said = if own.is_empty() {
+            format!("every key is {base}'s")
+        } else {
+            format!("own: {}; the rest is {base}'s", own.join(", "))
+        };
+        ui.label(egui::RichText::new(said).small().weak());
+    }
+    changed
 }
 
 fn section_sub_emitters(

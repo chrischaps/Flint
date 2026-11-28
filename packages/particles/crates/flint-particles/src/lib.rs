@@ -17,6 +17,7 @@
 pub mod curves;
 pub mod effect;
 pub mod emitter;
+pub mod extends;
 pub mod loader;
 pub mod noise;
 pub mod particle;

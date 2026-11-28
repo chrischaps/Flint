@@ -10,6 +10,7 @@ description = "Inline GPU-instanced particle emitter: one emitter, read by the s
 
 [component.particle_emitter.fields]
 name = { type = "string", description = "The emitter's name, which on_death / on_birth of an effect's other emitters target" }
+extends = { type = "string", description = "In a *.particles.toml: the emitter of the same effect this one starts from, its keys with this table's over them (a table merges key by key, an array replaces). An inline particle_emitter has none to extend, so writing it is a problem" }
 lifetime = { type = "any", description = "Particle lifetime in seconds: a number or [min, max]. Wins over lifetime_min / lifetime_max" }
 speed = { type = "any", description = "Initial speed: a number or [min, max]. Wins over speed_min / speed_max" }
 size = { type = "any", description = "Size over life, per axis: a curve of [w, h] (a constant, { start, end } or { keys = [{ t, v }], interp }). Wins over size_start / size_end" }
