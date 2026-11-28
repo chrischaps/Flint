@@ -5,7 +5,7 @@
 //! the debug keys here, never by a package's name.
 
 use crate::assets::AssetMaker;
-use crate::bind::{BindScene, SceneBinders};
+use crate::bind::{BindScene, ReadGround, SceneBinders};
 use crate::{PackageFlags, Resources, SceneCtx, Subsystem};
 use flint_core::package::InUse;
 use flint_runtime::DebugKeyGroup;
@@ -86,6 +86,7 @@ pub struct Registry {
     settles: Vec<(&'static str, SettleScene)>,
     makers: Vec<(&'static str, &'static dyn AssetMaker)>,
     binders: Vec<(&'static str, BindScene)>,
+    ground_readers: Vec<(&'static str, ReadGround)>,
     scene_reads: Vec<(&'static str, SceneRead)>,
     hud: Option<(&'static str, crate::hud::MakeHud)>,
     player_args: Vec<(&'static str, FlagGroup)>,
@@ -213,6 +214,15 @@ impl Registry {
     /// host that binds a scene.
     pub fn scene_binder(&mut self, bind: BindScene) -> &mut Self {
         self.binders.push((self.current, bind));
+        self
+    }
+
+    /// A package's ground for a scene no renderer binds (`crate::bind`,
+    /// #1343): what its scene binder hands back, made with no GPU. The
+    /// player asks it when it has no renderer (`flint playtest` without
+    /// `--render`), so the scene is stood on as it is in a window.
+    pub fn ground_reader(&mut self, read: ReadGround) -> &mut Self {
+        self.ground_readers.push((self.current, read));
         self
     }
 
@@ -438,6 +448,16 @@ impl Registry {
         crate::bind::bind_with(self.binders.iter().copied(), packages, ctx)
     }
 
+    /// Ask the ground readers of the packages `packages` lets in (`None`:
+    /// every package is in) for the scene's ground, with no renderer.
+    pub fn read_ground(
+        &self,
+        packages: Option<&InUse>,
+        ctx: &crate::bind::GroundCtx,
+    ) -> Option<crate::bind::SceneGround> {
+        crate::bind::read_with(self.ground_readers.iter().copied(), packages, ctx)
+    }
+
     /// The packages that registered an asset maker `packages` leaves out,
     /// each once, in the order registered.
     pub fn asset_makers_left_out(&self, packages: Option<&InUse>) -> Vec<&'static str> {
@@ -461,6 +481,7 @@ impl std::fmt::Debug for Registry {
             .field("builders", &self.builders.len())
             .field("asset_makers", &self.makers.len())
             .field("scene_binders", &self.binders.len())
+            .field("ground_readers", &self.ground_readers.len())
             .field("policies", &self.policies)
             .field(
                 "modules",

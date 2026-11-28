@@ -801,3 +801,66 @@ fn a_missing_save_fails_the_start() {
     );
     assert!(!dir.join("nope.toml").exists());
 }
+
+/// #1343: a terrain is ground in a playtest too. A player dropped from
+/// 12 m over a hill comes to rest on it, where `flint-player` stands it
+/// (y = 6.11 on this hill), and `terrain_height` answers in the scripts as
+/// it does in a window. A playtest opens no renderer, so the terrain
+/// package's ground reader makes the ground its scene binder would have.
+#[test]
+fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("terrain");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("terrain")).unwrap();
+    std::fs::copy(
+        repo().join("tests/fixtures/scenes/terrain/heightmap_33.png"),
+        dir.join("terrain/heightmap_33.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Hill\"\n\n\
+         [entities.ground]\narchetype = \"terrain\"\n\
+         [entities.ground.transform]\nposition = [-32.0, 0.0, -32.0]\n\
+         [entities.ground.terrain]\nheightmap = \"./terrain/heightmap_33.png\"\n\
+         width = 64.0\ndepth = 64.0\nheight_scale = 6.0\nchunk_resolution = 8\n\n\
+         [entities.player]\n[entities.player.transform]\nposition = [0.0, 12.0, 0.0]\n\
+         [entities.player.rigidbody]\nbody_type = \"kinematic\"\n\
+         [entities.player.collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+         [entities.player.character_controller]\nmove_speed = 5.0\n\n\
+         [entities.probe]\n[entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    // The ground under the player, and how far above it the player stands
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let p = get_position(get_entity(\"player\"));\n\
+         \x20   let g = terrain_height(p.x, p.z);\n\
+         \x20   test_log(\"ground\", g);\n\
+         \x20   test_log(\"above_ground\", p.y - g);\n\
+         }\n",
+    )
+    .unwrap();
+    // Fallen and settled by 3 s, and still there at the end
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect player transform.position.y > 11\n\
+         3.0 expect player transform.position.y > 5\n\
+         3.0 expect log ground > 4\n\
+         3.0 expect log above_ground > 0.5\n\
+         3.0 expect log above_ground < 2\n\
+         4.9 expect player transform.position.y > 5\n\
+         4.9 expect log above_ground < 2\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 7, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
+}

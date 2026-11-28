@@ -45,17 +45,58 @@ impl LoadedTerrain {
     /// The kernel's ground (#1623): what the host is handed, for physics'
     /// heightfield, `terrain_height` and what `flint render` says.
     pub fn ground(&self) -> flint_geometry::ground::SceneGround {
-        flint_geometry::ground::SceneGround {
-            entity: self.entity,
-            name: self.name.clone(),
-            grid: self.terrain.height_grid(),
-            origin: self.offset,
-            heightmap: self.terrain.heightmap.clone(),
-            size: [self.config.width, self.config.depth],
-            height_scale: self.config.height_scale,
-            chunks: self.terrain.chunks.len(),
+        self.terrain
+            .ground(self.entity, &self.name, &self.config, self.offset)
+    }
+}
+
+/// The scene's first terrain as [`bind_terrain`] finds it (the first
+/// `terrain` entity that makes: a heightmap or a recipe that reads), made
+/// but not uploaded: its entity, name and what it is made of. Each one that
+/// doesn't make is warned and passed over, as the bind does.
+fn first_terrain(
+    world: &FlintWorld,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+) -> Option<(EntityId, String, MadeTerrain)> {
+    for entity in world.all_entities() {
+        // Through the typed view (ADR 0115): a wrong type is reported once
+        let view = world.view(entity.id, comp::TERRAIN);
+        if !view.exists() {
+            continue;
+        }
+        match make_terrain(&view, project, scene_dir) {
+            Ok(made) => return Some((entity.id, entity.name.clone(), made)),
+            Err(e) => tracing::warn!("Terrain entity '{}': {e}", entity.name),
         }
     }
+    None
+}
+
+/// The scene's ground with no renderer (#1343): the [`SceneGround`]
+/// (`flint_geometry::ground::SceneGround`) [`bind_terrain`] hands back, made
+/// from the same terrain, recipe and transform and the same generated
+/// chunks, but drawn nowhere. What a host that binds no renderer stands its
+/// scene on (`flint playtest` without `--render`): physics' heightfield and
+/// `terrain_height` are then the player's to the vertex.
+pub fn read_ground(
+    world: &FlintWorld,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+) -> Option<flint_geometry::ground::SceneGround> {
+    flint_core::scope!("read_terrain_ground");
+    let (entity, name, made) = first_terrain(world, project, scene_dir)?;
+    let terrain = Terrain::generate(&made.heightmap, &made.config);
+    // Only the position: a terrain is never rotated or scaled
+    let pos = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    tracing::debug!(
+        "Terrain '{name}': {}x{} heightmap as ground, with no renderer",
+        made.heightmap.width,
+        made.heightmap.depth,
+    );
+    Some(terrain.ground(entity, &name, &made.config, pos))
 }
 
 /// Load the first `terrain` entity of `world` into `renderer`: its chunks,
@@ -78,45 +119,23 @@ pub fn bind_terrain(
 ) -> Option<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
-
-    for entity in world.all_entities() {
-        // Through the typed view (ADR 0115): a wrong type is reported once
-        let view = world.view(entity.id, comp::TERRAIN);
-        if !view.exists() {
-            continue;
+    let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
+    if let Some(ground) = &bound.grass {
+        if made.grass.enabled {
+            tracing::warn!(
+                "grass_ground '{}' replaces the terrain's grass",
+                ground.entity_name
+            );
         }
-        let made = match make_terrain(&view, &scope.project, &scope.scene_dir) {
-            Ok(made) => made,
-            Err(e) => {
-                tracing::warn!("Terrain entity '{}': {e}", entity.name);
-                continue;
-            }
-        };
-        if let Some(ground) = &bound.grass {
-            if made.grass.enabled {
-                tracing::warn!(
-                    "grass_ground '{}' replaces the terrain's grass",
-                    ground.entity_name
-                );
-            }
-        }
-        let grass_free = bound.grass.is_none();
-        let (loaded, grass) = build_terrain(
-            renderer,
-            device,
-            queue,
-            world,
-            entity.id,
-            &entity.name,
-            made,
-            grass_free,
-        );
-        if grass_free {
-            bound.grass = grass;
-        }
-        return Some(loaded);
     }
-    None
+    let grass_free = bound.grass.is_none();
+    let (loaded, grass) = build_terrain(
+        renderer, device, queue, world, entity, &name, made, grass_free,
+    );
+    if grass_free {
+        bound.grass = grass;
+    }
+    Some(loaded)
 }
 
 /// Build a terrain made of `made` into `renderer` for `entity`: its chunks

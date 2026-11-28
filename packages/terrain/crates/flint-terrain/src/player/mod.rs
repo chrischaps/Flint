@@ -4,7 +4,8 @@
 //! | when | what |
 //! |---|---|
 //! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): the first `terrain`'s chunks, material and grass built into the renderer, and its [`SceneGround`] handed back |
-//! | the player, after the bind | physics' static heightfield over the ground's grid (the kernel's, until physics is a package, #1617) |
+//! | a scene no renderer binds (`flint playtest` without `--render`, #1343) | [`scene::read_ground`](crate::scene::read_ground), the kernel's ground reader (`Registry::ground_reader`): the same [`SceneGround`] made with no GPU |
+//! | the player, after the bind or the read | physics' static heightfield over the ground's grid (the physics package's, #1617) |
 //! | the scene's build | the [`TerrainSubsystem`], which hands `terrain_height` the ground the host kept in its resources |
 //!
 //! Every scene builds the subsystem, so `terrain_height` answers 0.0 in a
@@ -17,7 +18,7 @@ mod watch;
 
 use crate::scene::bind_terrain;
 use flint_core::components as comp;
-use flint_package::bind::{BindCtx, SceneGround};
+use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,7 @@ impl Package for TerrainPackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .scene_binder(bind)
+            .ground_reader(read_ground)
             .scene_subsystem(for_scene)
             .when_left_out(left_out)
             .script_modules(&[&TERRAIN_MODULE]);
@@ -58,6 +60,13 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
         ctx.bound,
     )?;
     Some(loaded.ground())
+}
+
+/// The ground reader (#1343): the ground [`bind`] would hand back, for a
+/// host with no renderer (`flint playtest` without `--render`), so its
+/// player stands on the terrain and `terrain_height` answers as in a window.
+pub fn read_ground(ctx: &GroundCtx) -> Option<SceneGround> {
+    crate::scene::read_ground(ctx.world, &ctx.scope.project, &ctx.scope.scene_dir)
 }
 
 /// What a scene with a terrain hears when the project's `[packages]` leaves
