@@ -55,5 +55,5 @@ Not recorded in the surviving text.
 - Vault: "2026-10-21 Capitol Captures Can Press Question Mark"
 - Code now: `crates/flint-player/src/extension.rs` (`on_key`, `KeyInput`),
   `crates/flint-player/src/player_app/events.rs`
-- Book: [Player Extensions](../book/src/guides/player-extensions.md),
-  [CLI overview](../book/src/cli-reference/overview.md)
+- Book: [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html),
+  [CLI overview](https://docs.chaps.dev/flint/cli-reference/overview.html)

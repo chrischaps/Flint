@@ -64,4 +64,4 @@ Enter or Escape in a field, or type (TheCapitol#189, H27).
 - Code now: `crates/flint-player/src/player_app/input_script.rs`
   (`ScriptEvent`), `crates/flint-player/src/player_app/egui_input.rs`,
   `crates/flint-player/src/player_app/events.rs`
-- Book: [CLI overview](../book/src/cli-reference/overview.md), input scripts
+- Book: [CLI overview](https://docs.chaps.dev/flint/cli-reference/overview.html), input scripts

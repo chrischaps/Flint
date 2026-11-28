@@ -277,4 +277,4 @@ have none yet, which is #1096.
   player's `SPIKE_TRACE` writer, `tools/spike-1095/`)
 - Code: `crates/flint-core/src/profile.rs`, `crates/flint-core/Cargo.toml`
   (`trace`), `crates/flint-player/Cargo.toml` (`profile`, `trace`)
-- Book: [Profiling](../book/src/guides/profiling.md)
+- Book: [Profiling](https://docs.chaps.dev/flint/guides/profiling.html)

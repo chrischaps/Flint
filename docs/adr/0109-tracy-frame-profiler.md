@@ -58,4 +58,4 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-player/Cargo.toml` (`profile`), `Cargo.toml`
   (`profiling`), `crates/flint-player/src/player_app/init.rs`,
   `crates/flint-player/src/player_app/events.rs`
-- Book: [Profiling](../book/src/guides/profiling.md)
+- Book: [Profiling](https://docs.chaps.dev/flint/guides/profiling.html)

@@ -76,5 +76,5 @@ extra draws, the same triangles, and no frame-time change at vsync.
 - Code now: `crates/flint-render/src/pipeline.rs` (`MaterialUniforms`,
   `scale_emission`), `crates/flint-render/src/scene_renderer/extract.rs`,
   `schemas/components/material.toml`; book:
-  [Rendering](../book/src/concepts/rendering.md), "Changing the glow after
+  [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "Changing the glow after
   upload"

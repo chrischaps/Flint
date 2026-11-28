@@ -99,4 +99,4 @@ grass, volumetric, ocean).
   `casting_spot`), `scene_renderer/render_passes.rs` (`render_shadow_pass`),
   `spot_shadow_factor` in `shader.wgsl`, `skinned_shader.wgsl`,
   `terrain_shader.wgsl`.
-- Book: [Lighting](../book/src/concepts/lighting.md), "Spot light shadows".
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Spot light shadows".

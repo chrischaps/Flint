@@ -56,4 +56,4 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-render/src/shadow.rs` (`ShadowUniforms::pcss`,
   `compute_light_matrix`), `crates/flint-render/src/shader.wgsl`,
   `crates/flint-render/src/scene_renderer/render_passes.rs`
-- Book: [Lighting](../book/src/concepts/lighting.md), "Shadows"
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Shadows"

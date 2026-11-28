@@ -75,4 +75,4 @@ under `--frame-step`.
 - Code now: `crates/flint-player/src/player_app/input_script.rs`,
   `crates/flint-player/src/player_app/events.rs`
   (`taken_before_the_game`, `scripted_pointer_event`); book:
-  [CLI overview](../book/src/cli-reference/overview.md) (input scripts)
+  [CLI overview](https://docs.chaps.dev/flint/cli-reference/overview.html) (input scripts)

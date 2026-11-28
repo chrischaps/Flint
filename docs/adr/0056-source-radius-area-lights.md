@@ -57,4 +57,4 @@ Not recorded in the surviving text.
   `crates/flint-render/src/pipeline.rs` (`PointLight`, `SpotLight`),
   `crates/flint-render/src/scene_renderer/mod.rs`,
   `schemas/components/light.toml`
-- Book: [Lighting](../book/src/concepts/lighting.md), "Area Lights"
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Area Lights"

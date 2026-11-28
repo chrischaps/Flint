@@ -77,13 +77,15 @@ for _image in (
 # The budgets (ADR 0122): what the tree measured when they were set, with a
 # tenth or so to grow into. 2026-11-14 (#759): 168.8 MB under 185. Reset
 # 2026-11-20 when the examples left for flint-examples (#984, ADR 0131):
-# 158.0 MB.
-TREE_BYTES = 175 * MB
+# 158.0 MB. Reset 2026-11-28 when the book left for flint-book (#1753):
+# 162.7 MB before, 97.0 after.
+TREE_BYTES = 107 * MB
 # What a game's engine/ carries, by part. The first area whose prefix
-# matches a path takes it; "engine" is everything else. A package's book
-# pages (packages/<name>/docs/, #1563) are the book's, wherever they live.
+# matches a path takes it; "engine" is everything else. The book itself is
+# its own repository since #1753; what is left of it here is a package's
+# pages (packages/<name>/docs/, #1563) and docs/' notes and ADRs.
 AREAS = [
-    ("book", ("docs/",), 78 * MB),  # 70.2
+    ("book", ("docs/",), 11 * MB),  # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages)
     ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
     # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it.

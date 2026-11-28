@@ -52,4 +52,4 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-render/src/shader.wgsl` (`evaluate_light`),
   `crates/flint-render/src/pipeline.rs` (`LightUniforms::ambient_sky`),
   `crates/flint-render/src/scene_renderer/mod.rs` (`set_diffuse_wrap`),
-  [Lighting](../book/src/concepts/lighting.md)
+  [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html)

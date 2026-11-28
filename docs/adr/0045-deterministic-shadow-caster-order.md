@@ -45,4 +45,4 @@ Not recorded in the surviving text.
   "Clay-look spike + viewer post-process follow-ups (ADRs [0042](0042-clay-look-research-spike.md)-[0047](0047-viewer-dof-follow.md))"
 - Code now: `crates/flint-render/src/scene_renderer/mod.rs`
   (`extract_lights_from_world`),
-  [Lighting](../book/src/concepts/lighting.md)
+  [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html)

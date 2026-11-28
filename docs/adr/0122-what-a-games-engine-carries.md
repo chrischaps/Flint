@@ -1,11 +1,11 @@
 # ADR 0122: What a game's `engine/` carries: one tree under a budget, no binary twice
 
-Status: accepted, 2026-11-14 (#759). Decision 1's split was made on 2026-11-20 (#984, [ADR 0131](0131-the-examples-are-a-project-of-their-own.md)): see "The examples leave" under Measured. The engine area's budget moved on 2026-11-20 (#1303): see "The engine area grows by its code"; and again on 2026-11-27 (#1599), when the check began sizing files as git stores them: see "Measured as git stores it".
+Status: accepted, 2026-11-14 (#759). Decision 1's split was made on 2026-11-20 (#984, [ADR 0131](0131-the-examples-are-a-project-of-their-own.md)): see "The examples leave" under Measured. The engine area's budget moved on 2026-11-20 (#1303): see "The engine area grows by its code"; and again on 2026-11-27 (#1599), when the check began sizing files as git stores them: see "Measured as git stores it" The book left for its own repository on 2026-11-28 (#1753): see "The book leaves".
 
 ## Context
 
 A game carries the engine as a subtree (`git subtree add --prefix=engine ...
---squash`, [Building a Game Project](../book/src/guides/building-a-game-project.md)),
+--squash`, [Building a Game Project](https://docs.chaps.dev/flint/guides/building-a-game-project.html)),
 and a subtree is the whole tree. So every byte tracked here is a byte in every
 game clone, every game worktree and every CI checkout of a game, and in every
 agent worktree of the engine itself (#762).
@@ -43,9 +43,9 @@ carries, with a decision on moving the heavy part out of the subtree.
 
    | What | Budget | Measured at the decision |
    |---|---|---|
-   | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984 | 168.8 MB; 158.0 at #984 |
+   | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984, 107 since #1753 | 168.8 MB; 158.0 at #984; 97.0 at #1753 |
    | the examples (gone since #984) | 52 MB | 45.3 MB |
-   | the book (`docs/`) | 78 MB | 70.2 MB |
+   | the book (`docs/`), its own repository since #1753 | 78 MB, 11 since #1753 (what stays: packages' pages, notes, ADRs) | 70.2 MB; 9.5 at #1753 |
    | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984 | 23.4 MB; 45.7 at #984 |
    | `showcase_game/` | 16 MB, 18 since #984 | 13.8 MB; 16.2 at #984 |
    | the engine proper (crates, schemas, styles, scripts, tools) | 20 MB, 23 since #1303, 25 since #1599 | 16.1 MB; 20.5 at #1303; 23.1 at #1599 |
@@ -232,3 +232,27 @@ the per-file and texture caps don't when it comes as many small files. At
 the last day's rate this is a week or two of room again, so the next breach
 should ask the question afresh: an engine-area budget that only ever moves
 is a chore, and the tree's own 175 MB budget would still catch the bulk.
+
+### The book leaves (#1753, 2026-11-28)
+
+The book was the largest part left: 75.3 MB of the 162.7 MB tree on main
+f1f66e36, by `size-check.py --report` (as git stores it). It moved to
+[chrischaps/flint-book](https://github.com/chrischaps/flint-book), with its
+history (`git subtree split --prefix=docs/book`), and is cloned at
+`docs/book` inside a Flint checkout, gitignored, the way `flint-examples/`
+is, so every tool that finds it keeps its path. A package's pages stay in
+`packages/<name>/docs/` (#1563): 7.9 MB of what the area still counts, with
+`docs/`' notes and ADRs the other 1.6.
+
+| | Before (main f1f66e36) | After |
+|---|---|---|
+| A game's `engine/` (the tracked tree) | 162.7 MB, 2,520 files | 97.0 MB, 2,249 files |
+| the book's area | 75.3 MB | 9.5 MB |
+
+The whole-tree budget goes to 107 MB and the book's area to 11 MB, each the
+measurement and about a tenth. What the move costs is the one it cost the
+examples: the book's checks against the code (the script API, the
+environment page, the crate table, docs-check over its pages) run in the
+book's CI against Flint's `main`, on every push there and nightly, instead
+of failing the Flint PR that made a page stale. A change the book describes
+gets a companion PR there (`docs/CLAUDE.md`).

@@ -71,4 +71,4 @@ styles and sprite text draw from one.
   its `textures/`, in the parent and its `textures/`, then beside the font
   file. Image `overrides` don't apply to them.
 
-Book: [Glyph Atlas](../book/src/concepts/glyph-atlas.md), "Sprite text".
+Book: [Glyph Atlas](https://docs.chaps.dev/flint/concepts/glyph-atlas.html), "Sprite text".

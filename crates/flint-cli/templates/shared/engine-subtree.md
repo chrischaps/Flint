@@ -18,7 +18,7 @@ It prints where the two binaries landed, in the engine's release folder: use tha
 
 **Taking an engine update.** Note the day of your last pull (`git log -1 --format=%cs -- engine`), then `git subtree pull --prefix=engine flint-engine main --squash` and run `flint build` again. The squash hides the engine's commit subjects, so run `bash engine/scripts/changelog.sh since <that day>`: it prints every change a game can notice since then (scene and schema keys, script functions, command flags, changes in look or behaviour) and what to do about each. Then run `flint check` and play once, watching the log.
 
-**A Rust binary of the game's own.** A crate of the game's that embeds the player (a player extension: `engine/docs/book/src/guides/player-extensions.md`) builds the engine from the game's own Cargo workspace, and cargo applies `[patch]` only from that workspace's root. So the game's root Cargo.toml names the engine's two patches itself, or cargo stops with `failed to select a version for the requirement mach-dxcompiler-rs`:
+**A Rust binary of the game's own.** A crate of the game's that embeds the player (a player extension: https://docs.chaps.dev/flint/guides/player-extensions.html) builds the engine from the game's own Cargo workspace, and cargo applies `[patch]` only from that workspace's root. So the game's root Cargo.toml names the engine's two patches itself, or cargo stops with `failed to select a version for the requirement mach-dxcompiler-rs`:
 
 ```toml
 [workspace]

@@ -75,5 +75,5 @@ coherence, musical position, judged pulses and the disintegration ramps.
   `ChartCore::conducted_frame`), `crates/flint-script/src/context.rs`
   (`ConductedSnapshot`), `crates/flint-script/src/api/conducted.rs`,
   `crates/flint-player/src/player_app/frame.rs`,
-  [Scripting](../book/src/concepts/scripting.md),
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html),
   [Music Sessions](../../packages/music/docs/concepts/music-sessions.md), "Scripts"

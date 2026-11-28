@@ -258,8 +258,17 @@ fn every_command_answers_with_one_json_document() {
 
     run("script api");
     assert!(ok(&dir, &["script", "api", "--filter", "draw_text"])["functions"].is_array());
-    let book = r("docs/book");
-    let checked = json(&dir, &["script", "api", "--check-book", &book]).1;
+    // A book of the test's own: the real one is a repository of its own
+    // (#1753), not in every checkout. Its reference is missing, so the check
+    // fails, which is the document this holds
+    let book = dir.join("book");
+    std::fs::create_dir_all(book.join("src")).unwrap();
+    std::fs::write(book.join("src/SUMMARY.md"), "# Summary\n").unwrap();
+    let checked = json(
+        &dir,
+        &["script", "api", "--check-book", &book.to_string_lossy()],
+    )
+    .1;
     assert!(checked.get("valid").is_some(), "{checked:#}");
     run("script check");
     assert_eq!(ok(&dir, &["script", "check"])["valid"], true);

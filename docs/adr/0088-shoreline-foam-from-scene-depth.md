@@ -68,4 +68,4 @@ to 848 bytes. The F3 ocean panel gains a Shoreline Foam section.
 - Code now: `crates/flint-render/src/ocean_shader.wgsl`,
   `crates/flint-render/src/ocean_pipeline.rs` (`shore_foam_*`),
   `crates/flint-render/src/water_body.rs`; book:
-  [Ocean](../book/src/concepts/ocean.md), "Shoreline foam"
+  [Ocean](https://docs.chaps.dev/flint/concepts/ocean.html), "Shoreline foam"
