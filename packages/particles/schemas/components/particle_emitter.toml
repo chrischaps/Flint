@@ -21,6 +21,7 @@ rotation = { type = "any", description = "Initial rotation in degrees: a number 
 angular_velocity = { type = "any", description = "Spin in degrees per second: a number or [min, max] (0 when unset). angular_velocity_min / _max win when written" }
 speed_curve = { type = "any", description = "Speed multiplier over life: a curve of numbers" }
 bursts = { type = "array", element = "table", description = "Burst timeline: [{ time, count = n or [min, max], cycles, interval, probability }]" }
+prewarm = { type = "any", description = "Seconds this emitter has already run when the scene opens (0 to 120), or true for its longest lifetime: simulated at the fixed 1/60 s step before the first frame, so an ambient effect starts in its steady state" }
 forces = { type = "array", element = "table", description = "Forces: [{ kind = \"wind\" | \"drag\" | \"noise\" | \"vortex\" | \"attractor\", .. }]" }
 on_death = { type = "table", description = "Spawn into a sibling emitter when a particle dies: { emitter, count, inherit_velocity }" }
 on_birth = { type = "table", description = "Spawn into a sibling emitter when a particle is born: { emitter, count, inherit_velocity }" }

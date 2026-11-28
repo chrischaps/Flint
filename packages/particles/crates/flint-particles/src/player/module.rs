@@ -25,11 +25,14 @@ pub const MODULE: &str = "particle";
 pub enum Particle {
     /// `emit_burst(id, count)`: fire `count` from the entity's emitter.
     Burst { entity: EntityId, count: i64 },
-    /// `play_effect(name, x, y, z)`: a detached effect at a world point.
+    /// `play_effect(name, x, y, z)`: a detached effect at a world point;
+    /// `play_effect(name, x, y, z, prewarm)` already that many seconds old
+    /// (#1728), in place of the effect's own `prewarm`.
     Play {
         handle: u64,
         name: String,
         position: (f64, f64, f64),
+        prewarm: Option<f64>,
     },
     /// `stop_effect(handle)`: its emission ends; particles in flight finish.
     Stop { handle: u64 },
@@ -106,18 +109,19 @@ impl ScriptModule for ParticleModule {
         .arg("y", Num)
         .arg("z", Num)
         .returns(Int, "its handle, for stop_effect and set_effect_param")
-        .run(|call, (name, x, y, z)| {
-            let handle = NEXT_EFFECT_HANDLE.fetch_add(1, Ordering::Relaxed);
-            push(
-                call,
-                Particle::Play {
-                    handle,
-                    name: name.to_string(),
-                    position: (x, y, z),
-                },
-            );
-            handle as i64
-        });
+        .run(|call, (name, x, y, z)| play(call, &name, (x, y, z), None));
+
+        m.func(
+            "play_effect",
+            "Play a detached particle effect at a world point, already prewarm seconds old (0 for none), in place of the effect's own prewarm.",
+        )
+        .arg("name", Str)
+        .arg("x", Num)
+        .arg("y", Num)
+        .arg("z", Num)
+        .arg("prewarm", Num)
+        .returns(Int, "its handle, for stop_effect and set_effect_param")
+        .run(|call, (name, x, y, z, prewarm)| play(call, &name, (x, y, z), Some(prewarm)));
 
         m.func(
             "stop_effect",
@@ -144,6 +148,21 @@ impl ScriptModule for ParticleModule {
             )
         });
     }
+}
+
+/// Queue a detached effect, returning its handle.
+fn play(call: &mut Call<'_>, name: &str, position: (f64, f64, f64), prewarm: Option<f64>) -> i64 {
+    let handle = NEXT_EFFECT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    push(
+        call,
+        Particle::Play {
+            handle,
+            name: name.to_string(),
+            position,
+            prewarm,
+        },
+    );
+    handle as i64
 }
 
 /// Write one field of the entity's `particle_emitter`.

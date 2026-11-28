@@ -976,6 +976,7 @@ if gap != () { t = gap.end_t; }
 | `stop_emitter(id: entity)` | — | Stop the entity's particle emitter; particles in flight finish. |
 | `set_emission_rate(id: entity, rate: num)` | — | Set the entity's emitter's rate, in particles a second. |
 | `play_effect(name: str, x: num, y: num, z: num)` | `int`: its handle, for `stop_effect` and `set_effect_param` | Play a detached one-shot particle effect (particles/\<name\>.particles.toml) at a world point. |
+| `play_effect(name: str, x: num, y: num, z: num, prewarm: num)` | `int`: its handle, for `stop_effect` and `set_effect_param` | Play a detached particle effect at a world point, already prewarm seconds old (0 for none), in place of the effect's own prewarm. |
 | `stop_effect(handle: int)` | — | Stop a detached effect's emission; particles in flight finish. |
 | `set_effect_param(handle: int, param: str, value: num)` | — | Tune a detached effect: `emission_scale`, scale, playing (above 0.5 is on), x, y or z. |
 

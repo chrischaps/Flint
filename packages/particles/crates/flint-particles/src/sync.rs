@@ -5,7 +5,7 @@
 //! iteration — and therefore draw order and RNG consumption — is
 //! deterministic frame to frame and run to run (ADR 0068).
 
-use crate::effect::{EmitterDef, ParticleEffect};
+use crate::effect::{EmitterDef, ParticleEffect, PrewarmDef};
 use crate::emitter::{EmitterConfig, EmitterState, SortMode};
 use crate::particle::ParticleInstance;
 use crate::sim::{apply_spawn_requests, step_emitter, EmitterFrame, SpawnRequest, IDENTITY};
@@ -21,6 +21,11 @@ use std::sync::Arc;
 
 /// Default cap on alive particles across every emitter.
 pub const DEFAULT_BUDGET: usize = 100_000;
+
+/// The step a prewarm runs at (#1728): the one `flint render --particle-time`
+/// and a capture take, so a prewarmed instance is the state that many
+/// seconds of fixed-step play leave, whatever the host's frame rate.
+pub const PREWARM_DT: f32 = 1.0 / 60.0;
 
 /// Where an instance's emitters came from.
 #[derive(Clone, Debug)]
@@ -77,6 +82,51 @@ pub struct EffectInstance {
     has_prev: bool,
     spawn_requests: Vec<SpawnRequest>,
     deferred_requests: Vec<SpawnRequest>,
+    /// Seconds each emitter has already run when the instance first
+    /// appears (#1728, [`prewarm_plan`]); empty or all zero for none.
+    prewarm: Vec<f32>,
+    /// The plan hasn't run yet: it runs when the instance is placed (or
+    /// restarted), before its first frame.
+    prewarm_pending: bool,
+    /// While a prewarm runs, the steps each emitter sits out before its own
+    /// prewarm begins, so each starts its own seconds before the end.
+    prewarm_wait: Vec<u32>,
+    /// The seconds a prewarm ran: the instance's clock (what noise is
+    /// sampled at) runs this far ahead of the system's, so it goes on
+    /// exactly as an instance placed that long earlier would.
+    time_offset: f32,
+}
+
+/// Seconds each emitter of an instance prewarms (#1728): its own `prewarm`
+/// (`true` its longest lifetime), else `effect`'s (`true` the longest of
+/// every emitter's), else none. A sub-emitter's target runs at least as long
+/// as the emitter that feeds it, so a parent's children are never frozen.
+pub fn prewarm_plan(configs: &[EmitterConfig], effect: Option<PrewarmDef>) -> Vec<f32> {
+    let longest = configs.iter().map(|c| c.lifetime_max).fold(0.0, f32::max);
+    let mut plan: Vec<f32> = configs
+        .iter()
+        .map(|c| match c.prewarm {
+            Some(p) => p.seconds(c.lifetime_max),
+            None => effect.map_or(0.0, |p| p.seconds(longest)),
+        })
+        .collect();
+    for _ in 0..configs.len() {
+        let mut changed = false;
+        for (i, c) in configs.iter().enumerate() {
+            for sub in [&c.on_death, &c.on_birth].into_iter().flatten() {
+                if let Some(j) = configs.iter().position(|t| t.name == sub.emitter) {
+                    if plan[j] < plan[i] {
+                        plan[j] = plan[i];
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    plan
 }
 
 impl EffectInstance {
@@ -92,6 +142,13 @@ impl EffectInstance {
             EffectSource::Asset(fx) => fx.budget.map(|b| b as usize),
             EffectSource::Inline => None,
         };
+        let effect_prewarm = match &source {
+            EffectSource::Asset(fx) => fx.prewarm,
+            EffectSource::Inline => None,
+        };
+        let configs: Vec<EmitterConfig> = emitters.iter().map(|e| e.config.clone()).collect();
+        let prewarm = prewarm_plan(&configs, effect_prewarm);
+        let prewarm_pending = prewarm.iter().any(|s| *s > 0.0);
         Self {
             source,
             name,
@@ -113,7 +170,68 @@ impl EffectInstance {
             has_prev: false,
             spawn_requests: Vec::new(),
             deferred_requests: Vec::new(),
+            prewarm,
+            prewarm_pending,
+            prewarm_wait: Vec::new(),
+            time_offset: 0.0,
         }
+    }
+
+    /// Prewarm with `over` in place of the effect's own `prewarm` (the
+    /// `particle_effect` component's, or `play_effect`'s): emitters naming
+    /// their own keep theirs. Before the instance is placed.
+    pub fn set_prewarm(&mut self, over: PrewarmDef) {
+        let configs: Vec<EmitterConfig> = self.emitters.iter().map(|e| e.config.clone()).collect();
+        self.prewarm = prewarm_plan(&configs, Some(over));
+        self.prewarm_pending = self.prewarm.iter().any(|s| *s > 0.0);
+    }
+
+    /// Seconds each emitter prewarms (#1728).
+    pub fn prewarm_seconds(&self) -> &[f32] {
+        &self.prewarm
+    }
+
+    /// Whether a prewarm is waiting for the instance to be placed.
+    pub fn prewarm_pending(&self) -> bool {
+        self.prewarm_pending
+    }
+
+    /// How far the instance's clock runs ahead of the system's: the seconds
+    /// its prewarm ran.
+    pub fn time_offset(&self) -> f32 {
+        self.time_offset
+    }
+
+    /// Run the pending prewarm (#1728): its seconds at [`PREWARM_DT`],
+    /// through [`step`](Self::step), as play would have run them from
+    /// `time` (the system's clock now) that much earlier. `budget` is the
+    /// system's and `others` what every other instance has alive, so the
+    /// caps bind as they would in play; sub-emitters fire as in play. Each
+    /// emitter starts its own seconds before the end. An instance that
+    /// isn't playing has nothing to warm, and doesn't.
+    pub fn run_prewarm(&mut self, time: f32, budget: usize, others: usize) {
+        if !std::mem::take(&mut self.prewarm_pending) || !self.playing {
+            return;
+        }
+        let steps: Vec<u32> = self
+            .prewarm
+            .iter()
+            .map(|s| (s / PREWARM_DT).round().max(0.0) as u32)
+            .collect();
+        let n = steps.iter().copied().max().unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        flint_core::scope!("particles::prewarm", n);
+        self.prewarm_wait = steps.iter().map(|s| n - s).collect();
+        let mut t = time;
+        for _ in 0..n {
+            t += PREWARM_DT;
+            let mut left = budget.saturating_sub(others + self.alive());
+            self.step(PREWARM_DT, t, &mut left);
+        }
+        self.prewarm_wait.clear();
+        self.time_offset = t - time;
     }
 
     pub fn alive(&self) -> usize {
@@ -156,6 +274,9 @@ impl EffectInstance {
         self.spawn_requests.clear();
         self.deferred_requests.clear();
         self.has_prev = false;
+        // A restart is a new start: warm again
+        self.time_offset = 0.0;
+        self.prewarm_pending = self.prewarm.iter().any(|s| *s > 0.0);
     }
 
     /// Move the instance (detached effects, editors).
@@ -211,8 +332,10 @@ impl EffectInstance {
     }
 
     /// Advance every emitter by `dt`, resolving sub-emitter requests once.
-    /// Returns the number of particles spawned.
+    /// `time` is the system's clock; the instance samples its own, that
+    /// plus the seconds its prewarm ran.
     pub fn step(&mut self, dt: f32, time: f32, global_budget_left: &mut usize) {
+        let time = time + self.time_offset;
         if self.has_prev && dt > 0.0 {
             // From the live positions: held or not, the world moves smoothly
             self.velocity = [
@@ -250,6 +373,13 @@ impl EffectInstance {
 
         self.spawn_requests.clear();
         for (i, em) in self.emitters.iter_mut().enumerate() {
+            // An emitter whose prewarm hasn't begun sits this step out
+            if let Some(w) = self.prewarm_wait.get_mut(i) {
+                if *w > 0 {
+                    *w -= 1;
+                    continue;
+                }
+            }
             step_emitter(
                 em,
                 i,
@@ -566,6 +696,7 @@ impl ParticleSync {
             inst.reset();
         }
         self.time = 0.0;
+        self.run_prewarms();
     }
 
     // ----- World sync -----
@@ -690,6 +821,9 @@ impl ParticleSync {
                 inst.effect_scale = params.scale;
                 inst.emission_scale = params.emission_scale;
                 inst.fingerprint = fp;
+                if let Some(p) = params.prewarm {
+                    inst.set_prewarm(p);
+                }
                 if !params.playing {
                     inst.set_playing(false);
                 }
@@ -714,6 +848,27 @@ impl ParticleSync {
         self.states.retain(|id, _| seen.contains(id));
         self.rejected.retain(|id, _| seen.contains(id));
         self.hold.kept.retain(|id, _| seen.contains(id));
+
+        // New instances are placed now: warm them before their first frame
+        self.run_prewarms();
+    }
+
+    /// Run every instance's pending prewarm (#1728), entities then detached,
+    /// each against the budget the others leave it.
+    fn run_prewarms(&mut self) {
+        let pending: Vec<InstanceKey> = self
+            .instances()
+            .filter(|(_, inst)| inst.prewarm_pending)
+            .map(|(key, _)| key)
+            .collect();
+        for key in pending {
+            let mine = self.instance(key).map_or(0, EffectInstance::alive);
+            let others = self.total_alive() - mine;
+            let (time, budget) = (self.time, self.budget);
+            if let Some(inst) = self.instance_mut(key) {
+                inst.run_prewarm(time, budget, others);
+            }
+        }
     }
 
     fn apply_world_transform(
@@ -910,6 +1065,19 @@ impl ParticleSync {
     /// Spawn a detached, one-shot instance of a registered effect at
     /// `position`. Returns `false` if the effect is unknown.
     pub fn spawn_effect(&mut self, handle: u64, name: &str, position: [f32; 3]) -> bool {
+        self.spawn_effect_prewarmed(handle, name, position, None)
+    }
+
+    /// [`spawn_effect`](Self::spawn_effect), prewarmed by `prewarm` in place
+    /// of the effect's own key when given (`play_effect`'s fifth argument,
+    /// #1728). The prewarm runs here, so the effect's first frame is warm.
+    pub fn spawn_effect_prewarmed(
+        &mut self,
+        handle: u64,
+        name: &str,
+        position: [f32; 3],
+        prewarm: Option<PrewarmDef>,
+    ) -> bool {
         let Some(fx) = self.effects.get(name).cloned() else {
             return false;
         };
@@ -926,7 +1094,11 @@ impl ParticleSync {
             EffectInstance::new(EffectSource::Asset(fx), name.to_string(), configs, seed);
         inst.set_transform(position, IDENTITY, 1.0);
         inst.set_playing(true);
+        if let Some(p) = prewarm {
+            inst.set_prewarm(p);
+        }
         self.detached.insert(handle, inst);
+        self.run_prewarms();
         true
     }
 
@@ -1088,6 +1260,8 @@ fn apply_inline_config(inst: &mut EffectInstance, cfg: EmitterConfig) {
     };
     let was = em.config.starts_playing();
     let now = cfg.starts_playing();
+    // An edit doesn't warm a placed emitter again; a restart takes the new plan
+    inst.prewarm = prewarm_plan(std::slice::from_ref(&cfg), None);
     em.replace_config(cfg);
     if now && !was {
         em.restart();
@@ -1104,6 +1278,8 @@ struct EffectParams {
     scale: f32,
     seed: u32,
     emission_scale: f32,
+    /// In place of the effect's own `prewarm` (#1728).
+    prewarm: Option<PrewarmDef>,
 }
 
 impl EffectParams {
@@ -1123,7 +1299,16 @@ impl EffectParams {
                 .and_then(toml_f32)
                 .unwrap_or(1.0)
                 .max(0.0),
+            prewarm: t.get("prewarm").and_then(prewarm_value),
         }
+    }
+}
+
+/// A `prewarm` value as TOML gives it: `true`/`false` or a number of seconds.
+pub fn prewarm_value(v: &toml::Value) -> Option<PrewarmDef> {
+    match v {
+        toml::Value::Boolean(b) => Some(PrewarmDef::Longest(*b)),
+        other => toml_f32(other).map(PrewarmDef::Seconds),
     }
 }
 
