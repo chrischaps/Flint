@@ -25,6 +25,8 @@ mod joint_tests;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]
+mod mass_tests;
+#[cfg(test)]
 mod nav_tests;
 #[cfg(test)]
 mod order_tests;
@@ -608,6 +610,7 @@ impl PhysicsSystem {
             self.physics_world.remove_collider(collider_handle);
         }
         self.sync.meshes.remove(&entity_id);
+        self.sync.carried.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
     }
 
