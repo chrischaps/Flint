@@ -360,6 +360,7 @@ fn a_ball_rests_at_the_pole_of_a_lathed_bowl() {
         sys.fixed_update(&mut world, DT as f64, &mut bus).unwrap();
     }
     let p = world.get_transform(ball).unwrap().position;
+    eprintln!("the ball in the bowl rests at {p:?}");
     assert!(
         p.y > 0.18 && p.y < 0.22,
         "the ball rests on the bowl, its centre one radius up: {p:?}"
