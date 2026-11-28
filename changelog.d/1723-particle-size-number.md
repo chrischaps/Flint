@@ -1,0 +1,4 @@
+### `size = 0.06` is a particle size, and an effect file's load error names its emitter and key (#1723)
+**Package.** particles
+**What changed.** A particle `size` takes a number `v` meaning `[v, v]`, as the constant, at either end of a `{ start, end }` ramp and as a key's `v`, in effect files and inline emitters, as the book said. Before, a number failed the whole effect file with serde's "data did not match any variant of untagged enum CurveDef". An effect file's load error now gives every problem in the file, one line each, as `<file>: emitter "rocket_gold" size: is not a form this key takes (expected a number, `[w, h]`, ..)`: the emitter by name (`emitters[3]` when it has none), the key, and the forms the value takes. Sizes are still saved as `[w, h]`.
+**What to do.** Nothing. An effect that wrote `[v, v]` to get past the error can write `v`.
