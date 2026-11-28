@@ -33,6 +33,39 @@ pub struct BindCtx<'a> {
 /// scene's ground when it built one.
 pub type BindScene = fn(&mut BindCtx) -> Option<SceneGround>;
 
+/// What a ground reader is lent (#1343): the world, and where the scene's
+/// files are found. No renderer: a host binds none (`flint playtest`
+/// without `--render`, a headless test), so the scene is drawn nowhere but
+/// still has the ground its package would have bound.
+pub struct GroundCtx<'a> {
+    pub world: &'a FlintWorld,
+    pub scope: &'a flint_core::project::AssetScope,
+}
+
+/// A package's ground for a scene no renderer binds: the same
+/// [`SceneGround`] its [`BindScene`] hands back, made with no GPU, so
+/// physics' heightfield and `terrain_height` are what the player's are.
+pub type ReadGround = fn(&GroundCtx) -> Option<SceneGround>;
+
+/// `readers` of the packages `packages` lets in (`None`: every one), each
+/// asked in turn; the last ground one hands back, as [`bind_with`] keeps.
+pub fn read_with(
+    readers: impl IntoIterator<Item = (&'static str, ReadGround)>,
+    packages: Option<&InUse>,
+    ctx: &GroundCtx,
+) -> Option<SceneGround> {
+    let mut ground = None;
+    for (package, read) in readers {
+        if packages.is_some_and(|in_use| !in_use.is_on(package)) {
+            continue;
+        }
+        if let Some(made) = read(ctx) {
+            ground = Some(made);
+        }
+    }
+    ground
+}
+
 /// The binders a host that has no player registry asks (the scene viewer,
 /// through `flint_package::cli::points()`): each with its package's name,
 /// in the order the packages registered. The CLI fills it from the

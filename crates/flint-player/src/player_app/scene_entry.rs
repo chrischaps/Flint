@@ -145,7 +145,19 @@ impl PlayerApp {
         let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
         let grass = match (renderer.as_mut(), gpu) {
             (Some(renderer), Some((device, queue))) => self.stage_scene(renderer, device, queue),
-            _ => None,
+            _ => {
+                // Nothing is drawn, but the scene is still stood on (#1343):
+                // the ground its packages would have bound, made with no GPU
+                let ground = crate::packages::registry().read_ground(
+                    self.core.packages.as_ref(),
+                    &flint_package::bind::GroundCtx {
+                        world: &self.core.world,
+                        scope: &self.kept_asset_scope(),
+                    },
+                );
+                self.keep_scene_ground(ground);
+                None
+            }
         };
         self.render_context = context;
         self.scene_renderer = renderer;
@@ -310,10 +322,20 @@ impl PlayerApp {
             self.scene.post_process.as_ref(),
         );
 
-        // The ground the bind made (#1623): its surface (a heightfield
-        // collider, #1219, for the physics package, #1617), and the run
-        // resource the terrain package's subsystem hands its scripts
-        // (`terrain_height`)
+        self.keep_scene_ground(ground);
+        bound.grass.map(|grass| LoadedGrassInfo {
+            config: grass.config,
+            terrain_entity_name: grass.entity_name,
+            component: grass.component,
+        })
+    }
+
+    /// The ground the bind made (#1623), or with no renderer the packages'
+    /// ground readers (#1343): its surface (a heightfield collider, #1219,
+    /// for the physics package, #1617), and the run resource the terrain
+    /// package's subsystem hands its scripts (`terrain_height`). None: the
+    /// last scene's goes.
+    fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
         match ground {
             Some(ground) => {
                 self.core
@@ -329,11 +351,6 @@ impl PlayerApp {
                     .remove::<flint_geometry::ground::SceneGround>();
             }
         }
-        bound.grass.map(|grass| LoadedGrassInfo {
-            config: grass.config,
-            terrain_entity_name: grass.entity_name,
-            component: grass.component,
-        })
     }
 
     /// Physics, audio, animation, particles and scripts, in that order. The

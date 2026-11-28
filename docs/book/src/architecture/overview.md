@@ -466,7 +466,7 @@ The `terrain` package's crate (`packages/terrain/crates/flint-terrain`, #1623): 
 - RGBA splat-map blending for up to 4 texture layers, grass over the splat map
 - The plain data it makes is the kernel's (flint-geometry): the chunk mesh, the grass settings, the height grid and `GroundField`, and the `SceneGround` it hands its host
 - `render` feature: a scene's terrain built into a renderer (`scene::bind_terrain`); with no feature it links no renderer
-- `player` feature: `player::PACKAGE`, which registers the kernel's scene binder (run after `bind_scene` in the player, the viewer and `flint render`), a subsystem and the `terrain` script module (`terrain_height`)
+- `player` feature: `player::PACKAGE`, which registers the kernel's scene binder (run after `bind_scene` in the player, the viewer and `flint render`), its ground reader (the same ground with no renderer: `flint playtest`), a subsystem and the `terrain` script module (`terrain_height`)
 - `cli` feature: the terrain editor, on the kernel's `TerrainEditors` point (`flint edit x.terrain.toml`)
 - A game drops it with `terrain = false`: neither launcher links it, and a scene's `terrain` is `unlisted-package`
 

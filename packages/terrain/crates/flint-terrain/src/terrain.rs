@@ -258,6 +258,30 @@ impl Terrain {
     /// one [`trimesh_data`](Self::trimesh_data) puts there. Each quad of the
     /// mesh is split along the diagonal from its (x0, z0) corner to its
     /// (x1, z1) corner, which a heightfield must do too to match it.
+    /// The kernel's ground (#1623) for this terrain, made from `config`, of
+    /// the entity `entity` named `name`, its grid's first corner at
+    /// `origin`: what a host stands the scene on (physics' heightfield) and
+    /// `terrain_height` samples. The renderer's bind and a host without one
+    /// (#1343) both make it here, so the two are one surface.
+    pub fn ground(
+        &self,
+        entity: flint_core::EntityId,
+        name: &str,
+        config: &TerrainConfig,
+        origin: [f32; 3],
+    ) -> flint_geometry::ground::SceneGround {
+        flint_geometry::ground::SceneGround {
+            entity,
+            name: name.to_string(),
+            grid: self.height_grid(),
+            origin,
+            heightmap: self.heightmap.clone(),
+            size: [config.width, config.depth],
+            height_scale: config.height_scale,
+            chunks: self.chunks.len(),
+        }
+    }
+
     pub fn height_grid(&self) -> HeightGrid {
         let Some(first) = self.chunks.first() else {
             return HeightGrid {
