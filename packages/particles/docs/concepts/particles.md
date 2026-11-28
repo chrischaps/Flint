@@ -173,6 +173,35 @@ Asset emitters can add `[[emitters.forces]]`:
 
 `on_death = { emitter = "puff", count = 1, inherit_velocity = 0.2 }` spawns into a sibling emitter where each particle dies; `on_birth` does the same at spawn. Targets are resolved by name inside the effect, self-targeting is rejected, and chains are bounded to one hop per frame with the global budget applied, so an effect cannot run away.
 
+## Variations: `extends`
+
+An emitter can start from another emitter of the same effect and write only what it changes. Three columns that read one colour ramp three ways are one emitter and two short ones:
+
+```toml
+[[emitters]]
+name = "linear"
+emission_rate = 70.0
+lifetime = 4.0
+shape = { kind = "sphere", radius = 0.06 }
+shape_offset = [-1.3, 0.0, 0.0]
+color = { keys = [ { t = 0.0, v = [1.0, 0.82, 0.35, 1.0] }, { t = 1.0, v = [0.30, 0.78, 1.0, 1.0] } ], interp = "linear" }
+
+[[emitters]]
+name = "step"
+extends = "linear"
+shape_offset = [1.3, 0.0, 0.0]
+color = { interp = "step" }      # linear's keys, held instead of blended
+```
+
+The emitter's table starts as its base's, and each key it writes goes over it:
+
+- **A table merges key by key**, at every depth: `color = { interp = "step" }` keeps the base's keys, `shape = { radius = 0.2 }` keeps its `kind`, `on_death = { count = 4 }` keeps its target. A table of another form replaces instead: a different `kind` (a cone over a sphere), or a curve written as `keys` over one written as `start`/`end`.
+- **Everything else replaces**: numbers, strings and every array. `forces`, `bursts` and a curve's `keys` are never merged, so to change one force, write the whole list.
+
+A base can itself extend another and can come anywhere in the file; its `name` is never inherited. An emitter can't take away a key its base writes, only write another value. An `extends` that names no emitter in the effect, or a chain that comes back to itself, is a load error naming both: `fx.particles.toml: emitter "step" extends "liner", which is not an emitter in this effect (did you mean `linear`?)`, `emitter "a" extends "b", which extends "a": a cycle`. A mistake in a key the base writes is said once, at the base. `extends` names an emitter of its own file; an inline `particle_emitter` has nothing to extend, so writing it is a problem `flint check` reports.
+
+In the effect editor (`flint edit fx.particles.toml`) an emitter that extends shows `← base` in the list, and its section names its own keys: the rest are the base's and follow an edit of the base. Saving writes an extending emitter as what differs from its base, so `extends` and the short table survive the round trip.
+
 ## Rendering
 
 | Field | Notes |
@@ -218,6 +247,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | unset | The emitter's name |
+| `extends` | string | unset | In an effect file, the emitter this one starts from ([Variations](#variations-extends)); an inline emitter has none |
 | `lifetime`, `speed` | any | unset | A number or `[min, max]` ([Ranges and Curves](#ranges-and-curves)); each wins over its legacy `_min` / `_max` pair |
 | `size`, `color`, `alpha`, `speed_curve` | any | unset | Curves over life; `size` and `color` win over `size_start` / `size_end` and `color_start` / `color_end` |
 | `size_scale`, `brightness` | any | 1 | Per-particle multipliers: a number or `[min, max]` |
@@ -276,6 +306,24 @@ The particle system fingerprints each component and re-resolves it only when the
 | `play_effect(name, x, y, z)` | Spawn a detached one-shot instance of a registered effect; returns a handle |
 | `stop_effect(handle)` | Stop emission; particles in flight finish and the instance is removed when empty |
 | `set_effect_param(handle, param, value)` | `emission_scale`, `scale`, `playing` (> 0.5), or `x` / `y` / `z` to move it |
+| `particle_count(entity_id)` | Particles alive across all emitters of the entity's emitter or effect; 0 for none |
+| `effect_count(handle)` | Particles alive across all emitters of a detached effect; 0 once it's gone |
+| `effect_alive(handle)` | `true` from its `play_effect` while it emits or has particles in flight; `false` once it's stopped and empty (and removed), or when its effect was never found |
+
+The counts are the ones the F3 Particles panel shows, read from the same instances. A count read in `on_update` is the world after the last step, so a burst queued this frame shows up next frame. A handle played earlier in the same frame is already alive. A readout can then say what's really there, and a script can drop a handle once it's spent rather than guess how long it lasts:
+
+```rust
+// Rhai: how many lanterns still burn, and how many embers fly
+let lanterns = [];
+fn on_update() {
+    lanterns.retain(|h| effect_alive(h));
+    let embers = 0;
+    for h in lanterns { embers += effect_count(h); }
+    let flock = particle_count(get_entity("flock"));
+    draw_text(20.0, 20.0, `${flock} motes in the flock`, 16.0, 1.0, 1.0, 1.0, 1.0);
+    draw_text(20.0, 44.0, `${lanterns.len()} lanterns burning ${embers} embers`, 16.0, 1.0, 1.0, 1.0, 1.0);
+}
+```
 
 ```rust
 // Rhai: sparks where the hammer lands, a puff of dust that follows the cart

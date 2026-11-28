@@ -978,6 +978,9 @@ if gap != () { t = gap.end_t; }
 | `play_effect(name: str, x: num, y: num, z: num)` | `int`: its handle, for `stop_effect` and `set_effect_param` | Play a detached one-shot particle effect (particles/\<name\>.particles.toml) at a world point. |
 | `stop_effect(handle: int)` | — | Stop a detached effect's emission; particles in flight finish. |
 | `set_effect_param(handle: int, param: str, value: num)` | — | Tune a detached effect: `emission_scale`, scale, playing (above 0.5 is on), x, y or z. |
+| `particle_count(id: entity)` | `int`: 0 for an entity with none | How many particles the entity's emitter or effect has alive, across all its emitters. |
+| `effect_count(handle: int)` | `int`: 0 once its instance is gone | How many particles a detached effect has alive, across all its emitters. |
+| `effect_alive(handle: int)` | `bool`: false once it has stopped and its last particle is gone,              or when its effect was never found | Whether a detached effect is still there: emitting, or with particles in flight. |
 
 <!-- script-api:end -->
 

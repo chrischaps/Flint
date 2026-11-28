@@ -602,6 +602,12 @@ mod field_names {
 #[serde(default)]
 pub struct EmitterDef {
     pub name: String,
+    /// The emitter of the same effect this one starts from (#1729): its
+    /// keys, with this table's over them (`crate::extends`). Applied when
+    /// the file is read, so every other field already holds the merged
+    /// value; kept so a save writes only what differs from the base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
 
     // --- Emission ---
     pub emission_rate: f32,
@@ -722,6 +728,7 @@ impl Default for EmitterDef {
     fn default() -> Self {
         Self {
             name: String::new(),
+            extends: None,
             emission_rate: 10.0,
             emission_per_meter: 0.0,
             max_particles: 256,
@@ -877,6 +884,14 @@ impl EmitterDef {
     /// [`resolve`](Self::resolve), with the problem at its key.
     pub fn resolve_keyed(&self, ctx: ResolveContext) -> Result<EmitterConfig, EmitterProblem> {
         let err = EmitterProblem::at;
+
+        if self.extends.is_some() && !ctx.asset {
+            return Err(err(
+                "extends",
+                "an inline particle_emitter has no other emitter to extend".into(),
+            )
+            .with_hint("write the emitters in a *.particles.toml and use particle_effect"));
+        }
 
         let (lifetime_min, lifetime_max) = match self.lifetime {
             Some(r) => r.pair(),
@@ -1160,6 +1175,29 @@ impl EmitterDef {
     }
 }
 
+/// The table an emitter serialises to.
+fn emitter_table(def: &EmitterDef) -> Result<toml::Table, String> {
+    match toml::Value::try_from(def).map_err(|e| e.to_string())? {
+        toml::Value::Table(t) => Ok(t),
+        _ => Err("emitter did not serialise to a table".into()),
+    }
+}
+
+/// A table written in the order its keys are listed (toml's own table is
+/// sorted).
+struct Ordered(Vec<(String, toml::Value)>);
+
+impl Serialize for Ordered {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
 fn order(a: f32, b: f32) -> (f32, f32) {
     if a <= b {
         (a, b)
@@ -1255,20 +1293,41 @@ impl ParticleEffect {
     /// is not a form this key takes (expected ..)`, one line per problem,
     /// every emitter's. An emitter without a name is `emitters[3]`.
     pub fn from_toml_str(text: &str, origin: &str) -> Result<Self, String> {
-        let value: toml::Value = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        // Strict per emitter (an unknown key is an error here, not a
-        // warning), before the whole file's serde pass.
-        if let Some(emitters) = value.get("emitters").and_then(|v| v.as_array()) {
+        let mut value: toml::Value = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        let file = |said: &str| format!("{origin}: {said}");
+        let own: Option<Vec<toml::Table>> =
+            value.get("emitters").and_then(|v| v.as_array()).map(|ems| {
+                ems.iter()
+                    .map(|e| e.as_table().cloned().unwrap_or_default())
+                    .collect()
+            });
+        if let Some(own) = &own {
+            // `extends` first (#1729): from here an emitter's table is
+            // whole, its base's keys under its own
+            let merged = crate::extends::resolve_tables(own)
+                .map_err(|said| said.iter().map(|s| file(s)).collect::<Vec<_>>().join("\n"))?;
+            if let Some(ems) = value.get_mut("emitters").and_then(|v| v.as_array_mut()) {
+                for (em, t) in ems.iter_mut().zip(&merged) {
+                    if em.is_table() {
+                        *em = toml::Value::Table(t.clone());
+                    }
+                }
+            }
+            // Strict per emitter (an unknown key is an error here, not a
+            // warning), before the whole file's serde pass. An inherited
+            // key's problem is said once, at the emitter that writes it.
             let mut said = Vec::new();
-            for (i, em) in emitters.iter().enumerate() {
-                let Some(t) = em.as_table() else { continue };
-                let label = match t.get("name").and_then(|v| v.as_str()) {
-                    Some(name) if !name.is_empty() => format!("emitter \"{name}\""),
-                    _ => format!("emitters[{i}]"),
-                };
-                let mut problems = EmitterDef::unknown_key_problems(t);
+            for (i, (own, t)) in own.iter().zip(&merged).enumerate() {
+                let label = crate::extends::label(own, i);
+                let mut problems = EmitterDef::unknown_key_problems(own);
                 if let Err(problem) = EmitterDef::from_component(t) {
-                    problems.push(problem);
+                    let written = |key: &str| {
+                        let key = key.split('[').next().unwrap_or(key);
+                        own.contains_key(key)
+                    };
+                    if problem.key.as_deref().is_none_or(written) {
+                        problems.push(problem);
+                    }
                 }
                 said.extend(problems.iter().map(|p| at_emitter(origin, &label, p)));
             }
@@ -1289,8 +1348,179 @@ impl ParticleEffect {
     }
 
     /// Serialise to TOML text (pretty, one `[[emitters]]` table per emitter).
+    /// An emitter that extends another is written as what differs from its
+    /// base ([`sparse_table`](Self::sparse_table)), so it reads back as it is.
     pub fn to_toml_string(&self) -> Result<String, String> {
-        toml::to_string_pretty(self).map_err(|e| e.to_string())
+        if self.emitters.iter().all(|e| e.extends.is_none()) {
+            return toml::to_string_pretty(self).map_err(|e| e.to_string());
+        }
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Out<'a> {
+            Whole(&'a EmitterDef),
+            Sparse(Ordered),
+        }
+        #[derive(Serialize)]
+        struct File<'a> {
+            name: &'a str,
+            seed: u32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            budget: Option<u32>,
+            emitters: Vec<Out<'a>>,
+        }
+        let emitters = (0..self.emitters.len())
+            .map(|i| match self.sparse_table(i)? {
+                Some(t) => Ok(Out::Sparse(Ordered(t))),
+                None => Ok(Out::Whole(&self.emitters[i])),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let file = File {
+            name: &self.name,
+            seed: self.seed,
+            budget: self.budget,
+            emitters,
+        };
+        toml::to_string_pretty(&file).map_err(|e| e.to_string())
+    }
+
+    /// The table emitter `i` serialises to, every key it has.
+    pub fn emitter_table(&self, i: usize) -> Result<toml::Table, String> {
+        emitter_table(&self.emitters[i])
+    }
+
+    /// The index of the emitter that emitter `i` extends, if it extends one
+    /// that is here.
+    pub fn base_of(&self, i: usize) -> Option<usize> {
+        let base = self.emitters.get(i)?.extends.as_deref()?;
+        self.emitter_index(base).filter(|&b| b != i)
+    }
+
+    /// For an emitter that extends another, what it writes over its base:
+    /// `name`, `extends`, then each key whose value differs from the base's
+    /// (a table, only its differing keys), in the order the struct has
+    /// them. `None` for an emitter that extends nothing, or a base not here.
+    /// A key the base writes and this emitter leaves out can't be said
+    /// (TOML has no null), so the emitter takes the base's.
+    pub fn sparse_table(&self, i: usize) -> Result<Option<Vec<(String, toml::Value)>>, String> {
+        let Some(b) = self.base_of(i) else {
+            return Ok(None);
+        };
+        let child = self.emitter_table(i)?;
+        let base = self.emitter_table(b)?;
+        let mut out = Vec::new();
+        for key in EmitterDef::known_keys() {
+            let Some(c) = child.get(*key) else { continue };
+            let written = if matches!(*key, "name" | crate::extends::KEY) {
+                Some(c.clone())
+            } else {
+                match base.get(*key) {
+                    Some(bv) => crate::extends::diff_value(bv, c),
+                    None => Some(c.clone()),
+                }
+            };
+            if let Some(v) = written {
+                out.push((key.to_string(), v));
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The keys emitter `i` writes over its base (`sparse_table` less
+    /// `name` and `extends`): what the editor shows as its own, the rest
+    /// being inherited. `None` for an emitter that extends nothing.
+    pub fn own_keys(&self, i: usize) -> Option<Vec<String>> {
+        let table = self.sparse_table(i).ok()??;
+        Some(
+            table
+                .into_iter()
+                .map(|(k, _)| k)
+                .filter(|k| !matches!(k.as_str(), "name" | crate::extends::KEY))
+                .collect(),
+        )
+    }
+
+    /// Whether emitter `i` may extend emitter `b`: another emitter, and not
+    /// one that (through its bases) extends `i`.
+    pub fn can_extend(&self, i: usize, b: usize) -> bool {
+        let mut at = Some(b);
+        let mut steps = 0;
+        while let Some(x) = at {
+            if x == i || steps > self.emitters.len() {
+                return false;
+            }
+            at = self.base_of(x);
+            steps += 1;
+        }
+        true
+    }
+
+    /// After an edit (`before` is the effect as it was): an emitter whose
+    /// base changed follows it wherever it still had the base's value, so
+    /// a key it inherits stays inherited (`extends::follow_value`) and a
+    /// key it wrote stays its own. An emitter whose base is gone keeps its
+    /// values and extends nothing. Bases go first, so a chain follows
+    /// through.
+    pub fn follow_bases(&mut self, before: &ParticleEffect) {
+        let names: std::collections::HashSet<String> =
+            self.emitters.iter().map(|e| e.name.clone()).collect();
+        for em in &mut self.emitters {
+            if em.extends.as_ref().is_some_and(|b| !names.contains(b)) {
+                em.extends = None;
+            }
+        }
+        for i in self.base_first() {
+            let Some(base) = self.emitters[i].extends.clone() else {
+                continue;
+            };
+            let (Some(now), Some(then)) = (self.emitter_index(&base), before.emitter_index(&base))
+            else {
+                continue;
+            };
+            // Only an emitter that extended this base before follows it
+            let was = before.emitter_index(&self.emitters[i].name);
+            if was.is_none_or(|w| before.emitters[w].extends.as_deref() != Some(base.as_str())) {
+                continue;
+            }
+            if self.emitters[now] == before.emitters[then] {
+                continue;
+            }
+            let (Ok(old), Ok(new), Ok(child)) = (
+                emitter_table(&before.emitters[then]),
+                emitter_table(&self.emitters[now]),
+                emitter_table(&self.emitters[i]),
+            ) else {
+                continue;
+            };
+            let followed =
+                crate::extends::follow_table(&child, &old, &new, &["name", crate::extends::KEY]);
+            if followed != child {
+                if let Ok(def) = toml::Value::Table(followed).try_into::<EmitterDef>() {
+                    self.emitters[i] = def;
+                }
+            }
+        }
+    }
+
+    /// Emitter indices, each after the emitter it extends (one in a cycle
+    /// is left out).
+    fn base_first(&self) -> Vec<usize> {
+        let depth = |i: usize| {
+            let mut d = 0;
+            let mut at = i;
+            while let Some(b) = self.base_of(at) {
+                d += 1;
+                if d > self.emitters.len() {
+                    return None;
+                }
+                at = b;
+            }
+            Some(d)
+        };
+        let mut order: Vec<(usize, usize)> = (0..self.emitters.len())
+            .filter_map(|i| Some((depth(i)?, i)))
+            .collect();
+        order.sort();
+        order.into_iter().map(|(_, i)| i).collect()
     }
 
     /// Cross-emitter checks: names present and unique, sub-emitter targets
@@ -1308,6 +1538,20 @@ impl ParticleEffect {
                 return Err(format!("duplicate emitter name \"{}\"", em.name));
             }
         }
+        // Every `extends` names another emitter here, and none is a cycle
+        let links: Vec<toml::Table> = self
+            .emitters
+            .iter()
+            .map(|em| {
+                let mut t = toml::Table::new();
+                t.insert("name".into(), em.name.clone().into());
+                if let Some(base) = &em.extends {
+                    t.insert(crate::extends::KEY.into(), base.clone().into());
+                }
+                t
+            })
+            .collect();
+        crate::extends::resolve_tables(&links).map_err(|said| said.join("\n"))?;
         for em in &self.emitters {
             em.resolve(ResolveContext::asset())?;
             for sub in [&em.on_death, &em.on_birth].into_iter().flatten() {
