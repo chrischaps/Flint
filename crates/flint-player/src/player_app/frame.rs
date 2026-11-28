@@ -354,7 +354,7 @@ impl PlayerApp {
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.
-        self.capture.last_frame_time = Some(self.core.clock.total_time);
+        self.capture.last_frame_time = Some(self.core.run_time());
         if let Some(path) = self.capture_path_due() {
             flint_core::scope!("screenshot");
             // The read-back waits on the GPU and the PNG is written here, on
@@ -405,7 +405,7 @@ impl PlayerApp {
         self.print_perf();
 
         if let Some(exit_after) = self.capture.exit_after {
-            if self.core.clock.total_time >= super::PERF_SKIP_SECS {
+            if self.core.run_time() >= super::PERF_SKIP_SECS {
                 // `--perf-report`'s GPU passes: every frame from here (#1093)
                 if self.stats.report.is_some() {
                     if let Some(timer) =
@@ -440,7 +440,8 @@ impl PlayerApp {
                 }
             }
             // A shot that's due but failed waits for its retries (#639).
-            let now = self.core.clock.total_time;
+            // The run's clock: a prewarmed scene's take counts from frame 1
+            let now = self.core.run_time();
             // A script's `quit_game()` this frame has already said it (#659).
             if now >= exit_after && !self.capture.shot_pending(now) && !self.outcome.exit_requested
             {
@@ -524,7 +525,7 @@ impl PlayerApp {
         }
         // The input script's expect and wait lines (#714): what's left is
         // not reached, then a line each that failed
-        let now = self.core.clock.total_time;
+        let now = self.core.run_time();
         if let Some(script) = &mut self.capture.input_script {
             if script.has_checks() {
                 script.finish(now);
@@ -542,7 +543,7 @@ impl PlayerApp {
     /// numbered `<stem>_0001.<ext>`, `<stem>_0002.<ext>`, ...
     pub(super) fn capture_path_due(&mut self) -> Option<std::path::PathBuf> {
         let base = self.capture.path.clone()?;
-        let now = self.core.clock.total_time;
+        let now = self.core.run_time();
         // Tolerance so `--screenshot-at` means the frame at that time: 210 steps of
         // 1/60 add up to a hair under 3.5, and the next frame is a step too late.
         let reached = now + 1e-6 >= self.capture.at;
@@ -615,7 +616,7 @@ impl PlayerApp {
         }
         img.save(path)
             .map_err(|e| format!("failed to save {}: {e}", path.display()))?;
-        let at = self.core.clock.total_time;
+        let at = self.core.run_time();
         tracing::info!(
             "screenshot written: {} ({width}x{height} at t={at:.2}s)",
             path.display(),
@@ -685,7 +686,7 @@ impl PlayerApp {
         if self
             .launch
             .hold_at
-            .is_some_and(|t| self.core.clock.total_time >= t)
+            .is_some_and(|t| self.core.run_time() >= t)
             && self.core.clock.frame_step != Some(0.0)
         {
             self.core.clock.frame_step = Some(0.0);
@@ -721,7 +722,9 @@ impl PlayerApp {
                     renderer: self.scene_renderer.as_ref().filter(|_| drawn),
                 },
             };
-            let applied = script.apply_probed(self.core.clock.total_time, &mut self.input, &probe);
+            // The run's clock (#1760): a script's times count from frame 1
+            let now = self.core.run_time();
+            let applied = script.apply_probed(now, &mut self.input, &probe);
             for event in applied.events {
                 self.scripted_event(event);
             }
@@ -740,7 +743,7 @@ impl PlayerApp {
         self.perf_mark(Phase::Sync);
     }
 
-    fn run_extension_pre_updates(&mut self) {
+    pub(super) fn run_extension_pre_updates(&mut self) {
         flint_core::scope!("run_extension_pre_updates");
         self.each_extension(|ext, ctx| {
             ext.pre_update(ctx);
@@ -805,7 +808,7 @@ impl PlayerApp {
         taken
     }
 
-    fn finish_frame(&mut self) {
+    pub(super) fn finish_frame(&mut self) {
         // A script's master low-pass is the audio package's, at
         // `Stage::Sync` (#1619)
 

@@ -4,7 +4,7 @@
 //! `super`).
 
 use super::colliders::{self, Colliders};
-use super::module::{Velocity2D, PHYSICS, PHYSICS_2D};
+use super::module::{BodyPush, PHYSICS, PHYSICS_2D};
 use super::nav_module::NAV;
 use crate::{of_mut, CollisionLayers, PhysicsSystem, StaticHeightfield};
 use flint_core::frame_notes::{self, NoteKind};
@@ -252,16 +252,19 @@ impl Subsystem for PhysicsSubsystem {
         }
     }
 
-    /// `set_velocity_2d`, at the drain the core command was taken at.
+    /// A body's push (#1761: `apply_impulse`, `set_velocity`,
+    /// `set_velocity_2d` ...), taken before the frame's steps (its command
+    /// is marked `before_steps`, #1648) and applied at the next step's
+    /// sync-in.
     fn script_command(&mut self, command: &ScriptCommand, ctx: &mut StageCtx) -> bool {
         let ScriptCommand::Module(command) = command else {
             return false;
         };
-        let Some(v) = command.payload::<Velocity2D>() else {
+        let Some(p) = command.payload::<BodyPush>() else {
             return false;
         };
         if let Some(physics) = of_mut(ctx.resources) {
-            physics.set_velocity_2d(v.entity, v.vx as f32, v.vy as f32);
+            physics.push(p.entity, p.push);
         }
         true
     }

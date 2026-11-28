@@ -8,9 +8,11 @@
 # before a 1/30 s frame, so it lands on the same fixed step at 1/30, 1/60
 # and 1/144 s frames (crates/flint-player/tests/vehicle.rs says why).
 #
-# Measured 2026-11-27 (Windows, RTX 4070 box; the run needs no GPU): the lap
-# is 12.09 s at 1/60 s frames, 12.10 at 1/30 and 12.09 at 1/144, the kart at
-# most 0.84 m off the centre line, 0.67 s in the air off the ramp.
+# Recorded again 2026-11-28 for #1762, when the chassis collider stopped
+# adding its 1.2 kg to `vehicle.mass`. Measured (Windows, RTX 4070 box; the
+# run needs no GPU): the lap is 12.05 s at 1/60 s frames, 12.06 at 1/30 and
+# 12.06 at 1/144, the kart at most 0.83 m off the centre line, 0.65 s in the
+# air off the ramp.
 
 # Launch: full throttle down the start straight
 0.08  axis  LeftStickX    0.0
@@ -27,77 +29,74 @@
 3.58  pull  RightTrigger2 0.5
 3.58  pull  LeftTrigger2  0.0
 3.68  pull  RightTrigger2 0.0
-3.68  pull  LeftTrigger2  0.4
+3.68  pull  LeftTrigger2  0.5
 3.78  axis  LeftStickX    -0.145
-3.78  pull  LeftTrigger2  0.5
-3.88  axis  LeftStickX    -0.193
-3.88  pull  LeftTrigger2  0.4
+3.88  axis  LeftStickX    -0.335
+3.88  pull  LeftTrigger2  0.6
 3.98  axis  LeftStickX    -0.288
-3.98  pull  LeftTrigger2  0.3
-4.08  axis  LeftStickX    -0.382
-4.08  pull  RightTrigger2 0.7
+4.08  axis  LeftStickX    -0.525
+4.08  pull  RightTrigger2 0.5
 4.08  pull  LeftTrigger2  0.0
-4.18  axis  LeftStickX    -0.668
-4.18  pull  RightTrigger2 0.6
-4.28  axis  LeftStickX    -0.715
-4.38  pull  RightTrigger2 0.5
-4.48  axis  LeftStickX    -0.905
-4.68  axis  LeftStickX    -0.858
-4.68  pull  RightTrigger2 0.6
-4.78  axis  LeftStickX    -1.0
+4.18  axis  LeftStickX    -0.62
+4.28  axis  LeftStickX    -0.668
+4.38  axis  LeftStickX    -0.905
+4.48  axis  LeftStickX    -0.953
+4.58  axis  LeftStickX    -1.0
+4.98  pull  RightTrigger2 0.6
+5.48  axis  LeftStickX    -0.953
 
 # Unwind onto the back straight, full throttle
-5.58  axis  LeftStickX    -0.858
+5.58  axis  LeftStickX    -0.762
 5.58  pull  RightTrigger2 1.0
-5.68  axis  LeftStickX    -0.668
-5.78  axis  LeftStickX    -0.477
-5.88  axis  LeftStickX    -0.335
-5.98  axis  LeftStickX    -0.24
-6.08  axis  LeftStickX    -0.193
-6.18  axis  LeftStickX    -0.145
+5.68  axis  LeftStickX    -0.525
+5.78  axis  LeftStickX    -0.382
+5.88  axis  LeftStickX    -0.288
+5.98  axis  LeftStickX    -0.193
+6.08  axis  LeftStickX    -0.145
 6.28  axis  LeftStickX    -0.098
 6.38  axis  LeftStickX    0.0
 
 # Straight on over the ramp (its lip at 7.5 s) and onto the sand at 8.9 s
 6.88  axis  LeftStickX    0.098
-7.08  axis  LeftStickX    0.0
-7.28  axis  LeftStickX    0.098
-7.38  axis  LeftStickX    0.0
+6.98  axis  LeftStickX    0.0
+7.18  axis  LeftStickX    0.098
+7.28  axis  LeftStickX    0.0
+7.78  axis  LeftStickX    0.098
+8.38  axis  LeftStickX    0.0
 
-# The closing turn, off the sand, then back over the line at 12.1 s
+# The closing turn, off the sand, then back over the line at 12.05 s
+9.38  axis  LeftStickX    -0.098
 9.38  pull  RightTrigger2 0.6
-9.48  axis  LeftStickX    -0.145
-9.48  pull  RightTrigger2 0.5
+9.48  axis  LeftStickX    -0.24
+9.48  pull  RightTrigger2 0.0
+9.48  pull  LeftTrigger2  0.3
 9.58  axis  LeftStickX    -0.335
-9.58  pull  RightTrigger2 0.0
-9.58  pull  LeftTrigger2  0.4
+9.58  pull  RightTrigger2 0.5
+9.58  pull  LeftTrigger2  0.0
 9.68  axis  LeftStickX    -0.43
-9.68  pull  RightTrigger2 0.6
-9.68  pull  LeftTrigger2  0.0
-9.78  axis  LeftStickX    -0.335
-9.78  pull  RightTrigger2 0.9
-9.88  axis  LeftStickX    -0.62
-9.88  pull  RightTrigger2 0.8
-9.98  axis  LeftStickX    -0.905
+9.78  axis  LeftStickX    -0.525
+9.78  pull  RightTrigger2 0.7
+9.88  axis  LeftStickX    -0.762
 9.98  pull  RightTrigger2 0.6
+10.08 axis  LeftStickX    -0.953
 10.08 pull  RightTrigger2 0.5
-10.18 axis  LeftStickX    -1.0
+10.18 axis  LeftStickX    -0.905
 10.18 pull  RightTrigger2 0.6
-10.38 axis  LeftStickX    -0.953
-10.48 axis  LeftStickX    -1.0
-10.68 axis  LeftStickX    -0.953
-10.78 axis  LeftStickX    -1.0
-10.98 axis  LeftStickX    -0.953
-11.08 axis  LeftStickX    -1.0
+10.28 axis  LeftStickX    -0.858
+10.38 axis  LeftStickX    -1.0
+10.38 pull  RightTrigger2 0.5
+10.48 pull  RightTrigger2 0.6
+10.58 axis  LeftStickX    -0.953
+10.68 axis  LeftStickX    -1.0
+11.08 axis  LeftStickX    -0.953
 11.18 axis  LeftStickX    -0.858
-11.28 axis  LeftStickX    -0.668
-11.28 pull  RightTrigger2 1.0
-11.38 axis  LeftStickX    -0.525
-11.48 axis  LeftStickX    -0.382
-11.58 axis  LeftStickX    -0.288
+11.18 pull  RightTrigger2 1.0
+11.28 axis  LeftStickX    -0.62
+11.38 axis  LeftStickX    -0.477
+11.48 axis  LeftStickX    -0.335
+11.58 axis  LeftStickX    -0.24
 11.68 axis  LeftStickX    -0.193
 11.78 axis  LeftStickX    -0.145
 11.98 axis  LeftStickX    -0.098
 12.08 axis  LeftStickX    0.0
-12.48 axis  LeftStickX    0.098
-12.58 axis  LeftStickX    0.0
+12.38 axis  LeftStickX    0.098

@@ -216,6 +216,18 @@ pub struct PhysicsSync {
     /// Kinematic bodies a controller moves itself (`PhysicsSystem::drive`,
     /// #1618): their next pose is never read from the transform
     pub(crate) driven: HashSet<EntityId>,
+    /// The mass physics put on each body with a collider (#1762):
+    /// `rigidbody.mass` and the properties it set from the collider's
+    /// shape. A remade shape sets them again, unless something else (the
+    /// vehicle) has set the body's own since.
+    pub(crate) carried: HashMap<EntityId, Carried>,
+}
+
+/// A body's `rigidbody.mass` as physics set it on the body (#1762)
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Carried {
+    mass: f32,
+    props: MassProperties,
 }
 
 impl PhysicsSync {
@@ -247,6 +259,7 @@ impl PhysicsSync {
         self.kin_start.clear();
         self.kin_frame_start.clear();
         self.driven.clear();
+        self.carried.clear();
     }
 
     /// Push Flint entities with rigidbody/collider components into Rapier
@@ -279,7 +292,7 @@ impl PhysicsSync {
                 _ => RigidBodyBuilder::fixed(),
             };
 
-            let mass = rb.f32("mass", 1.0);
+            let mass = body_mass(world, entity_id, &rb);
             let linear_damping = rb.f32("linear_damping", 0.0);
             let angular_damping = rb.f32("angular_damping", 0.0);
             let gravity_scale = rb.f32("gravity_scale", 1.0);
@@ -288,19 +301,14 @@ impl PhysicsSync {
             // World rigid pose (parent chain applied), sprite lift, 2D clamp
             let iso = self.body_world_pose(world, entity_id, mode_2d);
 
-            // `additional_mass` sets mass only: a body with no collider would
-            // keep zero angular inertia and could never be rotated, not by a
-            // joint, not by a motor. Give collider-less bodies the inertia of
-            // a 0.2 m solid sphere of that mass (I = 2/5 m r^2).
+            // `rigidbody.mass` is the body's whole mass (#1762). A body with
+            // a collider takes it in the collider's shape (`carry_mass`,
+            // below); one with none, as a 0.2 m solid sphere, so it has the
+            // angular inertia a joint or a motor needs to turn it.
             let builder = if components.get(comp::COLLIDER).is_none() {
-                let inertia = 0.4 * mass * 0.2 * 0.2;
-                builder.additional_mass_properties(MassProperties::new(
-                    point![0.0, 0.0, 0.0],
-                    mass,
-                    vector![inertia, inertia, inertia],
-                ))
+                builder.additional_mass_properties(sphere_mass(Vector::zeros(), mass))
             } else {
-                builder.additional_mass(mass)
+                builder
             };
             let mut builder = builder
                 .position(iso)
@@ -325,6 +333,7 @@ impl PhysicsSync {
                 let col_handle = physics.insert_collider_with_parent(collider, body_handle);
                 self.insert_collider(entity_id, col_handle);
                 self.watch(world, entity_id, &col, col_handle, scale);
+                self.carry_mass(physics, entity_id, body_handle, col_handle, mass);
             }
 
             self.synced_entities.insert(entity_id);
@@ -380,7 +389,10 @@ impl PhysicsSync {
         let friction_combine = col.choice("friction_combine", COMBINE_RULES, "average");
         let restitution_combine = col.choice("restitution_combine", COMBINE_RULES, "average");
 
+        // A collider carries no mass: its body carries `rigidbody.mass`
+        // in the collider's shape (`carry_mass`, #1762)
         let mut builder = ColliderBuilder::new(collider_shape)
+            .density(0.0)
             .sensor(is_sensor)
             .friction(friction)
             .restitution(restitution)
@@ -393,6 +405,54 @@ impl PhysicsSync {
             builder = builder.position(local);
         }
         (builder.build(), scale)
+    }
+
+    /// Put `mass` on the body in its collider's shape and place (#1762):
+    /// the shape's centre and inertia at that mass, so a body weighs
+    /// `rigidbody.mass` whatever its collider's size. The collider itself
+    /// carries none (`make_collider`), and a package that sets the body's
+    /// mass properties itself (the vehicle) replaces these outright.
+    fn carry_mass(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        entity_id: EntityId,
+        body_handle: RigidBodyHandle,
+        col_handle: ColliderHandle,
+        mass: f32,
+    ) {
+        let Some(collider) = physics.collider_set.get(col_handle) else {
+            return;
+        };
+        let props = mass_in_shape(collider, mass);
+        if let Some(body) = physics.rigid_body_set.get_mut(body_handle) {
+            body.set_additional_mass_properties(props, true);
+            // Now, not at the next step, so a reader before it sees the mass
+            body.recompute_mass_properties_from_colliders(&physics.collider_set);
+        }
+        self.carried.insert(entity_id, Carried { mass, props });
+    }
+
+    /// `carry_mass` again for a remade shape, unless the body's mass
+    /// properties are no longer the ones physics set: a package's own
+    /// (the vehicle's) stay.
+    fn recarry_mass(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        entity_id: EntityId,
+        body_handle: RigidBodyHandle,
+        col_handle: ColliderHandle,
+    ) {
+        let Some(&Carried { mass, props }) = self.carried.get(&entity_id) else {
+            return;
+        };
+        let ours = physics
+            .rigid_body_set
+            .get(body_handle)
+            .and_then(|b| b.mass_properties().additional_local_mprops.as_deref())
+            == Some(&RigidBodyAdditionalMassProps::MassProps(props));
+        if ours {
+            self.carry_mass(physics, entity_id, body_handle, col_handle, mass);
+        }
     }
 
     /// Remember what a collider made from its table was made from (#1221),
@@ -441,6 +501,7 @@ impl PhysicsSync {
         let handle = physics.insert_collider_with_parent(collider, body_handle);
         self.insert_collider(entity_id, handle);
         self.watch(world, entity_id, &col, handle, scale);
+        self.recarry_mass(physics, entity_id, body_handle, handle);
         tracing::debug!(target: "load", kind = "collider",
             "Collider of {} made again from its mesh's triangles",
             world.get_name(entity_id).unwrap_or("?")
@@ -1141,11 +1202,11 @@ impl PhysicsSync {
         };
         collider.set_shape(shape);
         collider.set_position_wrt_parent(local.unwrap_or_else(Isometry::identity));
-        if let Some(b) = collider
-            .parent()
-            .and_then(|h| physics.rigid_body_set.get_mut(h))
-        {
-            b.wake_up(true);
+        if let Some(body_handle) = collider.parent() {
+            self.recarry_mass(physics, entity_id, body_handle, col_handle);
+            if let Some(b) = physics.rigid_body_set.get_mut(body_handle) {
+                b.wake_up(true);
+            }
         }
         if fixed {
             physics.touch_static();
@@ -1881,6 +1942,46 @@ fn collider_local_isometry(
         na::Vector3::new(t[0], t[1], t[2]).into(),
         q,
     ))
+}
+
+/// An entity's `rigidbody.mass`, the body's whole mass in kilograms
+/// (#1762). None, zero or a negative one is reported and weighs the
+/// default 1 kg: Rapier makes a massless dynamic body fall through
+/// everything.
+fn body_mass(world: &FlintWorld, id: EntityId, rb: &ComponentView) -> f32 {
+    let mass = rb.f32("mass", 1.0);
+    if mass.is_finite() && mass > 0.0 {
+        return mass;
+    }
+    tracing::warn!(
+        "rigidbody.mass = {mass} on {}: a body needs a mass over 0 kg; it weighs 1 kg",
+        world.get_name(id).unwrap_or("?")
+    );
+    1.0
+}
+
+/// `mass` as a solid sphere 0.2 m across the middle (I = 2/5 m r^2) at
+/// `centre`, in the body's frame: for a body with no collider, or a shape
+/// with no volume.
+fn sphere_mass(centre: Vector<f32>, mass: f32) -> MassProperties {
+    let inertia = 0.4 * mass * 0.2 * 0.2;
+    MassProperties::new(centre.into(), mass, vector![inertia, inertia, inertia])
+}
+
+/// `mass` spread through a collider's shape, in the body's frame: the
+/// shape's centre and its inertia at that mass. A shape with no volume
+/// (a flat mesh) holds it as a small sphere at its place.
+fn mass_in_shape(collider: &Collider, mass: f32) -> MassProperties {
+    let local = collider
+        .position_wrt_parent()
+        .copied()
+        .unwrap_or_else(|| *collider.position());
+    let mut props = collider.shape().mass_properties(1.0);
+    if !(props.mass().is_finite() && props.mass() > 1e-9) {
+        return sphere_mass(local.translation.vector, mass);
+    }
+    props.set_mass(mass, true);
+    props.transform_by(&local)
 }
 
 /// The lengths of an entity's world matrix's axes: what its collider and

@@ -6,7 +6,7 @@ description = "Rapier rigid body: static, dynamic or kinematic"
 
 [component.rigidbody.fields]
 body_type = { type = "enum", values = ["static", "dynamic", "kinematic", "kinematic_position", "kinematic_velocity"], default = "static", description = "Physics body type ('kinematic' is position-based, the same as 'kinematic_position')" }
-mass = { type = "f32", default = 1.0, min = 0.0, description = "Mass in kilograms" }
+mass = { type = "f32", default = 1.0, min = 0.0, description = "The body's whole mass in kilograms, whatever its collider's size: the collider gives it its centre and inertia, and adds none (#1762). 0 or less weighs 1 kg, with a warning" }
 linear_damping = { type = "f32", default = 0.0, min = 0.0, description = "Linear velocity damping" }
 angular_damping = { type = "f32", default = 0.0, min = 0.0, description = "Angular velocity damping" }
 gravity_scale = { type = "f32", default = 1.0, description = "Gravity multiplier (0 = no gravity)" }

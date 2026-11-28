@@ -847,7 +847,7 @@ impl super::PlayerApp {
                 captures.request(Trigger::Hitch(Box::new(hitch_description(h))));
             }
         }
-        captures.times_due(self.core.clock.total_time);
+        captures.times_due(self.core.run_time());
     }
 
     /// The debug key (`key`, the chord it is on) or an input script's

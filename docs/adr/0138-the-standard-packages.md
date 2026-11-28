@@ -763,8 +763,9 @@ where they are written.
   simulation. `set_velocity_2d` is a module command the subsystem takes at
   the same drain (`ScriptCommand::SetVelocity2D` is gone), and a capture
   still refuses it by name.
-- **Not done here.** `contacts_of` (#1649) and `ModuleCommand::before_steps`
-  (#1648) stay open. A capture still runs no physics: its subsystem only
+- **Not done here.** `contacts_of` (#1649) stays open; `ModuleCommand::before_steps`
+  (#1648) came with physics' pushes (#1761): the mark on the command, the
+  marked drained right after `Stage::Scripts`, and the toy's test. A capture still runs no physics: its subsystem only
   finds the player by the controller's rule and enables the modules. The
   character controller and `character_controller` stay in this crate and the
   kernel's schemas until #1618. Vehicle has `[requires] physics`, as its

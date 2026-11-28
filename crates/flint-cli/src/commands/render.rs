@@ -398,6 +398,15 @@ pub(super) fn render(
     drop(read);
     say!("Loaded scene: {}", scene_file.scene.name);
     say!("Entities: {}", world.entity_count());
+    // A scene that opens already running (#1760) is the player's to warm: a
+    // capture's clock starts at the scene's start, so say where its first
+    // frame is
+    if let Some(seconds) = scene_file.scene.prewarm.filter(|s| *s > 0.0) {
+        eprintln!(
+            "Warning: the scene prewarms {seconds} s in the player; a render starts at its \
+             start, so --script-time {seconds} draws what the player's first frame shows"
+        );
+    }
     // The particles are the particles package's (#1622): a flint without it
     // can't step any, so a render that asks for them names the package
     if args.clock.particle_time.is_some() && particles().is_none() {
