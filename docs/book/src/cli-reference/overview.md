@@ -187,8 +187,8 @@ Under `--json` the error document carries `package`. `flint package list --built
 
 ```text
 $ flint package list --built
-engine  kernel    0.1.0  The kernel, with the standard packages and render features that have no switch yet
-1 of 7 packages built into this flint (features: frame-history)
+engine  kernel    0.1.0  The kernel, and the render features that have no switch yet
+1 of 16 packages built into this flint (features: frame-history)
 ```
 
 Under `--json` it is the list's document with `built: true` and `features`, the Cargo features the binary has. A build without `living` still renders a scene with living props: everything else in it draws as before, and the props, whose models are `[living]` specs only that package grows, are left out, with one warning at the load. `flint check` still reads the scene's `[living]` table.
