@@ -13,6 +13,10 @@
 //! with a spring of `k` newtons a metre, evaluated and applied once a step,
 //! as a suspension's force is. Its script module's `toy_steps()` reads the
 //! steps it has heard.
+//!
+//! And #1648's mark: `toy_kick()` queues a module command marked
+//! `before_steps`, `toy_kick_late()` the same unmarked, and the toy notes
+//! the step its `fixed_update` first sees each kick at, as a hop would be.
 
 use super::{own_modules, FixedCtx, Lasts, SceneCtx, Stage, StageCtx, Subsystem};
 use crate::player_app::PlayerApp;
@@ -55,6 +59,24 @@ struct ToyFrames(u32);
 #[derive(Debug, Default)]
 struct ToySteps(u32);
 
+/// `toy_kick()` / `toy_kick_late()`'s payload (#1648): which one asked.
+#[derive(Debug)]
+struct ToyKick {
+    marked: bool,
+}
+
+fn kick(call: &mut flint_script::api::Call, function: &'static str, marked: bool) {
+    let command = flint_script::ModuleCommand::new(function, ToyKick { marked });
+    let command = if marked {
+        command.before_steps()
+    } else {
+        command
+    };
+    call.ctx()
+        .commands
+        .push(flint_script::context::ScriptCommand::Module(command));
+}
+
 struct ToyModule;
 
 impl flint_script::ScriptModule for ToyModule {
@@ -73,6 +95,13 @@ impl flint_script::ScriptModule for ToyModule {
         m.func("toy_steps", "The fixed physics steps the toy has heard.")
             .returns(flint_script::api::builder::kind::Int, "steps")
             .run(|call, ()| call.ctx().module_state.get_mut::<ToySteps>().0 as i64);
+        m.func("toy_kick", "Kick the toy in this frame's physics steps.")
+            .run(|call, ()| kick(call, "toy_kick", true));
+        m.func(
+            "toy_kick_late",
+            "Kick the toy at the drain after the steps.",
+        )
+        .run(|call, ()| kick(call, "toy_kick_late", false));
     }
 }
 
@@ -82,6 +111,10 @@ pub(crate) struct Toy {
     /// The fixed steps it has heard, and each one's `FixedCtx::step`.
     pub(crate) steps: u32,
     pub(crate) step_marks: Vec<(u32, u32)>,
+    /// Kicks taken and not yet heard by a step, and each kick heard:
+    /// whether it was marked `before_steps`, and the step that heard it
+    kicks_pending: Vec<bool>,
+    pub(crate) kicks_heard: Vec<(bool, u32)>,
     /// `[toy] window = true`: a toy only a window shows.
     window: bool,
     spring: Option<Spring>,
@@ -142,6 +175,9 @@ impl Subsystem for Toy {
     fn fixed_update(&mut self, ctx: &mut FixedCtx) {
         self.steps += 1;
         self.step_marks.push(ctx.step);
+        for marked in self.kicks_pending.drain(..) {
+            self.kicks_heard.push((marked, self.steps));
+        }
         let Some(spring) = &self.spring else {
             return;
         };
@@ -162,6 +198,22 @@ impl Subsystem for Toy {
         let [ax, ay, az] = spring.anchor;
         let pull = Vector::new(ax - at.x, ay - at.y, az - at.z) * (spring.k * ctx.dt as f32);
         body.apply_impulse(pull, true);
+    }
+
+    /// A kick, for the next step to hear (#1648).
+    fn script_command(
+        &mut self,
+        command: &flint_script::context::ScriptCommand,
+        _ctx: &mut StageCtx,
+    ) -> bool {
+        let flint_script::context::ScriptCommand::Module(command) = command else {
+            return false;
+        };
+        let Some(kick) = command.payload::<ToyKick>() else {
+            return false;
+        };
+        self.kicks_pending.push(kick.marked);
+        true
     }
 
     fn debug_keys(&self) -> &'static [flint_runtime::DebugKey] {
@@ -318,6 +370,43 @@ fn on_update() { set_field(self_entity(), "probe", "seen", toy_frames()); }
         app.tick();
         assert_eq!(probe(&app, "init"), Some(-1), "the call was an error");
         assert_eq!(probe(&app, "seen"), Some(-1));
+    });
+}
+
+/// #1648: a module call marked `before_steps` in `on_update` reaches its
+/// package's `fixed_update` in the same frame's steps; the same call
+/// unmarked waits for the drain after them, and the next frame's first
+/// step hears it. Two steps a frame (1/30 s), kicked on the second frame
+/// (a stepped clock's first tick is 0 s and runs none).
+#[test]
+fn a_call_marked_before_steps_reaches_this_frames_steps() {
+    const KICKER: &str = r#"
+fn on_update() {
+    if toy_frames() == 1 { toy_kick(); toy_kick_late(); }
+}
+"#;
+    let mut files = MemorySource::new();
+    files.insert("toys/flint.toml", "");
+    files.insert(
+        "toys/scenes/kick.scene.toml",
+        "[scene]\nname = \"Kick\"\n\n[toy]\n\n\
+         [entities.kicker]\n[entities.kicker.script]\nsource = \"kicker.rhai\"\n",
+    );
+    files.insert("toys/scripts/kicker.rhai", KICKER);
+    vfs::scoped(Arc::new(files), || {
+        let mut app = app_stepping("toys/scenes/kick.scene.toml", 1.0 / 30.0);
+        app.tick();
+        app.tick();
+        let toy = app.core.subsystems.find::<Toy>().expect("a toy");
+        assert_eq!(toy.steps, 2, "two steps a frame");
+        assert_eq!(toy.kicks_heard, [(true, 1)], "the marked kick, at step 1");
+        app.tick();
+        let toy = app.core.subsystems.find::<Toy>().expect("a toy");
+        assert_eq!(
+            toy.kicks_heard,
+            [(true, 1), (false, 3)],
+            "the unmarked one a frame late"
+        );
     });
 }
 
