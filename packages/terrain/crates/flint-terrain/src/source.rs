@@ -33,7 +33,8 @@ use std::sync::{Arc, Mutex};
 /// Bump when the bake's output changes for the same spec (a new layer
 /// rule, a fixed bug): every cached bake is then a miss. 2: hydraulic
 /// erosion became droplets (#1708), which bakes a hydraulic layer anew.
-pub const BAKE_REVISION: u32 = 2;
+/// 3: a splat rule's slope is rise over run, and `[splat] fallback` (#1696).
+pub const BAKE_REVISION: u32 = 3;
 
 /// The ending of a cached bake's file in the cache folder.
 pub const CACHE_EXTENSION: &str = "terrain-maps";
@@ -85,6 +86,8 @@ pub struct BakeKey<'a> {
     geometry: &'a crate::spec::GeometryConfig,
     height_layers: &'a [crate::spec::HeightLayer],
     splat_rules: &'a [crate::spec::SplatRule],
+    /// What a texel no rule covers is painted (#1696)
+    splat: &'a crate::spec::SplatConfig,
 }
 
 impl<'a> BakeKey<'a> {
@@ -95,6 +98,7 @@ impl<'a> BakeKey<'a> {
             geometry: &spec.geometry,
             height_layers: &spec.height_layers,
             splat_rules: &spec.splat_rules,
+            splat: &spec.splat,
         }
     }
 
@@ -196,20 +200,23 @@ pub fn cache_dir(project: &flint_core::project::Project, scene_dir: &Path) -> Op
 
 /// The file magic and layout version of a cached bake.
 const MAGIC: &[u8; 4] = b"FTMC";
-const FORMAT: u32 = 1;
+/// 2: the header carries the texels no splat rule covered (#1696).
+const FORMAT: u32 = 2;
+const HEADER: usize = 28;
 
 fn cache_file(dir: &Path, key: &ContentHash) -> PathBuf {
     dir.join(format!("{}.{CACHE_EXTENSION}", key.to_hex()))
 }
 
-/// A bake's bytes: magic, format, resolution, seed, then the heights as
-/// little-endian f32s and the splat as it is.
+/// A bake's bytes: magic, format, resolution, seed, the texels no rule
+/// covered, then the heights as little-endian f32s and the splat as it is.
 pub fn encode_maps(maps: &TerrainMaps) -> Vec<u8> {
-    let mut out = Vec::with_capacity(20 + maps.heights.len() * 4 + maps.splat.len());
+    let mut out = Vec::with_capacity(HEADER + maps.heights.len() * 4 + maps.splat.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&FORMAT.to_le_bytes());
     out.extend_from_slice(&maps.resolution.to_le_bytes());
     out.extend_from_slice(&maps.seed.to_le_bytes());
+    out.extend_from_slice(&(maps.uncovered as u64).to_le_bytes());
     for h in &maps.heights {
         out.extend_from_slice(&h.to_le_bytes());
     }
@@ -219,12 +226,13 @@ pub fn encode_maps(maps: &TerrainMaps) -> Vec<u8> {
 
 /// [`encode_maps`] read back; `None` for anything else.
 pub fn decode_maps(bytes: &[u8]) -> Option<TerrainMaps> {
-    let (head, rest) = bytes.split_at_checked(20)?;
+    let (head, rest) = bytes.split_at_checked(HEADER)?;
     if &head[..4] != MAGIC || u32::from_le_bytes(head[4..8].try_into().ok()?) != FORMAT {
         return None;
     }
     let resolution = u32::from_le_bytes(head[8..12].try_into().ok()?);
     let seed = u64::from_le_bytes(head[12..20].try_into().ok()?);
+    let uncovered = u64::from_le_bytes(head[20..28].try_into().ok()?) as usize;
     let texels = resolution as usize * resolution as usize;
     if rest.len() != texels * 8 {
         return None;
@@ -240,6 +248,7 @@ pub fn decode_maps(bytes: &[u8]) -> Option<TerrainMaps> {
         heights,
         splat: splat.to_vec(),
         resolution,
+        uncovered,
         seed,
     })
 }
@@ -547,6 +556,9 @@ height_min = 0.5
         let mut ruled = base.clone();
         ruled.splat_rules[0].height_min = 0.4;
         assert_ne!(BakeKey::of(&ruled, 9).hash(), key);
+        // What no rule covers is painted (#1696): the bake reads it too
+        let unpainted = spec(&format!("{SMALL}\n[splat]\nfallback = \"none\"\n"));
+        assert_ne!(BakeKey::of(&unpainted, 9).hash(), key);
     }
 
     #[test]
