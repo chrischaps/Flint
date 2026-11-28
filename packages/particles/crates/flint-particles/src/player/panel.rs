@@ -40,6 +40,35 @@ pub enum ParticlePanelAction {
     SetRender(bool),
 }
 
+/// The panel's rows: one a live instance, in the system's order. The
+/// `particle` module's counts are these rows' `alive` (#1726).
+pub fn rows(sync: &crate::ParticleSync, world: &flint_ecs::FlintWorld) -> Vec<EmitterRow> {
+    sync.instances()
+        .map(|(key, inst)| {
+            let (entity_id, handle, label) = match key {
+                crate::InstanceKey::Entity(id) => {
+                    (Some(id), 0, world.get_name(id).unwrap_or("?").to_string())
+                }
+                crate::InstanceKey::Detached(h) => (None, h, format!("effect #{h}")),
+            };
+            let effect = match &inst.source {
+                crate::EffectSource::Asset(fx) => Some(fx.name.clone()),
+                crate::EffectSource::Inline => None,
+            };
+            EmitterRow {
+                entity_id,
+                handle,
+                label,
+                effect,
+                emitters: inst.emitters.len(),
+                alive: inst.alive(),
+                capacity: inst.capacity(),
+                playing: inst.any_emitter_playing(),
+            }
+        })
+        .collect()
+}
+
 pub struct ParticlesDebugPanel {
     open: bool,
     dirty: bool,
@@ -121,33 +150,7 @@ impl DebugPanel for ParticlesDebugPanel {
             self.dirty = false;
             return;
         }
-        let rows = sync
-            .instances()
-            .map(|(key, inst)| {
-                let (entity_id, handle, label) = match key {
-                    crate::InstanceKey::Entity(id) => (
-                        Some(id),
-                        0,
-                        ctx.world.get_name(id).unwrap_or("?").to_string(),
-                    ),
-                    crate::InstanceKey::Detached(h) => (None, h, format!("effect #{h}")),
-                };
-                let effect = match &inst.source {
-                    crate::EffectSource::Asset(fx) => Some(fx.name.clone()),
-                    crate::EffectSource::Inline => None,
-                };
-                EmitterRow {
-                    entity_id,
-                    handle,
-                    label,
-                    effect,
-                    emitters: inst.emitters.len(),
-                    alive: inst.alive(),
-                    capacity: inst.capacity(),
-                    playing: inst.any_emitter_playing(),
-                }
-            })
-            .collect();
+        let rows = rows(sync, ctx.world);
         let alive = sync.total_alive();
         let budget = sync.budget() as u32;
         self.refresh(rows, alive, budget);

@@ -19,6 +19,8 @@
 //! takes the scripts' commands.
 
 mod module;
+#[cfg(test)]
+mod module_tests;
 mod panel;
 mod subsystem;
 

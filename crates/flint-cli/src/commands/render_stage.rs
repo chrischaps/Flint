@@ -67,6 +67,8 @@ pub(super) struct Stage {
     /// Whether the particles step with the other clocks, for the scripts' sake,
     /// rather than all at once at a capture.
     particles_on_clock: bool,
+    /// Where the particles on the clock stop: --particle-time, or never (#1727).
+    particles_until: f32,
     /// Whether the first capture's particle count has been said.
     particles_said: bool,
     /// Whether the scene's scripts run (`--scripts`, #8, or a timeline).
@@ -425,14 +427,16 @@ impl Stage {
         }
         // A capture that draws particles has them from here, so what the scripts
         // emit reaches them where it would in the player (#579), and they step
-        // on the scripts' clock. One drawing them at --particle-time steps there.
+        // on the scripts' clock. --particle-time is where they stop on it
+        // (#1727): a script-flown emitter's trail is the one the player draws.
         let particles_drawn = args.clock.particle_time.is_some() || args.clock.time.is_some();
         let mut particles_loaded = false;
         if scripted && particles_drawn {
             load_particles(&config.project, &args.scene, &mut game, &mut renderer, ctx)?;
             particles_loaded = true;
         }
-        let particles_on_clock = particles_loaded && args.clock.particle_time.is_none();
+        let particles_on_clock = particles_loaded;
+        let particles_until = args.clock.particle_time.unwrap_or(f32::INFINITY);
         // The game's first frame, the player's: no time passes, the timeline's
         // states at 0 are heard, what the scripts ask for is done, and the
         // living clocks and the field are read where they stand.
@@ -480,6 +484,7 @@ impl Stage {
             project: config.project,
             particle_steps: 0,
             particles_on_clock,
+            particles_until,
             particles_said: false,
             scripted,
             post_generation,
@@ -635,10 +640,7 @@ impl Stage {
 
         // Particles (ADR 0068): fixed-step, fixed-seed simulation so a snapshot
         // at a given time is reproducible run to run.
-        let particle_time = args
-            .clock
-            .particle_time
-            .or_else(|| on_clock(args).then_some(t as f32));
+        let particle_time = self.particle_seconds(args, t);
         if let Some(seconds) = particle_time {
             self.step_particles(args, ctx, seconds)?;
         }
@@ -781,9 +783,27 @@ impl Stage {
             Some(&mut self.renderer),
             Some((&ctx.device, &ctx.queue)),
         );
-        // The player's particles run after its scripts, on the frame's clock.
+        // The player's particles run after its scripts, on the frame's clock,
+        // as far as --particle-time (#1727).
         if self.particles_on_clock {
-            self.step_particles_to(self.game.clock() as f32);
+            self.step_particles_to((self.game.clock() as f32).min(self.particles_until));
+        }
+    }
+
+    /// The particles' time at a capture at `t`, if it draws them. Off the
+    /// scripts' clock it's --particle-time, stepped then from the world as
+    /// it stands. On it (#1727) they've kept the clock up to --particle-time,
+    /// and a capture sees them at `t`, or at --particle-time once past it;
+    /// a still before --particle-time runs them on to it from the world the
+    /// scripts left. A span's or a list's frame is at its own moment.
+    fn particle_seconds(&self, args: &RenderArgs, t: f64) -> Option<f32> {
+        let clocked = on_clock(args);
+        match args.clock.particle_time {
+            Some(p) if self.particles_on_clock && clocked && !is_still(args) => {
+                Some(p.min(t as f32))
+            }
+            Some(p) => Some(p),
+            None => clocked.then_some(t as f32),
         }
     }
 

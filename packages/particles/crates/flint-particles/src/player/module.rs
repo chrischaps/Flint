@@ -7,10 +7,16 @@
 //! the core's `EmitBurst` and the rest were taken at before, so no frame
 //! changes. Enabled in every scene the package is in (its subsystem is
 //! built for every scene, as an effect needs no emitter in the scene).
+//!
+//! What it reads back (#1726) it reads from the run's [`ParticleSystem`],
+//! lent to the call, counted as the F3 Particles panel counts it
+//! ([`super::panel::rows`]): `particle_count`, `effect_count` and
+//! `effect_alive`.
 
+use crate::{InstanceKey, ParticleSystem};
 use flint_core::components as comp;
 use flint_core::EntityId;
-use flint_script::api::builder::kind::{Entity, Int, Num, Str};
+use flint_script::api::builder::kind::{Bool, Entity, Int, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::ScriptCommand;
 use flint_script::{ModuleCommand, ScriptModule};
@@ -143,7 +149,69 @@ impl ScriptModule for ParticleModule {
                 },
             )
         });
+
+        m.func(
+            "particle_count",
+            "How many particles the entity's emitter or effect has alive, across all its emitters.",
+        )
+        .arg("id", Entity)
+        .returns(Int, "0 for an entity with none")
+        .run(|call, (id,)| alive(call, InstanceKey::Entity(id)));
+
+        m.func(
+            "effect_count",
+            "How many particles a detached effect has alive, across all its emitters.",
+        )
+        .arg("handle", Int)
+        .returns(Int, "0 once its instance is gone")
+        .run(|call, (h,)| alive(call, InstanceKey::Detached(handle(h))));
+
+        m.func(
+            "effect_alive",
+            "Whether a detached effect is still there: emitting, or with particles in flight.",
+        )
+        .arg("handle", Int)
+        .returns(
+            Bool,
+            "false once it has stopped and its last particle is gone,              or when its effect was never found",
+        )
+        .run(|call, (h,)| effect_alive(call, handle(h)));
     }
+}
+
+/// The particles alive in one instance, as the F3 panel's row counts them;
+/// 0 when there is none, or no particles were lent to the call.
+fn alive(call: &Call<'_>, key: InstanceKey) -> i64 {
+    call.resource::<ParticleSystem>()
+        .and_then(|particles| particles.sync.instance(key))
+        .map_or(0, |inst| inst.alive() as i64)
+}
+
+/// A detached instance is alive while the system holds it, and from the
+/// `play_effect` that made it: a handle played earlier this frame is still
+/// a command in the queue, and the subsystem makes its instance once the
+/// scripts have run.
+fn effect_alive(call: &Call<'_>, handle: u64) -> bool {
+    let held = call.resource::<ParticleSystem>().is_some_and(|particles| {
+        particles
+            .sync
+            .instance(InstanceKey::Detached(handle))
+            .is_some()
+    });
+    held || queued(call, handle)
+}
+
+/// Whether this frame's commands still hold the `play_effect` for `handle`.
+fn queued(call: &Call<'_>, handle: u64) -> bool {
+    call.ctx_ref().commands.iter().any(|command| {
+        let ScriptCommand::Module(command) = command else {
+            return false;
+        };
+        matches!(
+            command.payload::<Particle>(),
+            Some(Particle::Play { handle: h, .. }) if *h == handle
+        )
+    })
 }
 
 /// Write one field of the entity's `particle_emitter`.
