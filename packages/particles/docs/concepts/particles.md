@@ -100,7 +100,11 @@ position = [0, 0.15, 0]
 effect = "campfire"
 ```
 
-Unknown keys in an asset are a load error (typos fail loudly). A missing `name` falls back to the file stem.
+Unknown keys in an asset are a load error (typos fail loudly). A missing `name` falls back to the file stem. A load error names the file, the emitter (`emitters[3]` when it has no name) and the key, with the forms the value takes, one line for each problem in the file:
+
+```
+fireworks.particles.toml: emitter "rocket_gold" size: is not a form this key takes (expected a number, `[w, h]`, `{ start = .., end = .. }` or `{ keys = [{ t = .., v = .. }, ..] }`)
+```
 
 An inline `particle_emitter` is held to the same reader by `flint validate` and `flint check`: a key the emitter doesn't read (`emision_rate`) and a value it can't use (`color = "orange"`, a zero `lifetime`, `shape = "donut"`) are `bad-emitter` errors naming the entity and the key, with the nearest key or the forms the value takes as the hint. While the game runs, the same mistakes are a warning naming both, and the emitter is never replaced by a default one: a bad value set at run time leaves it as it was, and one that is bad when the scene loads makes no emitter until the table is fixed. A key it doesn't read is left out and the rest plays.
 
@@ -126,11 +130,11 @@ Asset fields that vary over a particle's life or per particle accept several spe
 |---|---|
 | `lifetime = 1.0` | Constant |
 | `lifetime = [0.5, 1.5]` | Random in the range at birth |
-| `size = 0.2` | Constant over life (per-axis values use `[w, h]`) |
-| `size = { start = [0.1, 0.1], end = [0, 0] }` | Linear ramp |
+| `size = 0.2` | Constant over life, `[0.2, 0.2]` (per-axis values use `[w, h]`) |
+| `size = { start = [0.1, 0.1], end = 0 }` | Linear ramp; either end, like any size, a number or `[w, h]` |
 | `size = { keys = [ { t = 0.0, v = ... }, { t = 0.3, v = ... } ], interp = "smooth" }` | Multi-key curve; `interp` is `linear`, `smooth` or `step` |
 
-Over-lifetime curves: `size` (`[w, h]`), `color` (RGBA), `alpha` (multiplies colour alpha), `speed_curve` (multiplies velocity). Per-particle random ranges: `size_scale`, `brightness`, `rotation` (degrees), `angular_velocity` (degrees per second). Legacy inline keys (`lifetime_min`/`max`, `speed_min`/`max`, scalar `size_start`/`size_end`, `color_start`/`color_end`, `burst_count`) still work and fold into these.
+Over-lifetime curves: `size` (`[w, h]`, or a number `v` for `[v, v]`, as the constant, a ramp's ends or a key's `v`), `color` (RGBA), `alpha` (multiplies colour alpha), `speed_curve` (multiplies velocity). Per-particle random ranges: `size_scale`, `brightness`, `rotation` (degrees), `angular_velocity` (degrees per second). Legacy inline keys (`lifetime_min`/`max`, `speed_min`/`max`, scalar `size_start`/`size_end`, `color_start`/`color_end`, `burst_count`) still work and fold into these.
 
 ## Emission Shapes
 
