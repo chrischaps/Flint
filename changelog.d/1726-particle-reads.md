@@ -1,4 +1,0 @@
-### Scripts read particle counts: `particle_count`, `effect_count` and `effect_alive` (#1726)
-**Package.** particles
-**What changed.** The `particle` module can read back what's alive. `particle_count(id)` is how many particles an entity's emitter or effect has alive, across all its emitters. `effect_count(handle)` is the same for a detached `play_effect` handle. `effect_alive(handle)` is `true` from the `play_effect` (in the same frame too) while the effect emits or has particles in flight, and `false` once it has stopped, its last particle is gone and its instance is removed, or when its effect was never found. The counts are the ones the F3 Particles panel shows. Nothing existing changes.
-**What to do.** Nothing. A script that keeps its own list of handles and guesses how long they last can ask `effect_alive` instead.
