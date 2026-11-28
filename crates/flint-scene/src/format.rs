@@ -614,6 +614,13 @@ pub struct SceneMetadata {
     /// sound convenience preload. Default true = original behavior.
     #[serde(default = "default_true")]
     pub preload_audio: bool,
+    /// Game seconds the scene has already run when its first frame is
+    /// drawn (#1760): the player steps its scripts, physics, particles and
+    /// animation through them, silently, before that frame, so a flock a
+    /// script flies opens in flight. `None` (or 0): the scene opens at its
+    /// start. The player's `--prewarm` stands in for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prewarm: Option<f64>,
 }
 
 fn default_version() -> String {
@@ -759,6 +766,7 @@ impl SceneFile {
                 description: None,
                 input_config: None,
                 preload_audio: true,
+                prewarm: None,
             },
             camera: None,
             environment: None,

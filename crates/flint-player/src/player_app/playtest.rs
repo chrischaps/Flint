@@ -619,7 +619,9 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         }
     });
     let ended = loop {
-        let now = app.core.clock.total_time;
+        // The run's clock (#1760): --exit-after and --timeout count from
+        // the first frame, as a take's do
+        let now = app.core.run_time();
         if let Some(t) = exit_after {
             if now + 1e-9 >= t {
                 break Ended::ExitAfter;
@@ -662,7 +664,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
             break Ended::QuitGame;
         }
     };
-    let now = app.core.clock.total_time;
+    let now = app.core.run_time();
     if let Some(script) = &mut app.capture.input_script {
         script.finish(now);
     }

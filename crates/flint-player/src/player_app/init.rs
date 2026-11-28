@@ -273,6 +273,7 @@ impl PlayerApp {
     pub fn apply_scene_settings(&mut self, scene_file: &flint_scene::SceneFile) {
         self.scene.preload_audio = scene_file.scene.preload_audio;
         self.scene.input_config = scene_file.scene.input_config.clone();
+        self.scene.prewarm = scene_file.scene.prewarm;
 
         // No shadows, no built-in lights (#627)
         let env = scene_file.environment.as_ref();
