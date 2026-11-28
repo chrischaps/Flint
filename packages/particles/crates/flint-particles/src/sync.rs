@@ -422,6 +422,11 @@ fn resolve_sub_emitter_targets(emitters: &mut [EmitterState]) {
             .on_birth
             .as_ref()
             .and_then(|s| names.iter().position(|n| *n == s.emitter));
+        e.on_life_target = e
+            .config
+            .on_life
+            .as_ref()
+            .and_then(|s| names.iter().position(|n| *n == s.emitter));
     }
 }
 
@@ -1747,6 +1752,106 @@ mod tests {
         }
         sync.update(1.0 / 60.0);
         assert_eq!(sync.total_alive(), 12);
+    }
+
+    /// The fireworks rocket of #1730: it climbs against gravity leaving a
+    /// spark every sixth of a metre, and blooms where it dies.
+    const ROCKET: &str = r#"
+name = "rocket"
+seed = 11
+
+[[emitters]]
+name = "rocket"
+emission_rate = 0.0
+max_particles = 1000
+lifetime = 1.2
+speed = 12.0
+spread = 0.0
+gravity = [0, -6, 0]
+on_life = { emitter = "trail", per_meter = 6 }
+on_death = { emitter = "bloom", count = 40 }
+bursts = [{ time = 0.0, count = 1 }]
+
+[[emitters]]
+name = "trail"
+emission_rate = 0.0
+max_particles = 10000
+lifetime = 10.0
+speed = 0.0
+gravity = [0, 0, 0]
+
+[[emitters]]
+name = "bloom"
+emission_rate = 0.0
+lifetime = 10.0
+speed = 4.0
+spread = 180.0
+gravity = [0, 0, 0]
+"#;
+
+    fn rocket_sync(effect: &str) -> ParticleSync {
+        let fx = crate::ParticleEffect::from_toml_str(effect, "rocket.particles.toml").unwrap();
+        let mut sync = ParticleSync::new();
+        sync.register_effect(std::sync::Arc::new(fx));
+        assert!(sync.spawn_effect(1, "rocket", [0.0; 3]));
+        sync
+    }
+
+    #[test]
+    fn a_rocket_draws_its_trail_from_launch_to_bloom_the_same_every_run() {
+        let run = || {
+            let mut sync = rocket_sync(ROCKET);
+            for _ in 0..80 {
+                sync.update(1.0 / 60.0);
+            }
+            let inst = sync.detached.values().next().unwrap();
+            let ys = |i: usize| -> Vec<f32> {
+                let mut ys: Vec<f32> = inst.emitters[i]
+                    .pool
+                    .alive_slice()
+                    .iter()
+                    .map(|p| p.position[1])
+                    .collect();
+                ys.sort_by(f32::total_cmp);
+                ys
+            };
+            (ys(0), ys(1), inst.emitters[2].pool.alive_count())
+        };
+        let (rockets, trail, bloom) = run();
+        assert!(rockets.is_empty(), "the rocket has burst");
+        assert_eq!(bloom, 40);
+        // 12 m/s against 6 m/s²: 10.08 m climbed in 1.2 s, at 6 a metre.
+        assert!((58..=62).contains(&trail.len()), "{} motes", trail.len());
+        assert!(
+            trail[0] < 0.2,
+            "the trail starts at the launch: {}",
+            trail[0]
+        );
+        let top = *trail.last().unwrap();
+        assert!((9.8..=10.1).contains(&top), "and reaches the bloom: {top}");
+        for w in trail.windows(2) {
+            assert!(w[1] - w[0] < 0.2, "a gap in the trail at {}", w[0]);
+        }
+        let again = run();
+        assert_eq!(again.1, trail, "the same trail every run");
+    }
+
+    #[test]
+    fn a_thousand_trailing_particles_keep_the_global_cap() {
+        let swarm = ROCKET
+            .replace("count = 1 }]", "count = 1000 }]")
+            .replace("spread = 0.0", "spread = 60.0")
+            .replace("per_meter = 6", "rate = 500");
+        let mut sync = rocket_sync(&swarm);
+        sync.set_budget(5000);
+        let mut peak = 0;
+        for _ in 0..90 {
+            sync.update(1.0 / 60.0);
+            assert!(sync.total_alive() <= 5000, "{} alive", sync.total_alive());
+            peak = peak.max(sync.total_alive());
+        }
+        // Half a million trail spawns a second asked for; the cap held.
+        assert_eq!(peak, 5000);
     }
 
     #[test]

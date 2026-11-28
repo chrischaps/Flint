@@ -29,6 +29,8 @@ pub struct Particle {
     pub frame_offset: u32,
     /// Stable per-particle random in [0, 1) — jitter, shader hooks.
     pub random: f32,
+    /// Fractional spawns owed to the emitter's `on_life` target (#1730).
+    pub life_accum: f32,
     pub alive: bool,
 }
 
@@ -48,6 +50,7 @@ impl Particle {
             frame: 0,
             frame_offset: 0,
             random: 0.0,
+            life_accum: 0.0,
             alive: false,
         }
     }

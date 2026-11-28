@@ -36,12 +36,12 @@ use flint_runtime::RuntimeSystem;
 
 pub use curves::{Curve, Interp};
 pub use effect::{
-    BurstDef, CountDef, CurveDef, EmitterDef, EmitterProblem, ForceDef, Key, ParticleEffect,
-    PrewarmDef, RangeDef, ResolveContext, ShapeDef, SubEmitterDef,
+    BurstDef, CountDef, CurveDef, EmitterDef, EmitterProblem, ForceDef, Key, LifeEmitterDef,
+    ParticleEffect, PrewarmDef, RangeDef, ResolveContext, ShapeDef, SubEmitterDef,
 };
 pub use emitter::{
-    Burst, EmissionShape, EmitterConfig, EmitterState, Force, ParticleBlendMode, SortMode,
-    SubEmitter,
+    Burst, EmissionShape, EmitterConfig, EmitterState, Force, LifeEmitter, ParticleBlendMode,
+    SortMode, SubEmitter,
 };
 pub use loader::{
     load_effect_from_file, load_effect_from_str, load_effects_from_dir,

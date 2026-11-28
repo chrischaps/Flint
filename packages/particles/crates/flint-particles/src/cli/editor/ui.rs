@@ -4,8 +4,8 @@
 
 use crate::effect::{CountDef, ShapeField};
 use crate::{
-    BurstDef, Curve, CurveDef, EmitterDef, ForceDef, Interp, ParticleBlendMode, ParticleEffect,
-    RangeDef, ShapeDef, SortMode, SubEmitterDef,
+    BurstDef, Curve, CurveDef, EmitterDef, ForceDef, Interp, LifeEmitterDef, ParticleBlendMode,
+    ParticleEffect, RangeDef, ShapeDef, SortMode, SubEmitterDef,
 };
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use flint_widgets::{
@@ -1198,6 +1198,54 @@ fn sub_emitter_ui(
     c
 }
 
+fn life_emitter_ui(
+    ui: &mut egui::Ui,
+    slot: &mut Option<LifeEmitterDef>,
+    siblings: &[String],
+    me: usize,
+) -> bool {
+    let mut c = false;
+    let targets: Vec<&str> = siblings
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != me)
+        .map(|(_, s)| s.as_str())
+        .collect();
+    let mut on = slot.is_some();
+    if check(ui, "while alive", &mut on) {
+        *slot = if on {
+            targets.first().map(|t| LifeEmitterDef {
+                emitter: t.to_string(),
+                rate: 30.0,
+                per_meter: 0.0,
+                inherit_velocity: 0.0,
+            })
+        } else {
+            None
+        };
+        c = true;
+    }
+    if let Some(life) = slot {
+        if targets.is_empty() {
+            ui.weak("add another emitter to target");
+        } else {
+            ui.indent("while alive", |ui| {
+                c |= combo_str(ui, "into", &mut life.emitter, &targets);
+                c |= drag_f32(ui, "rate /s", &mut life.rate, 0.5, 0.0..=1000.0);
+                c |= drag_f32(ui, "per metre", &mut life.per_meter, 0.1, 0.0..=200.0);
+                c |= drag_f32(
+                    ui,
+                    "inherit velocity",
+                    &mut life.inherit_velocity,
+                    0.01,
+                    -2.0..=2.0,
+                );
+            });
+        }
+    }
+    c
+}
+
 /// The emitter this one extends (#1729), and which of its keys are its
 /// own: the rest are the base's, and follow it when the base is edited.
 fn section_extends(ui: &mut egui::Ui, effect: &mut ParticleEffect, i: usize) -> bool {
@@ -1236,10 +1284,11 @@ fn section_sub_emitters(
 ) -> bool {
     let mut c = false;
     egui::CollapsingHeader::new("Sub-emitters")
-        .default_open(em.on_death.is_some() || em.on_birth.is_some())
+        .default_open(em.on_death.is_some() || em.on_birth.is_some() || em.on_life.is_some())
         .show(ui, |ui| {
             c |= sub_emitter_ui(ui, "on death", &mut em.on_death, siblings, me);
             c |= sub_emitter_ui(ui, "on birth", &mut em.on_birth, siblings, me);
+            c |= life_emitter_ui(ui, &mut em.on_life, siblings, me);
         });
     c
 }
