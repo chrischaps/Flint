@@ -101,6 +101,17 @@ pub struct SubEmitter {
     pub inherit_velocity: f32,
 }
 
+/// Spawn into a sibling emitter all the while a particle lives (#1730): a
+/// rocket's trail, a spark's smoke. Each live particle keeps its own
+/// accumulator, fed by `rate` a second and `per_meter` a metre it travels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifeEmitter {
+    pub emitter: String,
+    pub rate: f32,
+    pub per_meter: f32,
+    pub inherit_velocity: f32,
+}
+
 /// Resolved runtime emitter configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmitterConfig {
@@ -184,6 +195,7 @@ pub struct EmitterConfig {
     // Sub-emitters
     pub on_death: Option<SubEmitter>,
     pub on_birth: Option<SubEmitter>,
+    pub on_life: Option<LifeEmitter>,
 }
 
 impl Default for EmitterConfig {
@@ -243,6 +255,7 @@ impl Default for EmitterConfig {
             stretch: 0.0,
             on_death: None,
             on_birth: None,
+            on_life: None,
         }
     }
 }
@@ -311,9 +324,11 @@ pub struct EmitterState {
     pub bursts: Vec<BurstRuntime>,
     /// Per-emitter RNG (see [`ParticleRng`] docs)
     pub rng: ParticleRng,
-    /// Sibling emitter indices resolved from `on_death` / `on_birth`
+    /// Sibling emitter indices resolved from `on_death` / `on_birth` /
+    /// `on_life`
     pub on_death_target: Option<usize>,
     pub on_birth_target: Option<usize>,
+    pub on_life_target: Option<usize>,
 }
 
 impl EmitterState {
@@ -344,6 +359,7 @@ impl EmitterState {
             rng: ParticleRng::new(seed),
             on_death_target: None,
             on_birth_target: None,
+            on_life_target: None,
         }
     }
 

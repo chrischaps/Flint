@@ -314,7 +314,7 @@ cycles = 0                         # 0 = repeat forever
 interval = 1.5
 ```
 
-Unknown emitter keys are a load error. `on_death = { emitter = "puff", count = 1 }` spawns into a sibling emitter when a particle dies; `on_birth` does the same at spawn.
+Unknown emitter keys are a load error. `on_death = { emitter = "puff", count = 1 }` spawns into a sibling emitter when a particle dies; `on_birth` does the same at spawn, and `on_life = { emitter = "trail", rate = 30, per_meter = 0 }` all the while it lives (a trail).
 
 ## Asset Sidecars (`assets/**/*.asset.toml`)
 

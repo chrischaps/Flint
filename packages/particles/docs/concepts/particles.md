@@ -173,6 +173,27 @@ Asset emitters can add `[[emitters.forces]]`:
 
 `on_death = { emitter = "puff", count = 1, inherit_velocity = 0.2 }` spawns into a sibling emitter where each particle dies; `on_birth` does the same at spawn. Targets are resolved by name inside the effect, self-targeting is rejected, and chains are bounded to one hop per frame with the global budget applied, so an effect cannot run away.
 
+`on_life = { emitter = "trail", rate = 0, per_meter = 6, inherit_velocity = 0 }` spawns into a sibling emitter all the while a particle lives: `rate` a second and `per_meter` a metre it travels (either or both; one of them must be above 0). Each spawn lands where along the particle's path through the step it fell due, so a fast rocket's trail is evenly spaced at any frame rate, and each particle starts part-way to its first spawn so a burst's trails don't drop motes in step. It runs under the same one-hop bound and budgets as `on_death`: a thousand trailing particles fill the budget and no more.
+
+```toml
+[[emitters]]
+name = "rocket"
+emission_rate = 0.0
+lifetime = 1.2
+speed = 12.0
+spread = 0.0
+gravity = [0, -6, 0]
+on_life = { emitter = "trail", per_meter = 6 }
+on_death = { emitter = "bloom", count = 40 }
+bursts = [{ time = 0.0, count = 1 }]
+
+[[emitters]]
+name = "trail"           # emits nothing itself; the rocket feeds it
+emission_rate = 0.0
+lifetime = [0.4, 0.8]
+speed = [0.0, 0.3]
+```
+
 ## Rendering
 
 | Field | Notes |
@@ -223,7 +244,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | `size_scale`, `brightness` | any | 1 | Per-particle multipliers: a number or `[min, max]` |
 | `rotation`, `angular_velocity` | any | [0, 360] / 0 | Initial rotation and spin, degrees (per second): a number or `[min, max]` |
 | `bursts`, `forces` | array of tables | unset | [Bursts](#bursts) and [forces](#motion-and-forces), as in an effect asset |
-| `on_death`, `on_birth` | table | unset | [Sub-emitters](#sub-emitters); `trail` is reserved |
+| `on_death`, `on_birth`, `on_life` | table | unset | [Sub-emitters](#sub-emitters); `trail` is reserved |
 | `lighting` / `fog` | f32 / bool | 0 / false | Scene lighting and fog on the particles |
 | `emission_rate` | f32 | 10.0 | Particles per second (0 = burst-only) |
 | `emission_per_meter` | f32 | 0.0 | Particles per metre of emitter travel |

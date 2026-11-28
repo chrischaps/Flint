@@ -9,7 +9,7 @@ description = "Inline GPU-instanced particle emitter: one emitter, read by the s
 # (`rotation_min` over `rotation`, #1051; `tests/inline_component.rs`).
 
 [component.particle_emitter.fields]
-name = { type = "string", description = "The emitter's name, which on_death / on_birth of an effect's other emitters target" }
+name = { type = "string", description = "The emitter's name, which on_death / on_birth / on_life of an effect's other emitters target" }
 lifetime = { type = "any", description = "Particle lifetime in seconds: a number or [min, max]. Wins over lifetime_min / lifetime_max" }
 speed = { type = "any", description = "Initial speed: a number or [min, max]. Wins over speed_min / speed_max" }
 size = { type = "any", description = "Size over life, per axis: a curve of [w, h] (a constant, { start, end } or { keys = [{ t, v }], interp }). Wins over size_start / size_end" }
@@ -24,6 +24,7 @@ bursts = { type = "array", element = "table", description = "Burst timeline: [{ 
 forces = { type = "array", element = "table", description = "Forces: [{ kind = \"wind\" | \"drag\" | \"noise\" | \"vortex\" | \"attractor\", .. }]" }
 on_death = { type = "table", description = "Spawn into a sibling emitter when a particle dies: { emitter, count, inherit_velocity }" }
 on_birth = { type = "table", description = "Spawn into a sibling emitter when a particle is born: { emitter, count, inherit_velocity }" }
+on_life = { type = "table", description = "Spawn into a sibling emitter while a particle lives, a trail: { emitter, rate (per second), per_meter (per metre travelled), inherit_velocity }" }
 trail = { type = "table", description = "Reserved for ribbon trails ({ length, width }); read and ignored with a warning" }
 lighting = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "How much scene lighting tints the particles (0 = unlit)" }
 fog = { type = "bool", default = false, description = "Particles take the scene's fog" }
