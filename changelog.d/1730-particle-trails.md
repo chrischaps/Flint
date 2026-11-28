@@ -1,4 +1,0 @@
-### A particle can leave a trail: `on_life` sub-emitters (#1730)
-**Package.** particles
-**What changed.** An emitter takes `on_life = { emitter = "trail", rate = 30, per_meter = 0, inherit_velocity = 0 }`: each live particle spawns into the sibling emitter `rate` times a second and `per_meter` times a metre it travels, at its own position and spread along its path through each step, so a rocket, a falling spark or a comet mote draws an evenly spaced trail at any frame rate. It runs under `on_death`'s one-hop-a-frame bound and the effect and global budgets, deterministically. `on_life` that targets itself, an unknown emitter, or has neither `rate` nor `per_meter` above 0 is a load error naming the key. The effect editor's Sub-emitters section has a "while alive" row. Effects without `on_life` simulate exactly as before.
-**What to do.** Nothing. To give a rocket a trail, add `on_life` pointing at a short-lived emitter with `emission_rate = 0`.
