@@ -42,6 +42,24 @@ pub const COLLIDER_SHAPES: &[&str] = &[
     "box", "sphere", "capsule", "cylinder", "sprite", "mesh", "convex",
 ];
 
+/// What `collider.friction_combine` and `restitution_combine` may be (#1763):
+/// how a contact makes one coefficient from its two colliders'. Rapier
+/// takes the higher-priority rule of the two, in this order (`average`
+/// lowest, `max` highest), so a ball saying `max` bounces on its own
+/// restitution whatever the floor says, and two that say nothing are
+/// averaged, as before.
+pub const COMBINE_RULES: &[&str] = &["average", "min", "multiply", "max"];
+
+/// A combine rule from its name in [`COMBINE_RULES`].
+fn combine_rule(name: &str) -> CoefficientCombineRule {
+    match name {
+        "min" => CoefficientCombineRule::Min,
+        "multiply" => CoefficientCombineRule::Multiply,
+        "max" => CoefficientCombineRule::Max,
+        _ => CoefficientCombineRule::Average,
+    }
+}
+
 /// What a scaled mesh shape is cached under: the triangles it was made
 /// from (by address), whether it is a hull, and the bits of the scale,
 /// offset and rotation baked into its points. The cache holds the
@@ -359,11 +377,15 @@ impl PhysicsSync {
         let is_sensor = col.bool("is_sensor", false);
         let friction = col.f32("friction", 0.5);
         let restitution = col.f32("restitution", 0.0);
+        let friction_combine = col.choice("friction_combine", COMBINE_RULES, "average");
+        let restitution_combine = col.choice("restitution_combine", COMBINE_RULES, "average");
 
         let mut builder = ColliderBuilder::new(collider_shape)
             .sensor(is_sensor)
             .friction(friction)
             .restitution(restitution)
+            .friction_combine_rule(combine_rule(friction_combine))
+            .restitution_combine_rule(combine_rule(restitution_combine))
             .collision_groups(self.groups_of(col))
             .active_events(ActiveEvents::COLLISION_EVENTS);
 
