@@ -271,6 +271,7 @@ pub fn point() -> flint_package::particles::Particles {
         of_mut: of_mut_dyn,
         set_drawn,
         emitter_problems,
+        effect_load: loader::effect_load,
     }
 }
 

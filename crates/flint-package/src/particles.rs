@@ -35,6 +35,10 @@ pub struct Particles {
     /// each problem's key, its message, and whether it is a key the reader
     /// doesn't know (`flint check`'s `bad-emitter`).
     pub emitter_problems: fn(&toml::value::Table) -> Vec<EmitterIssue>,
+    /// One `*.particles.toml` read as the scene loader reads it: the name
+    /// it registers under, or why it doesn't load, in the loader's words
+    /// without the file's path (`flint check`'s `bad-effect`, #1724).
+    pub effect_load: fn(&std::path::Path) -> Result<String, String>,
 }
 
 /// One problem with an inline emitter, as [`Particles::emitter_problems`]
