@@ -1,4 +1,0 @@
-### The book is its own repository, chrischaps/flint-book: `engine/docs/book` is gone (#1753)
-**Package.** engine
-**What changed.** The book (`docs/book`) moved to https://github.com/chrischaps/flint-book, with its history, so a game's `engine/` is 65 MB lighter (162.7 to 97.0 MB as git stores it). It is still published at https://docs.chaps.dev/flint, at the same URLs. The guide `flint init` writes for a new project's agent links the published pages (the scripting chapter, Player Extensions) instead of `engine/docs/book/src/...`. A package's own pages stay in the engine, in `packages/<name>/docs/`.
-**What to do.** Nothing, unless a game's notes or scripts read `engine/docs/book/`: link the published page, `https://docs.chaps.dev/flint/<path>.html`, or clone the book (`git clone https://github.com/chrischaps/flint-book`). The folder goes away at the game's next `git subtree pull` of the engine.
