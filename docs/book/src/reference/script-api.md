@@ -58,7 +58,7 @@ Each module belongs to a package ([Packages](../concepts/packages.md)). A game w
 
 ## The `engine` package
 
-*kernel: every game has it.* The kernel, with the standard packages and render features that have no switch yet.
+*kernel: every game has it.* The kernel, and the render features that have no switch yet.
 
 ### entity
 

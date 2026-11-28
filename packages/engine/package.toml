@@ -14,7 +14,7 @@
 name = "engine"
 version = "0.1.0"
 tier = "kernel"
-summary = "The kernel, with the standard packages and render features that have no switch yet"
+summary = "The kernel, and the render features that have no switch yet"
 api = "0.1.0"
 
 [provides]
