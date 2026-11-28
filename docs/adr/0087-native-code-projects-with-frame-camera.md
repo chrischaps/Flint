@@ -69,5 +69,5 @@ direction, every frame: about 0.2 ms at 46 players.
 - Code now: `crates/flint-script/src/projector.rs`,
   `crates/flint-script/src/api/view.rs`,
   `crates/flint-player/src/player_app/init.rs` (`PlayerApp::projector`);
-  book: [Player Extensions](../book/src/guides/player-extensions.md),
+  book: [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html),
   "Projecting from Native Functions"

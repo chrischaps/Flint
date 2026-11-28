@@ -55,5 +55,5 @@ skipped its UI for a frame each time.
 - Vault: "The Capitol - egui Default Fonts from Flint (H15) - 2026-10-17"
 - Code now: `crates/flint-player/src/player_app/fonts.rs`,
   `crates/flint-player/src/extension.rs` (`PlayerExtension::fonts`); book:
-  [Player Extensions](../book/src/guides/player-extensions.md), "Fonts",
-  and [Scripting](../book/src/concepts/scripting.md) (project fonts)
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Fonts",
+  and [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html) (project fonts)

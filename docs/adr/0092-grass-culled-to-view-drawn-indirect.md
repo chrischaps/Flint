@@ -79,5 +79,5 @@ is frame time with grass minus frame time without it.
   `GrassDrawArgs`, `GrassCountReadback`),
   `crates/flint-render/src/scene_renderer/render_passes.rs`
   (`dispatch_grass_compute`)
-- Book: [Grass on Any Ground](../book/src/concepts/grass-ground.md), "Only
+- Book: [Grass on Any Ground](https://docs.chaps.dev/flint/concepts/grass-ground.html), "Only
   what the camera sees"

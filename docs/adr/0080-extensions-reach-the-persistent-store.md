@@ -48,5 +48,5 @@ debounce, the transition save and the exit save with no extra wiring.
 - Vault: "The Capitol - Extensions Reach the Persist Store (H13) -
   2026-10-17"
 - Code now: `crates/flint-player/src/extension.rs` (`ExtensionCtx::persist`);
-  book: [Player Extensions](../book/src/guides/player-extensions.md), "Saved
+  book: [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Saved
   data"

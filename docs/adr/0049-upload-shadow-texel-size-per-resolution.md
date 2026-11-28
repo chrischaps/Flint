@@ -52,5 +52,5 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-render/src/shadow.rs` (`ShadowUniforms::cascade_splits`),
   `crates/flint-render/src/lib.rs` (`shadow_uniforms_default_texel_is_unset`),
   `crates/flint-cli/src/commands/render.rs`
-- Book: [Lighting](../book/src/concepts/lighting.md), "Shadows";
-  [CLI overview](../book/src/cli-reference/overview.md)
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Shadows";
+  [CLI overview](https://docs.chaps.dev/flint/cli-reference/overview.html)

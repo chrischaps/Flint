@@ -75,4 +75,4 @@ audio warnings.
   2026-10-17"
 - Code now: `crates/flint-audio/src/engine.rs` (`DEFAULT_ROLLOFF`,
   `play_oneshot_at`, `create_spatial_track_with`),
-  `crates/flint-player/src/extension.rs` (`SoundOptions::rolloff`); book: [Audio](../book/src/concepts/audio.md)
+  `crates/flint-player/src/extension.rs` (`SoundOptions::rolloff`); book: [Audio](https://docs.chaps.dev/flint/concepts/audio.html)

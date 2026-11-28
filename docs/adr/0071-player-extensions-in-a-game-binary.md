@@ -76,4 +76,4 @@ The fuller reasoning didn't survive.
   Hooks Go Upstream As PR 41"
 - Code now: `crates/flint-player/src/extension.rs` (`PlayerExtension`,
   `ExtensionCtx`); book:
-  [Player Extensions](../book/src/guides/player-extensions.md)
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html)

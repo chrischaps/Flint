@@ -9,18 +9,22 @@
 #                          path to one (scripts/examples-check.sh, #984),
 #                          its size budget (scripts/size-check.py, ADR 0122),
 #                          the root CLAUDE.md's (scripts/claude-md-check.py,
-#                          #992) and the book's crate table (tools/arch-analyzer
-#                          --check-book): seconds, and one small build (the
-#                          analyzer: 23 s and 126 MB cold, once a worktree). `scripts/issue.sh
+#                          #992) and, with the book cloned at docs/book (its own
+#                          repository since #1753), its crate table
+#                          (tools/arch-analyzer --check-book): seconds, and one
+#                          small build (the analyzer: 23 s and 126 MB cold, once
+#                          a worktree). `scripts/issue.sh
 #                          land` runs this (verify= in scripts/issue.conf), and
 #                          so does CI's rustfmt job.
 #   scripts/ci.sh --full   also what CI's clippy and wasm jobs run: native
-#                          `cargo clippy --all-targets`, the book against
-#                          the script API (`flint script api --check-book`, CI's
-#                          headless job), the book's environment page (`flint env
-#                          --check-book`, the same job), the book's flags, styles and images
-#                          against that `flint` (scripts/docs-check.py, the
-#                          same job), scripts/wasm-check.sh and the package
+#                          `cargo clippy --all-targets`, with the book cloned
+#                          the book against the script API (`flint script api
+#                          --check-book`) and its environment page (`flint env
+#                          --check-book`: the book's CI runs both), the flags,
+#                          styles and images of the CLAUDE.md files, the
+#                          packages' pages and any book here against that `flint`
+#                          (scripts/docs-check.py, CI's headless job),
+#                          scripts/wasm-check.sh and the package
 #                          matrix (scripts/package-check.sh --build, CI's
 #                          package matrix job, #1336: fifteen `cargo check`s,
 #                          each package alone, all and none) and the epic's
@@ -152,11 +156,21 @@ echo "ci: scripts/package-deps-check.py"
 echo "ci: scripts/package-deps-check.py --self-test"
 "$py" scripts/package-deps-check.py --self-test
 
+# The book is its own repository (#1753), cloned at docs/book; its CI checks
+# out Flint main and runs the book's checks. With a clone here they run too,
+# so a change the book describes can be checked before its companion PR
+have_book=false
+[ -f docs/book/src/SUMMARY.md ] && have_book=true
+
 # The book's crate table (#764), from every Cargo.toml: a dependency added
 # without `cargo run -p flint-arch-analyzer -- --book` kept CI's crate table
 # job red on main from #853 to #969, failing every PR in between
-echo "ci: flint-arch-analyzer --check-book"
-cargo run --locked -q -p flint-arch-analyzer -- --check-book
+if $have_book; then
+    echo "ci: flint-arch-analyzer --check-book"
+    cargo run --locked -q -p flint-arch-analyzer -- --check-book
+else
+    echo "ci: no book at docs/book: its crate table is the book's CI's (git clone https://github.com/chrischaps/flint-book docs/book)"
+fi
 
 # docs-check's package owner rule (#1535) on made-up pages: no binary needed,
 # so it runs here; the book itself is checked under --full and in CI
@@ -164,17 +178,20 @@ echo "ci: scripts/docs-check.py --self-test"
 "$py" scripts/docs-check.py --self-test
 
 # A package's book pages live in its folder (#1563): none with two homes,
-# each linked from SUMMARY.md, and the .gitignore list of their copies current
+# and with the book here, each linked from SUMMARY.md and the book's
+# .gitignore list of their copies current
 echo "ci: scripts/book-collect.py --check"
 "$py" scripts/book-collect.py --check
 
 if [ "${1:-}" = "--full" ]; then
     echo "ci: cargo clippy --all-targets"
     cargo clippy --all-targets --keep-going
-    echo "ci: flint script api --check-book"
-    cargo run --locked -q -p flint-cli --bin flint -- script api --check-book
-    echo "ci: flint env --check-book"
-    cargo run --locked -q -p flint-cli --bin flint -- env --check-book
+    if $have_book; then
+        echo "ci: flint script api --check-book"
+        cargo run --locked -q -p flint-cli --bin flint -- script api --check-book
+        echo "ci: flint env --check-book"
+        cargo run --locked -q -p flint-cli --bin flint -- env --check-book
+    fi
     echo "ci: scripts/docs-check.py"
     # The flint just built; python3 where it runs (Windows' may be a stub)
     py=python3

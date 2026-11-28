@@ -25,7 +25,7 @@ CLAUDE.md asks.
 | Tool | What it's for | Wraps | Needs |
 |---|---|---|---|
 | **Architecture** | | | |
-| `arch-analyzer/` | Rust (workspace member, not default). Reads every Cargo.toml and crate source: writes `arch-viewer/arch-data.json`, and with `--book` the crate table in `docs/book/src/architecture/crate-graph.md`, which CI's *crate table* job checks with `--check-book` | `cargo run -p flint-arch-analyzer -- [--book \| --check-book \| out.json]` | cargo |
+| `arch-analyzer/` | Rust (workspace member, not default). Reads every Cargo.toml and crate source: writes `arch-viewer/arch-data.json`, and with `--book` the crate table in the book's clone, `docs/book/src/architecture/crate-graph.md`, which CI's *crate table* job checks with `--check-book` | `cargo run -p flint-arch-analyzer -- [--book \| --check-book \| out.json]` | cargo |
 | `arch-viewer/` | A browser graph of `arch-data.json`: crates by tier, their modules and public items. Run the analyzer, then serve this folder (`python -m http.server -d tools/arch-viewer`) | | a browser |
 | **Pictures for the book and the demos** | | | |
 | `living-strip/living_strip.py` | The book's strip and slit-scan pictures of a wooze look (#219) | `flint-player --frame-step` | numpy, Pillow, flint-player |

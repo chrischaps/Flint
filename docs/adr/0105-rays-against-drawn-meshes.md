@@ -73,6 +73,6 @@ at each upload; a cast about 0.4 µs.
   `crates/flint-render/src/scene_renderer/mod.rs` (`set_ray_mesh`,
   `ray_scene`), `crates/flint-player/src/extension.rs`,
   `crates/flint-script/src/projector.rs`, `crates/flint-script/src/api/view.rs`
-- Book: [Rendering](../book/src/concepts/rendering.md), "Runtime meshes";
-  [Scripting](../book/src/concepts/scripting.md);
-  [Player Extensions](../book/src/guides/player-extensions.md)
+- Book: [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "Runtime meshes";
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html);
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html)

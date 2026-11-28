@@ -52,4 +52,4 @@ Not recorded in the surviving text.
 - Vault: "The Capitol - a water body's own shore band (GH-230, ADR 0099) - 2026-10-20"
 - Code now: `crates/flint-render/src/water_body.rs` (`WaterBodyLook::shore_foam`),
   `crates/flint-render/src/ocean_shader.wgsl`
-- Book: [Ocean](../book/src/concepts/ocean.md), "Water bodies"
+- Book: [Ocean](https://docs.chaps.dev/flint/concepts/ocean.html), "Water bodies"

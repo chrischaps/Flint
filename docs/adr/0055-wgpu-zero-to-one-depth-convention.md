@@ -52,5 +52,5 @@ Not recorded in the surviving text.
   `crates/flint-render/src/composite_shader.wgsl` (`linear_depth`),
   `crates/flint-render/src/ocean_shader.wgsl`,
   `crates/flint-render/src/shadow.rs`
-- Book: [Post-Processing](../book/src/concepts/post-processing.md), "Depth
+- Book: [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "Depth
   of Field"

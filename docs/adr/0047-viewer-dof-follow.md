@@ -61,5 +61,5 @@ the bug's units exactly becomes a calibration aid for the fix.
 - Vault: "2026-08-19 Viewer DoF Follow (F12)"
 - Code now: `crates/flint-viewer/src/app.rs` (`dof_focus_readout`,
   `apply_dof_follow`, `set_dof_follow`),
-  [Post-Processing](../book/src/concepts/post-processing.md), "Depth of Field",
-  [Viewing](../book/src/getting-started/viewing.md)
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "Depth of Field",
+  [Viewing](https://docs.chaps.dev/flint/getting-started/viewing.html)

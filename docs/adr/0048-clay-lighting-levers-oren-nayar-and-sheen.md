@@ -68,5 +68,5 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-scene/src/format.rs` (`oren_nayar`,
   `sheen_color`, `sheen_strength`), `crates/flint-render/src/pipeline.rs`
   (`LightUniforms`), `crates/flint-render/src/shader.wgsl`
-- Book: [Lighting](../book/src/concepts/lighting.md), "The `[environment]`
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "The `[environment]`
   Block" and "The clay look"

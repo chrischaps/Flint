@@ -57,5 +57,5 @@ Not recorded in the surviving text.
 - Code now: `packages/music/crates/flint-music/src/chart_eval.rs` (`ChartEval::next_key`),
   `packages/music/crates/flint-music/src/chart_session.rs` (`ConductedFrame`),
   `crates/flint-script/src/api/conducted.rs` (`conducted_next_target`),
-  [Scripting](../book/src/concepts/scripting.md),
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html),
   [Music Sessions](../../packages/music/docs/concepts/music-sessions.md)

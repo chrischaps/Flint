@@ -54,5 +54,5 @@ Not recorded in the surviving text.
   "[#299] Input scripts: the wheel goes through egui, as a real one does"
 - Code now: `crates/flint-player/src/player_app/events.rs`
   (`wheel_lines`), `crates/flint-runtime/src/input.rs`
-  (`InputState::mouse_wheel_delta`); book: [CLI overview](../book/src/cli-reference/overview.md) (input
+  (`InputState::mouse_wheel_delta`); book: [CLI overview](https://docs.chaps.dev/flint/cli-reference/overview.html) (input
   scripts)

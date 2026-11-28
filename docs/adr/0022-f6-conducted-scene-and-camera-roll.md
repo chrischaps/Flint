@@ -65,4 +65,4 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-script/src/api/camera.rs` (`set_camera_roll`),
   `crates/flint-script/src/context.rs` (`CameraOverrides::roll`),
   `crates/flint-player/src/player_app/script_commands.rs`
-  (`apply_camera_overrides`), [Scripting](../book/src/concepts/scripting.md)
+  (`apply_camera_overrides`), [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html)

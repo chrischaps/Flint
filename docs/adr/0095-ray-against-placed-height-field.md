@@ -64,6 +64,6 @@ Not recorded in the surviving text.
   kernel's since #1623), `packages/terrain/crates/flint-terrain/src/brush.rs`
   (`ray_heightmap_intersect`),
   `crates/flint-script/src/projector.rs`, `crates/flint-script/src/api/view.rs`
-- Book: [Player Extensions](../book/src/guides/player-extensions.md), "Picking
-  a ground that isn't flat"; [Scripting](../book/src/concepts/scripting.md);
+- Book: [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Picking
+  a ground that isn't flat"; [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html);
   [Terrain](../../packages/terrain/docs/concepts/terrain.md)

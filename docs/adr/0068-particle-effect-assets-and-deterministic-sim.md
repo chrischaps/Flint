@@ -88,5 +88,5 @@ scene had 74 and 67 particles alive. With name-derived seeds, two
   `crates/flint-cli/src/commands/particle_edit/`,
   `crates/flint-script/src/api/particle.rs`,
   `schemas/components/particle_effect.toml`
-- Book: [Particles](../book/src/concepts/particles.md);
-  [Particle Editor](../book/src/guides/particle-editor.md)
+- Book: [Particles](https://docs.chaps.dev/flint/concepts/particles.html);
+  [Particle Editor](https://docs.chaps.dev/flint/guides/particle-editor.html)
