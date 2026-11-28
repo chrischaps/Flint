@@ -284,7 +284,9 @@ pub struct ClockArgs {
     /// Run the scene's scripts to game time T and capture there: --scripts
     /// --time T in one flag, beside --particle-time and --anim-time (#371), so a
     /// style beat, a flickering light or a door a script drives is in the
-    /// picture. Takes what --time takes: 3, a span 0..8 with -o x.gif, a list 2,5
+    /// picture. The particles step on the scripts' clock, so an emitter a script
+    /// flies lays its trail. Takes what --time takes: 3, a span 0..8 with -o
+    /// x.gif, a list 2,5
     #[arg(long, value_name = "T", value_parser = render_plan::parse_time,
           conflicts_with = "time")]
     pub script_time: Option<TimeSpec>,
@@ -318,7 +320,10 @@ pub struct ClockArgs {
 
     /// Simulate particle emitters and effects for N seconds at a fixed
     /// 1/60 s step before capturing (deterministic: same value, same
-    /// pixels). Default: no particles, so existing snapshots are unchanged
+    /// pixels). With --script-time the particles keep the scripts' clock and
+    /// stop at N (#1727); a still whose N is past it runs them on from the
+    /// world the scripts left. Default: no particles, so existing snapshots
+    /// are unchanged
     #[arg(long)]
     pub particle_time: Option<f32>,
 
