@@ -63,5 +63,5 @@ Not recorded in the surviving text.
   `film_grain`, `fxaa_enabled`), `crates/flint-render/src/composite_shader.wgsl`,
   `crates/flint-render/src/fxaa_shader.wgsl`,
   `crates/flint-script/src/api/post_process.rs`
-- Book: [Post-Processing](../book/src/concepts/post-processing.md), "Color
+- Book: [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "Color
   Grade, Film Grain and FXAA"

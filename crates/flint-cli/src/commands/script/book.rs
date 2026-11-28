@@ -30,6 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+/// The book's repository (#1753), cloned at `docs/book` in an engine checkout.
+pub const REPO: &str = "https://github.com/chrischaps/flint-book";
 /// The generated reference, from the book's directory.
 pub const REFERENCE: &str = "src/reference/script-api.md";
 /// Names the ghost check lets through, one per line, `# why` after.

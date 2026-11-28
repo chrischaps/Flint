@@ -50,5 +50,5 @@ inventory changed" or "a trade request arrived".
 - Code now: `crates/flint-script/src/engine/callbacks.rs`
   (`process_events`, `call_event_on_all`), `crates/flint-player/src/extension.rs`
   (`ExtensionCtx::fire_event`), `crates/flint-script/tests/script_events.rs`;
-  book: [Player Extensions](../book/src/guides/player-extensions.md),
+  book: [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html),
   "Talking to scripts"

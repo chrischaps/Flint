@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The book and the CLAUDE.md files against the code (#375).
 
+The book is its own repository since #1753 (chrischaps/flint-book), cloned at
+docs/book inside a Flint checkout. With it there, every page is read; without
+it (Flint's CI, a fresh clone) the CLAUDE.md files, the README, the init
+templates and the packages' own pages are, and the book's half (its pages,
+its overview's crate maps, an image a package page borrows from it) is the
+book's CI's, which checks out Flint and runs this with the book in place.
+
 Three mechanical checks, the ones a page drifts on without anyone noticing:
 
   flags   every `--flag` on a `flint ...` command line (in a code block or a
@@ -61,7 +68,10 @@ Usage:
 Without --flint it looks for target/debug/flint, then target/release/flint;
 build one with `cargo build -p flint-cli --no-default-features --bin flint`.
 Exit 1 when anything is found. What isn't drift (a user style a page
-invents to show the format) goes in docs/book/docs-check-allow.txt.
+invents to show the format) goes in the allow file of the repository the
+page is in: docs/book/docs-check-allow.txt for a book page,
+scripts/docs-check-allow.txt for a Flint file (a CLAUDE.md, the README, a
+package's page).
 """
 
 import argparse
@@ -76,7 +86,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BOOK = ROOT / "docs" / "book" / "src"
-ALLOW = ROOT / "docs" / "book" / "docs-check-allow.txt"
+# Names that aren't drift: the book's pages', and Flint's own files' (#1753)
+ALLOWS = [ROOT / "docs" / "book" / "docs-check-allow.txt", ROOT / "scripts" / "docs-check-allow.txt"]
+BOOK_REPO = "https://github.com/chrischaps/flint-book"
 
 COUNTS = {"flags": 0, "styles": 0, "images": 0, "maps": 0, "examples": 0, "packages": 0, "owners": 0, "homes": 0}
 FLAG_RE = re.compile(r"^--[a-z0-9][a-z0-9-]*")
@@ -129,6 +141,11 @@ CRATE_MAPS = [
     ("docs/book/src/architecture/overview.md", "## Workspace Structure", False),
     ("docs/book/src/architecture/overview.md", "## Crate Details", True),
 ]
+
+
+def have_book():
+    """The book cloned at docs/book (#1753)."""
+    return (BOOK / "SUMMARY.md").is_file()
 
 
 class Flint:
@@ -305,17 +322,18 @@ def allowed(allow, where, token):
 
 def load_allow():
     allow = {}
-    if not ALLOW.exists():
-        return allow
-    for raw in ALLOW.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+    for path in ALLOWS:
+        if not path.exists():
             continue
-        if ": " in line:
-            page, names = line.split(": ", 1)
-        else:
-            page, names = "*", line
-        allow.setdefault(page.strip(), set()).update(names.split())
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if ": " in line:
+                page, names = line.split(": ", 1)
+            else:
+                page, names = "*", line
+            allow.setdefault(page.strip(), set()).update(names.split())
     return allow
 
 
@@ -907,6 +925,11 @@ def scan(path, flint, styles, ws, problems, allow, examples=None, source=None, p
                 if re.match(r"^[a-z]+:", target) or target.startswith("#"):
                     continue
                 target = target.split("#", 1)[0].split("?", 1)[0]
+                # A package's page showing a kernel image, with no book here
+                # to hold it: the book's CI checks that one (#1753)
+                if not have_book() and not exists_in_book(at.parent / target) and \
+                        (at.parent / target).resolve().is_relative_to(BOOK.resolve()):
+                    continue
                 COUNTS["images"] += 1
                 if not exists_in_book(at.parent / target) and not allowed(allow, where, target):
                     problems.append(problem("images", where, f"image `{target}` does not exist", f"looked for {rel((at.parent / target).resolve())}"))
@@ -991,6 +1014,8 @@ def section(lines, heading):
 def check_crate_maps(ws, problems, allow):
     for name, heading, as_heading in CRATE_MAPS:
         path = ROOT / name
+        if not path.exists() and name.startswith("docs/book/"):
+            continue  # the book's own map, checked in its CI (#1753)
         page = book_page(path)
         found = section(path.read_text(encoding="utf-8").splitlines(), heading)
         if found is None:
@@ -1054,6 +1079,9 @@ def main():
     problems = []
     ws = workspace()
     files = sources()
+    if not have_book():
+        print(f"docs-check: no book at docs/book, so its pages are left to its own CI; "
+              f"clone {BOOK_REPO} there to check them too", file=sys.stderr)
     examples, source = example_files(args.examples)
     for f in files:
         scan(f, flint, styles, ws, problems, allow, examples, source, packages, owners)

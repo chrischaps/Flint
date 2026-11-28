@@ -54,4 +54,4 @@ Not recorded in the surviving text.
 - Vault: "Clay as a Material for Feelings - 2026-08-19"
 - Vault: "2026-08-19 Clay Look Tier 0 Photography Pass"
 - Vault: "2026-08-19 Viewer DoF Follow (F12)"
-- Book: [Lighting](../book/src/concepts/lighting.md), "The clay look"
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "The clay look"

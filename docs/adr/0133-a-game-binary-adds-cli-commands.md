@@ -120,4 +120,4 @@ Three constraints shaped the answer:
   one exit path), #708 and #990 (the parser's stack).
 - Code: `crates/flint-cli/src/lib.rs` (`run_with`),
   `crates/flint-cli/src/extension.rs`. Book:
-  [Player Extensions, "Commands of the Game's Own"](../book/src/guides/player-extensions.md#commands-of-the-games-own).
+  [Player Extensions, "Commands of the Game's Own"](https://docs.chaps.dev/flint/guides/player-extensions.html#commands-of-the-games-own).

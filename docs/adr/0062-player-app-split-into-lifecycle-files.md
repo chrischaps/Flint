@@ -65,5 +65,5 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-player/src/player_app/` (`mod.rs`, `init.rs`,
   `frame.rs`, `events.rs`, `transition.rs`, `scene_entry.rs`,
   `game_core.rs`)
-- Book: [Architecture overview](../book/src/architecture/overview.md),
+- Book: [Architecture overview](https://docs.chaps.dev/flint/architecture/overview.html),
   "flint-player"

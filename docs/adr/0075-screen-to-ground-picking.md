@@ -60,5 +60,5 @@ Camera round trips within 2 mm across perspective and ortho, pitches
 - Code now: `crates/flint-core/src/projection.rs`,
   `crates/flint-render/src/camera.rs` (`screen_to_ground`, the view basis),
   `crates/flint-script/src/projector.rs`; book:
-  [Player Extensions](../book/src/guides/player-extensions.md), "Picking
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Picking
   the Ground"

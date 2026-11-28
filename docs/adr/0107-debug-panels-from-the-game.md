@@ -57,4 +57,4 @@ rebuild stays open.
   `debug_panel_ui`), `crates/flint-player/src/player_app/debug_panels.rs`,
   `crates/flint-player/src/player_app/scene_entry.rs`
 - Book: [Debug Panels](../../packages/debug-hud/docs/guides/debug-panels.md), "Adding a panel
-  from a game"; [Player Extensions](../book/src/guides/player-extensions.md)
+  from a game"; [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html)

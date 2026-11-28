@@ -54,5 +54,5 @@ From the commit's gates (same binary, `png_diff`):
 - Code now: `crates/flint-render/src/ssao_shader.wgsl`,
   `crates/flint-render/src/postprocess.rs` (`ssao_samples`),
   `crates/flint-core/src/quality.rs`
-- Book: [Post-Processing](../book/src/concepts/post-processing.md), "SSAO";
-  [Headless Rendering](../book/src/guides/headless-rendering.md)
+- Book: [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "SSAO";
+  [Headless Rendering](https://docs.chaps.dev/flint/guides/headless-rendering.html)

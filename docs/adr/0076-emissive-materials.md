@@ -80,4 +80,4 @@ sun off and on, and the normal facing up or down.
 - Code now: `crates/flint-render/src/pipeline.rs` (`MaterialUniforms`),
   `crates/flint-render/src/shader.wgsl`, `skinned_shader.wgsl`,
   `crates/flint-render/tests/runtime_mesh.rs`; book:
-  [Rendering](../book/src/concepts/rendering.md), "Emission"
+  [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "Emission"

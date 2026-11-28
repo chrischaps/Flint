@@ -72,5 +72,5 @@ In The Capitol at 1080p uncapped, 24 steps: frame times at dawn with the mist
   `crates/flint-render/src/postprocess.rs`,
   `crates/flint-render/src/scene_renderer/mod.rs` (`set_ground_fog`),
   `crates/flint-player/src/extension.rs`, `packages/debug-hud/crates/flint-debug-ui/src/render_panel.rs`
-- Book: [Post-processing](../book/src/concepts/post-processing.md), "Ground
-  fog"; [Player Extensions](../book/src/guides/player-extensions.md)
+- Book: [Post-processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "Ground
+  fog"; [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html)

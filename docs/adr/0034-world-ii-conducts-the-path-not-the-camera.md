@@ -49,4 +49,4 @@ Not recorded in the surviving text.
 - Code now: `packages/music/crates/flint-music/src/chart_session.rs` (`ConductedFrame`),
   `crates/flint-script/src/api/conducted.rs` (`conducted_sway`,
   `conducted_pressure_l`, `conducted_pressure_r`),
-  [Scripting](../book/src/concepts/scripting.md)
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html)

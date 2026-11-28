@@ -64,4 +64,4 @@ Not recorded in the surviving text.
   `crates/flint-script/src/api/post_process.rs` (`set_dof`, `set_dof_focus`),
   `crates/flint-player/src/player_app/frame.rs` (`drain_post_overrides`),
   `crates/flint-cli/src/commands/render.rs` (`--dof`),
-  [Post-Processing](../book/src/concepts/post-processing.md), "Depth of Field"
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "Depth of Field"

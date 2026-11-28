@@ -97,4 +97,4 @@ against a clean run; with the change, 6 and 0 pixels off in two runs.
   `crates/flint-player/src/player_app/mod.rs` (`is_capture`),
   `crates/flint-runtime/src/input.rs` (`hold_gamepads`),
   `crates/flint-player/src/player_app/capture_gate_tests.rs`
-- Book: [Cursor Capture and Input Gates](../book/src/concepts/input-gates.md)
+- Book: [Cursor Capture and Input Gates](https://docs.chaps.dev/flint/concepts/input-gates.html)

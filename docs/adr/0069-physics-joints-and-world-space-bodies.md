@@ -73,5 +73,5 @@ clips were deferred until the trike needs them.
 - Code now: `crates/flint-physics/src/sync.rs`,
   `crates/flint-physics/src/joint_tests.rs`, `schemas/components/joint.toml`,
   `flint-examples/joint_test.scene.toml`
-- Book: [Physics and Runtime](../book/src/concepts/physics-and-runtime.md),
+- Book: [Physics and Runtime](https://docs.chaps.dev/flint/concepts/physics-and-runtime.html),
   "Joints"

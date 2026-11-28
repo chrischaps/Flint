@@ -58,6 +58,6 @@ Not recorded in the surviving text.
   `crates/flint-render/src/depth_resolve.wgsl`,
   `crates/flint-cli/src/commands/render.rs`, `crates/flint-player/src/main.rs`,
   `crates/flint-player/src/bin/flint_web.rs`
-- Book: [Rendering](../book/src/concepts/rendering.md);
-  [Post-Processing](../book/src/concepts/post-processing.md), "MSAA";
-  [Quality Settings](../book/src/concepts/quality-settings.md)
+- Book: [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html);
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html), "MSAA";
+  [Quality Settings](https://docs.chaps.dev/flint/concepts/quality-settings.html)

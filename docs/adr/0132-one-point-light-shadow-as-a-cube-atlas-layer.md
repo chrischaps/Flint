@@ -105,4 +105,4 @@ binding by putting the spot in a layer of the array.
   `scene_renderer/render_passes.rs` (`ShadowLayerDraw`,
   `render_shadow_pass`), `shadows.wgsl` (`point_face`,
   `point_shadow_factor`), `direct_light.wgsl`, `local_lights.wgsl`.
-- Book: [Lighting](../book/src/concepts/lighting.md), "Point light shadows".
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Point light shadows".

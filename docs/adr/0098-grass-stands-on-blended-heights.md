@@ -64,5 +64,5 @@ sampling of R32Float needs `FLOAT32_FILTERABLE`.
 - Code now: `crates/flint-render/src/grass_compute.wgsl` (`ground_height`),
   `crates/flint-render/src/grass_pipeline.rs` (`height_at_corners`),
   `crates/flint-render/src/scene_renderer/mod.rs` (`read_grass_blades`)
-- Book: [Grass on Any Ground](../book/src/concepts/grass-ground.md),
-  [Terrain](../book/src/concepts/terrain.md)
+- Book: [Grass on Any Ground](https://docs.chaps.dev/flint/concepts/grass-ground.html),
+  [Terrain](https://docs.chaps.dev/flint/concepts/terrain.html)

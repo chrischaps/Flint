@@ -64,4 +64,4 @@ Not recorded in the surviving text.
   `crates/flint-player/src/player_app/frame.rs` (freeze switch),
   `crates/flint-viewer/src/app.rs`
 - Book: [Debug Panels](../../packages/debug-hud/docs/guides/debug-panels.md);
-  [Post-Processing](../book/src/concepts/post-processing.md)
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html)

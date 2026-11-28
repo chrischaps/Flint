@@ -75,5 +75,5 @@ world text isn't drawn.
   `crates/flint-player/src/player_app/world_text.rs`,
   `crates/flint-player/src/player_app/world_text_shader.wgsl`,
   `crates/flint-render/src/scene_renderer/particles.rs` (`frame_depth_ready`)
-- Book: [Rendering](../book/src/concepts/rendering.md), "World text";
-  [Scripting](../book/src/concepts/scripting.md), "Text in the world"
+- Book: [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "World text";
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html), "Text in the world"

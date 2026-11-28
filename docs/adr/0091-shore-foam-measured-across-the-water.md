@@ -78,4 +78,4 @@ stays 848 bytes.
 - Code now: `crates/flint-render/src/ocean_shader.wgsl` (the search),
   `crates/flint-render/src/ocean_pipeline.rs` (`shore_foam_reach`),
   `schemas/components/ocean.toml`, `flint-examples/shoreline.scene.toml`
-- Book: [Ocean](../book/src/concepts/ocean.md), "Shoreline foam"
+- Book: [Ocean](https://docs.chaps.dev/flint/concepts/ocean.html), "Shoreline foam"

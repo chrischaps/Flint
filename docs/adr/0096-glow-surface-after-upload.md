@@ -64,5 +64,5 @@ surface by `a + (1 − a) × glow_surface` of its colour, and gives off
   `crates/flint-render/src/shader.wgsl`, `schemas/components/material.toml`,
   `crates/flint-render/tests/runtime_mesh.rs`
   (`glow_surface_slides_light_to_surface_after_upload`)
-- Book: [Rendering](../book/src/concepts/rendering.md), "Lighting the glow as
+- Book: [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "Lighting the glow as
   surface too"
