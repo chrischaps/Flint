@@ -183,6 +183,9 @@ struct Log {
     runs: Vec<(PassKind, usize)>,
     binds: usize,
     submitted: usize,
+    /// The view each `camera` drew through: 0 the renderer's own, else a
+    /// comic panel's (`new_view`'s number).
+    cameras: Vec<u32>,
 }
 
 struct Toy {
@@ -192,6 +195,10 @@ struct Toy {
     tint: [f32; 4],
     glow: f32,
     casts: bool,
+    /// Its size-keyed state, as the ocean's grab is: here only a number,
+    /// 0 for the renderer's own view, swapped with each comic panel's.
+    view: u32,
+    views_made: std::sync::atomic::AtomicU32,
     log: std::sync::Mutex<Log>,
 }
 
@@ -203,6 +210,8 @@ fn toy(_: &FeatureCx) -> Box<dyn RenderFeature> {
         tint: [0.0; 4],
         glow: 1.0,
         casts: true,
+        view: 0,
+        views_made: Default::default(),
         log: Default::default(),
     })
 }
@@ -402,10 +411,17 @@ impl RenderFeature for Toy {
     }
 
     fn new_view(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        None
+        let n = 1 + self
+            .views_made
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Box::new(n))
     }
 
-    fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+    fn swap_view(&mut self, view: &mut Box<dyn std::any::Any + Send>) {
+        if let Some(n) = view.downcast_mut::<u32>() {
+            std::mem::swap(&mut self.view, n);
+        }
+    }
 
     fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {
         self.log().binds += 1;
@@ -416,6 +432,7 @@ impl RenderFeature for Toy {
             let mut log = self.log();
             log.places.clear();
             log.runs.clear();
+            log.cameras.clear();
         }
         // No input: off for the frame
         let Some(input) = inputs.get::<ToyInput>() else {
@@ -461,6 +478,8 @@ impl RenderFeature for Toy {
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
+        let view = self.view;
+        self.log().cameras.push(view);
         for m in &self.meshes {
             let mut t = TransformUniforms::new();
             t.view_proj = cx.view_proj;
@@ -736,6 +755,19 @@ impl Gpu {
     }
 }
 
+/// Keep a frame where the test binary's scratch folder is, to look at.
+fn keep(name: &str, frame: &[u8]) {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("feature_seam");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = image::save_buffer(
+        dir.join(format!("{name}.png")),
+        frame,
+        SIZE,
+        SIZE,
+        image::ColorType::Rgba8,
+    );
+}
+
 fn differing(a: &[u8], b: &[u8]) -> usize {
     a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count()
 }
@@ -788,6 +820,9 @@ fn a_feature_off_draws_the_kernels_frame_and_on_draws_its_own() {
     assert!(with_toy.feature::<Toy>().unwrap().log().runs.is_empty());
 
     let on = gpu.frame(&mut with_toy, &world, Some(RED));
+    keep("kernel", &plain);
+    keep("toy_off", &off);
+    keep("toy_on", &on);
     assert!(
         reddish(&on, 40) > reddish(&plain, 40) + 50,
         "the slab didn't draw in its tint: {} red pixels against {}",
@@ -900,6 +935,8 @@ fn a_feature_mesh_casts_a_shadow() {
     }
     gpu.frame(&mut renderer, &world, Some(RED));
     let lit = gpu.frame(&mut renderer, &world, Some(RED));
+    keep("casting", &casting);
+    keep("not_casting", &lit);
     let darker = casting
         .chunks(4)
         .zip(lit.chunks(4))
@@ -932,6 +969,8 @@ fn msaa_switches_with_the_toy_on_screen() {
     let smooth = gpu.frame(&mut renderer, &world, Some(RED));
     renderer.set_quality(gpu.device, &d);
     let back = gpu.frame(&mut renderer, &world, Some(RED));
+    keep("msaa1", &base);
+    keep("msaa4", &smooth);
     assert_eq!(
         differing(&base, &back),
         0,
@@ -983,4 +1022,57 @@ fn a_feature_on_a_taken_rank_is_left_out() {
     let world = world();
     let renderer = gpu.renderer(&world, &[toy, toy]);
     assert_eq!(renderer.feature_names().collect::<Vec<_>>(), ["toy"]);
+}
+
+/// A comic panel's view keeps the toy's size-keyed state apart (ADR 0141
+/// section 13): each panel draws through its own, swapped in with the
+/// panel's view, and the renderer's own is back after the page.
+#[test]
+fn each_comic_panel_draws_the_toy_through_its_own_view() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let layout: toml::Table = r#"
+        [panels]
+        [panels.panel.left]
+        rect = [0.0, 0.0, 0.5, 1.0]
+        [panels.panel.right]
+        rect = [0.5, 0.0, 0.5, 1.0]
+        position = [0.0, 8.0, 0.1]
+    "#
+    .parse()
+    .unwrap();
+    let layout =
+        flint_render::panels::PanelLayout::parse(layout["panels"].as_table().unwrap()).unwrap();
+    renderer.set_panels(layout, None);
+    let input = ToyInput { tint: RED };
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&input);
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for _ in 0..2 {
+        renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
+        renderer.render_frame_to(
+            gpu.device,
+            gpu.queue,
+            &gpu.depth_view,
+            &Camera::default(),
+            &gpu.color_view,
+            Some(&world),
+        );
+    }
+    keep("panels", &gpu.pixels());
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("validation error: {e}");
+    }
+    let toy = renderer.feature::<Toy>().unwrap();
+    let cameras = toy.log().cameras.clone();
+    assert_eq!(cameras.len(), 2, "one camera a panel: {cameras:?}");
+    assert!(
+        cameras.iter().all(|v| *v != 0) && cameras[0] != cameras[1],
+        "each panel drew through a view of its own: {cameras:?}"
+    );
+    assert_eq!(
+        toy.view, 0,
+        "the renderer's own view is back after the page"
+    );
 }

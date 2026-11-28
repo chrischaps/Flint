@@ -228,14 +228,14 @@ impl Band {
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
 pub const RESERVED_RANKS: [(Band, &str); 8] = [
-    (Band::Ground(10), "terrain"),
+    (Band::Ground(10), "heightmap chunks"),
     (Band::Ground(20), "grass"),
     (Band::Water(10), "the ocean"),
     (Band::Opaque(10), "opaque skinned meshes"),
     (Band::Sprites(10), "2D sprites"),
     (Band::Blended(10), "blended skinned meshes"),
     (Band::Blended(20), "echoes"),
-    (Band::Blended(30), "particles"),
+    (Band::Blended(30), "particle upload draws"),
 ];
 
 /// One place a feature records at, and the label its GPU timer scope (an
