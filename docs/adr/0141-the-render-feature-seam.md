@@ -1,7 +1,8 @@
 # ADR 0141: The render-feature seam: a feature records at the frame's fixed places, answers every pass from a table per draw kind, and brings its own pipelines, inputs, shaders and capture section
 
-Status: proposed, 2026-11-28 (#1735). Epic #1734 (Modularity, Phase 4a).
-Every decision under "Decisions" is Chris's, and none is taken yet.
+Status: accepted, 2026-11-28 (proposed the same day, #1735). Epic #1734
+(Modularity, Phase 4a). Chris accepted every recommendation under
+"Decisions" as written.
 Builds on [ADR 0118](0118-renderer-owners-for-pipelines-draws-and-frame-inputs.md)
 (one owner each for pipelines, draw kinds and frame inputs: this record
 opens each owner to a package without unmaking it),
@@ -662,7 +663,7 @@ pipelines. They are the part that can leave, and they need no
 pass-neutral for this reason. Once the styles are out, the style frame's
 questions are the core's, and no feature has named stylize.
 
-**Phase 4b's tickets, proposed** (not filed: Chris places them, #291):
+**Phase 4b's tickets** (accepted with decision 15; filed when Chris places them, #291):
 
 | | Ticket | Depends on |
 |---|---|---|
@@ -755,57 +756,61 @@ A mesh-deform rig (ADR 0139 section 13) bends a sprite mesh by bones. In
 
 ## Decisions
 
-Each one is Chris's. The recommendation is written first.
+Each one is Chris's. The recommendation is written first. Chris accepted
+all sixteen as written on 2026-11-28: decision 3 takes the table over the
+issue's methods, decision 4 keeps wooze's vertex stage in the core (so
+#1743 is rescoped), and decision 15 takes the style frame / styles split,
+with Phase 4b's tickets as proposed in section 15.
 
 1. **One trait, `RenderFeature`, in flint-render**, every method required,
    registered as a maker on the player's `Registry` and the CLI's `Points`,
-   reached by type with `feature_mut` (section 1). Recommended as written.
+   reached by type with `feature_mut` (section 1). Recommended as written. **Accepted.**
 2. **Fixed places and banded ranks** (section 2): `BeforeShadows`,
    `InShadows`, `Scene(Band)`, `AfterScene`, `Post`, `OverFrame`; ranks the
    feature declares, which keep today's order. No render graph.
-   Recommended as written.
+   Recommended as written. **Accepted.**
 3. **Draw kinds as one `Draw::Feature` variant with a `KindAnswers` table
    per kind**, pass-neutral questions, `MeshRef` for "as a mesh", and
    `draw_items` once per run for `Own` (section 3). The issue recommended
    methods with no default; the table gives the same guarantee without a
-   virtual call per item. Recommended: the table.
+   virtual call per item. Recommended: the table. **Accepted.**
 4. **Vertex stages stay the core's** (section 4): wooze's vertex stage and
    `wooze_pipeline.rs` stay as plain data, and #1743 is rescoped to the
    comb and the CLAUDE.md note; skinning's vertex math and bone layout stay
    the core's, and its pipelines and state go to rig. The alternative is a
-   vertex-stage seam for wooze. Recommended: stay.
+   vertex-stage seam for wooze. Recommended: stay. **Accepted.**
 5. **Pipelines built only in `ScenePipelines::build`**, and the bind group
    rule: groups 0 and 2 the core's, 1 and 3 the feature's, its own 0 only
-   for a kind no core pass redraws (section 5). Recommended as written.
+   for a kind no core pass redraws (section 5). Recommended as written. **Accepted.**
 6. **Typed inputs lent through `FrameInputs::features`**, `'static` types by
    reference in a fixed array, filled in `Subsystem::frame_inputs`
-   (section 6). Recommended as written.
+   (section 6). Recommended as written. **Accepted.**
 7. **A public WGSL prelude composed at build**, the list in section 7 and
    nothing else, with the "written once" tests scanning feature crates.
-   Recommended as written.
+   Recommended as written. **Accepted.**
 8. **Scene reads**: own components and tables, the kernel's components read
    only, no keys in a kernel table, other packages through `[with.Q]`
-   (section 8). Recommended as written.
+   (section 8). Recommended as written. **Accepted.**
 9. **A section per feature in captures, with today's files loading through
    a legacy read** and no version bump (section 9). Recommended: keep
-   today's files loading.
+   today's files loading. **Accepted.**
 10. **Knobs as descriptors** for quality keys (`<package>.<key>`) and F4
     rows; timer scopes through `FrameScopes`, with a budget test on
-    `MAX_SCOPES` (section 10). Recommended as written.
+    `MAX_SCOPES` (section 10). Recommended as written. **Accepted.**
 11. **Hosts compose from the package list and name no feature**
-    (section 11). Recommended as written.
+    (section 11). Recommended as written. **Accepted.**
 12. **A render half is a `render` Cargo feature on the package's crate**
-    (section 12). Recommended as written.
+    (section 12). Recommended as written. **Accepted.**
 13. **Panels as a view composer**, and features' size-keyed state per view
-    through `new_view` (section 13). Recommended as written.
+    through `new_view` (section 13). Recommended as written. **Accepted.**
 14. **The package map** (section 14): particles, terrain and rig take their
     GPU halves; echoes go to rig as its second kind, with living's
     `[with.rig]` part filling their bones; new standard packages `ocean`,
     `grass` and `panels`; `sprite` is #1665's; ground fog and the fog veil
-    stay. Recommended as written.
+    stay. Recommended as written. **Accepted.**
 15. **Stylize: the style frame stays the kernel's and the styles leave**,
     with Phase 4b's tickets 4b-A to 4b-H (section 15). Recommended as
-    written. The alternative is stylize as one feature.
+    written. The alternative is stylize as one feature. **Accepted.**
 16. **2D skinned sprites** on a 2D-draw point that `sprite` offers (#1665),
     with the core's skinning vertex stage (section 16). Recommended as
-    written.
+    written. **Accepted.**
