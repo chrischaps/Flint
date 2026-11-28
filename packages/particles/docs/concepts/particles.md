@@ -171,12 +171,23 @@ Asset emitters can add `[[emitters.forces]]`:
 
 | Field | Notes |
 |---|---|
-| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply` |
+| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply`; what each expects of its image is the table below |
 | `sort` | `none`, `back_to_front` (correct alpha), `youngest_first`, `oldest_first` — per emitter, using the camera position |
 | `texture` | Sprite image, by file name: `particles/<name>`, then `<name>` beside the scene, the same beside each directory above it up to the project root, then the engine's ([where the engine looks](assets.md#where-the-engine-looks-for-a-file)). Empty draws a procedural soft disc |
 | `frames_x`, `frames_y`, `animate_frames`, `frame_rate`, `random_start_frame` | Sprite sheets: frames follow lifetime, or run at `frame_rate` fps, optionally from a random start frame |
 | `stretch` | Velocity-aligned billboard stretch in seconds (rain streaks ~0.03) |
 | `soft_distance`, `fade_near`, `fade_far`, `lighting`, `fog` | Parsed and saved now; the soft-particle / fade pass is scheduled with the depth-grab work |
+
+Each blend mode multiplies the image by the particle's colour (its `color` and `alpha` over life) and lays the result over what's behind it. The colour is always straight: an alpha of 0.5 means half there, in every mode.
+
+| `blend_mode` | Image | Untextured | What's behind becomes |
+|---|---|---|---|
+| `alpha` | Straight: rgb is the colour, alpha the coverage | The soft disc | `mix(behind, rgb, a)` |
+| `additive` | Straight | The soft disc | `behind + rgb * a` |
+| `premultiplied` | Premultiplied: rgb already times its own alpha, so a texel with colour and no alpha adds light (a flame's glow beside its smoke) | The soft disc, premultiplied, which draws as `alpha` does | `rgb + behind * (1 - a)`, the colour premultiplied by its alpha first |
+| `multiply` | Straight | The soft disc | `behind * mix(1, rgb, a)`: toward `behind * rgb` by alpha, never brighter (rgb above 1 counts as 1) |
+
+A straight image under `premultiplied` adds light wherever its alpha is below its colour (a white-cornered sprite draws as a square), so premultiply it, or use `alpha`.
 
 Particles are unlit and draw after transparents, before the wireframe overlay. Emitters whose blend mode is order-dependent are drawn far-to-near by emitter distance; additive emitters last.
 

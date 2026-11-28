@@ -8,7 +8,7 @@
 
 use super::{DrawCall, SceneRenderer};
 use crate::particle_pipeline::{sort_particle_draws, ParticleDrawCall};
-use crate::particles::ParticleDraw;
+use crate::particles::{ParticleBlendMode, ParticleDraw};
 use crate::pipeline::{MaterialUniforms, TransformUniforms};
 use crate::primitives::Mesh;
 use std::path::PathBuf;
@@ -16,6 +16,11 @@ use std::sync::Arc;
 
 /// Cache name of the generated fallback sprite.
 pub const SOFT_DISC_TEXTURE: &str = "__particle_soft_disc";
+
+/// Cache name of the same disc premultiplied (rgb = alpha), which an
+/// untextured `premultiplied` emitter draws (#1722): the straight disc is
+/// white to its corners, which that blend adds as light.
+pub const SOFT_DISC_PREMULTIPLIED_TEXTURE: &str = "__particle_soft_disc_premultiplied";
 
 impl SceneRenderer {
     /// Upload the frame's particle draws: concatenate all emitters'
@@ -54,7 +59,8 @@ impl SceneRenderer {
             }
             let first_instance = scratch.len() as u32;
             scratch.extend_from_slice(data.instances);
-            let texture_bind_group = self.particle_texture_bind_group(device, data.texture);
+            let texture_bind_group =
+                self.particle_texture_bind_group(device, data.texture, data.blend_mode);
             calls.push(ParticleDrawCall {
                 first_instance,
                 instance_count: data.instances.len() as u32,
@@ -76,12 +82,14 @@ impl SceneRenderer {
         self.particle_upload_scratch = scratch;
     }
 
-    /// Cached texture bind group for a particle sprite (white when the name
-    /// is empty or not loaded).
+    /// Cached texture bind group for a particle sprite (the soft disc when
+    /// the name is empty or not loaded; its premultiplied form for a
+    /// `premultiplied` draw).
     fn particle_texture_bind_group(
         &mut self,
         device: &wgpu::Device,
         texture: &str,
+        blend: ParticleBlendMode,
     ) -> Arc<wgpu::BindGroup> {
         let key = if !texture.is_empty()
             && self
@@ -90,6 +98,8 @@ impl SceneRenderer {
                 .is_some_and(|tc| tc.contains(texture))
         {
             texture
+        } else if blend == ParticleBlendMode::Premultiplied {
+            SOFT_DISC_PREMULTIPLIED_TEXTURE
         } else {
             ""
         };
@@ -107,6 +117,8 @@ impl SceneRenderer {
             .expect("TextureCache required for particle rendering");
         let tex = if key.is_empty() {
             tc.get(SOFT_DISC_TEXTURE).unwrap_or(&tc.default_white)
+        } else if key == SOFT_DISC_PREMULTIPLIED_TEXTURE {
+            tc.get(key).unwrap_or(&tc.default_white)
         } else {
             tc.get(key).expect("checked above")
         };
@@ -132,21 +144,15 @@ impl SceneRenderer {
         if already {
             return;
         }
-        const N: u32 = 64;
-        let mut data = Vec::with_capacity((N * N * 4) as usize);
-        for y in 0..N {
-            for x in 0..N {
-                let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
-                let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
-                let r = (u * u + v * v).sqrt();
-                // Smooth falloff: solid core, feathered edge.
-                let a = (1.0 - ((r - 0.35) / 0.65).clamp(0.0, 1.0)).powf(1.6);
-                data.extend_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]);
+        let n = SOFT_DISC_SIZE;
+        for (name, premultiplied) in [
+            (SOFT_DISC_TEXTURE, false),
+            (SOFT_DISC_PREMULTIPLIED_TEXTURE, true),
+        ] {
+            let data = soft_disc_texels(premultiplied);
+            if let Err(e) = self.load_texture_rgba(device, queue, name, n, n, &data, false) {
+                tracing::warn!("soft disc particle texture upload failed: {e}");
             }
-        }
-        if let Err(e) = self.load_texture_rgba(device, queue, SOFT_DISC_TEXTURE, N, N, &data, false)
-        {
-            tracing::warn!("soft disc particle texture upload failed: {e}");
         }
     }
 
@@ -197,6 +203,44 @@ impl SceneRenderer {
 
     pub fn clear_color(&self) -> [f32; 4] {
         self.clear_color
+    }
+}
+
+/// The soft disc's side in texels.
+const SOFT_DISC_SIZE: u32 = 64;
+
+/// The soft disc's RGBA8 texels: a radial falloff in alpha, white straight
+/// (rgb 255 to the corners) or premultiplied (rgb = alpha, black where it
+/// covers nothing). The texture is sRGB and its alpha linear, so the
+/// premultiplied rgb is alpha sRGB-encoded: it samples back as alpha.
+fn soft_disc_texels(premultiplied: bool) -> Vec<u8> {
+    let n = SOFT_DISC_SIZE;
+    let mut data = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let u = (x as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            let r = (u * u + v * v).sqrt();
+            // Smooth falloff: solid core, feathered edge.
+            let a = (1.0 - ((r - 0.35) / 0.65).clamp(0.0, 1.0)).powf(1.6);
+            let a8 = (a * 255.0).round() as u8;
+            let rgb = if premultiplied {
+                (srgb_encode(a8 as f32 / 255.0) * 255.0).round() as u8
+            } else {
+                255
+            };
+            data.extend_from_slice(&[rgb, rgb, rgb, a8]);
+        }
+    }
+    data
+}
+
+/// The sRGB transfer function, linear to encoded.
+fn srgb_encode(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
     }
 }
 
