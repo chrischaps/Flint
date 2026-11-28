@@ -209,16 +209,24 @@ pub(crate) fn register(api: &mut ScriptApi) {
         Ok(())
     });
 
-    m.func("get_rotation", "The entity's Euler rotation, degrees.")
-        .arg("id", Entity)
-        .returns(Map, "#{x, y, z}; empty when it has no transform")
-        .run(|call, (id,)| {
-            let world = call.world()?;
-            Ok(world
-                .get_transform(id)
-                .map(|t| xyz(t.rotation))
-                .unwrap_or_default())
-        });
+    // #1764: physics writes a moving body's pose as rotation_quat, so reading
+    // `rotation` alone gave the scene's angles for a body lying on its side.
+    m.func(
+        "get_rotation",
+        "The rotation the entity renders with, as Euler degrees.",
+    )
+    .arg("id", Entity)
+    .returns(
+        Map,
+        "#{x, y, z}: rotation_quat converted (x, z in -180..180, y in -90..90), else rotation as written; empty when it has no transform",
+    )
+    .run(|call, (id,)| {
+        let world = call.world()?;
+        Ok(world
+            .get_transform(id)
+            .map(|t| xyz(t.effective_euler_deg()))
+            .unwrap_or_default())
+    });
 
     m.func(
         "set_rotation",
