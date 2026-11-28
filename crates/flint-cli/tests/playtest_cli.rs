@@ -864,3 +864,64 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
 }
+
+/// #1764: physics writes a dynamic body's pose as `rotation_quat`, and
+/// `get_rotation` read only `rotation`, the scene's zeros, however far the
+/// body had turned. A plank hinged at one end to a post falls about z onto
+/// its -40 degree limit; `get_rotation` says so, and agrees with the angle
+/// the quaternion holds every frame on the way down.
+#[test]
+fn get_rotation_reads_a_body_physics_has_turned() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("hinged-plank");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Hinge\"\n\n\
+         [entities.post]\n[entities.post.transform]\nposition = [-1.0, 3.0, 0.0]\n\
+         [entities.post.rigidbody]\nbody_type = \"static\"\n\n\
+         [entities.plank]\n[entities.plank.transform]\nposition = [0.0, 3.0, 0.0]\n\
+         [entities.plank.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.plank.collider]\nshape = \"box\"\nsize = [2.0, 0.2, 0.5]\n\
+         [entities.plank.joint]\ntype = \"hinge\"\nparent = \"post\"\n\
+         anchor = [-1.0, 0.0, 0.0]\naxis = [0.0, 0.0, 1.0]\nlimits = [-40.0, 0.0]\n\n\
+         [entities.probe]\n[entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    // The plank's angle by get_rotation, and by the quaternion (a turn about
+    // z alone is 2 atan2(z, w)), which is what Cascade had to work out itself
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let plank = get_entity(\"plank\");\n\
+         \x20   let r = get_rotation(plank);\n\
+         \x20   let q = get_rotation_quat(plank);\n\
+         \x20   let from_quat = 2.0 * atan(q.z, q.w) * 57.29577951308232;\n\
+         \x20   test_assert(abs(r.z - from_quat) < 0.01, `z ${r.z} vs the quaternion's ${from_quat}`);\n\
+         \x20   test_assert(abs(r.x) < 0.5 && abs(r.y) < 0.5, `about z alone: ${r}`);\n\
+         \x20   test_log(\"rotation_z\", r.z);\n\
+         \x20   test_log(\"from_quat_z\", from_quat);\n\
+         }\n",
+    )
+    .unwrap();
+    // Barely moved after three steps, on the limit by 2 s, and the scene's
+    // Euler field (all get_rotation read before) still zero throughout
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.05 expect log rotation_z > -1\n\
+         2.0 expect log rotation_z < -35\n\
+         2.0 expect log rotation_z > -45\n\
+         2.0 expect plank transform.rotation.z == 0\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
+    let z = d["log"]["rotation_z"].as_f64().unwrap();
+    assert!((-45.0..-35.0).contains(&z), "{d:#}");
+}
