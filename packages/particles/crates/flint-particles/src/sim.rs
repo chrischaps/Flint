@@ -118,6 +118,66 @@ fn length(a: [f32; 3]) -> f32 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }
 
+/// How an emitter's own vectors reach the space its particles simulate in
+/// (#1725): `direction`, `shape_offset`, the shape's axes and every force's
+/// `center`, `position`, `axis` and wind `velocity` all go through one.
+///
+/// - World-space particles under `local_axes` turn with the entity and
+///   their distances scale with it; the rest keep the axes as written.
+/// - Local-space particles are drawn through the entity's rotation
+///   (`ParticleSync::pack_instances`), so they already simulate in its
+///   axes: nothing turns here, or the draw would turn them twice.
+///
+/// Distances always scale by the effect's `scale`, as the shape always has;
+/// `gravity` is the world's and never turns.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    turn: Option<[[f32; 3]; 3]>,
+    dist_scale: f32,
+    /// The emitter in the simulation's space: its world position for
+    /// world-space particles, the origin for local-space ones.
+    origin: [f32; 3],
+}
+
+impl Placement {
+    fn of(cfg: &crate::emitter::EmitterConfig, frame: &EmitterFrame) -> Self {
+        Self {
+            turn: (cfg.local_axes && cfg.world_space).then_some(frame.basis),
+            dist_scale: if cfg.local_axes {
+                frame.transform_scale * frame.effect_scale
+            } else {
+                frame.effect_scale
+            },
+            origin: if cfg.world_space {
+                frame.position
+            } else {
+                [0.0; 3]
+            },
+        }
+    }
+
+    /// A direction (or a velocity): turned, never scaled.
+    #[inline]
+    fn turn(&self, v: [f32; 3]) -> [f32; 3] {
+        match &self.turn {
+            Some(b) => mul_basis(b, v),
+            None => v,
+        }
+    }
+
+    /// An offset from the emitter: turned and scaled.
+    #[inline]
+    fn offset(&self, v: [f32; 3]) -> [f32; 3] {
+        scale(self.turn(v), self.dist_scale)
+    }
+
+    /// A point given relative to the emitter, in the simulation's space.
+    #[inline]
+    fn point(&self, v: [f32; 3]) -> [f32; 3] {
+        add(self.origin, self.offset(v))
+    }
+}
+
 /// Orthonormal (u, v, u×v) from two authored axes; `None` when either is
 /// degenerate (zero or parallel), which selects the legacy axis-aligned box.
 pub fn oriented_basis(u: [f32; 3], v: [f32; 3]) -> Option<([f32; 3], [f32; 3], [f32; 3])> {
@@ -147,19 +207,8 @@ pub fn spawn_particle(
     let cfg = &state.config;
     let rng = &mut state.rng;
 
-    let dist_scale = if cfg.local_axes {
-        frame.transform_scale * frame.effect_scale
-    } else {
-        frame.effect_scale
-    };
-    let rotate = |v: [f32; 3]| {
-        if cfg.local_axes {
-            mul_basis(&frame.basis, v)
-        } else {
-            v
-        }
-    };
-    let base_dir = normalize(rotate(cfg.direction));
+    let place = Placement::of(cfg, frame);
+    let base_dir = normalize(place.turn(cfg.direction));
 
     let (position, velocity, age) = match origin {
         SpawnOrigin::Emitter { frac } => {
@@ -180,7 +229,7 @@ pub fn spawn_particle(
                     } else {
                         [0.0; 3]
                     };
-                    // The cone offset is already in world orientation.
+                    // The cone offset is already in the simulation's axes.
                     (offset, Some(dir))
                 }
                 EmissionShape::Box { extents } => {
@@ -193,13 +242,13 @@ pub fn spawn_particle(
                     }
                 }
             };
-            // Cone offsets were built in world orientation (see above); the
+            // Cone offsets were built in the simulation's axes (see above); the
             // other shapes are local and get rotated here.
             let offset = match cfg.shape {
-                EmissionShape::Cone { .. } => scale(local_offset, dist_scale),
-                _ => scale(rotate(local_offset), dist_scale),
+                EmissionShape::Cone { .. } => scale(local_offset, place.dist_scale),
+                _ => place.offset(local_offset),
             };
-            let offset = add(offset, scale(rotate(cfg.shape_offset), dist_scale));
+            let offset = add(offset, place.offset(cfg.shape_offset));
 
             let emitter_pos = if frame.held {
                 frame.position
@@ -472,11 +521,7 @@ fn integrate(state: &mut EmitterState, frame: &EmitterFrame, dt: f32) {
     } else {
         1.0
     };
-    let origin = if cfg.world_space {
-        frame.position
-    } else {
-        [0.0; 3]
-    };
+    let place = Placement::of(cfg, frame);
     let size_mul = frame.effect_scale;
     let total_frames = (cfg.frames_x * cfg.frames_y).max(1);
     let noise_seed = 0x5EED ^ (cfg.name.len() as u32);
@@ -494,6 +539,7 @@ fn integrate(state: &mut EmitterState, frame: &EmitterFrame, dt: f32) {
         for f in &cfg.forces {
             match *f {
                 Force::Wind { velocity, strength } => {
+                    let velocity = place.turn(velocity);
                     let k = 1.0 - (-strength * dt).exp();
                     p.velocity = add(p.velocity, scale(sub(velocity, p.velocity), k));
                 }
@@ -522,8 +568,8 @@ fn integrate(state: &mut EmitterState, frame: &EmitterFrame, dt: f32) {
                     strength,
                     falloff,
                 } => {
-                    let axis = normalize(axis);
-                    let r = sub(p.position, add(origin, center));
+                    let axis = normalize(place.turn(axis));
+                    let r = sub(p.position, place.point(center));
                     let along = r[0] * axis[0] + r[1] * axis[1] + r[2] * axis[2];
                     let radial = sub(r, scale(axis, along));
                     let dist = length(radial);
@@ -538,8 +584,9 @@ fn integrate(state: &mut EmitterState, frame: &EmitterFrame, dt: f32) {
                     strength,
                     radius,
                 } => {
-                    let d = sub(add(origin, position), p.position);
+                    let d = sub(place.point(position), p.position);
                     let dist = length(d);
+                    let radius = radius * place.dist_scale;
                     if dist > 1e-4 && (radius <= 0.0 || dist <= radius) {
                         p.velocity = add(p.velocity, scale(d, strength * dt / dist));
                     }
