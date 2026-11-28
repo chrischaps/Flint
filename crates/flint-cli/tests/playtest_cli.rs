@@ -864,3 +864,111 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
 }
+
+/// #1761: a ball on a pedestal, launched by `set_velocity` at 0.5 s,
+/// comes back down past the pedestal's top where ballistics says it does,
+/// at 30 and at 144 frames a second alike; and a ball dropped from rest
+/// reads g·t through `get_velocity`. The script finds the crossing between
+/// two frames' positions, so the frame rate only changes where it samples.
+const THROWER: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    let p = get_position(ball);
+    if persist_get("launched") != true {
+        if total_time() >= 0.5 {
+            set_velocity(ball, 2.0, 6.0, 0.0);
+            persist_set("launched", true);
+            persist_set("x0", p.x);
+            persist_set("y0", p.y);
+        }
+    } else if persist_get("landed") != true {
+        let y0 = persist_get("y0");
+        if p.y > y0 + 1.0 { persist_set("rose", true); }
+        let py = persist_get("py");
+        if persist_get("rose") == true && p.y < y0 && py >= y0 {
+            let px = persist_get("px");
+            let f = (py - y0) / (py - p.y);
+            test_log("range", px + f * (p.x - px) - persist_get("x0"));
+            persist_set("landed", true);
+        }
+    }
+    persist_set("px", p.x);
+    persist_set("py", p.y);
+    if persist_get("timed") != true && total_time() >= 1.0 {
+        test_log("drop_t", total_time());
+        test_log("drop_vy", get_velocity(get_entity("drop")).y);
+        persist_set("timed", true);
+    }
+}
+"#;
+
+fn thrown_ball_run(name: &str, frame_step: &str) -> Value {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Throw\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.pedestal]\n[entities.pedestal.transform]\nposition = [0.0, 0.5, 0.0]\n\
+         [entities.pedestal.rigidbody]\nbody_type = \"static\"\n\
+         [entities.pedestal.collider]\nshape = \"box\"\nsize = [0.6, 1.0, 0.6]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 1.3, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.drop]\n[entities.drop.transform]\nposition = [30.0, 100.0, 0.0]\n\
+         [entities.drop.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.drop.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.thrower]\n[entities.thrower.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), THROWER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "2.4 expect persist landed == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.5", "--frame-step", frame_step]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    d
+}
+
+#[test]
+fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps() {
+    const G: f64 = 9.81;
+    let (vx, vy) = (2.0, 6.0);
+    let ballistic = vx * 2.0 * vy / G;
+    // Rapier's semi-implicit step is the parabola launched at vy - g dt / 2,
+    // which comes down one step (1/60 s) early: vx / 60 short, 3.3 cm here
+    let mut ranges = Vec::new();
+    for (name, step) in [("throw_30", "0.0333333"), ("throw_144", "0.00694444")] {
+        let d = thrown_ball_run(name, step);
+        let range = d["log"]["range"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{d:#}"));
+        eprintln!("{name}: range {range:.4} m, ballistics {ballistic:.4} m");
+        assert!(
+            (range - ballistic).abs() < 0.05,
+            "{name}: landed at {range} m, ballistics says {ballistic} m"
+        );
+        // A body falling from rest reads g·t, t the time its steps have
+        // covered: on_update reads before this frame's steps, so after the
+        // last frame's, n whole 1/60 s steps (n by the clock's rounding)
+        let t = d["log"]["drop_t"].as_f64().unwrap();
+        let v = d["log"]["drop_vy"].as_f64().unwrap();
+        let frame: f64 = step.parse().unwrap();
+        let n = ((t - frame) * 60.0 - 0.01).floor();
+        let fits = [n, n + 1.0].iter().any(|n| (v + G * n / 60.0).abs() < 1e-3);
+        assert!(fits, "{name}: {v} m/s at {t} s, after about {n} steps");
+        ranges.push(range);
+    }
+    assert!(
+        (ranges[0] - ranges[1]).abs() < 0.01,
+        "30 and 144 fps land apart: {ranges:?}"
+    );
+}

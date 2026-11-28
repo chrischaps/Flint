@@ -1,5 +1,6 @@
 # Physics (ADR 0138, #1617, epic #1611): Rapier 3D bodies, colliders and
-# joints on the fixed step, and the scripts' rays, 2D velocities and paths.
+# joints on the fixed step, and the scripts' rays, pushes, velocities and
+# paths.
 # A standard package: on unless a game writes `physics = false`, and then
 # its player and CLI link neither flint-physics nor Rapier.
 #
@@ -17,7 +18,7 @@
 name = "physics"
 version = "0.1.0"
 tier = "standard"
-summary = "Rapier bodies, colliders and joints on the fixed step; rays, 2D velocity and paths for scripts"
+summary = "Rapier bodies, colliders and joints on the fixed step; rays, pushes, velocities and paths for scripts"
 engine = "^0.1"
 
 [build]

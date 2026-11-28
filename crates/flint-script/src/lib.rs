@@ -382,6 +382,14 @@ impl ScriptSystem {
         self.engine.drain_commands()
     }
 
+    /// The module commands marked [`ModuleCommand::before_steps`] since the
+    /// last drain (#1648), in the order they were asked, for the host to
+    /// hand over before the frame's fixed steps; every other command waits
+    /// for [`drain_commands`](Self::drain_commands).
+    pub fn drain_before_steps(&mut self) -> Vec<ScriptCommand> {
+        self.engine.drain_before_steps()
+    }
+
     /// The quality settings in force, for `get_quality()`.
     pub fn set_quality_state(&mut self, quality: flint_core::quality::QualitySettings) {
         crate::lock_or_recover(&self.engine.ctx).quality = quality;

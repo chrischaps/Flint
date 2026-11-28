@@ -366,6 +366,10 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     }
     host.phase_done(Phase::Scripts);
     run_stage(host, Stage::Scripts, Some(config));
+    // The module calls marked for this frame's steps (#1648: a body's push,
+    // a vehicle's hop), to their packages before the step loop; the rest
+    // wait for the drain after it
+    dispatch_before_steps(host);
 
     // Fixed-timestep physics and the first-person eye, against the poses
     // and joint targets the scripts just wrote
@@ -930,6 +934,18 @@ impl GameCore {
 /// `on_draw_ui`, for what it asked.
 pub(crate) fn dispatch<H: FrameHost + ?Sized>(host: &mut H) {
     let commands = host.core().script.drain_commands();
+    if !commands.is_empty() {
+        dispatch_commands(host, commands);
+    }
+}
+
+/// [`dispatch`] of only the module commands marked
+/// [`flint_script::ModuleCommand::before_steps`] (#1648), between
+/// `Stage::Scripts` and the fixed steps, so a package's subsystem takes
+/// them before its `fixed_update` this frame. A capture refuses them by
+/// name, as at the other drains.
+pub(crate) fn dispatch_before_steps<H: FrameHost + ?Sized>(host: &mut H) {
+    let commands = host.core().script.drain_before_steps();
     if !commands.is_empty() {
         dispatch_commands(host, commands);
     }

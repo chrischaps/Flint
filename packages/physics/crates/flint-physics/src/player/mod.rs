@@ -32,7 +32,7 @@ mod nav_module_tests;
 mod subsystem;
 
 pub use colliders::Colliders;
-pub use module::{Velocity2D, PHYSICS, PHYSICS_2D};
+pub use module::{BodyPush, PHYSICS, PHYSICS_2D};
 pub use nav_module::NAV;
 pub use subsystem::PhysicsSubsystem;
 

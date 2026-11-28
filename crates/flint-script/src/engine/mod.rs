@@ -456,6 +456,21 @@ impl ScriptEngine {
         crate::lock_or_recover(&self.ctx).take_commands()
     }
 
+    /// Take only the module commands marked `before_steps` (#1648), in the
+    /// order they were asked; the rest stay queued for the next drain.
+    pub fn drain_before_steps(&self) -> Vec<ScriptCommand> {
+        let marked = |command: &ScriptCommand| matches!(command, ScriptCommand::Module(m) if m.is_before_steps());
+        let mut c = crate::lock_or_recover(&self.ctx);
+        if !c.commands.iter().any(marked) {
+            return Vec::new();
+        }
+        let (taken, kept) = std::mem::take(&mut c.commands)
+            .into_iter()
+            .partition(marked);
+        c.commands = kept;
+        taken
+    }
+
     /// What scripts' `get_entity_style` and `get_style_param` ask (#372).
     pub fn set_style_reader(&self, reader: Arc<dyn crate::style_reader::StyleReader>) {
         crate::lock_or_recover(&self.ctx).style_reader = Some(reader);

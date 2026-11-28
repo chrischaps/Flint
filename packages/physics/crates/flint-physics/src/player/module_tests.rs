@@ -194,8 +194,8 @@ fn a_script_moves_a_collider_to_another_layer() {
     assert!(y < -3.0, "the ghost fell through the floor: y = {y}");
 }
 
-/// `set_velocity_2d` queues the package's command, for its subsystem to
-/// take at the drain; `get_velocity_2d` of a body with none is `()`.
+/// `set_velocity_2d` queues the package's push, marked for this frame's
+/// steps (#1648, #1761); `get_velocity_2d` of a body with none is `()`.
 #[test]
 fn set_velocity_2d_is_the_packages_command() {
     let mut system = system(true);
@@ -216,9 +216,110 @@ fn set_velocity_2d_is_the_packages_command() {
         panic!("one module command: {commands:?}");
     };
     assert_eq!(command.function(), "set_velocity_2d");
-    let v = command.payload::<super::Velocity2D>().unwrap();
+    assert!(command.is_before_steps());
+    let p = command.payload::<super::BodyPush>().unwrap();
     assert_eq!(
-        (v.entity, v.vx, v.vy),
-        (world.get_id("puck").unwrap(), 3.0, -1.5)
+        (p.entity, p.push),
+        (
+            world.get_id("puck").unwrap(),
+            crate::Push::Velocity([3.0, -1.5, 0.0])
+        )
     );
+}
+
+/// Each push function (#1761) queues the package's push, marked for this
+/// frame's steps (#1648), in world space and SI: a spin from degrees to
+/// radians, a force and a torque as impulses of this frame's
+/// `delta_time`. Nothing else is queued.
+#[test]
+fn each_push_function_queues_its_push_for_this_frames_steps() {
+    use crate::Push;
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    spawn(&mut world, "ball", "[transform]\nposition = [0, 0, 0]\n");
+    let resources = lent(PhysicsSystem::new());
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let input = flint_runtime::InputState::default();
+    system.provide_context(&input, &[], 1.0, 0.25);
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    system.with_world(&mut world, |rhai| {
+        rhai.run(
+            r#"let b = get_entity("ball");
+            apply_impulse(b, 1.0, 2.0, 3.0);
+            apply_torque_impulse(b, 0.0, 1.0, 0.0);
+            apply_force(b, 0.0, 8.0, 0.0);
+            apply_torque(b, 4.0, 0.0, 0.0);
+            set_velocity(b, 5.0, 6.0, 7);
+            set_angular_velocity(b, 0.0, 180.0, 0.0);"#,
+        )
+        .unwrap();
+    });
+    let id = world.get_id("ball").unwrap();
+    let pi = std::f32::consts::PI;
+    let expected = [
+        ("apply_impulse", Push::Impulse([1.0, 2.0, 3.0])),
+        ("apply_torque_impulse", Push::TorqueImpulse([0.0, 1.0, 0.0])),
+        ("apply_force", Push::Impulse([0.0, 2.0, 0.0])),
+        ("apply_torque", Push::TorqueImpulse([1.0, 0.0, 0.0])),
+        ("set_velocity", Push::Velocity([5.0, 6.0, 7.0])),
+        (
+            "set_angular_velocity",
+            Push::AngularVelocity([0.0, pi, 0.0]),
+        ),
+    ];
+    let before = system.drain_before_steps();
+    assert!(system.drain_commands().is_empty(), "all marked");
+    assert_eq!(before.len(), expected.len(), "{before:?}");
+    for (command, (function, push)) in before.iter().zip(expected) {
+        let flint_script::context::ScriptCommand::Module(command) = command else {
+            panic!("a module command: {command:?}");
+        };
+        assert_eq!(command.function(), function);
+        assert!(command.is_before_steps());
+        let p = command.payload::<super::BodyPush>().unwrap();
+        assert_eq!(p.entity, id);
+        assert_eq!(p.push, push, "{function}");
+    }
+}
+
+/// `get_velocity` and `get_angular_velocity` read the body as of the last
+/// step, `#{x, y, z}`, the spin in degrees a second; an entity with no
+/// body reads `()`.
+#[test]
+fn get_velocity_reads_the_last_step() {
+    let mut world = FlintWorld::new();
+    let ball = spawn(
+        &mut world,
+        "ball",
+        "[transform]\nposition = [0, 10, 0]\n\
+         [rigidbody]\nbody_type = \"dynamic\"\n\
+         [collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n",
+    );
+    spawn(&mut world, "lone", "[transform]\nposition = [0, 0, 0]\n");
+    let mut physics = PhysicsSystem::new();
+    physics.initialize(&mut world).unwrap();
+    physics.push(ball, crate::Push::AngularVelocity([0.0, 0.0, 1.0]));
+    let mut bus = EventBus::new();
+    for _ in 0..30 {
+        physics
+            .fixed_update(&mut world, 1.0 / 60.0, &mut bus)
+            .unwrap();
+    }
+    let mut system = system(true);
+    let resources = lent(physics);
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let read: rhai::Array = system.with_world(&mut world, |rhai| {
+        rhai.eval(
+            r#"let v = get_velocity(get_entity("ball"));
+            let w = get_angular_velocity(get_entity("ball"));
+            [v.y, w.z, type_of(get_velocity(get_entity("lone")))]"#,
+        )
+        .unwrap()
+    });
+    let vy = read[0].as_float().unwrap();
+    let spin = read[1].as_float().unwrap();
+    assert!((vy + 9.81 * 0.5).abs() < 1e-3, "g t after 0.5 s: {vy}");
+    assert!((spin - 1f64.to_degrees()).abs() < 0.01, "{spin} deg/s");
+    assert_eq!(read[2].clone().into_string().unwrap(), "()");
 }

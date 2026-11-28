@@ -64,10 +64,16 @@ impl<T: Any + fmt::Debug + Send + Sync> ModulePayload for T {
 /// owner's own type. The subsystem that owns the module takes it before
 /// the core's dispatcher (`script_command`); one no subsystem takes is
 /// `ScriptHost::module_command`'s.
+///
+/// The player hands it over at the drain after the frame's fixed steps,
+/// unless its function marks it [`before_steps`](Self::before_steps)
+/// (#1648): then it goes right after `Stage::Scripts`, so what it asks (a
+/// body's push, a vehicle's hop) is in this frame's steps.
 #[derive(Clone)]
 pub struct ModuleCommand {
     function: &'static str,
     payload: Arc<dyn ModulePayload>,
+    before_steps: bool,
 }
 
 impl ModuleCommand {
@@ -75,7 +81,22 @@ impl ModuleCommand {
         Self {
             function,
             payload: Arc::new(payload),
+            before_steps: false,
         }
+    }
+
+    /// Marked for this frame's fixed steps (#1648, ADR 0138 decision 3):
+    /// the host hands it to its package before the step loop, not at the
+    /// drain after it. The mark is the function's, so a module that moves
+    /// to another package changes no frame.
+    pub fn before_steps(mut self) -> Self {
+        self.before_steps = true;
+        self
+    }
+
+    /// Whether its function marked it [`before_steps`](Self::before_steps).
+    pub fn is_before_steps(&self) -> bool {
+        self.before_steps
     }
 
     /// The script function that queued it.
