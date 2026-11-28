@@ -30,6 +30,12 @@ pub(super) fn on_clock(args: &RenderArgs) -> bool {
     args.clock.time.is_some() || args.seq.frames.is_some()
 }
 
+/// Whether the clock stops once, at one moment (`--time 3`): a still, or a
+/// sweep's sheet of them, rather than a span, a list or --frames.
+pub(super) fn is_still(args: &RenderArgs) -> bool {
+    matches!(args.clock.time, Some(TimeSpec::At(_))) && args.seq.frames.is_none()
+}
+
 /// A render with clocks (#216): a [`Stage`] a sweep cell, each captured at
 /// every moment asked for, the cells composed into one sheet a moment (a row,
 /// or a grid for two sweeps), and a span written as a GIF or a PNG a frame.

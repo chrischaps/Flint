@@ -1,0 +1,4 @@
+### `flint render --script-time T --particle-time P` keeps the particles on the scripts' clock (#1727)
+**Package.** engine
+**What changed.** With both flags, the particles used to be simulated after the scripts had run, from where they left the world, so an emitter a script flew drew no trail (`emission_per_meter`) and forces that follow it stood still. Now they step on the scripts' clock and stop at `P`: `--script-time 8 --particle-time 8` draws what `--script-time 8` does. A still whose `P` is past `T` runs them on from the world the scripts left, as before; in a span or a list each frame has them at its own moment, up to `P`. A render with `--particle-time` and no scripts is unchanged.
+**What to do.** Nothing. A still that passed both flags to get the old picture of a moved emitter now gets the player's.
