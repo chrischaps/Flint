@@ -241,7 +241,10 @@ impl SceneRenderer {
             light_bind_group: &self.lights.bind_group,
             meshes: Vec::new(),
             particles: None,
+            own: None,
         };
+        // The feature items that draw their own coverage (ADR 0141)
+        let mut own: Vec<&DrawItem> = Vec::new();
         if !draws.is_empty() {
             let mut particles = false;
             let veils =
@@ -291,6 +294,11 @@ impl SceneRenderer {
                     }),
                     // Every particle draw goes in, as the upload sorted them
                     Draw::Particles(_) => particles = true,
+                    // Its kind's answer: its feature draws its coverage
+                    Draw::Feature(d) => match d.answers.coverage {
+                        crate::feature::Coverage::Own => own.push(item),
+                        crate::feature::Coverage::None => {}
+                    },
                     // Billboards and terrain don't blend (a billboard's alpha
                     // cuts it out, and what's kept writes depth, so the mask's
                     // own depth test leaves it out); a wireframe isn't a surface
@@ -307,6 +315,13 @@ impl SceneRenderer {
                 }
                 _ => None,
             };
+        }
+        let (features, lights) = (&self.features, &self.lights.bind_group);
+        let draw_own = |pass: &mut wgpu::RenderPass<'_>| {
+            features.draw_runs(pass, crate::feature::PassKind::StyleVeil, &own, lights)
+        };
+        if !own.is_empty() {
+            veil.own = Some(&draw_own);
         }
         if veil.meshes.iter().any(|m| m.woozy) {
             if let Some(pass) = &mut self.style_mask.passes.mask {
@@ -595,6 +610,25 @@ fn mask_draw<'a>(
             billboard_bind_group: &d.billboard_bind_group,
             texture_bind_group: &d.texture_bind_group,
         },
+        // A feature's item, by its kind's answers (ADR 0141): as a mesh,
+        // where its bounds are in view
+        Draw::Feature(d) => match (d.answers.styled, d.answers.geometry, &d.mesh) {
+            (true, crate::feature::Redraw::AsMesh, Some(m)) => {
+                if let (Some(f), Some((min, max))) = (frustum, d.bounds) {
+                    if !f.aabb_visible(min, max) {
+                        return None;
+                    }
+                }
+                MaskShape::Mesh {
+                    vertex_buffer: &m.vertex,
+                    index_buffer: &m.index,
+                    index_count: m.index_count,
+                    transform_bind_group: &m.transform,
+                    bones: None,
+                }
+            }
+            _ => return None,
+        },
         // A styled entity's echoes and particles stay unmasked
         Draw::Echo(_) | Draw::Particles(_) => return None,
     };
@@ -634,11 +668,24 @@ fn albedo_mesh(item: &DrawItem) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
             &d.material_bind_group,
             Some(&*d.bone_bind_group),
         ),
+        // A feature's opaque mesh whose kind answered `albedo` (ADR 0141)
+        Draw::Feature(d) if d.answers.albedo => {
+            let m = d.mesh.as_ref()?;
+            (
+                &m.vertex,
+                &m.index,
+                m.index_count,
+                &m.transform,
+                m.material.as_ref()?,
+                None,
+            )
+        }
         Draw::Static(_)
         | Draw::Terrain(_)
         | Draw::Billboard(_)
         | Draw::Echo(_)
-        | Draw::Particles(_) => return None,
+        | Draw::Particles(_)
+        | Draw::Feature(_) => return None,
     };
     Some(crate::style_albedo::AlbedoMesh {
         vertex_buffer,

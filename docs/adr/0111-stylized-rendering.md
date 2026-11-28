@@ -1,8 +1,8 @@
 # ADR 0111: Stylized rendering — one screen grid, per-entity selection, a pass framework
 
 *Accepted 2026-11-06. Epic #260; decided by the spike #261 and built in #262-#279.
-Book: [Stylized Rendering](../book/src/guides/stylized-rendering.md) (the guide) and
-[Stylize Passes](../book/src/concepts/stylize-passes.md) (the reference).
+Book: [Stylized Rendering](https://docs.chaps.dev/flint/guides/stylized-rendering.html) (the guide) and
+[Stylize Passes](https://docs.chaps.dev/flint/concepts/stylize-passes.html) (the reference).
 Spike write-up: [docs/design/ascii-spike.md](../design/ascii-spike.md).*
 
 ## Context

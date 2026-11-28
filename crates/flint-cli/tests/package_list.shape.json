@@ -21,15 +21,27 @@
     "archetypes": "array",
     "scene_tables": "array",
     "script_modules": "array",
-    "commands": "array"
+    "commands": "array",
+    "flags": "array",
+    "specs": "array",
+    "fields": "array"
   },
   "packages": [
     ["engine", "kernel"],
+    ["animation", "standard"],
+    ["audio", "standard"],
     ["debug-hud", "standard"],
+    ["first-person", "standard"],
+    ["flipbook", "standard"],
+    ["particles", "standard"],
+    ["physics", "standard"],
     ["procgen", "standard"],
+    ["rig", "standard"],
+    ["terrain", "standard"],
     ["ai", "feature"],
     ["living", "feature"],
     ["music", "feature"],
-    ["rhythm", "feature"]
+    ["rhythm", "feature"],
+    ["vehicle", "feature"]
   ]
 }

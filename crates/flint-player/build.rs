@@ -2,17 +2,17 @@
 //!
 //! A browser can't list a directory over HTTP, so the web player carries
 //! `schemas/components`, `schemas/archetypes` and `schemas/scene` (the
-//! scene-level tables, #686), and the same folders of every
-//! `packages/<name>/schemas` (#1332), in the binary (about 140 KB of text). A game bundle's own schemas (#98) load over them. Writes
-//! `$OUT_DIR/engine_schemas.rs`; the desktop player never includes it.
+//! scene-level tables, #686), and the same folders of the
+//! `packages/<name>/schemas` (#1332) of each package this build has
+//! (#1529: a build without `living` carries no `living_prop`), in the
+//! binary (about 140 KB of text), each file under its package's name so a
+//! launcher that leaves a package off loads none of it. A game bundle's own
+//! schemas (#98) load over them. Writes `$OUT_DIR/engine_schemas.rs`; the
+//! desktop player never includes it.
 //!
-//! Also lists the player's scene subsystems (ADR 0117, #724): every file in
-//! `src/player_app/subsystems/` is a module with a `for_scene` builder, and
-//! `$OUT_DIR/subsystems.rs` declares each and lists its builder and its
-//! `POLICY` (the name a game state pauses it by, or `None`; #727) and its
-//! `SCRIPT_MODULES` (the script modules it owns, #698) and its `DEBUG_KEYS`
-//! (a `flint_runtime::DebugKeyGroup`, #717), so a new subsystem
-//! is one new file and no other edit.
+//! (It no longer lists the player's scene subsystems: since #1552 each
+//! package registers its own through the run's `flint_package::Registry`,
+//! from the list the binary's launcher hands the kernel.)
 //!
 //! And stamps the commit the engine's sources are at (#1290): a trace's
 //! `engine_commit` and a capture's `engine.commit` name the code the binary
@@ -27,30 +27,145 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+#[path = "launch_list.rs"]
+mod launch_list;
+
+/// `$OUT_DIR/package_list.rs` (#1555, ADR 0137 decision 5): the launcher's
+/// list, so `src/packages.rs` names no moved package.
+///
+/// - `ORDER`: every package's name, in the order packages register.
+/// - `PLAYER_PACKAGES`: the packages this crate has a part of, those whose
+///   `[build] features` are features of this crate, in that order.
+/// - `BUILT`: each of those features, and whether this build has it on.
+/// - `moved()`: the player part (`<crate>::player::PACKAGE`) of each
+///   package whose manifest names `[rust] player`, when this build has it.
+/// - `WITHOUT`: what the kernel knows of each of `PLAYER_PACKAGES` in any
+///   build (#1585): its `[provides]` components and scene tables, and its
+///   `[without]` words and policy names, so the "built without" line and
+///   the policy are the manifest's, not the source's.
+#[allow(clippy::disallowed_methods)] // a build script reads the host's disk
+fn package_list(engine: &Path) {
+    let manifests = launch_list::in_order(launch_list::read(engine));
+    launch_list::watch(&manifests);
+    let own: toml::Table = std::fs::read_to_string(engine.join("crates/flint-player/Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let features = own
+        .get("features")
+        .and_then(|f| f.as_table())
+        .cloned()
+        .unwrap_or_default();
+    let ours = |m: &launch_list::Manifest| {
+        !m.features.is_empty() && m.features.iter().all(|f| features.contains_key(f))
+    };
+    let mut out = String::new();
+    let names = |list: Vec<&str>| {
+        list.iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(
+        out,
+        "pub const ORDER: &[&str] = &[{}];",
+        names(manifests.iter().map(|m| m.name.as_str()).collect())
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "pub const PLAYER_PACKAGES: &[&str] = &[{}];",
+        names(
+            manifests
+                .iter()
+                .filter(|m| ours(m))
+                .map(|m| m.name.as_str())
+                .collect()
+        )
+    )
+    .unwrap();
+    let mut built: Vec<&str> = manifests
+        .iter()
+        .filter(|m| ours(m))
+        .flat_map(|m| m.features.iter().map(String::as_str))
+        .collect();
+    built.dedup();
+    writeln!(out, "pub const BUILT: &[(&str, bool)] = &[").unwrap();
+    for feature in built {
+        let on = launch_list::built(&[feature.to_string()]);
+        writeln!(out, "    ({feature:?}, {on}),").unwrap();
+    }
+    writeln!(out, "];").unwrap();
+    writeln!(
+        out,
+        "pub fn moved() -> Vec<&'static dyn flint_package::Package> {{\n    vec!["
+    )
+    .unwrap();
+    for krate in launch_list::players(&manifests) {
+        writeln!(out, "        &::{krate}::player::PACKAGE,").unwrap();
+    }
+    writeln!(out, "    ]\n}}").unwrap();
+    let list = |items: &[String]| {
+        let quoted: Vec<String> = items.iter().map(|i| format!("{i:?}")).collect();
+        format!("&[{}]", quoted.join(", "))
+    };
+    writeln!(out, "pub const WITHOUT: &[crate::packages::Without] = &[").unwrap();
+    for m in manifests.iter().filter(|m| ours(m)) {
+        writeln!(
+            out,
+            "    crate::packages::Without {{ package: {:?}, components: {}, scene_tables: {}, archetypes: {}, does: {:?}, policies: {} }},",
+            m.name,
+            list(&m.components),
+            list(&m.scene_tables),
+            list(&m.archetypes),
+            m.does,
+            list(&m.policies),
+        )
+        .unwrap();
+    }
+    writeln!(out, "];").unwrap();
+    let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("package_list.rs");
+    std::fs::write(dest, out).unwrap();
+}
+
 // A build script runs on the host at compile time, never in the browser, so
 // the vfs rule on file reads (the root clippy.toml, #97) doesn't apply.
 #[allow(clippy::disallowed_methods)]
 fn main() {
     let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // The engine's schemas, then each package's (`packages/<name>/schemas`,
-    // by name: the order the resolver brings them in, #1332)
+    // by name: the order the resolver brings them in, #1332), only of the
+    // packages this build has (#1529): one with no `[build] features` is
+    // in every build
     let packages = engine.join("packages");
     println!("cargo:rerun-if-changed={}", packages.display());
-    let mut package_dirs: Vec<PathBuf> = std::fs::read_dir(&packages)
+    let manifests = launch_list::read(&engine);
+    let built = |name: &str| {
+        manifests
+            .iter()
+            .find(|m| m.name == name)
+            .is_none_or(|m| m.features.is_empty() || launch_list::built(&m.features))
+    };
+    let mut package_dirs: Vec<(String, PathBuf)> = std::fs::read_dir(&packages)
         .map(|rd| {
-            rd.filter_map(|e| Some(e.ok()?.path().join("schemas")))
-                .collect()
+            rd.filter_map(|e| {
+                let path = e.ok()?.path();
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((name, path.join("schemas")))
+            })
+            .collect()
         })
         .unwrap_or_default();
-    package_dirs.retain(|d| d.is_dir());
+    package_dirs.retain(|(name, d)| d.is_dir() && built(name));
     package_dirs.sort();
-    let roots: Vec<PathBuf> = std::iter::once(engine.join("schemas"))
-        .chain(package_dirs)
-        .collect();
+    let roots: Vec<(String, PathBuf)> =
+        std::iter::once(("engine".to_string(), engine.join("schemas")))
+            .chain(package_dirs)
+            .collect();
     let mut out = String::new();
     for kind in ["components", "archetypes", "scene"] {
-        let mut files: Vec<PathBuf> = Vec::new();
-        for root in &roots {
+        let mut files: Vec<(&str, PathBuf)> = Vec::new();
+        for (package, root) in &roots {
             let dir = root.join(kind);
             // Only a folder that is there: cargo takes a watched path that
             // is missing as changed, so every build rebuilt this crate and
@@ -65,17 +180,28 @@ fn main() {
                 .unwrap_or_default();
             here.retain(|p| p.extension().is_some_and(|e| e == "toml"));
             here.sort();
-            files.extend(here);
+            files.extend(here.into_iter().map(|p| (package.as_str(), p)));
         }
-        writeln!(out, "pub const {}: &[&str] = &[", kind.to_uppercase()).unwrap();
-        for file in files {
-            writeln!(out, "    include_str!({:?}),", file.display().to_string()).unwrap();
+        // Each file with the package it is of
+        writeln!(
+            out,
+            "pub const {}: &[(&str, &str)] = &[",
+            kind.to_uppercase()
+        )
+        .unwrap();
+        for (package, file) in files {
+            writeln!(
+                out,
+                "    ({package:?}, include_str!({:?})),",
+                file.display().to_string()
+            )
+            .unwrap();
         }
         writeln!(out, "];").unwrap();
     }
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("engine_schemas.rs");
     std::fs::write(dest, out).unwrap();
-    subsystems();
+    package_list(&engine);
     commit();
     profile();
     main_thread_stack();
@@ -161,76 +287,4 @@ fn commit() {
         .unwrap_or_default();
     println!("cargo:rustc-env=ENGINE_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=ENGINE_BUILD_SUBDIR={subdir}");
-}
-
-/// `$OUT_DIR/subsystems.rs`: a module for each `src/player_app/subsystems/*.rs`,
-/// in file-name order, `for_scene_builders()` listing their `for_scene`
-/// in that order, and `subsystem_policies()` their `POLICY` names. A file that opens with `#![cfg(test)]` is a test's own and
-/// is listed only in test builds.
-#[allow(clippy::disallowed_methods)]
-fn subsystems() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/player_app/subsystems");
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|rd| rd.filter_map(|e| Some(e.ok()?.path())).collect())
-        .unwrap_or_default();
-    files.retain(|p| p.extension().is_some_and(|e| e == "rs"));
-    files.sort();
-    let mut mods = String::new();
-    let mut pushes = String::new();
-    let mut policies = String::new();
-    let mut modules = String::new();
-    let mut keys = String::new();
-    for file in &files {
-        println!("cargo:rerun-if-changed={}", file.display());
-        let name = file.file_stem().unwrap().to_string_lossy().to_string();
-        let text = std::fs::read_to_string(file).unwrap_or_default();
-        let cfg = if text.lines().any(|l| l.trim() == "#![cfg(test)]") {
-            "#[cfg(test)] "
-        } else {
-            ""
-        };
-        let path = file.display().to_string();
-        writeln!(mods, "#[path = {path:?}]").unwrap();
-        writeln!(mods, "pub(crate) mod {name};").unwrap();
-        writeln!(pushes, "    {cfg}builders.push({name}::for_scene);").unwrap();
-        writeln!(policies, "    {cfg}names.extend({name}::POLICY);").unwrap();
-        writeln!(
-            modules,
-            "    {cfg}modules.extend({name}::SCRIPT_MODULES.iter().copied());"
-        )
-        .unwrap();
-        writeln!(keys, "    {cfg}groups.push({name}::DEBUG_KEYS);").unwrap();
-    }
-    let mut out =
-        String::from("// Generated by build.rs from src/player_app/subsystems/ (#724).\n");
-    out.push_str(&mods);
-    out.push_str("\n/// Every scene subsystem's builder, in file-name order.\n");
-    out.push_str("#[allow(clippy::vec_init_then_push)]\n");
-    out.push_str("pub(crate) fn for_scene_builders() -> Vec<BuildForScene> {\n");
-    out.push_str("    let mut builders: Vec<BuildForScene> = Vec::new();\n");
-    out.push_str(&pushes);
-    out.push_str("    builders\n}\n");
-    out.push_str("\n/// The names a game state's policy may give the scene subsystems.\n");
-    out.push_str("pub(crate) fn subsystem_policies() -> Vec<&'static str> {\n");
-    out.push_str("    let mut names: Vec<&'static str> = Vec::new();\n");
-    out.push_str(&policies);
-    out.push_str("    names\n}\n");
-    out.push_str("\n/// The script modules the scene subsystems own, in file-name order (#698).\n");
-    out.push_str(
-        "pub(crate) fn subsystem_script_modules() -> Vec<&'static dyn flint_script::ScriptModule> {\n",
-    );
-    out.push_str(
-        "    let mut modules: Vec<&'static dyn flint_script::ScriptModule> = Vec::new();\n",
-    );
-    out.push_str(&modules);
-    out.push_str("    modules\n}\n");
-    out.push_str("\n/// Each file's `DEBUG_KEYS`: its debug keys and when they are live (#717).\n");
-    out.push_str("#[allow(clippy::vec_init_then_push)]\n");
-    out.push_str("pub(crate) fn subsystem_debug_keys() -> Vec<flint_runtime::DebugKeyGroup> {\n");
-    out.push_str("    let mut groups: Vec<flint_runtime::DebugKeyGroup> = Vec::new();\n");
-    out.push_str(&keys);
-    out.push_str("    groups\n}\n");
-    let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join("subsystems.rs");
-    std::fs::write(dest, out).unwrap();
 }

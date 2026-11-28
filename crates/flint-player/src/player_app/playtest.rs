@@ -394,14 +394,21 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
             anyhow::bail!("--screenshot-every must be over 0 (got {every})");
         }
     }
-    let scene = options.scene.clone();
+    // Cleaned, as `flint play` cleans it (#1703): `../x.scene.toml` from a
+    // subfolder is the project's scene, seen from where it really is
+    let scene = flint_core::project::clean_path(Path::new(&options.scene))
+        .to_string_lossy()
+        .into_owned();
     let scene_path = Path::new(&scene);
-    let (registry, schema_dirs) =
-        match flint_schema::SchemaRegistry::resolve(Some(scene_path), &options.schemas) {
-            Ok(loaded) => loaded,
-            Err(flint_core::FlintError::SchemaDirs(e)) => return Err(e.into()),
-            Err(e) => return Err(e).context("Failed to load schemas"),
-        };
+    // Only the packages this player has bring their schemas (#1529)
+    let schema_dirs = crate::packages::built_schema_dirs(flint_core::project::schema_dirs(
+        Some(scene_path),
+        &options.schemas,
+    )?);
+    let mut registry = flint_schema::SchemaRegistry::load_from_directories(&schema_dirs.dirs)
+        .context("Failed to load schemas")?;
+    registry.set_packages(schema_dirs.packages.clone());
+    crate::packages::mark_built_without(&mut registry);
     for script in &options.test_scripts {
         if !flint_core::vfs::exists(script) {
             anyhow::bail!(
@@ -428,11 +435,9 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
             })
         })
         .transpose()?;
-    #[cfg_attr(not(feature = "living"), allow(unused_mut))]
     let (world, mut scene_file) = flint_scene::load_scene(&scene, &registry)
         .with_context(|| flint_scene::load_failed(&scene))?;
-    #[cfg(feature = "living")]
-    flint_procgen::settle_scene(&mut scene_file, scene_path)
+    crate::settle_scene(&mut scene_file, scene_path)
         .with_context(|| flint_scene::load_failed(scene_path))?;
 
     let mut app = PlayerApp::with_audio(
@@ -441,7 +446,7 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         false,
         None,
         scene_file.scene.input_config.clone(),
-        flint_audio::AudioSystem::silent(),
+        flint_package::sound::Output::Silent,
     );
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
@@ -614,7 +619,9 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         }
     });
     let ended = loop {
-        let now = app.core.clock.total_time;
+        // The run's clock (#1760): --exit-after and --timeout count from
+        // the first frame, as a take's do
+        let now = app.core.run_time();
         if let Some(t) = exit_after {
             if now + 1e-9 >= t {
                 break Ended::ExitAfter;
@@ -657,7 +664,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
             break Ended::QuitGame;
         }
     };
-    let now = app.core.clock.total_time;
+    let now = app.core.run_time();
     if let Some(script) = &mut app.capture.input_script {
         script.finish(now);
     }

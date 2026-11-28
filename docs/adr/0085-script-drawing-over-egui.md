@@ -63,4 +63,4 @@ painter, on `LayerId::new(Order::Middle, "flint_script_over_ui")`.
   2026-10-17"
 - Code now: `crates/flint-script/src/context.rs` (`push_over_ui`),
   `crates/flint-player/src/player_app/hud_render.rs` (`over_ui_layer`);
-  book: [Scripting](../book/src/concepts/scripting.md), "Over the UI"
+  book: [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html), "Over the UI"

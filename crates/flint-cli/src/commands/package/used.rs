@@ -5,19 +5,32 @@
 //! What counts as a use, each mapped to its owner by the manifests:
 //!
 //! - an entity's component and archetype, in a scene, a chunk or a prefab;
+//! - a field it writes that a package other than the component's gives
+//!   its meaning (`[provides] fields`: `music_session.chart` is rhythm's,
+//!   #1581);
 //! - a scene's top-level table (`[living]`, `[wooze]`);
 //! - a script's call of a function in a package's script module (the
 //!   script checker's walk, so a comment or a string is no call);
-//! - a model or texture named by a procgen spec (a string that names one
-//!   of the project's specs, or a `*.procgen.toml` path): `procgen`'s.
+//! - a model or texture named by a spec (a string that names one of the
+//!   project's spec files, or a path one of them is spelled by): the
+//!   package whose `[provides] specs` names the file (`*.procgen.toml`,
+//!   #1595).
 //!
 //! Then what those packages require comes along, said as `required by`. The
 //! kernel is every game's and is never listed.
+//!
+//! A standard package is in unless a game writes `name = false`, so a list
+//! of what was found still gives the game every standard package. One that
+//! the scan could have seen used and didn't is named with the line that
+//! leaves it out (#1536): `procgen = false   # nothing scanned uses it`.
+//! It is printed, never written: writing it changes what `flint build`
+//! gives a game whose table is empty today. `debug-hud` is never named:
+//! its use is the F3/F4 panels, which no file says.
 
 use super::{packages_dir_for, Packages};
 use crate::output::{self, Answer};
 use anyhow::{Context, Result};
-use flint_core::package::{Kind, Tier};
+use flint_core::package::{spec_ending, Kind, Package, PackageList, Tier, Wanted};
 use flint_core::project::{shown, Project};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,29 +101,31 @@ fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, 
         });
     };
 
-    // The project's procgen specs, by the name each states, else its stem
-    let specs: BTreeSet<String> = files
+    // The package a spec file's assets are made by: the one whose
+    // `[provides] specs` names the file (#1595)
+    let spec_owner = |file: &str| packages.spec_owner(file).filter(|p| p.tier != Tier::Kernel);
+    // The project's spec files, by the name each states, else its stem,
+    // each with its package
+    let specs: BTreeMap<String, String> = files
         .iter()
-        .filter(|f| f.ends_with(".procgen.toml"))
         .filter_map(|f| {
+            let owner = spec_owner(f)?;
+            let ending = owner
+                .provides
+                .specs
+                .iter()
+                .filter_map(|s| spec_ending(s))
+                .find(|e| f.ends_with(e))?;
             let text = std::fs::read_to_string(root.join(f)).ok()?;
             let stated = text
                 .parse::<toml::Table>()
                 .ok()
                 .and_then(|t| t.get("meta")?.get("name")?.as_str().map(str::to_string));
-            let stem = Path::new(f)
-                .file_name()?
-                .to_string_lossy()
-                .trim_end_matches(".procgen.toml")
-                .to_string();
-            Some(stated.unwrap_or(stem))
+            let name = Path::new(f).file_name()?.to_string_lossy().to_string();
+            let stem = name.strip_suffix(ending)?.to_string();
+            Some((stated.unwrap_or(stem), owner.name.clone()))
         })
         .collect();
-    let procgen = packages
-        .packages
-        .iter()
-        .find(|p| p.name == "procgen" && p.tier != Tier::Kernel)
-        .map(|p| p.name.clone());
 
     for file in files {
         let is_scene = file.ends_with(".scene.toml") || file.ends_with(".chunk.toml");
@@ -137,26 +152,35 @@ fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, 
                         ("archetype", toml::Value::String(a)) => {
                             add(Kind::Archetype, a, file, &mut found)
                         }
-                        (_, toml::Value::Table(_)) => add(Kind::Component, key, file, &mut found),
+                        (_, toml::Value::Table(fields)) => {
+                            add(Kind::Component, key, file, &mut found);
+                            // A field another package gives its meaning:
+                            // `music_session.chart` is rhythm's (#1581)
+                            for field in fields.keys() {
+                                add(Kind::Field, &format!("{key}.{field}"), file, &mut found);
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
         }
-        if let Some(procgen) = &procgen {
-            let mut named = BTreeSet::new();
-            strings(&toml::Value::Table(doc), &mut |s| {
-                if s.ends_with(".procgen.toml") || specs.contains(s) {
-                    named.insert(s.to_string());
-                }
-            });
-            for spec in named {
-                found.entry(procgen.clone()).or_default().uses.insert(Use {
-                    file: file.clone(),
-                    kind: "spec",
-                    item: spec,
-                });
+        // A string naming a spec: a path of one, or a name one states
+        let mut named = BTreeMap::new();
+        strings(&toml::Value::Table(doc), &mut |s| {
+            let owner = spec_owner(s)
+                .map(|p| p.name.clone())
+                .or_else(|| specs.get(s).cloned());
+            if let Some(owner) = owner {
+                named.insert(s.to_string(), owner);
             }
+        });
+        for (spec, owner) in named {
+            found.entry(owner).or_default().uses.insert(Use {
+                file: file.clone(),
+                kind: Kind::Spec.noun(),
+                item: spec,
+            });
         }
     }
 
@@ -196,6 +220,72 @@ fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, 
         }
     }
     found
+}
+
+/// The comment a line that leaves a package out ends with.
+const NOTHING_USES_IT: &str = "# nothing scanned uses it";
+
+/// Whether the scan can see `p` used: it provides a component, archetype,
+/// scene table, script module, spec file (procgen's, used by the specs
+/// a file names) or a field of another's component. A package of crates and commands alone (`debug-hud`,
+/// the F3/F4 panels) is used where no file says so.
+fn seen_by_scan(p: &Package) -> bool {
+    [
+        Kind::Component,
+        Kind::Archetype,
+        Kind::SceneTable,
+        Kind::ScriptModule,
+        Kind::Spec,
+        Kind::Field,
+    ]
+    .into_iter()
+    .any(|k| !p.provides.of(k).is_empty())
+}
+
+/// The standard packages nothing scanned uses that the scan could have
+/// seen used, in package order: each can be left out with `name = false`.
+/// Passed over: one with no build switch (it can't be dropped yet), one
+/// `[packages]` already names (set to `false`, or listed with a version,
+/// which `unused` reports), and one a listed package requires, since
+/// `false` there is a `bad-manifest`.
+fn left_out_lines(
+    packages: &Packages,
+    found: &BTreeMap<String, Found>,
+    listed: Option<&PackageList>,
+) -> Vec<String> {
+    // What the packages listed with a version bring, as the resolver does
+    let mut brought: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<String> = listed
+        .map(|l| {
+            l.entries
+                .iter()
+                .filter(|e| matches!(e.wanted, Wanted::Version(_)))
+                .map(|e| e.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    while let Some(name) = queue.pop() {
+        if let Some(p) = packages.get(&name) {
+            for needed in p.requires.keys() {
+                if brought.insert(needed.clone()) {
+                    queue.push(needed.clone());
+                }
+            }
+        }
+    }
+    packages
+        .packages
+        .iter()
+        .filter(|p| p.tier == Tier::Standard && !p.features.is_empty() && seen_by_scan(p))
+        .filter(|p| !found.contains_key(&p.name) && !brought.contains(&p.name))
+        .filter(|p| listed.and_then(|l| l.get(&p.name)).is_none())
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// `procgen = false   # nothing scanned uses it`
+fn left_out_line(name: &str) -> String {
+    format!("{name} = false   {NOTHING_USES_IT}")
 }
 
 /// Every string in `value`, at any depth.
@@ -348,21 +438,53 @@ fn answer(
             unused.join(", ")
         ));
     }
+    let leave_out = left_out_lines(packages, found, listed);
+    // `--write` never writes one: it would change what `flint build` gives
+    // a game whose table is empty today
+    const YOURS: &str = "(a `= false` line is yours to add: `--write` never writes one, since \
+                         it changes what `flint build` gives the game)\n";
     match written {
-        Some(file) => text.push_str(&format!("wrote [packages] in {}\n", here(file))),
+        Some(file) => {
+            text.push_str(&format!("wrote [packages] in {}\n", here(file)));
+            if !leave_out.is_empty() {
+                text.push_str("\nnot written, under [packages]:\n");
+                for name in &leave_out {
+                    text.push_str(&left_out_line(name));
+                    text.push('\n');
+                }
+                text.push('\n');
+                text.push_str(YOURS);
+            }
+        }
         None => {
             text.push_str("\n[packages]\n");
             for line in &lines {
                 text.push_str(line);
                 text.push('\n');
             }
-            text.push_str("\n(`--write` adds these to flint.toml)\n");
+            for name in &leave_out {
+                text.push_str(&left_out_line(name));
+                text.push('\n');
+            }
+            text.push('\n');
+            match (lines.is_empty(), leave_out.is_empty()) {
+                (_, true) => text.push_str("(`--write` adds these to flint.toml)\n"),
+                (false, false) => {
+                    text.push_str("(`--write` adds the `\"*\"` lines to flint.toml)\n");
+                    text.push_str(YOURS);
+                }
+                (true, false) => text.push_str(YOURS),
+            }
         }
     }
     let json: Value = json!({
         "root": here(&project.root),
         "packages": json_packages,
         "lines": lines,
+        "leave_out": leave_out.iter().map(|name| json!({
+            "name": name,
+            "line": format!("{name} = false"),
+        })).collect::<Vec<_>>(),
         "unused": unused,
         "written": written.map(|f| here(f)),
     });
@@ -387,7 +509,8 @@ mod tests {
         let found = scan(&root, &files, &engine_packages());
         assert_eq!(
             found.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["living", "procgen"]
+            // Its walker is the first-person package's (#1618)
+            ["first-person", "living", "physics", "procgen"]
         );
         let living = &found["living"];
         assert!(living
@@ -401,7 +524,102 @@ mod tests {
         assert!(found["procgen"].required_by.contains("living"));
         assert_eq!(
             lines(&engine_packages(), &found),
-            ["procgen = \"*\"", "living = \"*\""]
+            [
+                "first-person = \"*\"",
+                "physics = \"*\"",
+                "procgen = \"*\"",
+                "living = \"*\""
+            ]
+        );
+        // Procgen is used, so it isn't named to leave out; nothing scanned
+        // animates (#1620), emits (#1622) or poses (#1621), so animation,
+        // flipbook, particles and rig are, the grove has no terrain (#1623)
+        // and makes no sound (#1619)
+        assert_eq!(
+            left_out_lines(&engine_packages(), &found, None),
+            [
+                "animation",
+                "audio",
+                "flipbook",
+                "particles",
+                "rig",
+                "terrain"
+            ]
+        );
+    }
+
+    /// #1536: a scene that names no procgen spec gives `procgen = false`
+    /// as a line to add, and never `debug-hud`, which no file can show used.
+    #[test]
+    fn a_scene_naming_no_spec_names_procgen_to_leave_out_and_never_debug_hud() {
+        let packages = engine_packages();
+        let root = super::super::built_from().join("tests/fixtures/scenes");
+        let files = vec!["pbr_test.scene.toml".to_string()];
+        let found = scan(&root, &files, &packages);
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            left_out_lines(&packages, &found, None),
+            [
+                "animation",
+                "audio",
+                "first-person",
+                "flipbook",
+                "particles",
+                "physics",
+                "procgen",
+                "rig",
+                "terrain"
+            ]
+        );
+        assert_eq!(
+            left_out_line("procgen"),
+            "procgen = false   # nothing scanned uses it"
+        );
+        let debug_hud = packages.get("debug-hud").expect("the engine has debug-hud");
+        assert_eq!(debug_hud.tier, Tier::Standard);
+        assert!(!seen_by_scan(debug_hud));
+
+        // A line [packages] already has, or a listed package that needs
+        // procgen, keeps it from being named; particles, which nothing
+        // there needs, is named still (#1622)
+        let list = |lines: &[(&str, Wanted)]| PackageList {
+            file: PathBuf::from("flint.toml"),
+            entries: lines
+                .iter()
+                .map(|(name, wanted)| flint_core::package::Listed {
+                    name: name.to_string(),
+                    wanted: wanted.clone(),
+                })
+                .collect(),
+        };
+        let any = || Wanted::Version("*".into());
+        for listed in [
+            list(&[("procgen", Wanted::Off)]),
+            list(&[("procgen", any())]),
+            list(&[("ai", any())]),
+            list(&[("living", any())]),
+        ] {
+            // Procgen isn't named once listed, or needed by what is
+            assert!(
+                !left_out_lines(&packages, &found, Some(&listed))
+                    .iter()
+                    .any(|p| p == "procgen"),
+                "{listed:?}"
+            );
+        }
+        // A listed package that needs nothing standard leaves it named
+        assert_eq!(
+            left_out_lines(&packages, &found, Some(&list(&[("music", any())]))),
+            [
+                "animation",
+                "first-person",
+                "flipbook",
+                "particles",
+                "physics",
+                "procgen",
+                "rig",
+                "terrain"
+            ]
         );
     }
 }

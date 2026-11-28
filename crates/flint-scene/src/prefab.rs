@@ -246,6 +246,7 @@ mod tests {
                 description: None,
                 input_config: None,
                 preload_audio: true,
+                prewarm: None,
             },
             camera: None,
             environment: None,

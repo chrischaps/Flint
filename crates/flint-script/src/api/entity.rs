@@ -209,16 +209,24 @@ pub(crate) fn register(api: &mut ScriptApi) {
         Ok(())
     });
 
-    m.func("get_rotation", "The entity's Euler rotation, degrees.")
-        .arg("id", Entity)
-        .returns(Map, "#{x, y, z}; empty when it has no transform")
-        .run(|call, (id,)| {
-            let world = call.world()?;
-            Ok(world
-                .get_transform(id)
-                .map(|t| xyz(t.rotation))
-                .unwrap_or_default())
-        });
+    // #1764: physics writes a moving body's pose as rotation_quat, so reading
+    // `rotation` alone gave the scene's angles for a body lying on its side.
+    m.func(
+        "get_rotation",
+        "The rotation the entity renders with, as Euler degrees.",
+    )
+    .arg("id", Entity)
+    .returns(
+        Map,
+        "#{x, y, z}: rotation_quat converted (x, z in -180..180, y in -90..90), else rotation as written; empty when it has no transform",
+    )
+    .run(|call, (id,)| {
+        let world = call.world()?;
+        Ok(world
+            .get_transform(id)
+            .map(|t| xyz(t.effective_euler_deg()))
+            .unwrap_or_default())
+    });
 
     m.func(
         "set_rotation",
@@ -592,21 +600,8 @@ pub(crate) fn register(api: &mut ScriptApi) {
         .returns(Num, "0 when it has none")
         .run(|call, (id,)| Ok(call.world()?.view(id, comp::JOINT).f64("motor_target", 0.0)));
 
-    m.func(
-        "get_joint_position",
-        "The simulated joint coordinate from its rest pose: hinge degrees or prismatic metres.",
-    )
-    .arg("id", Entity)
-    .returns(
-        Num,
-        "the coordinate, or () when there is no physics or no such joint",
-    )
-    .run(
-        |call, (id,)| match call.physics().and_then(|p| p.joint_position(id)) {
-            Some(v) => Dynamic::from(v as f64),
-            None => Dynamic::UNIT,
-        },
-    );
+    // `get_joint_position` is the physics package's (`physics`, #1617):
+    // it asks the simulation
 
     // ── Interactables ──
     m.func(
@@ -618,7 +613,8 @@ pub(crate) fn register(api: &mut ScriptApi) {
         "#{entity, prompt_text, interaction_type, distance}, or () when none is in range",
     )
     .run(|call, ()| {
-        Ok(match crate::engine::find_nearest_interactable(call.world()?) {
+        let player = call.ctx_ref().player;
+        Ok(match crate::engine::find_nearest_interactable(call.world()?, player) {
             Some(nearest) => {
                 let mut map = rhai::Map::new();
                 map.insert(

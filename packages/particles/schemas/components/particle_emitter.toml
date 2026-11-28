@@ -1,0 +1,79 @@
+[component.particle_emitter]
+description = "Inline GPU-instanced particle emitter: one emitter, read by the same reader as an emitter of a *.particles.toml asset (use particle_effect for several). Modern keys (lifetime, speed, size, color, shape = { kind = .. }) win over the legacy flat ones (lifetime_min, size_start, shape_radius); the reader checks each `any` key's form (ADR 0068)"
+
+# Every key here is one `flint_particles::EmitterDef` reads, and every key it
+# reads is here (`known_keys_are_the_structs_fields`). A `default` is written
+# into the component by the loader when the scene leaves the key out, so a
+# key gets one only when the reader falls back to that same value without
+# it: a legacy key's default would otherwise outvote its modern key
+# (`rotation_min` over `rotation`, #1051; `tests/inline_component.rs`).
+
+[component.particle_emitter.fields]
+name = { type = "string", description = "The emitter's name, which on_death / on_birth / on_life of an effect's other emitters target" }
+extends = { type = "string", description = "In a *.particles.toml: the emitter of the same effect this one starts from, its keys with this table's over them (a table merges key by key, an array replaces). An inline particle_emitter has none to extend, so writing it is a problem" }
+lifetime = { type = "any", description = "Particle lifetime in seconds: a number or [min, max]. Wins over lifetime_min / lifetime_max" }
+speed = { type = "any", description = "Initial speed: a number or [min, max]. Wins over speed_min / speed_max" }
+size = { type = "any", description = "Size over life, per axis: a curve of [w, h] (a constant, { start, end } or { keys = [{ t, v }], interp }). Wins over size_start / size_end" }
+size_scale = { type = "any", description = "Random per-particle size multiplier: a number or [min, max] (1 when unset)" }
+color = { type = "any", description = "RGBA over life: a curve of [r, g, b, a]. Wins over color_start / color_end" }
+alpha = { type = "any", description = "Alpha multiplier over life: a curve of numbers" }
+brightness = { type = "any", description = "Random per-particle RGB multiplier: a number or [min, max] (1 when unset)" }
+rotation = { type = "any", description = "Initial rotation in degrees: a number or [min, max] ([0, 360] when unset). rotation_min / rotation_max win when written" }
+angular_velocity = { type = "any", description = "Spin in degrees per second: a number or [min, max] (0 when unset). angular_velocity_min / _max win when written" }
+speed_curve = { type = "any", description = "Speed multiplier over life: a curve of numbers" }
+bursts = { type = "array", element = "table", description = "Burst timeline: [{ time, count = n or [min, max], cycles, interval, probability }]" }
+prewarm = { type = "any", description = "Seconds this emitter has already run when the scene opens (0 to 120), or true for its longest lifetime: simulated at the fixed 1/60 s step before the first frame, so an ambient effect starts in its steady state" }
+forces = { type = "array", element = "table", description = "Forces: [{ kind = \"wind\" | \"drag\" | \"noise\" | \"vortex\" | \"attractor\", .. }]" }
+on_death = { type = "table", description = "Spawn into a sibling emitter when a particle dies: { emitter, count, inherit_velocity }" }
+on_birth = { type = "table", description = "Spawn into a sibling emitter when a particle is born: { emitter, count, inherit_velocity }" }
+on_life = { type = "table", description = "Spawn into a sibling emitter while a particle lives, a trail: { emitter, rate (per second), per_meter (per metre travelled), inherit_velocity }" }
+trail = { type = "table", description = "Reserved for ribbon trails ({ length, width }); read and ignored with a warning" }
+lighting = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "How much scene lighting tints the particles (0 = unlit)" }
+fog = { type = "bool", default = false, description = "Particles take the scene's fog" }
+emission_rate = { type = "f32", default = 10.0, min = 0.0, max = 10000.0, description = "Particles emitted per second (0 = burst-only)" }
+burst_count = { type = "i32", default = 0, min = 0, max = 10000, description = "Particles per burst" }
+max_particles = { type = "i32", default = 256, min = 1, max = 10000, description = "Maximum pool capacity" }
+lifetime_min = { type = "f32", default = 1.0, min = 0.01, max = 60.0, description = "Minimum particle lifetime in seconds" }
+lifetime_max = { type = "f32", default = 2.0, min = 0.01, max = 60.0, description = "Maximum particle lifetime in seconds" }
+speed_min = { type = "f32", default = 1.0, min = 0.0, max = 100.0, description = "Minimum initial speed" }
+speed_max = { type = "f32", default = 3.0, min = 0.0, max = 100.0, description = "Maximum initial speed" }
+direction = { type = "vec3", default = [0, 1, 0], description = "Base emission direction (local space)" }
+spread = { type = "f32", default = 15.0, min = 0.0, max = 180.0, description = "Random deviation angle in degrees" }
+gravity = { type = "vec3", default = [0, -9.81, 0], description = "Acceleration applied each frame (world space)" }
+damping = { type = "f32", default = 0.0, min = 0.0, max = 10.0, description = "Exponential velocity decay per second (frame-rate independent)" }
+size_start = { type = "f32", default = 0.1, min = 0.0, max = 10.0, description = "Particle size at birth" }
+size_end = { type = "f32", default = 0.0, min = 0.0, max = 10.0, description = "Particle size at death" }
+color_start = { type = "vec4", default = [1.0, 1.0, 1.0, 1.0], description = "RGBA color at birth" }
+color_end = { type = "vec4", default = [1.0, 1.0, 1.0, 0.0], description = "RGBA color at death" }
+texture = { type = "asset", kind = "particle-textures", default = "", description = "Sprite texture path, resolved against the scene dir then its parent (empty = white dot)" }
+stretch = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "Velocity-aligned billboard stretch (s): quad elongates along on-screen motion by |velocity|*stretch. 0 = normal camera-facing quad. Rain streaks ~0.03" }
+frames_x = { type = "i32", default = 1, min = 1, max = 64, description = "Sprite sheet columns" }
+frames_y = { type = "i32", default = 1, min = 1, max = 64, description = "Sprite sheet rows" }
+animate_frames = { type = "bool", default = false, description = "Auto-advance frames over lifetime" }
+blend_mode = { type = "enum", values = ["alpha", "additive", "premultiplied", "multiply"], default = "alpha", description = "Blend mode: alpha, additive, premultiplied or multiply" }
+shape = { type = "any", default = "point", description = "Emission shape: \"point\", \"sphere\", \"cone\" or \"box\" (sized by the shape_* keys), or a table { kind = \"cone\", radius, angle } / { kind = \"box\", extents }" }
+shape_radius = { type = "f32", min = 0.0, max = 100.0, description = "Radius for the sphere shape (0.5 when unset), or the spawn disc of a cone (cones spawn from a point unless set)" }
+shape_angle = { type = "f32", default = 30.0, min = 0.0, max = 180.0, description = "Half-angle for cone shape in degrees" }
+shape_offset = { type = "vec3", default = [0, 0, 0], description = "Spawn-region translation relative to the emitter position" }
+shape_axis_u = { type = "vec3", default = [0, 0, 0], description = "Box orientation: extents.x runs along this world direction (zero = axis-aligned)" }
+shape_axis_v = { type = "vec3", default = [0, 0, 0], description = "Box orientation: extents.y runs along this direction; extents.z along u×v (zero = axis-aligned)" }
+shape_extents = { type = "vec3", default = [0.5, 0.5, 0.5], description = "Half-extents for box shape" }
+world_space = { type = "bool", default = true, description = "Particles detach from emitter transform" }
+duration = { type = "f32", default = 0.0, min = 0.0, max = 3600.0, description = "Emitter duration (0 = infinite)" }
+looping = { type = "bool", default = true, description = "Loop emitter when duration expires" }
+playing = { type = "bool", default = false, description = "Current playback state" }
+autoplay = { type = "bool", default = true, description = "Start emitting on scene load" }
+local_axes = { type = "bool", default = false, description = "Rotate direction, shape_offset, shape axes and forces' centres, axes and wind with the entity's world rotation and scale distances by its scale (default off keeps world-space axes, ADR 0061)" }
+sort = { type = "enum", values = ["none", "back_to_front", "youngest_first", "oldest_first"], default = "none", description = "Draw order within the emitter: none, back_to_front, youngest_first, oldest_first" }
+frame_rate = { type = "f32", default = 0.0, min = 0.0, max = 240.0, description = "Sprite-sheet frames per second (0 = follow animate_frames)" }
+random_start_frame = { type = "bool", default = false, description = "Each particle starts on a random sprite-sheet frame" }
+rotation_min = { type = "f32", min = -3600.0, max = 3600.0, description = "Minimum initial rotation in degrees (legacy: written, it and rotation_max replace rotation; 0 when only rotation_max is)" }
+rotation_max = { type = "f32", min = -3600.0, max = 3600.0, description = "Maximum initial rotation in degrees (legacy; 360 when only rotation_min is written)" }
+angular_velocity_min = { type = "f32", min = -3600.0, max = 3600.0, description = "Minimum spin in degrees per second (legacy: written, it and angular_velocity_max replace angular_velocity)" }
+angular_velocity_max = { type = "f32", min = -3600.0, max = 3600.0, description = "Maximum spin in degrees per second (legacy; 0 when only angular_velocity_min is written)" }
+inherit_velocity = { type = "f32", default = 0.0, min = -10.0, max = 10.0, description = "Fraction of the emitter's own velocity added to new particles" }
+emission_per_meter = { type = "f32", default = 0.0, min = 0.0, max = 1000.0, description = "Particles spawned per metre the emitter moves (trails), in addition to emission_rate" }
+start_delay = { type = "f32", default = 0.0, min = 0.0, max = 3600.0, description = "Seconds to wait after play before emitting" }
+soft_distance = { type = "f32", default = 0.0, min = 0.0, max = 100.0, description = "Depth-fade distance for soft particles (0 = off; reserved for the soft-particle pass)" }
+fade_near = { type = "f32", default = 0.0, min = 0.0, max = 10000.0, description = "Camera distance below which particles fade out (0 = off; reserved)" }
+fade_far = { type = "f32", default = 0.0, min = 0.0, max = 10000.0, description = "Camera distance above which particles fade out (0 = off; reserved)" }

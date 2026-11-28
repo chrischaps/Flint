@@ -260,7 +260,9 @@ impl SceneRenderer {
         }
         self.quality.msaa = samples;
         // The whole set at once, so no pipeline can be left at the old count.
-        self.pipelines = self.pipelines.rebuilt(device, samples, &self.layouts);
+        self.pipelines = self
+            .pipelines
+            .rebuilt(device, samples, &self.layouts, &mut self.features);
 
         // The targets are remade at the new count by the next frame.
         self.msaa.drop_targets();

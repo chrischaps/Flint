@@ -63,7 +63,15 @@ fn viewer(path: &Path, device: &wgpu::Device, queue: &wgpu::Queue) -> ViewerApp 
         SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
     let config = ModelLoadConfig::from_scene_path(&scene_path);
     let binding = scene_binding(&scene_path);
-    stage_scene(&mut renderer, device, queue, &mut state, binding, &config);
+    stage_scene(
+        &mut renderer,
+        device,
+        queue,
+        &mut state,
+        binding,
+        &config,
+        &Default::default(),
+    );
     let authored =
         post_process_config_from_def(state.scene_post.as_ref().unwrap(), renderer.styles());
     renderer.set_post_process_config(authored);
@@ -122,7 +130,7 @@ fn committing_a_style_keeps_the_unsaved_bloom_and_fog_on_screen() {
 
     // Commit to scene, as the button does it, then what the viewer does
     // on the panel's styles_committed flag
-    let mut editor = flint_debug_ui::StylesEditor::default();
+    let mut editor = flint_widgets::StylesEditor::default();
     editor.set_scene_file(Some(path.clone()));
     let ascii = flint_render::stylize::builtin("ascii").unwrap();
     editor.commit(ascii, &mut tuned).unwrap();
@@ -202,7 +210,7 @@ fn a_commit_appends_its_keys_to_the_change_list() {
     let mut app = viewer(&path, device, queue);
     let mut tuned = tune(&mut app);
 
-    let mut editor = flint_debug_ui::StylesEditor::default();
+    let mut editor = flint_widgets::StylesEditor::default();
     editor.set_scene_file(Some(path.clone()));
     let ascii = flint_render::stylize::builtin("ascii").unwrap();
     editor.commit(ascii, &mut tuned).unwrap();

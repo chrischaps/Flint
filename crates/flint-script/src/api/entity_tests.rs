@@ -324,6 +324,42 @@ fn set_and_get_rotation_quat_round_trip() {
     );
 }
 
+/// #1764: a body physics has turned holds its pose in rotation_quat, with
+/// `rotation` still the scene's zeros. get_rotation reads the quaternion.
+#[test]
+fn get_rotation_reads_the_quaternion_a_body_renders_with() {
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    // 34.3 degrees about z, as the issue's hinged plank
+    let id = spawn_with_quat(&mut world, "plank", Some([0.0, 0.0, 0.295, 0.955]));
+    let ast = engine
+        .compile(
+            r#"
+        fn on_init() {
+            let me = self_entity();
+            let r = get_rotation(me);
+            set_field(me, "probe", "x", r.x);
+            set_field(me, "probe", "z", r.z);
+            // Back through set_rotation, the same pose
+            set_rotation(me, r.x, r.y, r.z);
+            let q = get_rotation_quat(me);
+            set_field(me, "probe", "qz", q.z);
+        }
+    "#,
+        )
+        .unwrap();
+    engine.add_script(id, ast, "test.rhai".into());
+    engine.call_inits(&mut world);
+
+    let comps = world.get_components(id).unwrap();
+    let field = |name: &str| {
+        flint_core::toml_util::toml_f64(comps.get_field("probe", name).unwrap()).unwrap()
+    };
+    assert!(field("x").abs() < 1e-3, "x {}", field("x"));
+    assert!((field("z") - 34.32).abs() < 0.05, "z {}", field("z"));
+    assert!((field("qz") - 0.2950).abs() < 1e-3, "qz {}", field("qz"));
+}
+
 #[test]
 fn set_joint_target_writes_motor_target() {
     let mut engine = ScriptEngine::new();
@@ -892,9 +928,9 @@ fn query_orders(names: &[&str]) -> Vec<Vec<String>> {
         store.set(&format!("seen_{name}"), toml::Value::Boolean(true));
     }
     let mut sm = flint_runtime::GameStateMachine::new();
-    let physics = flint_physics::PhysicsSystem::new();
+    let resources = flint_core::resources::Resources::new();
     let _world = crate::context::WorldScope::new(&engine.ctx, &mut world);
-    let _state = crate::context::StateScope::new(&engine.ctx, &mut sm, &mut store, &physics);
+    let _state = crate::context::StateScope::new(&engine.ctx, &mut sm, &mut store, &resources);
     let out: rhai::Array = engine
         .rhai_engine()
         .eval(

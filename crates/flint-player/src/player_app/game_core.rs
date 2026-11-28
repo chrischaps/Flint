@@ -19,20 +19,16 @@
 
 use super::perf::Phase;
 use super::style_commands::StyleApplied;
-use super::subsystem::{Stage, StageCtx, Subsystems};
-use flint_animation::AnimationSystem;
+use super::subsystem::{FixedCtx, Stage, StageCtx, Subsystems};
 use flint_core::project::Project;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_particles::ParticleSystem;
-use flint_physics::PhysicsSystem;
-#[cfg(feature = "procgen")]
-use flint_procgen::ProcGenResolver;
+use flint_package::surfaces::MadeTriangles;
 use flint_render::{Camera, SceneRenderer};
-use flint_runtime::state::{ANIMATION, AUDIO, PARTICLES, PHYSICS, SCRIPTS};
+use flint_runtime::state::{PHYSICS, SCRIPTS};
 use flint_runtime::{
-    EventBus, GameClock, GameEvent, GameStateMachine, InputState, PersistentStore, RuntimeSystem,
-    StateConfig,
+    EventBus, Eye, GameClock, GameEvent, GameStateMachine, InputState, PersistentStore, PlayerView,
+    RuntimeSystem, StateConfig,
 };
 use flint_script::context::ScriptCommand;
 use flint_script::{CameraOverrides, PostProcessOverrides, ScriptHost, ScriptSystem};
@@ -49,14 +45,12 @@ pub struct GameCore {
     /// asset search starts from.
     pub project: Project,
     pub clock: GameClock,
-    pub physics: PhysicsSystem,
     /// The frame's game events (#727): physics pushes its contacts at each
     /// fixed step, extensions, style tweens and scripts' `fire_event` their
     /// own, and the frame drains them before scripts run. Physics' `clear`
     /// at a transition leaves it alone.
     pub(crate) events: EventBus,
-    pub animation: AnimationSystem,
-    pub particles: ParticleSystem,
+
     pub script: ScriptSystem,
     /// Game states and the persistent store survive scene transitions. The
     /// machine knows the built-in systems and every scene subsystem's
@@ -70,23 +64,19 @@ pub struct GameCore {
     pub styles: flint_render::stylize::StyleRegistry,
     /// Entity style tweens (#370), stepped with game time.
     pub(crate) style_tweens: super::style_commands::StyleTweens,
-    /// Scripts' `tween`s of component fields (#734), stepped with them.
-    pub(crate) field_tweens: flint_script::FieldTweens,
     /// The renderer's config generation the scripts' style reader was
     /// last made from (#372).
     pub(crate) style_reader_generation: Option<u64>,
-    /// The procgen resolver: the scene's specs and generators, and the
-    /// frame budget its queue lends the living props.
-    #[cfg(feature = "procgen")]
-    pub(crate) procgen_resolver: ProcGenResolver,
-    /// The triangles of procgen and runtime meshes, for the `mesh` and
-    /// `convex` colliders that name them (#1222; `collider_meshes.rs`)
-    pub(crate) collider_sources: super::collider_meshes::ColliderSources,
-    /// The scene's living props (flint-living, #1024), beside the resolver
-    /// that makes their poses: added at load, before the living subsystem
-    /// exists, and kept across scenes for their pose cache.
-    #[cfg(feature = "living")]
-    pub(crate) living_props: flint_living::LivingProps,
+    /// The run's resources (ADR 0137 decision 2, #1550): what one package
+    /// lends another, which every subsystem context lends. What each listed
+    /// package puts in (`Registry::run_resources`: the procgen package's
+    /// resolver, with the scene's specs and generators and the frame budget
+    /// its queue lends the living props, `flint_procgen::player::resolver`);
+    /// with `living`, the scene's living props (flint-living, #1024: added
+    /// at load, before the living subsystem exists, and kept across scenes
+    /// for their pose cache: [`Self::living_props`]); in the player with
+    /// `debug-hud`, the F3/F4 panels (`flint_debug_ui::DebugPanels`).
+    pub(crate) resources: flint_package::Resources,
     /// What scripts asked of the frame (#697): the camera, post-processing,
     /// distance levers, cursor and touch, held from the command that asked
     /// to the step of the frame that applies each.
@@ -104,38 +94,53 @@ pub struct GameCore {
     /// the engine's own), for an input script's `expect event` / `wait
     /// event` (#714). `None`, and nothing kept, unless the run has checks.
     pub event_log: Option<Vec<(f64, String)>>,
+    /// The packages the project's `[packages]` lets in (#1334), as the
+    /// schema directories were named under it: a package it leaves out
+    /// runs no subsystem and enables no script module here, as `flint
+    /// check` calls its parts unlisted (#1528). `None`: every package this
+    /// build has is in.
+    pub(crate) packages: Option<flint_core::package::InUse>,
+    /// Game seconds the scenes of this run were prewarmed before their
+    /// first frames (#1760, `scene_prewarm.rs`): the game's clock has run
+    /// them, the run's own schedules (`--exit-after`, screenshots, an input
+    /// script, `hold_at`) count from the first frame drawn: [`Self::run_time`].
+    pub(crate) prewarmed: f64,
 }
 
 impl GameCore {
     /// A core for `world`, loaded from `scene_path`, with nothing started.
     pub fn new(world: FlintWorld, scene_path: String, project: Project) -> Self {
+        let mut resources = flint_package::Resources::new();
+        crate::packages::registry().make_resources(&mut resources);
+        // Who the game is played as (ADR 0138), there from the start so
+        // every reader finds one
+        resources.insert(PlayerView::default());
+        // The triangles of the meshes the asset makers make, by name, for
+        // the colliders that name them (#1222): the physics package reads
+        // them, the kernel only keeps them (#1617)
+        resources.insert(MadeTriangles::default());
         Self {
             subsystems: Default::default(),
             world,
             scene_path,
             project,
             clock: GameClock::new(),
-            physics: PhysicsSystem::new(),
             events: EventBus::new(),
-            animation: AnimationSystem::new(),
-            particles: ParticleSystem::new(),
+
             script: crate::script_system(),
             state_machine: super::subsystem::state_machine(),
             store: PersistentStore::new(),
             styles: Default::default(),
             style_tweens: Default::default(),
-            field_tweens: Default::default(),
             style_reader_generation: None,
-            #[cfg(feature = "procgen")]
-            procgen_resolver: ProcGenResolver::new(),
-            collider_sources: Default::default(),
-            #[cfg(feature = "living")]
-            living_props: Default::default(),
+            resources,
             script_requests: Default::default(),
             commands_warned: Default::default(),
             fixed_steps: 0,
             extension_modules: Vec::new(),
             event_log: None,
+            packages: None,
+            prewarmed: 0.0,
         }
     }
 }
@@ -146,14 +151,59 @@ impl GameCore {
     /// so a call into any other is "not enabled". Called whenever either
     /// list changes: a scene's subsystems built (before its scripts load) or
     /// dropped, an extension added.
+    ///
+    /// A module of a package the project's `[packages]` leaves out is never
+    /// enabled (#1528): its subsystem isn't built, and this holds for an
+    /// extension that declares one too.
+    /// The run's time: game time less what a scene's prewarm ran before its
+    /// first frame (#1760). What a launch's schedules are measured by, so a
+    /// take's `--exit-after` and `--screenshot-every` count from frame 1
+    /// whether or not its scene opens already running. Game time itself
+    /// (`total_time()`, the particles' and animation's clocks) includes it.
+    pub fn run_time(&self) -> f64 {
+        self.clock.total_time - self.prewarmed
+    }
+
     pub(crate) fn enable_script_modules(&mut self) {
         let mut modules = self.subsystems.script_modules();
+        let registry = crate::packages::registry();
+        for name in registry.modules_everywhere(self.packages.as_ref()) {
+            if !modules.contains(&name) {
+                modules.push(name);
+            }
+        }
         for name in &self.extension_modules {
             if !modules.contains(name) {
                 modules.push(name);
             }
         }
+        if let Some(in_use) = &self.packages {
+            modules.retain(|name| {
+                in_use
+                    .left_out_owner(flint_core::package::Kind::ScriptModule, name)
+                    .is_none()
+            });
+        }
         self.script.set_enabled_modules(modules);
+    }
+
+    /// Whether the project's `[packages]` leaves `package` out (#1528). With
+    /// no `[packages]` table nothing is left out.
+    pub(crate) fn leaves_out(&self, package: &str) -> bool {
+        self.packages
+            .as_ref()
+            .is_some_and(|in_use| !in_use.is_on(package))
+    }
+
+    /// The run's asset makers less those of a package the project's
+    /// `[packages]` leaves out (#1578), in the order registered: what every
+    /// moment of a made asset asks (the scene, spawned entities, the
+    /// frame, `pending`, the teardown), so a left-out package makes
+    /// nothing and its names are the file loader's.
+    pub(crate) fn asset_makers(&self) -> Vec<&'static dyn flint_package::assets::AssetMaker> {
+        crate::packages::registry()
+            .asset_makers_in(self.packages.as_ref())
+            .collect()
     }
 }
 
@@ -173,24 +223,14 @@ pub(crate) struct Lent<'a> {
     pub scene_file_writable: bool,
     /// What a debug key says when it has nothing to act on (#367).
     pub note: &'a mut super::key_note::KeyNote,
-    #[cfg(feature = "debug-hud")]
-    pub panels: &'a mut Vec<Box<dyn flint_debug_ui::DebugPanel>>,
-    /// The sound engine, when the host has one (the music plays on it).
-    pub audio: Option<&'a mut flint_audio::engine::AudioEngine>,
     /// The pads, when the host has them.
     pub pads: Option<super::subsystem::Pads<'a>>,
     /// The run's exit flag, when the host has a run to end.
     pub quit: Option<&'a mut bool>,
 }
 
-/// Where the sound's listener goes, when the camera moved it this frame.
-pub(crate) enum Listener {
-    /// The first-person camera, after the physics steps: where it is, and
-    /// its yaw and pitch.
-    FirstPerson(flint_core::Vec3, f32, f32),
-    /// A script moved the camera (a chase camera): to where it now looks.
-    ScriptCamera,
-}
+/// What [`GameCore::player_view`] reads when no view is in the resources.
+static NO_VIEW: PlayerView = PlayerView::NONE;
 
 /// The presentation's part in a frame: what [`step`] calls back. Every hook
 /// but [`FrameHost::lend`] has a default that does nothing, which is what a
@@ -225,9 +265,6 @@ pub(crate) trait FrameHost {
     /// the music session's conducted parameters (the music subsystem sets
     /// those at `Stage::PreScripts`).
     fn window_for_scripts(&mut self) {}
-
-    /// The camera moved the sound's listener.
-    fn listener(&mut self, _at: Listener) {}
 
     /// Whether this host is a capture (`flint render`): it steps no
     /// physics, and steps its own animation and particles on fixed steps
@@ -264,16 +301,19 @@ pub(crate) trait FrameHost {
     /// load, before animation and the renderer's sync see them (#1107).
     fn late_models(&mut self) {}
 
-    /// The frame's sound, before animation moves on: its triggers from the
-    /// game events, and the sources' update.
-    fn sound(&mut self, _policy: &StateConfig, _events: &[GameEvent]) {}
-
     /// Animation has posed the skeletons: their bones to the GPU.
     fn bones_posed(&mut self) {}
 
     /// After the procgen stage: the renderer's sync with the world, the
     /// scripts' post-processing for the frame and their quality settings.
     fn sync(&mut self) {}
+
+    /// Whether the frame is heard: false while a scene prewarms (#1760),
+    /// whose frames run no `Stage::Sound` (no trigger plays, no source
+    /// starts) so the scene's sound begins with its first frame drawn.
+    fn audible(&self) -> bool {
+        true
+    }
 }
 
 /// One frame of the game, in the order of ADR 0117's stages, with `host`'s
@@ -290,16 +330,13 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     // Which systems the game state lets run this frame
     let config = host.core().state_machine.active_config().clone();
     let config = &config;
-    let (has_fps_player, game_events) = {
+    let game_events = {
         let (core, lent) = host.lend();
         // Physics events from the previous frame's fixed steps + this
         // frame's input events — scripts and audio both consume them.
         // Drained before the scripts run, so a collision reaches scripts
         // one frame after the step that produced it.
-        (
-            core.physics.has_player_entity(),
-            core.collect_game_events(lent.input),
-        )
+        core.collect_game_events(lent.input)
     };
     host.phase_done(Phase::Input);
     run_stage(host, Stage::PreScripts, Some(config));
@@ -315,43 +352,47 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     host.window_for_scripts();
     {
         let (core, lent) = host.lend();
-        // The state guard sets raw state-machine / store / physics pointers
-        // for script access and clears them on drop. The physics steps
-        // below borrow physics mutably, so scripts get their own scope here
-        // and the later script calls (UI, sprite-anim-end callbacks)
-        // another below.
+        // The state guard sets raw state-machine / store / resources
+        // pointers for script access and clears them on drop. The physics
+        // steps below borrow the resources mutably, so scripts get their
+        // own scope here and the later script calls (UI, sprite-anim-end
+        // callbacks) another below.
         let _state_scope =
             core.script
-                .state_scope(&mut core.state_machine, &mut core.store, &core.physics);
+                .state_scope(&mut core.state_machine, &mut core.store, &core.resources);
         core.script
             .set_current_scene(&core.scene_path, &core.project);
         core.run_scripts(config, &game_events, lent);
     }
     host.phase_done(Phase::Scripts);
     run_stage(host, Stage::Scripts, Some(config));
+    // The module calls marked for this frame's steps (#1648: a body's push,
+    // a vehicle's hop), to their packages before the step loop; the rest
+    // wait for the drain after it
+    dispatch_before_steps(host);
 
-    // Fixed-timestep physics + FPS camera/listener follow, against the
-    // poses and joint targets the scripts just wrote
+    // Fixed-timestep physics and the first-person eye, against the poses
+    // and joint targets the scripts just wrote
     let steps_physics = !host.capture();
-    let moved = {
+    // The physics package's frame share (its triangles, `begin_frame`, the
+    // character's look) is at `Stage::Scripts`, just above (#1617)
+    {
         let (core, lent) = host.lend();
-        // Triangles that came since the last frame (a procgen model the
-        // queue finished, a mesh an extension uploaded), for the bodies
-        // whose `mesh` or `convex` collider names them (#1222)
-        if steps_physics {
-            core.collider_sources
-                .refresh(&core.world, &mut core.physics, lent.renderer.as_deref());
-        }
-        core.tick_fixed_physics(
-            config,
-            has_fps_player && steps_physics,
-            steps_physics,
-            lent.input,
-            lent.camera,
-        )
-    };
-    if let Some(at) = moved {
-        host.listener(at);
+        core.tick_fixed_steps(config, steps_physics, lent.input);
+    }
+    // The eye a controller placed (ADR 0138's `View`): the first-person
+    // package's walker (#1618), a vehicle's chase camera. A capture
+    // steps no physics, and its camera stays the scene's.
+    host.core()
+        .resources
+        .get_or_insert_with(PlayerView::default)
+        .new_frame();
+    run_stage(host, Stage::View, Some(config));
+    {
+        let (core, lent) = host.lend();
+        // The listener's move is `PlayerView::listener`, which the audio
+        // package reads at `Stage::Physics` (#1619)
+        core.follow_eye(lent.camera);
     }
     host.phase_done(Phase::Physics);
     run_stage(host, Stage::Physics, Some(config));
@@ -361,7 +402,7 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     let _state_scope = {
         let core = host.core();
         core.script
-            .state_scope(&mut core.state_machine, &mut core.store, &core.physics)
+            .state_scope(&mut core.state_machine, &mut core.store, &core.resources)
     };
 
     // Style tweens (#370) move on with game time, and pause with the
@@ -369,6 +410,9 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     // a tween asked for now starts moving next frame, and a
     // set_style_param this frame overrides (and stops) it.
     host.core().step_style_tweens();
+    // The field tweens (#734), the animation package's at its stage
+    // (#1620), between the entity styles' and the whole frame's
+    run_stage(host, Stage::Tweens, Some(config));
     // And whole-frame styles' (#406), on the renderer's config
     {
         let (core, lent) = host.lend();
@@ -383,12 +427,11 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     // The camera is final for this frame then: on_draw_ui gets the one the
     // frame renders with, so world_to_screen / screen_to_ground there line
     // up with the drawn world instead of trailing it by a frame.
-    let moved = {
+    {
         let (core, lent) = host.lend();
-        core.apply_script_camera(has_fps_player, lent.camera)
-    };
-    if let Some(at) = moved {
-        host.listener(at);
+        // The listener moves to it at `Stage::PostPhysics` (the audio
+        // package), where no controller placed an eye
+        core.apply_script_camera(lent.camera);
     }
     run_stage(host, Stage::PostPhysics, Some(config));
 
@@ -405,29 +448,36 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     run_stage(host, Stage::ScriptUi, Some(config));
     host.late_models();
 
-    // Sound triggers, animations + sprite-end callbacks, bone matrices,
-    // bone probes, IK, particles
-    // A capture keeps its own animation, on a fixed step, in `bones_posed`
+    // Sound triggers (the audio package's `Stage::Sound`, #1619), the
+    // animation clock and its ends and cues to the scripts
+    // (`Stage::Animate`, the animation package's, #1620), the clock poses
+    // are held on, bone matrices, bone probes and IK (`Stage::Pose`), then
+    // particles (the particles package's, at `Stage::Animation`, #1622). A
+    // capture keeps its own animation, on a fixed step, in `bones_posed`,
+    // and runs neither of the animation stages
     let capture = host.capture();
-    host.sound(config, &game_events);
+    if host.audible() {
+        run_stage_on(host, Stage::Sound, config, &game_events);
+    }
     if !capture {
-        host.core().animate(config);
+        run_stage(host, Stage::Animate, Some(config));
     }
     host.bones_posed();
     if !capture {
-        host.core().after_animation(config);
+        run_stage(host, Stage::Pose, Some(config));
     }
-    host.phase_done(Phase::AnimFx);
+    // The particles package's step (#1622), timed with the animation as it
+    // was when the core stepped them
     run_stage(host, Stage::Animation, Some(config));
+    host.phase_done(Phase::AnimFx);
 
-    // The frame-budgeted procgen queue; living props move on after it, in
-    // what it left of the budget
-    #[cfg(feature = "procgen")]
+    // The asset makers' frame (procgen's budgeted queue); living props move
+    // on after it, in what it left of the budget
     {
         let (core, lent) = host.lend();
-        core.tick_procgen(lent);
+        core.tick_asset_makers(lent);
     }
-    run_stage(host, Stage::Procgen, Some(config));
+    run_stage(host, Stage::MadeAssets, Some(config));
 
     // The renderer's sync, the frame's post overrides, quality
     host.sync();
@@ -441,10 +491,29 @@ pub(crate) fn run_stage<H: FrameHost + ?Sized>(
     stage: Stage,
     policy: Option<&StateConfig>,
 ) {
+    run_stage_with(host, stage, policy, &[]);
+}
+
+/// [`run_stage`] with the frame's game events lent (`StageCtx::events`).
+fn run_stage_on<H: FrameHost + ?Sized>(
+    host: &mut H,
+    stage: Stage,
+    policy: &StateConfig,
+    events: &[GameEvent],
+) {
+    run_stage_with(host, stage, Some(policy), events);
+}
+
+fn run_stage_with<H: FrameHost + ?Sized>(
+    host: &mut H,
+    stage: Stage,
+    policy: Option<&StateConfig>,
+    events: &[GameEvent],
+) {
     if !host.core().subsystems.is_empty() {
         flint_core::scope!("subsystems", stage.label());
         let (core, lent) = host.lend();
-        core.with_subsystems(lent, policy, |subsystems, ctx| {
+        core.with_subsystems_on(lent, policy, events, |subsystems, ctx| {
             subsystems.update(stage, ctx)
         });
     }
@@ -461,33 +530,57 @@ impl GameCore {
         policy: Option<&StateConfig>,
         f: impl FnOnce(&mut Subsystems, &mut StageCtx) -> R,
     ) -> R {
-        let mut ctx = StageCtx {
-            world: &mut self.world,
-            clock: &self.clock,
-            input: lent.input,
-            script: &mut self.script,
-            camera: lent.camera,
-            policy,
-            renderer: lent.renderer,
-            gpu: lent.gpu,
-            #[cfg(feature = "procgen")]
-            resolver: &mut self.procgen_resolver,
-            #[cfg(feature = "living")]
-            living: &mut self.living_props,
-            project: &self.project,
-            scene_path: &self.scene_path,
-            scene_file_writable: lent.scene_file_writable,
-            pixels_per_point: lent.pixels_per_point,
-            cursor_captured: lent.cursor_captured,
-            note: lent.note,
-            #[cfg(feature = "debug-hud")]
-            panels: lent.panels,
-            requests: &mut self.script_requests,
-            audio: lent.audio,
-            pads: lent.pads,
-            quit: lent.quit,
-        };
-        f(&mut self.subsystems, &mut ctx)
+        self.with_subsystems_on(lent, policy, &[], f)
+    }
+
+    /// [`with_subsystems`](Self::with_subsystems), the frame's `events`
+    /// lent too (audio's triggers at `Stage::Sound`).
+    pub(crate) fn with_subsystems_on<R>(
+        &mut self,
+        lent: Lent<'_>,
+        policy: Option<&StateConfig>,
+        events: &[GameEvent],
+        f: impl FnOnce(&mut Subsystems, &mut StageCtx) -> R,
+    ) -> R {
+        // The sound is the run's resource (#1619), lent with the rest: the
+        // Package API names no standard package's type
+        let Lent {
+            input,
+            camera,
+            renderer,
+            gpu,
+            pixels_per_point,
+            cursor_captured,
+            scene_file_writable,
+            note,
+            pads,
+            quit,
+        } = lent;
+        {
+            let mut ctx = StageCtx {
+                world: &mut self.world,
+                clock: &self.clock,
+                input,
+                script: &mut self.script,
+                camera,
+                policy,
+                renderer,
+                gpu,
+                project: &self.project,
+                scene_path: &self.scene_path,
+                scene_file_writable,
+                pixels_per_point,
+                cursor_captured,
+                note,
+                requests: &mut self.script_requests,
+                pads,
+                quit,
+                resources: &mut self.resources,
+                events,
+                bus: &mut self.events,
+            };
+            f(&mut self.subsystems, &mut ctx)
+        }
     }
 
     /// The bus's events (the last frame's physics contacts, extension,
@@ -497,10 +590,12 @@ impl GameCore {
     fn collect_game_events(&mut self, input: &InputState) -> Vec<GameEvent> {
         flint_core::scope!("collect_game_events");
         let mut game_events = self.events.drain();
+        // On the run's clock, as an input script's checks read it (#1760)
+        let now = self.run_time();
         if let Some(log) = &mut self.event_log {
             for event in &game_events {
                 if let GameEvent::Custom { name, .. } = event {
-                    log.push((self.clock.total_time, name.clone()));
+                    log.push((now, name.clone()));
                 }
             }
         }
@@ -536,6 +631,8 @@ impl GameCore {
     fn run_scripts(&mut self, config: &StateConfig, events: &[GameEvent], lent: Lent<'_>) {
         flint_core::scope!("run_scripts");
         self.publish_style_reader(lent.renderer.as_deref());
+        // Who `on_interact` and `find_nearest_interactable` measure from
+        self.script.set_player(self.player_view().player);
         let camera = &*lent.camera;
         self.script
             .set_camera(camera.position_array(), camera.forward_vector());
@@ -554,65 +651,92 @@ impl GameCore {
         }
     }
 
-    /// The fixed-timestep physics loop (skipped while paused, but still
-    /// consuming steps to avoid a spiral), then the first-person camera.
-    /// Returns where the listener goes, when the sound runs and a
-    /// first-person player moved the camera.
-    fn tick_fixed_physics(
-        &mut self,
-        config: &StateConfig,
-        has_fps_player: bool,
-        steps: bool,
-        input: &InputState,
-        camera: &mut Camera,
-    ) -> Option<Listener> {
+    /// The fixed-timestep loop (ADR 0138 decision 2, #1617): each step that
+    /// steps walks the step stages (`StepStage::ALL`: the walk, physics'
+    /// sync-in, every subsystem's forces, Rapier's step) over the
+    /// subsystems. Skipped while the game state pauses physics, and in a
+    /// capture, but the steps are still consumed, to avoid a spiral.
+    fn tick_fixed_steps(&mut self, config: &StateConfig, steps: bool, input: &InputState) {
         flint_core::scope!("tick_fixed_physics");
-        self.physics.begin_frame(self.clock.pending_fixed_ratio());
         self.fixed_steps = 0;
-        // Look and the jump press once a frame, however many steps run
-        // below: none on most frames above 60 Hz, two at 30 (#728)
-        if has_fps_player && config.runs(PHYSICS) {
-            self.physics.character_frame_input(input, &self.world);
-        }
+        // The steps this frame runs, for a subsystem's `FixedCtx::step`
+        let frame_steps = self.clock.pending_fixed_steps() as u32;
         while self.clock.should_fixed_update() {
             let dt = self.clock.fixed_timestep;
 
             if steps && config.runs(PHYSICS) {
+                let step = self.fixed_steps;
                 self.fixed_steps += 1;
-                if has_fps_player {
-                    self.physics.update_character(input, &mut self.world, dt);
+                let mut ctx = FixedCtx {
+                    world: &mut self.world,
+                    dt,
+                    step: (step, frame_steps.max(step + 1)),
+                    input,
+                    events: &mut self.events,
+                    policy: config,
+                    resources: &mut self.resources,
+                };
+                for stage in flint_package::StepStage::ALL {
+                    flint_core::scope!("subsystems", stage.label());
+                    self.subsystems.step(stage, &mut ctx);
                 }
-                self.physics
-                    .fixed_update(&mut self.world, dt, &mut self.events)
-                    .unwrap_or_else(|e| tracing::warn!("Physics error: {:?}", e));
             }
 
             self.clock.consume_fixed_step();
         }
-
-        // Update camera from player character position (FPS mode)
-        if !has_fps_player {
-            return None;
-        }
-        let cam_pos = self.physics.camera_position(&self.world);
-        let cam_target = self.physics.camera_target(cam_pos);
-        camera.update_first_person(
-            cam_pos,
-            self.physics.camera_yaw(),
-            self.physics.camera_pitch(),
-        );
-        camera.target = cam_target;
-        config.runs(AUDIO).then(|| {
-            Listener::FirstPerson(
-                cam_pos,
-                self.physics.camera_yaw(),
-                self.physics.camera_pitch(),
-            )
-        })
     }
 
-    /// Move the style tweens (#370) and the field tweens (#734) on by this
-    /// frame's game time, while scripts run.
+    /// The camera to the frame's eye, after `Stage::View` (ADR 0138
+    /// decision 2): whichever controller placed it, physics' first-person
+    /// eye or a package's camera (the vehicle's chase camera, #1631).
+    /// Returns where the listener goes (`PlayerView::listener`, which the
+    /// audio package reads), when an eye was placed; with none the camera stays where the scene and the scripts
+    /// put it.
+    fn follow_eye(&mut self, camera: &mut Camera) -> Option<Eye> {
+        let view = self.resources.get_or_insert_with(PlayerView::default);
+        let eye = view.eye?;
+        camera.update_first_person(eye.position, eye.yaw, eye.pitch);
+        camera.target = eye.target;
+        if let Some(fov) = eye.fov {
+            camera.fov = fov;
+        }
+        // The audio package moves its listener there at `Stage::Physics`,
+        // when its policy runs (#1619)
+        view.listener = Some(eye);
+        view.listener
+    }
+
+    /// Who the game is played as, and where it is seen from (ADR 0138
+    /// decision 4, #1614): a run resource that a controller writes, read by
+    /// the cursor, the controls line, the listener and the scripts.
+    pub fn player_view(&self) -> &PlayerView {
+        self.resources.get::<PlayerView>().unwrap_or(&NO_VIEW)
+    }
+
+    /// [`player_view`](Self::player_view), to write.
+    pub(crate) fn player_view_mut(&mut self) -> &mut PlayerView {
+        self.resources.get_or_insert_with(PlayerView::default)
+    }
+
+    /// The scene's view at its entry, before its builders: reset, so a
+    /// controller's builder (the first-person package's, #1618) says
+    /// who its player is before the first frame (#1614's risk: the cursor
+    /// and the controls line read it at the end of the entry), and a scene
+    /// with none has no player.
+    pub(crate) fn enter_player_view(&mut self) {
+        self.resources.insert(PlayerView::default());
+        self.script.set_player(None);
+    }
+
+    /// The view forgotten with its scene, at a teardown.
+    pub(crate) fn forget_player_view(&mut self) {
+        *self.player_view_mut() = PlayerView::default();
+        self.script.set_player(None);
+    }
+
+    /// Move the style tweens (#370) on by this frame's game time, while
+    /// scripts run (the field tweens are the animation package's, at
+    /// `Stage::Tweens` right after, #1620).
     fn step_style_tweens(&mut self) {
         if self.state_machine.active_config().runs(SCRIPTS) {
             flint_core::scope!("step_style_tweens");
@@ -623,11 +747,6 @@ impl GameCore {
             }
             for message in step.failures {
                 tracing::warn!(target: "script", "{message}");
-            }
-            if !self.field_tweens.is_empty() {
-                for event in self.field_tweens.step(&mut self.world, dt) {
-                    self.events.push(event);
-                }
             }
         }
     }
@@ -663,144 +782,145 @@ impl GameCore {
     /// The camera where the scripts asked this frame, and the scripts told
     /// where it is now. Returns the listener's move for a script-driven
     /// camera (chase cam etc.) that set a position.
-    fn apply_script_camera(
-        &mut self,
-        has_fps_player: bool,
-        camera: &mut Camera,
-    ) -> Option<Listener> {
-        let cam = std::mem::take(&mut self.script_requests.camera);
+    fn apply_script_camera(&mut self, camera: &mut Camera) -> Option<Eye> {
+        let mut cam = std::mem::take(&mut self.script_requests.camera);
+        // An eye's roll (a chase camera's lean, #1631) where the scripts
+        // set none this frame: the overrides level the camera otherwise
+        if cam.roll.is_none() {
+            cam.roll = self
+                .player_view()
+                .eye
+                .map(|eye| eye.roll)
+                .filter(|roll| *roll != 0.0);
+        }
         super::script_commands::apply_camera_overrides(camera, &cam);
         self.script
             .set_camera(camera.position_array(), camera.forward_vector());
         self.script
             .set_camera_view_proj(camera.view_projection_matrix());
-        (!has_fps_player && cam.position.is_some()).then_some(Listener::ScriptCamera)
+        // The listener follows a script's camera only where no controller
+        // placed an eye (ADR 0138)
+        let view = self.resources.get_or_insert_with(PlayerView::default);
+        if view.eye.is_some() || cam.position.is_none() {
+            return None;
+        }
+        let eye = Eye::looking(camera.position, camera.target);
+        view.listener = Some(eye);
+        Some(eye)
     }
 
-    /// Animations, then the sprite animations' ends and sequence cues to
-    /// the scripts (skipped while the game state pauses animation).
-    fn animate(&mut self, config: &StateConfig) {
-        flint_core::scope!("animate");
-        if !config.runs(ANIMATION) {
+    /// The scene's made assets, before the model loader (#32, #1557): each
+    /// asset maker the run registered makes the names it can (the procgen
+    /// package's specs, living's props through its load step), the rest
+    /// staying the file loader's. A run with no maker says (with
+    /// `say_unmade`) what a spec would have made; so does one whose
+    /// makers' packages the project's `[packages]` leaves out (#1578), in
+    /// `[packages]`' words.
+    pub(crate) fn make_scene_assets(
+        &mut self,
+        gpu: flint_package::assets::Gpu<'_>,
+        tables: &toml::Table,
+        config: &flint_render::model_loader::ModelLoadConfig,
+        mode: flint_package::assets::MakeMode,
+        say_unmade: bool,
+    ) {
+        let registry = crate::packages::registry();
+        if say_unmade {
+            self.say_unmade(registry);
+        }
+        let makers = self.asset_makers();
+        if makers.is_empty() {
             return;
         }
-        self.animation
-            .update(&mut self.world, self.clock.delta_time)
-            .ok();
-
-        // Deliver sprite animation end events to scripts
-        let sprite_events = self.animation.drain_sprite_events();
-        if !sprite_events.is_empty() {
-            self.script
-                .call_sprite_anim_ends(&mut self.world, &sprite_events);
+        // Where a made mesh's triangles go, out of the resources while a
+        // maker is lent them
+        let mut made = self.resources.remove::<MadeTriangles>().unwrap_or_default();
+        for maker in makers {
+            maker.scene(&mut flint_package::assets::MakeCtx {
+                world: &mut self.world,
+                scene_path: &self.scene_path,
+                tables,
+                config,
+                gpu: flint_package::assets::Gpu {
+                    renderer: &mut *gpu.renderer,
+                    device: gpu.device,
+                    queue: gpu.queue,
+                },
+                colliders: &mut made,
+                resources: &mut self.resources,
+                registry,
+                packages: self.packages.as_ref(),
+                mode,
+            });
         }
+        self.resources.insert(made);
+    }
 
-        // Deliver animation sequence cues to the owning entity's script
-        let cues = self.animation.drain_sequence_cues();
-        if !cues.is_empty() {
-            for cue in &cues {
-                // Each cue is the script's to say (`on_sequence_cue`);
-                // `RUST_LOG=script=debug` lists them (#716)
-                tracing::debug!(
-                    target: "script",
-                    "[sequence] {:?} '{}' cue '{}' at {:.2}s",
-                    cue.entity_id, cue.sequence, cue.cue, cue.time
-                );
-            }
-            self.script.call_sequence_cues(&mut self.world, &cues);
+    /// Say, once at the scene's load, what the scene's names a spec would
+    /// make do when nothing makes them: a build with no asset maker says
+    /// so (`procgen_line`), and a project whose `[packages]` leaves out a
+    /// maker's package says that, with the line to add (#1578).
+    fn say_unmade(&self, registry: &flint_package::Registry) {
+        let lines: Vec<String> = if registry.asset_makers().next().is_none() {
+            super::missing_features::procgen_line(&self.world, &self.project, &self.scene_path)
+                .into_iter()
+                .collect()
+        } else if let Some(in_use) = &self.packages {
+            registry
+                .asset_makers_left_out(Some(in_use))
+                .into_iter()
+                .filter_map(|package| {
+                    super::missing_features::left_out_maker_line(
+                        in_use,
+                        package,
+                        &self.world,
+                        &self.project,
+                        &self.scene_path,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for line in lines {
+            tracing::warn!(target: "load", "{line}");
         }
     }
 
-    /// Bone probes, IK, then the particles.
-    fn after_animation(&mut self, config: &StateConfig) {
-        flint_core::scope!("after_animation");
-        // Publish bone_probe joints: model-local joint positions written
-        // into the component right after the pose computation, so scripts
-        // read this frame's pose (e.g. seat_camera following the eye).
-        {
-            flint_core::scope!("publish_bone_probes");
-            super::headless_animation::publish_bone_probes(&self.animation, &mut self.world);
-        }
-
-        // Two-bone IK (ADR 0070): pin chain tips to their targets now that
-        // scripts, physics and animation have all posed the world; the
-        // renderer reads world matrices on demand, so this is the last
-        // writer it sees.
-        self.animation.run_ik(&mut self.world);
-
-        // Advance particle simulation (skip when paused)
-        if config.runs(PARTICLES) {
-            self.particles
-                .update(&mut self.world, self.clock.delta_time)
-                .ok();
-        }
-    }
-
-    /// The frame-budgeted procgen queue: what it finished goes to the
-    /// renderer, when there is one. Living props move on after it, at
-    /// `Stage::Procgen`, in whatever it left of the budget.
-    #[cfg(feature = "procgen")]
-    pub(crate) fn tick_procgen(&mut self, lent: Lent<'_>) {
-        flint_core::scope!("tick_procgen");
-        use flint_core::frame_notes::{self, NoteKind};
-        // Whether the queue made anything is known only after: timed by
-        // hand, noted (#1077) when it did
-        let began = frame_notes::listening().then(web_time::Instant::now);
-        // A load's procgen stage too (#1092), forgotten when nothing came
-        let span =
-            flint_core::load_report::span(flint_core::load_report::Stage::Procgen, String::new);
-        let completed = self
-            .procgen_resolver
-            .process_frame(lent.camera.position_array());
-        let failures = self.procgen_resolver.take_failures();
-        if completed.is_empty() && failures.is_empty() {
-            span.discard();
+    /// Each asset maker's frame (#1557): the procgen package's budgeted
+    /// queue, whose finished assets go to the renderer when there is one.
+    /// Living props move on after it, at `Stage::MadeAssets`, in whatever it
+    /// left of the budget.
+    pub(crate) fn tick_asset_makers(&mut self, lent: Lent<'_>) {
+        let makers = self.asset_makers();
+        if makers.is_empty() {
             return;
         }
-        let detail = began.map(|_| procgen_note(&completed, failures.len()));
-        if let (Some(renderer), Some((device, queue))) = (lent.renderer, lent.gpu) {
-            // Catalog names never reach the queue, so the file fallback
-            // needs only the scene's own search paths.
-            let config = flint_render::model_loader::ModelLoadConfig::in_project(
-                self.project.clone(),
-                &self.scene_path,
-            );
-            let mut gpu = super::procgen_assets::GpuSink {
+        let mut gpu = match (lent.renderer, lent.gpu) {
+            (Some(renderer), Some((device, queue))) => Some(flint_package::assets::Gpu {
                 renderer,
                 device,
                 queue,
-                config: &config,
-            };
-            // Each mesh's triangles kept for the colliders naming it (#1222)
-            let mut sink = super::collider_meshes::Recording {
-                sink: &mut gpu,
-                sources: &mut self.collider_sources,
-            };
-            super::procgen_assets::apply_completed(&completed, &mut sink);
-            super::procgen_assets::apply_failures(&failures, &mut sink);
+            }),
+            _ => None,
+        };
+        let mut made = self.resources.remove::<MadeTriangles>().unwrap_or_default();
+        for maker in makers {
+            maker.frame(&mut flint_package::assets::FrameMake {
+                resources: &mut self.resources,
+                camera: lent.camera.position_array(),
+                project: &self.project,
+                scene_path: &self.scene_path,
+                gpu: gpu.as_mut().map(|g| flint_package::assets::Gpu {
+                    renderer: &mut *g.renderer,
+                    device: g.device,
+                    queue: g.queue,
+                }),
+                colliders: &mut made,
+            });
         }
-        if let (Some(began), Some(detail)) = (began, detail) {
-            let ms = began.elapsed().as_secs_f32() * 1000.0;
-            frame_notes::note(NoteKind::Procgen, || detail, Some(ms));
-        }
+        self.resources.insert(made);
     }
-}
-
-/// `2 generated: oak_tree, stone_wall; 1 failed`, for a frame note.
-#[cfg(feature = "procgen")]
-fn procgen_note(completed: &[flint_procgen::CompletedAsset], failed: usize) -> String {
-    let mut line = String::new();
-    if !completed.is_empty() {
-        let names: Vec<&str> = completed.iter().map(|c| c.spec_name.as_str()).collect();
-        line = format!("{} generated: {}", completed.len(), names.join(", "));
-    }
-    if failed > 0 {
-        if !line.is_empty() {
-            line.push_str("; ");
-        }
-        line.push_str(&format!("{failed} failed"));
-    }
-    line
 }
 
 /// Carry out what the scripts have asked since the last drain (#697), in
@@ -814,6 +934,18 @@ fn procgen_note(completed: &[flint_procgen::CompletedAsset], failed: usize) -> S
 /// `on_draw_ui`, for what it asked.
 pub(crate) fn dispatch<H: FrameHost + ?Sized>(host: &mut H) {
     let commands = host.core().script.drain_commands();
+    if !commands.is_empty() {
+        dispatch_commands(host, commands);
+    }
+}
+
+/// [`dispatch`] of only the module commands marked
+/// [`flint_script::ModuleCommand::before_steps`] (#1648), between
+/// `Stage::Scripts` and the fixed steps, so a package's subsystem takes
+/// them before its `fixed_update` this frame. A capture refuses them by
+/// name, as at the other drains.
+pub(crate) fn dispatch_before_steps<H: FrameHost + ?Sized>(host: &mut H) {
+    let commands = host.core().script.drain_before_steps();
     if !commands.is_empty() {
         dispatch_commands(host, commands);
     }
@@ -1021,41 +1153,6 @@ impl ScriptHost for CoreCommands<'_> {
         self.core.events.push(GameEvent::Custom { name, data });
     }
 
-    fn emit_burst(&mut self, entity: EntityId, count: i64) {
-        self.core
-            .particles
-            .sync
-            .queue_burst(entity, count.max(0) as u32);
-    }
-
-    fn play_effect(&mut self, handle: u64, name: String, position: (f64, f64, f64)) {
-        let pos = [position.0 as f32, position.1 as f32, position.2 as f32];
-        let particles = &mut self.core.particles;
-        if !particles.sync.spawn_effect(handle, &name, pos) {
-            tracing::warn!(
-                target: "script",
-                "play_effect: {}",
-                particles.sync.missing_effect_report(&name)
-            );
-        }
-    }
-
-    fn stop_effect(&mut self, handle: u64) {
-        self.core.particles.sync.stop_effect(handle);
-    }
-
-    fn set_effect_param(&mut self, handle: u64, param: String, value: f64) {
-        let particles = &mut self.core.particles;
-        if !particles.sync.set_effect_param(handle, &param, value) {
-            tracing::warn!(
-                target: "script",
-                "set_effect_param: unknown handle {} or param '{}'",
-                handle,
-                param
-            );
-        }
-    }
-
     fn set_entity_style(&mut self, entity: EntityId, style: String) {
         let core = &mut *self.core;
         let applied =
@@ -1104,25 +1201,6 @@ impl ScriptHost for CoreCommands<'_> {
             )
         };
         self.style_applied(applied);
-    }
-
-    fn tween(
-        &mut self,
-        entity: EntityId,
-        path: String,
-        target: toml::Value,
-        seconds: f64,
-        easing: flint_core::tween::Easing,
-    ) {
-        let core = &mut *self.core;
-        let started =
-            (core.field_tweens).start(&mut core.world, entity, &path, &target, seconds, easing);
-        match started {
-            Ok(Some(done)) => core.events.push(done),
-            Ok(None) => {}
-            // The world changed between the call, which checked, and now
-            Err(message) => tracing::warn!(target: "script", "{message}"),
-        }
     }
 
     fn clear_entity_style(&mut self, entity: EntityId) {
@@ -1270,11 +1348,5 @@ impl ScriptHost for CoreCommands<'_> {
         } else {
             tracing::warn!("Unknown state template: '{}'", name);
         }
-    }
-
-    fn set_velocity_2d(&mut self, entity: EntityId, vx: f64, vy: f64) {
-        self.core
-            .physics
-            .set_velocity_2d(entity, vx as f32, vy as f32);
     }
 }

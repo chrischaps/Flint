@@ -2,7 +2,7 @@
 
 *Accepted 2026-11-07. Spike #274 for epic #260; the production loader is #275.
 Builds on [ADR 0111](0111-stylized-rendering.md). Book:
-[Stylize Passes → User-authored styles](../book/src/concepts/stylize-passes.md#user-authored-styles).
+[Stylize Passes → User-authored styles](https://docs.chaps.dev/flint/concepts/stylize-passes.html#user-authored-styles).
 Prototype: `crates/flint-render/src/stylize/custom.rs`, demos in `demo/styles/`.*
 
 ## Context

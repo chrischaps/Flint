@@ -25,6 +25,10 @@ pub(super) struct StageScene<'a> {
     /// scene: a replay of the player's capture (#1089). A render resolves
     /// them only in a scene with living props.
     pub(super) resolve_procgen: bool,
+    /// The packages the project's `[packages]` lets in, as the scene's
+    /// schemas were read (#1578): a left-out package makes no asset and
+    /// builds no subsystem here, as in the player. `None`: every one.
+    pub(super) packages: Option<flint_core::package::InUse>,
 }
 
 /// The look a stage's cell draws with before a script asks for another
@@ -63,6 +67,8 @@ pub(super) struct Stage {
     /// Whether the particles step with the other clocks, for the scripts' sake,
     /// rather than all at once at a capture.
     particles_on_clock: bool,
+    /// Where the particles on the clock stop: --particle-time, or never (#1727).
+    particles_until: f32,
     /// Whether the first capture's particle count has been said.
     particles_said: bool,
     /// Whether the scene's scripts run (`--scripts`, #8, or a timeline).
@@ -112,10 +118,11 @@ impl Stage {
             index,
             cell,
             grid,
-            config: mut pp_config,
+            config: pp_config,
             look: cell_look,
             timeline,
             resolve_procgen,
+            packages,
         } = scene;
         let moment = is_moment(args, grid);
 
@@ -203,6 +210,11 @@ impl Stage {
                 // The grid is an editor's. A capture of a moment is the game's view.
                 show_grid: !args.camera.no_grid && !moment,
                 sample_count: args.shading.msaa,
+                // The run's packages' render features (ADR 0141, #1736)
+                features: flint_package::render::RenderFeatures::from_points(
+                    crate::points(),
+                    "render",
+                ),
             },
         );
         drop(made);
@@ -210,7 +222,15 @@ impl Stage {
         renderer.set_pass_knobs(args.measure.pass_knobs.knobs()?);
 
         // The scene bound, its levers set (#739), as the one-renderer path does
-        bind_capture_scene(args, ctx, &mut renderer, &world, &scene_file, binding);
+        bind_capture_scene(
+            args,
+            ctx,
+            &mut renderer,
+            &world,
+            &scene_file,
+            binding,
+            packages.as_ref(),
+        );
 
         // Load models and textures from the scene
         let config = ModelLoadConfig::from_scene_path(&args.scene);
@@ -218,63 +238,50 @@ impl Stage {
         // The scene's game (#725), which owns the world from here
         let wants_living = living_wanted(&world);
         let mut game = HeadlessGame::new(world, &args.scene, config.project.clone());
+        game.set_packages(packages);
 
         // Living props (#216), and the procgen assets their scene asks for, before the
         // model loader as in the player: catalog > procgen > file. A build
-        // without the procgen package (#1333) makes none: every name is a file.
-        #[cfg(feature = "procgen")]
+        // without the procgen package (#1333, #1557) has no asset maker and
+        // makes none: every name is a file.
+        // (the living props start from the scene's `[living]`, which the
+        // living package's load step reads from the tables)
         if wants_living || resolve_procgen {
-            game.resolve_procgen(
-                flint_procgen::LivingTables::or_warn(&scene_file)
-                    .living
-                    .as_ref(),
-                GpuSink {
-                    renderer: &mut renderer,
-                    device: &ctx.device,
-                    queue: &ctx.queue,
-                    config: &config,
-                },
+            game.make_assets(
+                &scene_file.tables,
+                &mut renderer,
+                &ctx.device,
+                &ctx.queue,
+                &config,
             );
         }
-        // A preset column names a preset file beside the scene before a built-in,
-        // as the player's Load does (#249), and the file's [living] tables, species
-        // and all, go over the scene's as they do there.
-        let (column_preset, column_knobs) = cell_knobs(args, grid, cell)?;
-        #[cfg(not(feature = "procgen"))]
-        let _ = resolve_procgen;
-        #[cfg(not(feature = "living"))]
-        let _ = (wants_living, &column_knobs);
-        #[cfg(feature = "living")]
-        if let (true, Some(preset)) = (wants_living, &column_preset) {
-            let props = game.living_props_mut();
-            for problem in flint_player::apply_living_preset(props, &preset.living) {
-                eprintln!("Warning: --sweep preset: {problem}");
+        // The living package's part of the stage (#1558): a preset column's
+        // file laid over the props (#249), and the stage's one wooze field
+        // (#581), the column's knobs over the scene's, which the living
+        // subsystem takes as it is built. A build without the package
+        // refused a wooze sweep before anything loaded (`check_wooze_sweep`)
+        // and runs no field (#1333).
+        let clock = match stages() {
+            Some(stages) => {
+                let axes = wooze_axes(grid, cell);
+                Some(stages.stage(
+                    &scene_file,
+                    Path::new(&args.scene),
+                    &axes,
+                    wants_living,
+                    game.resources_mut(),
+                )?)
             }
-        }
-        // The stage's one wooze field (#581), with the column's knobs over the scene's:
-        // the living props read it, the shading boil always, and shallow wooze in a
-        // capture of a moment. A plain render shows those meshes at rest (#215).
-        // A build without the living package runs no field (#1333).
-        #[cfg(feature = "living")]
-        let field = flint_player::wooze_of_scene(
-            flint_procgen::LivingTables::or_warn(&scene_file)
-                .wooze
-                .as_ref(),
-            column_knobs.as_ref(),
-        )
-        .map_err(|reason| anyhow!("--sweep: {reason}"))?;
+            None => None,
+        };
         // The scene's subsystems, every one the player's files build (#1252):
         // the living subsystem runs the props and the field (as its first
         // frame, the props read it without moving), the music and the
         // declared fields come for the scripts
-        #[cfg(feature = "living")]
-        let field_for_boil = field.clone();
         let scripted = args.clock.scripts || timeline.is_some();
         game.start_subsystems(
             scene_file.scene_tables(),
             flint_player::CaptureStart {
-                #[cfg(feature = "living")]
-                wooze: field,
                 moment,
                 scripts: scripted,
             },
@@ -298,15 +305,13 @@ impl Stage {
         );
 
         // Post-processing: the column's, with a preset column's shading boil
-        // under the CLI's boil flags
-        if let Some(boil) = column_preset.as_ref().and_then(|preset| preset.boil) {
-            let on = boil.enabled.unwrap_or(true);
-            let (paint, ink) = pp_config.boil_amounts();
-            let amount = |v: Option<f32>, was: f32| v.map_or(was, |v| if on { v } else { 0.0 });
-            pp_config.set_boil_amounts(amount(boil.kuwahara, paint), amount(boil.contour, ink));
-            if let Some(cadence) = boil.on {
-                pp_config.boil_on = cadence.clamp(1, 3);
-            }
+        // under the CLI's boil flags (a preset column is the living package's,
+        // and so is the field the drawing is read from below)
+        let mut pp_config = pp_config;
+        if clock
+            .as_ref()
+            .is_some_and(|clock| clock.lay_boil(&mut pp_config))
+        {
             render_post::apply_flags(args, &mut pp_config, binding.styles())?;
         }
         // The shading boil's drawing (#214) comes from the field where the camera
@@ -314,28 +319,29 @@ impl Stage {
         // moment. Otherwise each capture stamps the drawing its clock has reached.
         let (paint, ink) = pp_config.boil_amounts();
         let boil_wanted = paint > 0.0 || ink > 0.0;
-        #[cfg(not(feature = "living"))]
-        if boil_wanted && index == 0 {
-            if scene_file.tables.contains_key("wooze") {
-                say!("This flint was built without the living package, so nothing boils.");
-            } else {
-                say!("This scene has no [wooze] table, so nothing boils.");
+        match &clock {
+            None => {
+                if boil_wanted && index == 0 {
+                    if scene_file.tables.contains_key("wooze") {
+                        say!("This flint was built without the living package, so nothing boils.");
+                    } else {
+                        say!("This scene has no [wooze] table, so nothing boils.");
+                    }
+                }
             }
-        }
-        #[cfg(feature = "living")]
-        match (&field_for_boil, args.clock.boil_time) {
-            (Some(field), Some(time)) => {
-                pp_config.boil = flint_player::boil_at(
-                    field,
-                    camera.position_array(),
-                    time.max(0.0),
-                    pp_config.boil_on,
-                );
-            }
-            (None, _) if boil_wanted && index == 0 => {
-                say!("This scene has no [wooze] table, so nothing boils.");
-            }
-            _ => {}
+            Some(clock) => match (clock.has_field(), args.clock.boil_time) {
+                (true, Some(time)) => {
+                    if let Some(boil) =
+                        clock.boil_at(camera.position_array(), time.max(0.0), pp_config.boil_on)
+                    {
+                        pp_config.boil = boil;
+                    }
+                }
+                (false, _) if boil_wanted && index == 0 => {
+                    say!("This scene has no [wooze] table, so nothing boils.");
+                }
+                _ => {}
+            },
         }
         // The drawing --boil-time holds every capture at (none without it)
         let pinned_boil = pp_config.boil;
@@ -426,14 +432,16 @@ impl Stage {
         }
         // A capture that draws particles has them from here, so what the scripts
         // emit reaches them where it would in the player (#579), and they step
-        // on the scripts' clock. One drawing them at --particle-time steps there.
+        // on the scripts' clock. --particle-time is where they stop on it
+        // (#1727): a script-flown emitter's trail is the one the player draws.
         let particles_drawn = args.clock.particle_time.is_some() || args.clock.time.is_some();
         let mut particles_loaded = false;
         if scripted && particles_drawn {
             load_particles(&config.project, &args.scene, &mut game, &mut renderer, ctx)?;
             particles_loaded = true;
         }
-        let particles_on_clock = particles_loaded && args.clock.particle_time.is_none();
+        let particles_on_clock = particles_loaded;
+        let particles_until = args.clock.particle_time.unwrap_or(f32::INFINITY);
         // The game's first frame, the player's: no time passes, the timeline's
         // states at 0 are heard, what the scripts ask for is done, and the
         // living clocks and the field are read where they stand.
@@ -455,9 +463,9 @@ impl Stage {
             game.world_mut(),
             step,
             index == 0,
-        );
+        )?;
         if animation.is_none() {
-            flint_animation::IkPass::new().run(game.world_mut());
+            pose_still(game.world_mut());
         }
         game.set_animation(animation);
 
@@ -481,6 +489,7 @@ impl Stage {
             project: config.project,
             particle_steps: 0,
             particles_on_clock,
+            particles_until,
             particles_said: false,
             scripted,
             post_generation,
@@ -603,9 +612,14 @@ impl Stage {
         // Poses held on twos tick on the capture's moment (#405), the post
         // time's own seconds, stamped before the bones go up
         self.renderer.set_motion_time(t);
-        #[cfg(feature = "living")]
-        self.game
-            .upload_living(&mut self.renderer, &ctx.device, &ctx.queue);
+        if let Some(stages) = stages() {
+            stages.upload(
+                self.game.capture_game_mut(),
+                &mut self.renderer,
+                &ctx.device,
+                &ctx.queue,
+            );
+        }
         if let Some(posed) = self.game.animation() {
             posed.upload(&mut self.renderer, &ctx.device, &ctx.queue);
         }
@@ -631,10 +645,7 @@ impl Stage {
 
         // Particles (ADR 0068): fixed-step, fixed-seed simulation so a snapshot
         // at a given time is reproducible run to run.
-        let particle_time = args
-            .clock
-            .particle_time
-            .or_else(|| on_clock(args).then_some(t as f32));
+        let particle_time = self.particle_seconds(args, t);
         if let Some(seconds) = particle_time {
             self.step_particles(args, ctx, seconds)?;
         }
@@ -645,6 +656,13 @@ impl Stage {
         // where the load put it, and the grass where the load's first step
         // left it: woozy grass's sway and comb, else at rest.
         let clocked = on_clock(args);
+        // Each emitter's draw, as the renderer takes it (#1615)
+        let particle_draws = particle_time.map(|_| {
+            self.game
+                .particles()
+                .map(|p| p.draw_data())
+                .unwrap_or_default()
+        });
         let style_time = args
             .style
             .style_time
@@ -677,7 +695,7 @@ impl Stage {
         if !clocked {
             inputs.grass_time = inputs.grass_time.or(Some(0.0));
         }
-        inputs.particles = particle_time.map(|_| &self.game.particles().sync);
+        inputs.particles = particle_draws.as_deref();
         // A captured frame keeps its inputs for its replay (#1089)
         self.replay_inputs = self
             .renderer
@@ -718,7 +736,6 @@ impl Stage {
     /// Draw the moment `t` again under `config` (an `--ai-refine` candidate,
     /// #596): the clocks stay where they are, and the style history starts
     /// over, as the one-renderer path draws each candidate as a first frame.
-    #[cfg(feature = "ai")]
     pub(super) fn redraw(
         &mut self,
         args: &RenderArgs,
@@ -771,9 +788,27 @@ impl Stage {
             Some(&mut self.renderer),
             Some((&ctx.device, &ctx.queue)),
         );
-        // The player's particles run after its scripts, on the frame's clock.
+        // The player's particles run after its scripts, on the frame's clock,
+        // as far as --particle-time (#1727).
         if self.particles_on_clock {
-            self.step_particles_to(self.game.clock() as f32);
+            self.step_particles_to((self.game.clock() as f32).min(self.particles_until));
+        }
+    }
+
+    /// The particles' time at a capture at `t`, if it draws them. Off the
+    /// scripts' clock it's --particle-time, stepped then from the world as
+    /// it stands. On it (#1727) they've kept the clock up to --particle-time,
+    /// and a capture sees them at `t`, or at --particle-time once past it;
+    /// a still before --particle-time runs them on to it from the world the
+    /// scripts left. A span's or a list's frame is at its own moment.
+    fn particle_seconds(&self, args: &RenderArgs, t: f64) -> Option<f32> {
+        let clocked = on_clock(args);
+        match args.clock.particle_time {
+            Some(p) if self.particles_on_clock && clocked && !is_still(args) => {
+                Some(p.min(t as f32))
+            }
+            Some(p) => Some(p),
+            None => clocked.then_some(t as f32),
         }
     }
 
@@ -786,13 +821,14 @@ impl Stage {
         let wanted = (seconds.max(0.0) / PARTICLE_DT).round() as u32;
         let steps = wanted.saturating_sub(self.particle_steps);
         let whole = self.renderer.effective_post_process_config().motion_hold;
-        let (world, particles) = self.game.world_and_particles();
+        let (world, Some(particles)) = self.game.world_and_particles() else {
+            return;
+        };
         // Emitters on held entities (#873) hold on each step's own time, as
         // the player stamps its frame's before the particles step
-        particles.sync.set_motion_hold(whole);
         for k in 1..=steps {
             let at = (self.particle_steps + k) as f64 * PARTICLE_DT as f64;
-            particles.sync.set_motion_time(at);
+            particles.set_motion(at, (k == 1).then_some(whole));
             particles.simulate_to(world, PARTICLE_DT, PARTICLE_DT);
         }
         self.particle_steps += steps;
@@ -815,15 +851,17 @@ impl Stage {
             self.particles_loaded = true;
         }
         self.step_particles_to(seconds);
-        let (_, particles) = self.game.world_and_particles();
+        let Some(particles) = self.game.particles_mut() else {
+            return Ok(());
+        };
         // Packed for the capture's frame inputs
         particles.pack(Some(self.camera.position_array()));
         let first = !std::mem::replace(&mut self.particles_said, true);
-        if first && (args.clock.particle_time.is_some() || particles.sync.emitter_count() > 0) {
+        if first && (args.clock.particle_time.is_some() || particles.emitter_count() > 0) {
             say!(
                 "Particles: {} alive across {} emitter(s) at t = {:.2}s",
-                particles.sync.total_alive(),
-                particles.sync.emitter_count(),
+                particles.total_alive(),
+                particles.emitter_count(),
                 seconds
             );
         }
@@ -844,19 +882,21 @@ pub(super) fn load_particles(
     renderer: &mut SceneRenderer,
     ctx: &HeadlessContext,
 ) -> Result<()> {
-    use flint_runtime::RuntimeSystem;
     // What the scripts emit reaches them from here
     game.set_particles_drawn(true);
-    let (world, particles) = game.world_and_particles();
-    flint_particles::load_particle_effects_from_world(project, scene, particles);
+    let (world, Some(particles)) = game.world_and_particles() else {
+        // A flint without the particles package draws none: said where a
+        // render asks for them by name (`--particle-time`)
+        return Ok(());
+    };
     particles
-        .initialize(world)
+        .load(project, scene, world)
         .context("Failed to initialize particles")?;
     flint_render::load_scene_particle_textures(
         renderer,
         &ctx.device,
         &ctx.queue,
-        &particles.sync,
+        &particles.texture_names(),
         project,
         Path::new(scene).parent().unwrap_or(Path::new(".")),
     );

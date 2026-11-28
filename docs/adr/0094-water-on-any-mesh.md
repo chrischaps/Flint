@@ -85,4 +85,4 @@ in 11 of 2,073,600 pixels, by 1/255.
   `crates/flint-render/src/ocean_pipeline.rs`,
   `crates/flint-player/src/extension.rs` (`set_water_body`),
   `schemas/components/water_body.toml`, `flint-examples/water_bodies.scene.toml`
-- Book: [Ocean](../book/src/concepts/ocean.md), "Water bodies"
+- Book: [Ocean](https://docs.chaps.dev/flint/concepts/ocean.html), "Water bodies"

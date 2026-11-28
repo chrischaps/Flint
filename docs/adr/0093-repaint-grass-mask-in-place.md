@@ -58,4 +58,4 @@ Not recorded in the surviving text.
   (`check_grass_mask_patch`), `crates/flint-player/src/extension.rs`
   (`ExtensionGpu::update_grass_mask`), `crates/flint-render/tests/runtime_mesh.rs`
   (`part_of_a_grass_mask_repaints_in_place`)
-- Book: [Grass on Any Ground](../book/src/concepts/grass-ground.md)
+- Book: [Grass on Any Ground](https://docs.chaps.dev/flint/concepts/grass-ground.html)

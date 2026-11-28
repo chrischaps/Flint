@@ -51,5 +51,5 @@ Not recorded in the surviving text.
 - Vault: "The Capitol - Fog Reaches Everything (H10) - 2026-10-16"
 - Code now: `crates/flint-render/src/composite_shader.wgsl`
   (`is_sky_depth`), `crates/flint-render/src/ocean_shader.wgsl`; book:
-  [Post-Processing](../book/src/concepts/post-processing.md),
-  [Ocean](../book/src/concepts/ocean.md)
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html),
+  [Ocean](https://docs.chaps.dev/flint/concepts/ocean.html)

@@ -1,90 +1,107 @@
-//! What a scene asks of a feature this player was built without (#754).
+//! What a scene asks of a package this player was built without (#754).
 //!
-//! The music, procgen at run time and living props are Cargo features of
-//! flint-player. A build without one links none of it, and a scene that
-//! uses it is told so in one line at its entry, rather than playing on with
-//! a part silently missing: a suite that doesn't sound, a tree that isn't
-//! there, a grove that stands still.
+//! The music, procgen at run time and living props are packages, each a
+//! Cargo feature of flint-player. A build without one links none of it,
+//! and a scene that uses it is told so in one line at its entry, rather
+//! than playing on with a part silently missing: a suite that doesn't
+//! sound, a tree that isn't there, a grove that stands still.
 //!
-//! The lines are made here, in every build, so they are tested in the
-//! default one; each is printed only by a build that lacks its feature
-//! (`subsystems/music.rs`, `subsystems/living.rs`, `stage_scene`).
+//! The line is the kernel's, written from the package's manifest (ADR 0137
+//! decision 8, #1585): its `[provides]` components and scene tables,
+//! counted in the scene, and its `[without] does` ([`unbuilt`], over
+//! `packages::WITHOUT`), so this file names no package. Procgen's line
+//! counts what its specs would make (`stage_scene`, [`procgen_line`]).
+//! Each is made in every build, so it is tested in the default one, and
+//! printed only by a run that lacks its package.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use flint_core::package::InUse;
 use flint_core::project::{AssetKind, Project};
 use flint_ecs::FlintWorld;
-use flint_terrain::GrassConfig;
+use flint_package::{SceneCtx, Subsystem};
 
-/// The components of the parts a build may leave out (#1330). Each one's
-/// crate owns its name (`flint_music::components`, `flint_living::components`,
-/// `flint_wooze::components`), and a build without the feature links none of
-/// them, so the names are written again here; `the_names_are_the_crates`
-/// holds them to the crates' in a build that has all three.
+use crate::packages::Without;
+
 mod comp {
     pub(super) use flint_core::components::*;
-    pub(super) const MUSIC_SESSION: &str = "music_session";
-    pub(super) const LIVING_PROP: &str = "living_prop";
-    pub(super) const SHALLOW_WOOZE: &str = "shallow_wooze";
 }
 
-/// The line for a scene with a `music_session`, in a build without `music`.
-#[cfg_attr(feature = "music", allow(dead_code))]
-pub(crate) fn music_line(world: &FlintWorld) -> Option<String> {
-    if world
-        .entities_with_component(comp::MUSIC_SESSION)
-        .is_empty()
-    {
-        return None;
+/// What the kernel says the scene's parts of a package do in a build
+/// without it, when its manifest's `[without]` doesn't say.
+pub(crate) const DOES: &str = "do nothing in this build";
+
+/// The kernel's builder for each package the run lacks (one it has a part
+/// of, which the launcher didn't register): a scene that uses one hears,
+/// once, what it uses of it and what that does here. With the package
+/// registered it says nothing; the package's own builder runs the scene.
+pub(crate) fn unbuilt(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
+    for without in crate::packages::WITHOUT {
+        if ctx.registry.has(without.package) {
+            continue;
+        }
+        let left_out = ctx.leaves_out(without.package);
+        if let Some(line) = unbuilt_line(without, ctx.world, ctx.tables, left_out) {
+            tracing::warn!(target: "load", "{line}");
+        }
     }
-    Some(
-        "[music] this player is built without the `music` feature: the scene's \
-         music_session doesn't play, and music_beat() reads -1, as with no music"
-            .to_string(),
-    )
+    None
 }
 
-/// What of living props a scene uses, in the order the line names them.
-#[cfg_attr(feature = "living", allow(dead_code))]
-pub(crate) fn living_uses(
+/// What brings a package the run lacks: a `flint build` of the project,
+/// whose list is then every package (no `[packages]`) or names it. A list
+/// that leaves it out is told the line to add first, as the load's
+/// `unlisted-package` says.
+pub(crate) fn build_hint(package: &str, left_out: Option<&InUse>) -> String {
+    match left_out {
+        Some(in_use) => format!(
+            "{}, then run `flint build` for a player with it",
+            in_use.hint_for(package)
+        ),
+        None => "run `flint build` in the project for a player with it".to_string(),
+    }
+}
+
+/// What of `without`'s package a scene uses, in the order the line names
+/// them: each of its components some entity carries, then each of its
+/// scene tables the scene writes (`[wooze]`).
+pub(crate) fn uses(without: &Without, world: &FlintWorld, tables: &toml::Table) -> Vec<String> {
+    let components = without
+        .components
+        .iter()
+        .filter(|c| !world.entities_with_component(c).is_empty())
+        .map(|c| c.to_string());
+    let scene_tables = without
+        .scene_tables
+        .iter()
+        .filter(|t| tables.contains_key(**t))
+        .map(|t| format!("[{t}]"));
+    components.chain(scene_tables).collect()
+}
+
+/// The line for a scene that uses `without`'s package, in a run without it:
+/// `[living] this player is built without the `living` package: the
+/// scene's living_prop, [wooze] stand still; run `flint build` in the
+/// project for a player with it`. It is the one thing said of those names:
+/// the load's summary leaves their `unknown-component` and `unknown-table`
+/// to it (`packages::mark_built_without`, #1601). `left_out` is the list
+/// when the project's `[packages]` leaves the package out.
+pub(crate) fn unbuilt_line(
+    without: &Without,
     world: &FlintWorld,
     tables: &toml::Table,
-    grass: Option<&GrassConfig>,
-) -> Vec<&'static str> {
-    let has = |name: &str| !world.entities_with_component(name).is_empty();
-    let mut uses = Vec::new();
-    if has(comp::LIVING_PROP) {
-        uses.push("living props");
-    }
-    if tables.contains_key("living") {
-        uses.push("[living]");
-    }
-    if tables.contains_key("wooze") {
-        uses.push("[wooze]");
-    }
-    if has(comp::SHALLOW_WOOZE) {
-        uses.push("shallow_wooze meshes");
-    }
-    if grass.and_then(GrassConfig::wooze_comb).is_some() {
-        uses.push("woozy grass");
-    }
-    uses
-}
-
-/// The line for a scene that uses living props, in a build without `living`.
-#[cfg_attr(feature = "living", allow(dead_code))]
-pub(crate) fn living_line(
-    world: &FlintWorld,
-    tables: &toml::Table,
-    grass: Option<&GrassConfig>,
+    left_out: Option<&InUse>,
 ) -> Option<String> {
-    let uses = living_uses(world, tables, grass);
+    let uses = uses(without, world, tables);
     (!uses.is_empty()).then(|| {
+        let package = without.package;
         format!(
-            "[living] this player is built without the `living` feature: the scene's {} \
-             stand still",
-            uses.join(", ")
+            "[{package}] this player is built without the `{package}` package: the scene's {} \
+             {}; {}",
+            uses.join(", "),
+            without.does.unwrap_or(DOES),
+            build_hint(package, left_out)
         )
     })
 }
@@ -93,11 +110,22 @@ pub(crate) fn living_line(
 /// `texture`) that a spec the scene can see would have made, in name order.
 /// A spec is named by its `[meta] name`, as flint-procgen indexes it, and
 /// found by the project's one search (`AssetKind::Specs`).
-#[cfg_attr(feature = "procgen", allow(dead_code))]
 pub(crate) fn names_a_spec_would_make(
     world: &FlintWorld,
     project: &Project,
     scene_path: &str,
+) -> Vec<String> {
+    names_made_from(world, project, scene_path, |_| true)
+}
+
+/// [`names_a_spec_would_make`], of the spec files `made_from` takes (a
+/// package's `[provides] specs`, #1578): the names one package's specs
+/// would have made.
+pub(crate) fn names_made_from(
+    world: &FlintWorld,
+    project: &Project,
+    scene_path: &str,
+    made_from: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let mut asked: BTreeSet<String> = BTreeSet::new();
     for entity in world.all_entities() {
@@ -118,6 +146,7 @@ pub(crate) fn names_a_spec_would_make(
     let mut made: Vec<String> = project
         .list(AssetKind::Specs, scene_dir)
         .into_iter()
+        .filter(|listed| made_from(&listed.path.to_string_lossy()))
         .filter_map(|listed| {
             let text = flint_core::vfs::read_to_string(&listed.path).ok()?;
             let spec = text.parse::<toml::Table>().ok()?;
@@ -132,7 +161,6 @@ pub(crate) fn names_a_spec_would_make(
 
 /// The line for a scene that names assets a spec would make, in a build
 /// without `procgen`.
-#[cfg_attr(feature = "procgen", allow(dead_code))]
 pub(crate) fn procgen_line(
     world: &FlintWorld,
     project: &Project,
@@ -140,17 +168,53 @@ pub(crate) fn procgen_line(
 ) -> Option<String> {
     let names = names_a_spec_would_make(world, project, scene_path);
     (!names.is_empty()).then(|| {
-        let count = match names.len() {
-            1 => "1 asset".to_string(),
-            n => format!("{n} assets"),
-        };
         format!(
-            "[procgen] this player is built without the `procgen` feature: {count} named by a \
-             spec ({}) load from files, where there are any",
-            names.join(", ")
+            "[procgen] this player is built without the `procgen` feature: {} {UNMADE}",
+            made_by_a_spec(&names)
         )
     })
 }
+
+/// What a name a spec would have made does when nothing makes it.
+const UNMADE: &str = "load from files, where there are any";
+
+/// `2 assets named by a spec (oak, rock)`.
+fn made_by_a_spec(names: &[String]) -> String {
+    let count = match names.len() {
+        1 => "1 asset".to_string(),
+        n => format!("{n} assets"),
+    };
+    format!("{count} named by a spec ({})", names.join(", "))
+}
+
+/// The line for a scene that names assets a spec of `package` would make,
+/// when the project's `[packages]` leaves `package` out and so its asset
+/// maker makes nothing (#1578): `[procgen] [packages] in flint.toml leaves
+/// out `procgen`: the scene's 1 asset named by a spec (rock) load from
+/// files, where there are any (remove `procgen = false` ...)`. The spec
+/// files are those the package's manifest says it makes from
+/// (`[provides] specs`); `None` when the scene names none of them.
+pub(crate) fn left_out_maker_line(
+    in_use: &InUse,
+    package: &str,
+    world: &FlintWorld,
+    project: &Project,
+    scene_path: &str,
+) -> Option<String> {
+    let manifest = in_use.left_out.iter().find(|p| p.name == package)?;
+    let names = names_made_from(world, project, scene_path, |file| {
+        manifest.provides.makes_from(file)
+    });
+    if names.is_empty() {
+        return None;
+    }
+    let uses = made_by_a_spec(&names);
+    flint_package::left_out_line(in_use, package, &[uses.as_str()], UNMADE)
+}
+
+#[cfg(test)]
+#[path = "left_out_tests.rs"]
+mod left_out_tests;
 
 #[cfg(test)]
 mod tests {
@@ -168,52 +232,95 @@ mod tests {
         world
     }
 
-    #[cfg(all(feature = "music", feature = "living"))]
-    #[test]
-    fn the_names_are_the_crates() {
-        assert_eq!(comp::MUSIC_SESSION, flint_music::components::MUSIC_SESSION);
-        assert_eq!(comp::LIVING_PROP, flint_living::components::LIVING_PROP);
-        assert_eq!(comp::SHALLOW_WOOZE, flint_wooze::components::SHALLOW_WOOZE);
-    }
+    /// A package with components and scene tables, as a manifest's
+    /// `[provides]` and `[without]` would give it.
+    const GROVE: Without = Without {
+        package: "grove",
+        components: &["grove_tree", "grove_moss"],
+        scene_tables: &["grove", "breeze"],
+        archetypes: &[],
+        does: Some("stand still"),
+        policies: &["grove"],
+    };
 
     #[test]
     fn a_scene_without_the_parts_hears_nothing() {
         let world = world_with(&[("model", "asset = \"crate\"")]);
-        assert_eq!(music_line(&world), None);
-        assert_eq!(living_line(&world, &toml::Table::new(), None), None);
-    }
-
-    #[test]
-    fn a_music_session_is_named() {
-        let world = world_with(&[("music_session", "manifest = \"suite.toml\"")]);
-        let line = music_line(&world).unwrap();
-        assert!(line.starts_with("[music] "), "{line}");
-        assert!(line.contains("`music` feature"), "{line}");
-    }
-
-    #[test]
-    fn living_names_each_part_the_scene_uses() {
-        let world = world_with(&[("living_prop", "species = \"oak\""), ("shallow_wooze", "")]);
-        let tables: toml::Table = "[wooze]\namplitude = 1.0\n".parse().unwrap();
-        let grass = GrassConfig {
-            enabled: true,
-            wooze: true,
-            ..Default::default()
-        };
         assert_eq!(
-            living_uses(&world, &tables, Some(&grass)),
-            [
-                "living props",
-                "[wooze]",
-                "shallow_wooze meshes",
-                "woozy grass"
-            ]
+            unbuilt_line(&GROVE, &world, &toml::Table::new(), None),
+            None
         );
-        let line = living_line(&world, &tables, Some(&grass)).unwrap();
+        for without in crate::packages::WITHOUT {
+            assert_eq!(
+                unbuilt_line(without, &world, &toml::Table::new(), None),
+                None
+            );
+        }
+    }
+
+    /// Each component the scene's entities carry, then each table it
+    /// writes, in the manifest's order, then what they do.
+    #[test]
+    fn the_line_names_each_part_the_scene_uses() {
+        let world = world_with(&[("grove_moss", ""), ("grove_tree", "species = \"oak\"")]);
+        let tables: toml::Table = "[breeze]\nstrength = 1.0\n".parse().unwrap();
+        assert_eq!(
+            uses(&GROVE, &world, &tables),
+            ["grove_tree", "grove_moss", "[breeze]"]
+        );
+        assert_eq!(
+            unbuilt_line(&GROVE, &world, &tables, None).unwrap(),
+            "[grove] this player is built without the `grove` package: the scene's grove_tree, \
+             grove_moss, [breeze] stand still; run `flint build` in the project for a player \
+             with it"
+        );
+        let unsaid = Without {
+            does: None,
+            ..GROVE
+        };
+        assert!(unbuilt_line(&unsaid, &world, &tables, None)
+            .unwrap()
+            .contains(&format!("[breeze] {DOES}; ")));
+    }
+
+    /// A list that leaves the package out is told the line to add before
+    /// `flint build`, which alone would build without it again.
+    #[test]
+    fn a_list_that_leaves_it_out_hears_the_line_to_add_first() {
+        let in_use = InUse {
+            manifest: "game/flint.toml".into(),
+            on: Default::default(),
+            left_out: Vec::new(),
+            off: Default::default(),
+        };
+        let world = world_with(&[("grove_tree", "")]);
+        let line = unbuilt_line(&GROVE, &world, &toml::Table::new(), Some(&in_use)).unwrap();
         assert!(
-            line.contains("living props, [wooze], shallow_wooze meshes, woozy grass stand still"),
+            line.ends_with(
+                "stand still; add `grove = \"*\"` under [packages] in game/flint.toml, then run \
+                 `flint build` for a player with it"
+            ),
             "{line}"
         );
+    }
+
+    /// The table is the manifests': every package this crate has a part
+    /// of, each with its `[provides]` and `[without]`, read again here
+    /// through flint-core's parser.
+    #[test]
+    fn the_table_is_the_manifests() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        let manifests = flint_core::package::Packages::read(&folder);
+        let names: Vec<&str> = crate::packages::WITHOUT.iter().map(|w| w.package).collect();
+        assert_eq!(names, crate::packages::PLAYER_PACKAGES);
+        for without in crate::packages::WITHOUT {
+            let m = manifests.get(without.package).unwrap();
+            assert_eq!(without.components, m.provides.components);
+            assert_eq!(without.scene_tables, m.provides.scene_tables);
+            assert_eq!(without.archetypes, m.provides.archetypes);
+            assert_eq!(without.does, m.without.does.as_deref());
+            assert_eq!(without.policies, m.without.policies);
+        }
     }
 
     #[test]

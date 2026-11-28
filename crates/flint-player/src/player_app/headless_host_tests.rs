@@ -51,20 +51,30 @@ fn variant(cmd: &ScriptCommand) -> String {
 /// A living-subsystem module command, as `function` queues it.
 fn module(
     function: &'static str,
-    command: crate::player_app::living_api::LivingCommand,
+    command: flint_living::player::api::LivingCommand,
 ) -> ScriptCommand {
     ScriptCommand::Module(flint_script::ModuleCommand::new(function, command))
 }
 
 /// One of each command, aimed at `entity`, a live one.
 fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
-    use crate::player_app::living_api::LivingCommand as L;
+    use flint_living::player::api::LivingCommand as L;
     use ScriptCommand as C;
     let s = |v: &str| v.to_string();
     let table = |k: &str, v: f64| {
         let mut t = toml::Table::new();
         t.insert(k.into(), v.into());
         toml::Value::Table(t)
+    };
+    use flint_physics::Push;
+    let push = |function: &'static str, push: Push| {
+        ScriptCommand::Module(
+            flint_script::ModuleCommand::new(
+                function,
+                flint_physics::player::BodyPush { entity, push },
+            )
+            .before_steps(),
+        )
     };
     vec![
         C::PlaySound {
@@ -109,18 +119,6 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             level: LogLevel::Info,
             message: s("a line"),
         },
-        C::EmitBurst { entity, count: 4 },
-        C::PlayEffect {
-            handle: 1,
-            name: s("sparks"),
-            position: (0.0, 0.0, 0.0),
-        },
-        C::StopEffect { handle: 1 },
-        C::SetEffectParam {
-            handle: 1,
-            param: s("scale"),
-            value: 2.0,
-        },
         C::SetEntityStyle {
             entity,
             style: s("ascii"),
@@ -136,13 +134,6 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             target: 20.0.into(),
             seconds: 1.0,
             easing: s("linear"),
-        },
-        C::Tween {
-            entity,
-            path: s("light.intensity"),
-            target: 2.0.into(),
-            seconds: 1.0,
-            easing: flint_core::tween::Easing::Linear,
         },
         C::ClearEntityStyle { entity },
         C::SetPostStyle {
@@ -247,11 +238,18 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },
-        C::SetVelocity2D {
-            entity,
-            vx: 1.0,
-            vy: 0.0,
-        },
+        // The physics package's commands (#1617): a body's push, one a
+        // function (#1761)
+        push("set_velocity_2d", Push::Velocity([1.0, 0.0, 0.0])),
+        push("set_velocity", Push::Velocity([1.0, 2.0, 3.0])),
+        push(
+            "set_angular_velocity",
+            Push::AngularVelocity([0.0, 1.0, 0.0]),
+        ),
+        push("apply_impulse", Push::Impulse([0.0, 5.0, 0.0])),
+        push("apply_force", Push::Impulse([0.0, 0.1, 0.0])),
+        push("apply_torque_impulse", Push::TorqueImpulse([0.0, 1.0, 0.0])),
+        push("apply_torque", Push::TorqueImpulse([0.0, 0.1, 0.0])),
         C::LoadChunk {
             path: s("chunks/a.scene.toml"),
             offset_x: 0.0,
@@ -311,6 +309,23 @@ fn scene_folder(test: &str, scripts: &[(&str, &str)]) -> (PathBuf, String) {
 fn load(scene: &str, world: FlintWorld) -> HeadlessGame {
     let project = flint_core::project::Project::for_scene(std::path::Path::new(scene));
     let mut game = HeadlessGame::new(world, scene, project);
+    game.start_scripts(true, None, (320.0, 180.0), &PostProcessConfig::default());
+    game
+}
+
+/// [`load`] with the scene's subsystems built first, as `flint render
+/// --scripts` builds them: a package's module (the animation package's
+/// `tween`, #1620) runs only there.
+fn load_with_subsystems(scene: &str, world: FlintWorld) -> HeadlessGame {
+    let project = flint_core::project::Project::for_scene(std::path::Path::new(scene));
+    let mut game = HeadlessGame::new(world, scene, project);
+    game.start_subsystems(
+        toml::Table::new(),
+        CaptureStart {
+            moment: false,
+            scripts: true,
+        },
+    );
     game.start_scripts(true, None, (320.0, 180.0), &PostProcessConfig::default());
     game
 }
@@ -380,7 +395,6 @@ fn every_command_is_applied_headless_or_presentation_only() {
         "SetEntityStyle",
         "SetStyleParam",
         "TweenStyleParam",
-        "Tween",
         "ClearEntityStyle",
         "SetPostStyle",
         "SetLook",
@@ -498,7 +512,7 @@ fn a_capture_tweens_a_component_field_and_says_when_it_arrives() {
     seen.insert("done".into(), "".into());
     world.set_component(director, "seen", seen.into()).unwrap();
 
-    let mut run = load(&scene, world);
+    let mut run = load_with_subsystems(&scene, world);
     let mut camera = flint_render::Camera::new();
     let intensity =
         |world: &FlintWorld| world.get_component(lamp, "light").unwrap()["intensity"].clone();

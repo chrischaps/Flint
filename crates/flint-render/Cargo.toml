@@ -13,6 +13,10 @@ default = ["static-dxc"]
 # Windows with MSVC only; a no-op everywhere else. Its build fetches one
 # archive per machine (vendor/static-dxc/build.rs says from where).
 static-dxc = ["wgpu/static-dxc", "dep:mach-dxcompiler-rs"]
+# A render feature for the hosts' tests (`feature_swatch`, #1736): a flat
+# magenta square a host test registers on the package list. Dev-dependencies
+# turn it on; no build of a game has it.
+test-support = []
 
 [dependencies]
 flint-core = { workspace = true }
@@ -22,8 +26,11 @@ flint-schema = { workspace = true }
 flint-scene = { workspace = true }
 flint-import = { workspace = true }
 flint-pixels = { workspace = true }
-flint-terrain = { workspace = true }
-flint-particles = { workspace = true }
+# No flint-terrain and no flint-particles (#1615, ADR 0138 decision 5): the
+# renderer draws the plain data they hand it (`particles::ParticleDraw`,
+# flint-geometry's `TerrainChunk` and `GrassConfig`), and the terrain package
+# builds a scene's terrain into it (its scene binder, #1623). A kernel crate
+# depends on no package crate; `scripts/headless-check.sh` holds it.
 toml = { workspace = true }
 serde = { workspace = true }
 # A frame's description (#1084): the drawn post config's values by key
@@ -43,6 +50,10 @@ web-time = { workspace = true }
 
 [dev-dependencies]
 flint-asset = { workspace = true }
+# The GPU tests that draw a scene's terrain build it as the terrain package's
+# binder does (`flint_terrain::scene::bind_terrain`). A test links what it tests:
+# the dependency rule holds normal and build edges only (ADR 0138).
+flint-terrain = { workspace = true, features = ["render"] }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

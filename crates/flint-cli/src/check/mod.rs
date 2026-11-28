@@ -28,6 +28,7 @@
 //! | entity and asset references (every `parent`, every field a schema types `entity` or `asset`; an `ik_two_bone.tip` that is not a child) | `flint_scene::diagnose` (#684; the tip, #687) | `unknown-entity` `missing-asset` `not-a-child` |
 //! | the scene builds | new | `scene-load` |
 //! | each inline `particle_emitter` against the emitter's reader (its keys, its values parse and resolve); replaces the schema's form checks of it | new (#690, [`scene`]) | `bad-emitter` |
+//! | every particle effect file a scene can see, and every one a folder holds, loads as the loader loads it; a `particle_effect` whose file doesn't is an error at the entity | new (#1724, [`effects`]) | `bad-effect` `missing-asset` |
 //! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`]) | `missing-asset` |
 //! | the procgen spec behind a model or texture parses | new | `bad-spec` |
 //! | the input config is there and parses | new | `missing-asset` `bad-input-config` |
@@ -48,6 +49,7 @@
 //! for the files they name ([`references`]).
 
 pub mod cargo;
+mod effects;
 mod looks;
 mod references;
 pub mod report;
@@ -193,7 +195,13 @@ impl SceneSchemas {
         }
     }
 
-    fn with_constraints(registry: SchemaRegistry, dirs: SchemaDirs) -> Self {
+    fn with_constraints(mut registry: SchemaRegistry, dirs: SchemaDirs) -> Self {
+        // The scene pass asks the registry which packages are in (a field
+        // a left-out package provides, #1581): a settled list's registry
+        // is read without them
+        if registry.packages().is_none() {
+            registry.set_packages(dirs.packages.clone());
+        }
         let mut constraints = ConstraintRegistry::new();
         let mut problems = registry.game_lints();
         for dir in &dirs.dirs {
@@ -263,6 +271,12 @@ pub struct Subject {
     /// found outside a scene's own check (its scripts, the files it names).
     /// Each scene's check applies its own project's list.
     pub allow: Vec<Allow>,
+    /// What `[packages]` lets in, for schemas the host listed
+    /// ([`Schemas::Listed`]): a bundle's, whose packer resolved the list
+    /// against the engine it packed (#1529). A left-out package's component
+    /// or table is then `unlisted-package`, as `flint check` names it.
+    /// `Schemas::Resolve` finds its own.
+    pub packages: Option<flint_core::package::InUse>,
 }
 
 impl Subject {
@@ -283,6 +297,7 @@ impl Subject {
             preliminary: Vec::new(),
             script_api: None,
             allow: Vec::new(),
+            packages: None,
         }
     }
 
@@ -381,11 +396,14 @@ fn from_here(path: &Path) -> PathBuf {
 fn project_of(path: &Path) -> (Project, Vec<Diagnostic>) {
     match Project::for_path(path) {
         // The manifest's `[audio.buses]` too (#730), which the player reads
-        // at start and keeps its buses when it doesn't
+        // at start and keeps its buses when it doesn't: the audio package's
+        // to read (#1619), in a build that has it
         Ok(project) => {
-            let buses = match flint_player::Buses::for_project(&project) {
-                Ok(_) => Vec::new(),
-                Err(e) => vec![Diagnostic::error(codes::BAD_MANIFEST, e.to_string())
+            let point =
+                flint_player::packages::registry().point::<flint_package::sound::SoundPoint>();
+            let buses = match point.map_or(Ok(()), |p| (p.check_buses)(&project)) {
+                Ok(()) => Vec::new(),
+                Err(e) => vec![Diagnostic::error(codes::BAD_MANIFEST, e)
                     .file(from_here(&project.manifest_path()))
                     .hint("the game plays with the built-in buses, sfx and music")],
             };
@@ -495,7 +513,12 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
             None => {
                 let schemas = match &subject.schemas {
                     Schemas::Resolve(flags) => SceneSchemas::resolve(Some(&path), flags),
-                    Schemas::Listed(listed) => SceneSchemas::listed(listed, &path),
+                    Schemas::Listed(listed) => {
+                        SceneSchemas::listed(listed, &path).map(|mut schemas| {
+                            schemas.dirs.packages = subject.packages.clone();
+                            schemas
+                        })
+                    }
                 };
                 let schemas = Rc::new(schemas.unwrap_or_else(|e| {
                     match package_problems(&e) {
@@ -543,6 +566,11 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
                     .filter(|key| references::is_scanned(key) && !key.ends_with(".scene.toml")),
             );
         }
+    }
+    if checks.schema {
+        // Every particle effect the subject holds, seen by a scene or not
+        // (#1724)
+        found.extend(effects::files(subject, &files, &mut memo.effects));
     }
     if checks.styles {
         // Every look the subject holds, named by a scene or not (#1272)
@@ -655,7 +683,7 @@ mod tests {
     use flint_core::vfs::MemorySource;
     use std::sync::Arc;
 
-    #[cfg(feature = "living")]
+    /// flint-living is a dev-dependency, so this holds in every build.
     #[test]
     fn the_living_prop_name_is_flint_livings() {
         assert_eq!(LIVING_PROP, flint_living::components::LIVING_PROP);

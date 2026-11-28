@@ -13,8 +13,30 @@ engine = "^0.1"
 [build]
 features = ["procgen"]
 
+# Its Rust (ADR 0137 decision 10, #1557): the crate whose `player::PACKAGE`
+# the player's launcher lists (its `player` feature holds that side), and the
+# crate whose `cli::extensions()` the CLI launcher lists.
+[rust]
+player = "flint-procgen"
+cli = "flint-procgen-cli"
+
+# The editors' Save As / Export buttons (#221, #1568): flint's `dialogs`
+# turns on the system's file dialog (rfd) in the spec editors.
+[rust.devices]
+dialogs = ["flint-procgen-cli/dialogs"]
+
+# With the terrain package listed too (#1623): the `terrain_v1` generator,
+# which `flint gen x.terrain.toml` runs (#1168), wraps terrain's bake. The
+# launchers turn the feature on when a game lists both.
+[with.terrain]
+features = ["flint-procgen/terrain"]
+
 [provides]
-crates = ["flint-procgen"]
+crates = ["flint-procgen", "flint-procgen-cli"]
 # `flint edit` on a `.procgen.toml` opens its previewers, the two hidden
 # aliases below
 commands = ["gen", "gen-preview", "tex-edit"]
+# The spec files it makes models and textures from (#1595): a scene, chunk
+# or prefab naming one (a path, or the name a spec states) uses this
+# package, which is how `flint package used` sees it.
+specs = ["*.procgen.toml"]

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The book and the CLAUDE.md files against the code (#375).
 
+The book is its own repository since #1753 (chrischaps/flint-book), cloned at
+docs/book inside a Flint checkout. With it there, every page is read; without
+it (Flint's CI, a fresh clone) the CLAUDE.md files, the README, the init
+templates and the packages' own pages are, and the book's half (its pages,
+its overview's crate maps, an image a package page borrows from it) is the
+book's CI's, which checks out Flint and runs this with the book in place.
+
 Three mechanical checks, the ones a page drifts on without anyone noticing:
 
   flags   every `--flag` on a `flint ...` command line (in a code block or a
@@ -33,7 +40,27 @@ Three mechanical checks, the ones a page drifts on without anyone noticing:
           span a `**Package:**` line opens with, `living = "*"`, a `[packages]`
           table's keys in a TOML block, `packages = [..]`; and every page
           under concepts/ states its package on a `**Package:**` line. The
-          init templates' Markdown is read for this check too.
+          init templates' Markdown is read for this check too. And each
+          concepts page's Package lines are held to the manifests (#1535):
+          an item a line gives to a package (a component, a `[table]`, a
+          "`x` module", each going to the first package its sentence
+          names) must be that package's; and each item the page documents
+          (the component of an `[entities.<e>.<component>]` header and the
+          table a `[<table>]` header opens, in its TOML blocks; the module
+          of a `<!-- script-api:begin -->` region, or of each function it
+          names) must be the kernel's, or a package's that a Package line
+          over it names. A Package line under the title covers the page;
+          one under another heading covers that heading's section.
+          A package's pages live in its folder (#1563): every file under
+          packages/<name>/docs/ is the book's page at the same path (what
+          scripts/book-collect.py copies into docs/book/src), read here from
+          its package's folder, never from the copy. Such a page, in any
+          section (#1598), states its package on its title's Package line
+          and names that package first; a book page in
+          docs/book/src whose title line names a package other than the
+          kernel belongs in that package's folder. And what book-collect.py
+          --check holds (no page with two homes, every page in SUMMARY.md,
+          the .gitignore list) is a `book` problem here too.
 
 Usage:
   python scripts/docs-check.py [--flint <path to flint binary>] [--examples <clone>] [--json]
@@ -41,10 +68,14 @@ Usage:
 Without --flint it looks for target/debug/flint, then target/release/flint;
 build one with `cargo build -p flint-cli --no-default-features --bin flint`.
 Exit 1 when anything is found. What isn't drift (a user style a page
-invents to show the format) goes in docs/book/docs-check-allow.txt.
+invents to show the format) goes in the allow file of the repository the
+page is in: docs/book/docs-check-allow.txt for a book page,
+scripts/docs-check-allow.txt for a Flint file (a CLAUDE.md, the README, a
+package's page).
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -55,9 +86,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BOOK = ROOT / "docs" / "book" / "src"
-ALLOW = ROOT / "docs" / "book" / "docs-check-allow.txt"
+# Names that aren't drift: the book's pages', and Flint's own files' (#1753)
+ALLOWS = [ROOT / "docs" / "book" / "docs-check-allow.txt", ROOT / "scripts" / "docs-check-allow.txt"]
+BOOK_REPO = "https://github.com/chrischaps/flint-book"
 
-COUNTS = {"flags": 0, "styles": 0, "images": 0, "maps": 0, "examples": 0, "packages": 0}
+COUNTS = {"flags": 0, "styles": 0, "images": 0, "maps": 0, "examples": 0, "packages": 0, "owners": 0, "homes": 0}
 FLAG_RE = re.compile(r"^--[a-z0-9][a-z0-9-]*")
 HELP_FLAG_RE = re.compile(r"^\s+(?:-[A-Za-z0-9], )?(--[a-z0-9][a-z0-9-]*)")
 HELP_CMD_RE = re.compile(r"^  ([a-z][a-z0-9-]*)(?:\s|$)")
@@ -110,6 +143,11 @@ CRATE_MAPS = [
 ]
 
 
+def have_book():
+    """The book cloned at docs/book (#1753)."""
+    return (BOOK / "SUMMARY.md").is_file()
+
+
 class Flint:
     """`flint ... --help`, parsed once per command path."""
 
@@ -148,8 +186,8 @@ class Flint:
         return {s["name"] for s in items}
 
     def packages(self):
-        """The engine's package names: `flint package list --json`, from the
-        manifests of this checkout (`--dir packages/`)."""
+        """The engine's packages: `flint package list --json`, from the
+        manifests of this checkout (`--dir packages/`), as its list."""
         out = subprocess.run(
             [self.binary, "--json", "package", "list", "--dir", str(ROOT / "packages")],
             capture_output=True,
@@ -161,10 +199,26 @@ class Flint:
             data = json.loads(out.stdout)
         except ValueError:
             raise SystemExit(f"docs-check: `flint package list --json` failed:\n{out.stderr}")
-        names = {p["name"] for p in data.get("packages", [])}
-        if not names:
+        listed = data.get("packages", [])
+        if not listed:
             raise SystemExit(f"docs-check: `flint package list --json` listed no package:\n{out.stdout}{out.stderr}")
-        return names
+        return listed
+
+    def script_modules(self):
+        """Each script function's module, from `flint script api --json`
+        ({} when it fails: a region of function names then goes unowned)."""
+        out = subprocess.run(
+            [self.binary, "--json", "script", "api"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        try:
+            data = json.loads(out.stdout)
+        except ValueError:
+            return {}
+        return {f["name"]: f["module"] for f in data.get("functions", []) if f.get("module")}
 
 
 def parse_help(text):
@@ -268,17 +322,18 @@ def allowed(allow, where, token):
 
 def load_allow():
     allow = {}
-    if not ALLOW.exists():
-        return allow
-    for raw in ALLOW.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+    for path in ALLOWS:
+        if not path.exists():
             continue
-        if ": " in line:
-            page, names = line.split(": ", 1)
-        else:
-            page, names = "*", line
-        allow.setdefault(page.strip(), set()).update(names.split())
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if ": " in line:
+                page, names = line.split(": ", 1)
+            else:
+                page, names = "*", line
+            allow.setdefault(page.strip(), set()).update(names.split())
     return allow
 
 
@@ -286,10 +341,56 @@ def rel(path):
     return path.relative_to(ROOT).as_posix()
 
 
-def book_page(path):
-    """A page's name in the allow file: its path under src/, else the repo's."""
+def collector():
+    """scripts/book-collect.py, which says where a package's pages go (#1563)."""
+    spec = importlib.util.spec_from_file_location("book_collect", ROOT / "scripts" / "book-collect.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_PACKAGE_PAGES = None
+
+
+def package_pages():
+    """{source path: (path in the book, package)} for every file under a
+    package's docs/ (#1563)."""
+    global _PACKAGE_PAGES
+    if _PACKAGE_PAGES is None:
+        _PACKAGE_PAGES = {src.resolve(): (book, pkg) for book, pkg, src in collector().pages(ROOT)}
+    return _PACKAGE_PAGES
+
+
+def in_book(path):
+    """Where a page sits in the book: a package's page at its book path under
+    src/ (#1563), any other path as it is."""
+    found = package_pages().get(path.resolve())
+    return BOOK / found[0] if found else path
+
+
+def home_of(path):
+    """The package whose folder holds a page, or None."""
+    found = package_pages().get(path.resolve())
+    return found[1] if found else None
+
+
+def exists_in_book(path):
+    """A file the built book has: on disk, or a package's file collected to
+    that path."""
+    if path.exists():
+        return True
     try:
-        return path.relative_to(BOOK).as_posix()
+        book = path.resolve().relative_to(BOOK.resolve()).as_posix()
+    except ValueError:
+        return False
+    return any(b == book for b, _ in package_pages().values())
+
+
+def book_page(path):
+    """A page's name in the allow file: its path under src/ (a package's page
+    by where it is collected to), else the repo's."""
+    try:
+        return in_book(path).relative_to(BOOK).as_posix()
     except ValueError:
         return rel(path)
 
@@ -379,15 +480,353 @@ def check_package_line(line, where, packages, problems, allow, toml_table):
         check_package_name(name, where, packages, problems, allow)
 
 
-def scan(path, flint, styles, ws, problems, allow, examples=None, source=None, packages=None):
+class Owners:
+    """Who provides what (#1535): each component, scene table and script
+    module to the package whose manifest lists it, from `flint package list
+    --json`, and each script function to its module."""
+
+    KINDS = {"components": "component", "scene_tables": "table", "script_modules": "module"}
+
+    def __init__(self, listed, functions):
+        self.names = {p["name"] for p in listed}
+        self.kernel = {p["name"] for p in listed if p.get("tier") == "kernel"}
+        self.files = {p["name"]: p.get("file", f"packages/{p['name']}/package.toml") for p in listed}
+        self.of = {}
+        for p in listed:
+            for key, kind in self.KINDS.items():
+                for item in p.get(key) or []:
+                    self.of[(kind, item)] = p["name"]
+        self.functions = functions
+
+    def owner(self, kind, item):
+        return self.of.get((kind, item))
+
+    @staticmethod
+    def shown(kind, item):
+        return f"`[{item}]`" if kind == "table" else f"the `{item}` module" if kind == "module" else f"`{item}`"
+
+
+# How a Package line attributes an item: a run of spans ("`living` and
+# `debug`") followed by "module(s)" or "script module(s)" are modules, a
+# `[name]` span is a scene table, any other span that is a component's name
+# is that component. Each goes to the first package its sentence names.
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+SPAN_POS_RE = re.compile(r"`([^`]+)`")
+SPAN_JOIN_RE = re.compile(r"^(?:,\s*|\s+and\s+|,\s+and\s+|\s+or\s+)$")
+MODULE_AFTER_RE = re.compile(r"^\s+(?:script\s+)?modules?\b")
+TABLE_SPAN_RE = re.compile(r"^\[+\s*([a-z][a-z0-9_]*)(?:\.[^\]]*)?\s*\]+$")
+# What a TOML block documents: `[entities.<e>.<component>]`, a prefab
+# override's `[prefabs.<p>.overrides.<e>.<component>]`, else the table its
+# header opens. And a `<!-- script-api:begin ... -->` region's selectors.
+REGION_RE = re.compile(r"<!--\s*script-api:begin\s+(.*?)\s*-->")
+
+
+def line_claims(text, owners):
+    """(package, kind, item) for each item a Package line's text names, and
+    every package the line names."""
+    claims = []
+    named = []
+    lead = re.match(r"^\s*`([a-z][a-z0-9-]*)`", text)
+    for i, sentence in enumerate(SENTENCE_SPLIT_RE.split(text)):
+        found = [m for r in PACKAGE_RES for m in r.finditer(sentence)]
+        found.sort(key=lambda m: m.start())
+        pkgs = [m.group(1) for m in found if m.group(1) in owners.names]
+        if i == 0 and lead and lead.group(1) in owners.names:
+            pkgs.insert(0, lead.group(1))
+        named += pkgs
+        if not pkgs:
+            continue
+        spans = list(SPAN_POS_RE.finditer(sentence))
+        modules = set()
+        run = []
+        for k, s in enumerate(spans):
+            if run and not SPAN_JOIN_RE.match(sentence[spans[k - 1].end():s.start()]):
+                run = []
+            run.append(k)
+            if MODULE_AFTER_RE.match(sentence[s.end():]):
+                modules.update(run)
+                run = []
+        for k, s in enumerate(spans):
+            word = s.group(1).strip()
+            tm = TABLE_SPAN_RE.match(word)
+            if k in modules:
+                kind = "module"
+            elif tm:
+                kind, word = "table", tm.group(1)
+            elif owners.owner("component", word):
+                kind = "component"
+            else:
+                continue
+            if owners.owner(kind, word):
+                claims.append((pkgs[0], kind, word))
+    return claims, list(dict.fromkeys(named))
+
+
+def documented(lines, owners):
+    """(line number, kind, item) for each item a page documents: the
+    components and tables its TOML blocks' headers open, and the modules of
+    its script-api regions (a function named there counts as its module)."""
+    out = []
+    fence = None
+    toml_block = False
+    for n, line in enumerate(lines, 1):
+        m = FENCE_RE.match(line)
+        if m:
+            if fence is None:
+                fence = m.group(1)
+                toml_block = (m.group(2).strip().split() or [""])[0].lower() == "toml"
+            elif m.group(1).startswith(fence[0]) and len(m.group(1)) >= len(fence):
+                fence = None
+            continue
+        if fence is not None:
+            if toml_block:
+                tm = TOML_TABLE_RE.match(line)
+                if tm:
+                    parts = [p.strip().strip("\"'") for p in tm.group(1).split(".")]
+                    if parts[0] == "entities" and len(parts) >= 3:
+                        out.append((n, "component", parts[2]))
+                    elif parts[0] == "prefabs" and len(parts) >= 5 and parts[2] == "overrides":
+                        out.append((n, "component", parts[4]))
+                    elif parts[0] not in ("entities", "prefabs"):
+                        out.append((n, "table", parts[0]))
+            continue
+        for selectors in REGION_RE.findall(line):
+            for sel in selectors.split():
+                if sel.startswith("module:"):
+                    out.append((n, "module", sel[len("module:"):]))
+                elif sel in owners.functions:
+                    out.append((n, "module", owners.functions[sel]))
+    return [d for d in dict.fromkeys(out) if owners.owner(d[1], d[2])]
+
+
+def package_scopes(lines):
+    """(first line, last line, Package line number, its text) for each
+    `**Package:**` line: under the title it covers the page, under another
+    heading that heading's section."""
+    headings = []
+    fence = None
+    for n, line in enumerate(lines, 1):
+        m = FENCE_RE.match(line)
+        if m:
+            if fence is None:
+                fence = m.group(1)
+            elif m.group(1).startswith(fence[0]) and len(m.group(1)) >= len(fence):
+                fence = None
+            continue
+        if fence is None and re.match(r"^#{1,6}\s", line):
+            headings.append((n, len(line) - len(line.lstrip("#"))))
+    scopes = []
+    for n, line in enumerate(lines, 1):
+        m = PACKAGE_LINE_RE.match(line)
+        if not m:
+            continue
+        above = [h for h in headings if h[0] < n]
+        if not above or above[-1][1] == 1:
+            scopes.append((1, len(lines), n, m.group(1)))
+            continue
+        start, level = above[-1]
+        end = next((h[0] - 1 for h in headings if h[0] > start and h[1] <= level), len(lines))
+        scopes.append((start, end, n, m.group(1)))
+    return scopes
+
+
+def check_page_owners(path, lines, owners, problems, allow):
+    """A concepts page's Package lines against the manifests (#1535): an
+    item a line gives to a package is that package's, and each item the page
+    documents is the kernel's or a package's that a Package line over it
+    names. Either names the package the page says and the one that owns it."""
+    page = book_page(path)
+    scopes = package_scopes(lines)
+    reported = set()
+    read = []
+    for start, end, n, text in scopes:
+        claims, named = line_claims(text, owners)
+        read.append((start, end, n, named))
+        for said, kind, item in claims:
+            COUNTS["owners"] += 1
+            actual = owners.owner(kind, item)
+            if actual == said or allowed(allow, (page, n), item):
+                continue
+            reported.add((kind, item))
+            problems.append(problem("packages", (page, n),
+                                    f"the Package line gives {Owners.shown(kind, item)} to `{said}`, but the `{actual}` package provides it",
+                                    f"{owners.files.get(actual, actual)} lists it: give it to `{actual}` on the line, or list it in `{said}`'s manifest again"))
+    for n, kind, item in documented(lines, owners):
+        if (kind, item) in reported:
+            continue
+        COUNTS["owners"] += 1
+        actual = owners.owner(kind, item)
+        over = [s for s in read if s[0] <= n <= s[1]]
+        said = [p for s in over for p in s[3]]
+        if actual in owners.kernel or actual in said or allowed(allow, (page, n), item):
+            continue
+        reported.add((kind, item))
+        stated = ", ".join(f"`{p}`" for p in dict.fromkeys(said)) or "no package"
+        problems.append(problem("packages", (page, n),
+                                f"{Owners.shown(kind, item)} is the `{actual}` package's, but the Package lines over it say {stated}",
+                                f"{owners.files.get(actual, actual)} provides it: name `{actual}` on the page's `**Package:**` line, "
+                                f"or put a `> **Package:** `{actual}`` line under the heading of the section that documents it"))
+
+
+def check_home(path, lines, owners, problems, allow):
+    """Where a page lives against its title's Package line (#1563): a page in
+    packages/<name>/docs/ is `<name>`'s, and a page in docs/book/src that
+    says a package other than the kernel belongs in that package's folder."""
+    page = book_page(path)
+    home = home_of(path)
+    title = [s for s in package_scopes(lines) if s[0] == 1]
+    if not title:
+        if home is not None:
+            COUNTS["homes"] += 1
+            problems.append(problem("packages", (page, 1), f"the page lives in packages/{home}/docs/ but doesn't state its package",
+                                    f"a page in a package's folder is that package's: a `> **Package:** `{home}`` line under its title"))
+        return
+    _, _, n, text = title[0]
+    lead = re.match(r"^\s*`([a-z][a-z0-9-]*)`", text)
+    said = lead.group(1) if lead else None
+    if said is None or said not in owners.names:
+        return  # the packages check names a line with no package, or a name that isn't one
+    COUNTS["homes"] += 1
+    if allowed(allow, (page, n), said):
+        return
+    if home is not None and said != home:
+        where = f"docs/book/src/{page}" if said in owners.kernel else f"packages/{said}/docs/{page}"
+        problems.append(problem("packages", (page, n), f"the page lives in packages/{home}/docs/, but its Package line says `{said}`",
+                                f"a page is kept with the package it documents: move it to {where}, or name `{home}` first on the line"))
+    elif home is None and said not in owners.kernel:
+        problems.append(problem("packages", (page, n), f"the page's Package line says `{said}`, but it lives in docs/book/src",
+                                f"a package's page is kept in its folder (#1563): `git mv` it to packages/{said}/docs/{page} "
+                                f"and run `python scripts/book-collect.py`"))
+
+
+def self_test():
+    """The owner check on made-up manifests and pages, with no binary
+    (`--self-test`, in scripts/ci.sh): what a Package line gives to whom,
+    and which line covers what."""
+    def pkg(name, tier="feature", **provides):
+        return {"name": name, "tier": tier, "file": f"packages/{name}/package.toml", **provides}
+
+    def owners_with(**moved):
+        listed = [
+            pkg("engine", "kernel", components=["transform", "asset_def"], scene_tables=["post_process"], script_modules=["math"]),
+            pkg("debug-hud", "standard"),
+            pkg("procgen", "standard"),
+            pkg("living", components=["living_prop", "shallow_wooze"], scene_tables=["living", "wooze"], script_modules=["living", "wooze", "debug"]),
+            pkg("music", components=["music_session"], script_modules=["music"]),
+            pkg("rhythm", script_modules=["conducted"]),
+        ]
+        for item, to in moved.items():
+            for p in listed:
+                for key in ("components", "scene_tables", "script_modules"):
+                    if item in p.get(key, []):
+                        p[key] = [i for i in p[key] if i != item]
+                        next(q for q in listed if q["name"] == to).setdefault(key, []).append(item)
+        return Owners(listed, {"tune_living": "living", "set_wooze": "wooze", "sin": "math"})
+
+    music = ("`music`, a feature package: a game has `music_session` and the `music` script module only when its "
+             "`[packages]` lists `music = \"*\"`. Charts judged against the music, and the `conducted` module, are the "
+             "`rhythm` package's, which brings `music` with it ([Packages](packages.md)).")
+    procgen = ("`procgen`, a standard package: a game has it unless its `[packages]` sets `procgen = false`. Living props "
+               "and the wooze field (`living_prop`, `shallow_wooze`, `[living]`, `[wooze]` and their script modules) are "
+               "the `living` package's, a feature a game lists as `living = \"*\"` ([Packages](packages.md)).")
+    props = ("`living`, a feature package: a game has the `living` and `debug` modules only when its `[packages]` lists "
+             "`living = \"*\"`. Of the two, `debug` runs only where the `debug-hud` package is in the build too.")
+    o = owners_with()
+    cases = [
+        (line_claims(music, o), ([("music", "component", "music_session"), ("music", "module", "music"), ("rhythm", "module", "conducted")], ["music", "rhythm"])),
+        (line_claims(procgen, o), ([("living", "component", "living_prop"), ("living", "component", "shallow_wooze"), ("living", "table", "living"), ("living", "table", "wooze")], ["procgen", "living"])),
+        (line_claims(props, o), ([("living", "module", "living"), ("living", "module", "debug")], ["living", "debug-hud"])),
+    ]
+    failed = [f"line_claims: got {got}, want {want}" for got, want in cases if got != want]
+
+    def run(text, owners):
+        problems = []
+        check_page_owners(BOOK / "concepts" / "t.md", text.splitlines(), owners, problems, {})
+        return [(p["line"], p["message"]) for p in problems]
+
+    page = "\n".join([
+        "# T", "", "> **Package:** `engine`, the kernel.", "",
+        "```toml", "# a comment, not a heading", "[entities.e.transform]", "[entities.e.asset_def]", "```", "",
+        "## Boil", "", "{line}", "", "```toml", "[wooze]", "[post_process]", "```", "",
+        "### Deeper", "", "<!-- script-api:begin tune_living sin -->", "",
+        "## After", "", "```toml", "[prefabs.p.overrides.e.shallow_wooze]", "```",
+    ])
+    covered = page.replace("{line}", "> **Package:** `living`: the boil reads the wooze field.")
+    bare = page.replace("{line}", "Prose.")
+    want_bare = [(16, "`[wooze]` is the `living` package's, but the Package lines over it say `engine`"),
+                 (22, "the `living` module is the `living` package's, but the Package lines over it say `engine`"),
+                 (27, "`shallow_wooze` is the `living` package's, but the Package lines over it say `engine`")]
+    for got, want in [
+        (run(covered, o), want_bare[2:]),  # a section's line covers its subsections, not the next section
+        (run(bare, o), want_bare),
+        (run("# M\n\n> **Package:** " + music + "\n", owners_with(music_session="rhythm")),
+         [(3, "the Package line gives `music_session` to `music`, but the `rhythm` package provides it")]),
+        (run("# M\n\n> **Package:** " + music + "\n", owners_with(music_session="engine")),
+         [(3, "the Package line gives `music_session` to `music`, but the `engine` package provides it")]),
+        # The kernel's items in passing, on a feature's page
+        (run("# M\n\n> **Package:** " + music + "\n\n```toml\n[entities.s.transform]\n[entities.s.music_session]\n```\n", o), []),
+    ]:
+        if got != want:
+            failed.append(f"check_page_owners: got {got}, want {want}")
+    # Where a page lives (#1563): a music page whose title line says another
+    # package fails; so does a book page naming a feature package
+    global _PACKAGE_PAGES
+    kept = _PACKAGE_PAGES
+    music_page = ROOT / "packages" / "music" / "docs" / "concepts" / "t.md"
+    # Any section's page in a package's folder, not only concepts/ (#1598)
+    hud_guide = ROOT / "packages" / "debug-hud" / "docs" / "guides" / "t.md"
+    _PACKAGE_PAGES = {music_page.resolve(): ("concepts/t.md", "music"),
+                      hud_guide.resolve(): ("guides/t.md", "debug-hud")}
+
+    def home(path, text):
+        problems = []
+        check_home(path, text.splitlines(), o, problems, {})
+        return [(p["line"], p["message"]) for p in problems]
+
+    for got, want in [
+        (home(music_page, "# M\n\n> **Package:** " + music + "\n"), []),
+        (home(music_page, "# M\n\n> **Package:** " + procgen + "\n"),
+         [(3, "the page lives in packages/music/docs/, but its Package line says `procgen`")]),
+        (home(music_page, "# M\n\n> **Package:** `engine`, the kernel.\n"),
+         [(3, "the page lives in packages/music/docs/, but its Package line says `engine`")]),
+        (home(music_page, "# M\n\nNo line.\n"),
+         [(1, "the page lives in packages/music/docs/ but doesn't state its package")]),
+        (home(hud_guide, "# G\n\nNo line.\n"),
+         [(1, "the page lives in packages/debug-hud/docs/ but doesn't state its package")]),
+        (home(hud_guide, "# G\n\n> **Package:** `debug-hud`, a standard package.\n"), []),
+        (home(hud_guide, "# G\n\n> **Package:** " + music + "\n"),
+         [(3, "the page lives in packages/debug-hud/docs/, but its Package line says `music`")]),
+        # A section's line may name another package; only the title's says whose the page is
+        (home(music_page, "# M\n\n> **Package:** " + music + "\n\n## Props\n\n> **Package:** " + props + "\n"), []),
+        (home(BOOK / "concepts" / "t.md", "# M\n\n> **Package:** " + music + "\n"),
+         [(3, "the page's Package line says `music`, but it lives in docs/book/src")]),
+        (home(BOOK / "concepts" / "t.md", "# M\n\n> **Package:** `engine`, the kernel.\n"), []),
+    ]:
+        if got != want:
+            failed.append(f"check_home: got {got}, want {want}")
+    _PACKAGE_PAGES = kept
+    for f in failed:
+        print(f"docs-check --self-test: {f}")
+    print(f"docs-check --self-test: {'ok' if not failed else f'{len(failed)} failed'}")
+    return 1 if failed else 0
+
+
+def scan(path, flint, styles, ws, problems, allow, examples=None, source=None, packages=None, owners=None):
     text = path.read_text(encoding="utf-8")
     page = book_page(path)
-    in_book = path.is_relative_to(BOOK)
-    in_cli_ref = path.is_relative_to(BOOK / "cli-reference")
+    # A package's page is read where it sits in the book (#1563)
+    at = in_book(path)
+    is_book = at.is_relative_to(BOOK)
+    in_cli_ref = at.is_relative_to(BOOK / "cli-reference")
     lines = text.splitlines()
-    if packages is not None and path.parent == STATES_PACKAGE and not any(PACKAGE_LINE_RE.match(l) for l in lines):
-        problems.append(problem("packages", (page, 1), "the page doesn't state its package",
-                                "a concepts page says what it documents is whose: a `> **Package:** `engine`` line under its title"))
+    if packages is not None and at.parent == STATES_PACKAGE:
+        if not any(PACKAGE_LINE_RE.match(l) for l in lines):
+            problems.append(problem("packages", (page, 1), "the page doesn't state its package",
+                                    "a concepts page says what it documents is whose: a `> **Package:** `engine`` line under its title"))
+        elif owners is not None:
+            check_page_owners(path, lines, owners, problems, allow)
+    if owners is not None and (is_book or home_of(path)):
+        check_home(path, lines, owners, problems, allow)
     fence = None
     shell_block = False
     toml_block = False
@@ -481,33 +920,51 @@ def scan(path, flint, styles, ws, problems, allow, examples=None, source=None, p
                 if fm:
                     check_command(flint, [*heading_cmd[1], fm.group(0)], where, problems, allow)
 
-        if in_book:
+        if is_book:
             for target in IMAGE_MD_RE.findall(line) + IMAGE_HTML_RE.findall(line):
                 if re.match(r"^[a-z]+:", target) or target.startswith("#"):
                     continue
                 target = target.split("#", 1)[0].split("?", 1)[0]
+                # A package's page showing a kernel image, with no book here
+                # to hold it: the book's CI checks that one (#1753)
+                if not have_book() and not exists_in_book(at.parent / target) and \
+                        (at.parent / target).resolve().is_relative_to(BOOK.resolve()):
+                    continue
                 COUNTS["images"] += 1
-                if not (path.parent / target).exists() and not allowed(allow, where, target):
-                    problems.append(problem("images", where, f"image `{target}` does not exist", f"looked for {rel((path.parent / target).resolve())}"))
+                if not exists_in_book(at.parent / target) and not allowed(allow, where, target):
+                    problems.append(problem("images", where, f"image `{target}` does not exist", f"looked for {rel((at.parent / target).resolve())}"))
 
 
 def workspace():
-    """The crates under crates/ and the workspace's member count, from disk."""
+    """The engine's crates (crates/ and a package's packages/*/crates/, #1554)
+    and the workspace's member count, globs expanded as cargo does, from disk."""
     import tomllib
 
-    crates = sorted(p.name for p in (ROOT / "crates").iterdir() if (p / "Cargo.toml").is_file())
+    under = [p for p in (ROOT / "crates").iterdir() if (p / "Cargo.toml").is_file()]
+    # A package's own crates (#1554, #1557): engine crates in
+    # `packages/<name>/crates/`, named in every map as the ones under crates/
+    # are, and counted with them ("N-crate") or apart ("N crates under `crates/`")
+    dirs = under + list(ROOT.glob("packages/*/crates/*"))
+    crates = sorted(p.name for p in dirs if (p / "Cargo.toml").is_file())
     with open(ROOT / "Cargo.toml", "rb") as f:
         members = tomllib.load(f)["workspace"]["members"]
-    return {"crates": crates, "members": len(members)}
+    count = sum(len([p for p in ROOT.glob(m) if (p / "Cargo.toml").is_file()]) if "*" in m else 1 for m in members)
+    return {"crates": crates, "under_crates": len(under), "members": count}
 
 
 def check_counts(line, where, ws, problems, allow):
-    for r in CRATE_COUNT_RES:
+    # "N-crate" counts every engine crate, a package's own (#1557) too;
+    # "N crates under `crates/`" that folder's alone
+    whole, under = CRATE_COUNT_RES
+    for r, n_real, how in [
+        (whole, len(ws["crates"]), "the directories under crates/ and packages/*/crates/ with a Cargo.toml"),
+        (under, ws["under_crates"], "the directories under crates/ with a Cargo.toml"),
+    ]:
         for m in r.finditer(line):
             COUNTS["maps"] += 1
             n = int(m.group(1))
-            if n != len(ws["crates"]) and not allowed(allow, where, m.group(0)):
-                problems.append(problem("maps", where, f"`{m.group(0)}`: crates/ holds {len(ws['crates'])} crates", "count the directories under crates/ with a Cargo.toml"))
+            if n != n_real and not allowed(allow, where, m.group(0)):
+                problems.append(problem("maps", where, f"`{m.group(0)}`: the workspace has {n_real} such crates", f"count {how}"))
     for m in MEMBER_COUNT_RE.finditer(line):
         COUNTS["maps"] += 1
         if int(m.group(1)) != ws["members"] and not allowed(allow, where, m.group(0)):
@@ -557,6 +1014,8 @@ def section(lines, heading):
 def check_crate_maps(ws, problems, allow):
     for name, heading, as_heading in CRATE_MAPS:
         path = ROOT / name
+        if not path.exists() and name.startswith("docs/book/"):
+            continue  # the book's own map, checked in its CI (#1753)
         page = book_page(path)
         found = section(path.read_text(encoding="utf-8").splitlines(), heading)
         if found is None:
@@ -572,11 +1031,14 @@ def check_crate_maps(ws, problems, allow):
                 ok = re.search(rf"(?<![\w-]){re.escape(crate)}(?![\w-])", text) is not None
             if not ok and not allowed(allow, (page, start), crate):
                 what = f"`### {crate}` section" if as_heading else f"`{crate}`"
-                problems.append(problem("maps", (page, start), f"`{heading}` has no {what}", f"crates/{crate} is a workspace crate; every map of the workspace names it"))
+                problems.append(problem("maps", (page, start), f"`{heading}` has no {what}", f"{crate} is a workspace crate; every map of the workspace names it"))
 
 
 def sources():
-    files = sorted(BOOK.rglob("*.md")) + [ROOT / "README.md"]
+    # A package's pages from its folder, never their copies in src/ (#1563)
+    collected = {BOOK / book for book, _ in package_pages().values()}
+    kept = sorted(src for src, (book, _) in package_pages().items() if book.endswith(".md"))
+    files = sorted(p for p in BOOK.rglob("*.md") if p not in collected) + kept + [ROOT / "README.md"]
     listed = subprocess.run(["git", "ls-files", "*CLAUDE.md"], cwd=ROOT, capture_output=True, text=True)
     for name in listed.stdout.split():
         p = ROOT / name
@@ -601,21 +1063,37 @@ def main():
     ap.add_argument("--flint", help="the flint binary to ask (default: target/debug/flint)")
     ap.add_argument("--examples", help="a clone of flint-examples to check citations against (default: flint-examples/ here, else GitHub)")
     ap.add_argument("--json", action="store_true", help="print the problems as JSON")
+    ap.add_argument("--self-test", action="store_true", help="test the package owner check on made-up pages (no binary)")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
     flint = Flint(find_flint(args.flint))
     if flint.help([]) is None:
         raise SystemExit(f"docs-check: `{flint.binary} --help` failed")
     styles = flint.styles()
-    packages = flint.packages()
+    listed = flint.packages()
+    packages = {p["name"] for p in listed}
+    owners = Owners(listed, flint.script_modules())
     allow = load_allow()
     problems = []
     ws = workspace()
     files = sources()
+    if not have_book():
+        print(f"docs-check: no book at docs/book, so its pages are left to its own CI; "
+              f"clone {BOOK_REPO} there to check them too", file=sys.stderr)
     examples, source = example_files(args.examples)
     for f in files:
-        scan(f, flint, styles, ws, problems, allow, examples, source, packages)
+        scan(f, flint, styles, ws, problems, allow, examples, source, packages, owners)
     check_crate_maps(ws, problems, allow)
+    # Where a package's pages go (#1563): what book-collect.py --check holds
+    for f, message, hint in collector().problems(ROOT):
+        problems.append(problem("book", (f, 1), message, hint))
+    # A package's page is named by the file to edit, in its folder; the allow
+    # file still keys it by its book path
+    kept = {book: rel(src) for src, (book, _) in package_pages().items()}
+    for p in problems:
+        p["file"] = kept.get(p["file"], p["file"])
 
     if args.json:
         print(json.dumps({"files": len(files), "commands": len(flint.cache), "styles": sorted(styles), "packages": sorted(packages), "checked": COUNTS, "problems": problems}, indent=2))
@@ -624,7 +1102,8 @@ def main():
             print(f"{p['file']}:{p['line']}: [{p['check']}] {p['message']}\n    {p['hint']}")
         print(f"docs-check: {len(files)} files; {COUNTS['flags']} flags on {len(flint.cache)} commands, "
               f"{COUNTS['styles']} style tables, {COUNTS['images']} images, {COUNTS['maps']} map entries, {COUNTS['examples']} example citations, "
-              f"{COUNTS['packages']} package names: "
+              f"{COUNTS['packages']} package names, {COUNTS['owners']} items held to their packages, "
+              f"{COUNTS['homes']} pages held to their folders: "
               + (f"{len(problems)} problem(s)" if problems else "clean"))
     return 1 if problems else 0
 

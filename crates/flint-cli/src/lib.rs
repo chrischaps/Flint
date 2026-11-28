@@ -24,7 +24,6 @@
 mod check;
 mod commands;
 pub mod extension;
-mod file_dialog;
 mod output;
 
 pub use extension::CliExtension;
@@ -33,9 +32,8 @@ use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use commands::{
     asset, build, bundle, capture, check as check_cmd, dxc, edit_router, entity, env, examples,
-    export, frame, gen, gen_preview, init, music, package, play, playtest, prefab, preview,
-    profile, query, render, render_goldens, scene, schema, script, spline_edit, style,
-    terrain_edit, tex_edit, validate,
+    export, frame, gen, init, package, play, playtest, prefab, preview, profile, query, render,
+    render_goldens, scene, schema, script, spec_edit, spline_edit, style, terrain_edit, validate,
 };
 use std::ffi::OsString;
 
@@ -148,11 +146,6 @@ enum Commands {
     #[command(subcommand)]
     Export(Box<export::ExportCommands>),
 
-    /// Music suites and rhythm charts: validate, play, render to WAV,
-    /// calibrate, chart play / chart replay
-    #[command(subcommand)]
-    Music(Box<music::MusicCommands>),
-
     /// Render a `.goldens.toml` of scenes and gate each against its golden
     /// PNG (`--bless` rewrites them)
     Goldens(Box<render_goldens::GoldensArgs>),
@@ -193,7 +186,7 @@ enum Commands {
 
     /// Interactive previewer for procedural generation specs
     #[command(hide = true)]
-    GenPreview(Box<gen_preview::GenPreviewArgs>),
+    GenPreview(Box<spec_edit::GenPreviewArgs>),
 
     /// Interactive terrain editor with procgen, sculpting, and painting
     #[command(hide = true)]
@@ -201,7 +194,7 @@ enum Commands {
 
     /// Visual node editor for texture pipeline specs
     #[command(hide = true)]
-    TexEdit(Box<tex_edit::TexEditArgs>),
+    TexEdit(Box<spec_edit::TexEditArgs>),
 
     /// Render a scene to a PNG image (headless)
     Render(Box<render::RenderArgs>),
@@ -228,20 +221,35 @@ enum Commands {
 /// extension's is refused before anything runs. A game binary links its own main-thread stack on Windows
 /// (book: guides/player-extensions.md); flint-cli's `build.rs` reaches only
 /// flint-cli's own targets.
+///
+/// The packages' commands come first: `run_with` is [`stock`]'s
+/// extensions, then `extensions`, so a game binary keeps every command the
+/// stock `flint` has.
 pub fn run_with(extensions: Vec<Box<dyn CliExtension>>) -> std::process::ExitCode {
     // What `flint build` set aside last time (#1335), if it has stopped
     flint_player::packages::sweep_set_aside();
     let argv: Vec<OsString> = std::env::args_os().collect();
-    let mut added = match extension::Added::new(extensions, &Cli::command()) {
+    let mut all = stock();
+    all.extend(extensions);
+    // The run's registration points, before any command runs (#1557)
+    flint_package::cli::points_or(|| points_of(&all));
+    let mut added = match extension::Added::new(all, &Cli::command()) {
         Ok(added) => added,
         Err(e) => {
             output::set_json(argv.iter().any(|a| a == "--json"));
             return output::finish(Err(e));
         }
     };
-    let matches = match added.augment(Cli::command()).try_get_matches_from(&argv) {
+    // The packages' flags on commands they don't own, for every parse of
+    // the run (a `--variant`'s words too), #1572
+    flint_package::cli::flags::set_run_flags(added.flags().to_vec());
+    let matches = match parse_line(&added, &argv) {
         Ok(matches) => matches,
-        Err(e) => parse_failed(e, &argv),
+        Err(Refused::Clap(e)) => parse_failed(e, &argv),
+        Err(Refused::Missing(m)) => {
+            output::set_json(argv.iter().any(|a| a == "--json"));
+            return output::finish(Err(m.into()));
+        }
     };
     if added.owns(&matches) {
         default_logging();
@@ -249,7 +257,7 @@ pub fn run_with(extensions: Vec<Box<dyn CliExtension>>) -> std::process::ExitCod
         let project = matches.get_one::<std::path::PathBuf>("project");
         return output::finish(set_project(project).and_then(|()| added.run(&matches)));
     }
-    let cli = match Cli::from_arg_matches(&matches) {
+    let cli = match Cli::from_arg_matches(&matches).and_then(|cli| play_flags(cli, &matches)) {
         Ok(cli) => cli,
         Err(e) => parse_failed(e.format(&mut Cli::command()), &argv),
     };
@@ -295,6 +303,133 @@ pub fn run_with(extensions: Vec<Box<dyn CliExtension>>) -> std::process::ExitCod
     }
     output::set_json(cli.json);
     output::finish(run(cli))
+}
+
+/// The CLI launcher's list (ADR 0137 section 4, #1553): the extension of
+/// every package this build has, each the package's own `cli()`. The stock
+/// `flint` is [`run_with`] over it and nothing else. A package that adds
+/// no command has nothing here; one left out of the build has nothing in
+/// the parser, and a line naming its command is told to add it
+/// ([`commands::absent::missing_command`]).
+///
+/// `build.rs` writes the list from the manifests (#1554): each package
+/// whose `[rust] cli` names a crate, when this build has its
+/// `[build] features`, in the order packages register, so the source names
+/// none (ai; music since #1555; rhythm, under music's `music`, since #1556).
+pub fn stock() -> Vec<Box<dyn CliExtension>> {
+    include!(concat!(env!("OUT_DIR"), "/stock_extensions.rs"))
+}
+
+/// The run's registration points (#1557, `flint_package::cli::Points`):
+/// what the extensions of `extensions` register (procgen's spec commands,
+/// the ai package's steps of `gen`, `render` and `asset resolve`, #1572,
+/// the rig's model previewer and the model still a package's step of `gen`
+/// draws with, #1621).
+fn points_of(extensions: &[Box<dyn CliExtension>]) -> flint_package::cli::Points {
+    let mut points = flint_package::cli::Points::new();
+    // The packages' scene binders (#1623), from the player's registry, for
+    // the hosts that have none of their own (the scene viewer). The model
+    // still is the rig package's to register (#1621)
+    points.insert(flint_player::packages::registry().scene_binders());
+    // The packages' render features (ADR 0141, #1736), which `flint
+    // render` and `flint edit` make their renderers' from; an extension
+    // may add its own after
+    points.insert(flint_player::packages::registry().render_features());
+    for extension in extensions {
+        extension.register(&mut points);
+    }
+    points
+}
+
+/// The run's points: the launcher's ([`run_with`] makes them before any
+/// command runs), else the stock list's (a unit test).
+pub(crate) fn points() -> &'static flint_package::cli::Points {
+    flint_package::cli::points_or(|| points_of(&stock()))
+}
+
+/// Whether this run opens procgen's spec editors (a window): a run without
+/// the package refuses the command naming the package instead.
+fn procgen_editors() -> bool {
+    points().get::<flint_viewer::host::SpecEditors>().is_some()
+}
+
+/// Whether this run opens the terrain package's editor (#1623), as
+/// [`procgen_editors`] asks of procgen's.
+fn terrain_editors() -> bool {
+    points()
+        .get::<flint_viewer::host::TerrainEditors>()
+        .is_some()
+}
+
+/// The stock `flint`'s whole command tree: the engine's commands with
+/// every [`stock`] extension's, as `flint --help` walks it.
+#[cfg(test)]
+pub(crate) fn stock_command() -> clap::Command {
+    let added = extension::Added::new(stock(), &Cli::command())
+        .expect("the stock extensions name no engine command");
+    with_play_flags(added.parser(Cli::command))
+}
+
+/// `flint play` with the run's packages' own player flags (living's
+/// `--compare` and `--split`, `Registry::player_args`, #1585), as
+/// `flint-player` has them: the player's registry adds them, so neither
+/// launcher names a package's flag.
+fn with_play_flags(command: clap::Command) -> clap::Command {
+    command.mut_subcommand("play", flint_player::packages::player_flags)
+}
+
+/// `cli` with `flint play`'s package flags read back from `matches`.
+fn play_flags(mut cli: Cli, matches: &clap::ArgMatches) -> Result<Cli, clap::Error> {
+    if let (Commands::Play(play), Some(m)) = (&mut cli.command, matches.subcommand_matches("play"))
+    {
+        play.player.packages = flint_player::packages::read_player_flags(m)?;
+    }
+    Ok(cli)
+}
+
+/// `words` after `flint`, parsed and run as the launcher would with
+/// `extensions` (and no others): a command of a package missing from them
+/// is the [`commands::absent::MissingPackage`] error, as the binary's exit
+/// 2. Panics on any other line clap refuses.
+#[cfg(test)]
+pub(crate) fn run_line(extensions: Vec<Box<dyn CliExtension>>, words: &[&str]) -> Result<()> {
+    let argv: Vec<OsString> = std::iter::once("flint")
+        .chain(words.iter().copied())
+        .map(OsString::from)
+        .collect();
+    let mut added = extension::Added::new(extensions, &Cli::command())?;
+    let matches = match parse_line(&added, &argv) {
+        Ok(matches) => matches,
+        Err(Refused::Missing(missing)) => return Err(missing.into()),
+        Err(Refused::Clap(e)) => panic!("{words:?} doesn't parse: {e}"),
+    };
+    if added.owns(&matches) {
+        return added.run(&matches);
+    }
+    run(play_flags(Cli::from_arg_matches(&matches)?, &matches)?)
+}
+
+/// Why a command line has no matches.
+enum Refused {
+    /// clap's own mistake, `--help` and `--version` too: printed as clap
+    /// prints it.
+    Clap(clap::Error),
+    /// A command of a package this build was built without (#1553).
+    Missing(commands::absent::MissingPackage),
+}
+
+/// The line's matches in the one parser: the engine's commands with every
+/// extension's.
+fn parse_line(added: &extension::Added, argv: &[OsString]) -> Result<clap::ArgMatches, Refused> {
+    let mut parser = with_play_flags(added.parser(Cli::command));
+    parser.try_get_matches_from_mut(argv).map_err(|e| {
+        let missing = commands::absent::missing_command(&e, argv, &parser)
+            .or_else(|| commands::absent::missing_flag(&e, argv, &parser));
+        match missing {
+            Some(missing) => Refused::Missing(missing),
+            None => Refused::Clap(e),
+        }
+    })
 }
 
 /// A command line clap refused, or `--help` / `--version`: printed, and the
@@ -376,7 +511,6 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Bundle(args) => bundle::run(*args),
         Commands::Export(cmd) => export::run(*cmd),
         Commands::Dxc(cmd) => dxc::run(*cmd),
-        Commands::Music(cmd) => music::run(*cmd),
         Commands::Goldens(args) => render_goldens::run_command(*args),
         Commands::Play(args) => play::run(*args),
         Commands::Playtest(args) => playtest::run(*args),
@@ -403,9 +537,9 @@ fn run(cli: Cli) -> Result<()> {
             Default::default(),
         ),
         Commands::Gen(args) => gen::run(*args),
-        Commands::GenPreview(args) => gen_preview::run(*args),
+        Commands::GenPreview(args) => spec_edit::gen_preview(*args),
         Commands::TerrainEdit(args) => terrain_edit::run(*args),
-        Commands::TexEdit(args) => tex_edit::run(*args),
+        Commands::TexEdit(args) => spec_edit::tex_edit(*args),
         Commands::Render(mut args) => {
             // --variant builds each variant's command line on this one (#291)
             // --json is the global flag, not render's: a variant's words leave it out
@@ -436,23 +570,14 @@ impl Commands {
         Some(match self {
             Commands::Serve { .. } => "serve",
             Commands::SplineEdit(_) => "spline-edit",
-            // A build without the package opens no window: its stand-in
-            // names the package, under --json too (#1333)
-            Commands::Music(cmd) => match &**cmd {
-                #[cfg(feature = "music")]
-                music::MusicCommands::Play(_) => "music play",
-                #[cfg(feature = "rhythm")]
-                music::MusicCommands::Calibrate(_) => "music calibrate",
-                #[cfg(feature = "rhythm")]
-                music::MusicCommands::Chart(music::ChartCommands::Play(_)) => "music chart play",
-                _ => return None,
-            },
             // `--list-keys` prints the debug-key table and exits (#717, #1184)
             Commands::Play(args) if !args.player.list_keys => "play",
             Commands::Preview(args) if args.render.is_none() => "preview",
-            Commands::GenPreview(_) => "gen-preview",
-            Commands::TerrainEdit(_) => "terrain-edit",
-            Commands::TexEdit(_) => "tex-edit",
+            // A flint without the procgen package opens no window: the
+            // command names the package, under --json too
+            Commands::GenPreview(_) if procgen_editors() => "gen-preview",
+            Commands::TerrainEdit(_) if terrain_editors() => "terrain-edit",
+            Commands::TexEdit(_) if procgen_editors() => "tex-edit",
             Commands::Prefab(_) => "prefab view",
             Commands::Frame(args) => match &args.command {
                 frame::FrameCommands::Open(open) if open.interactive() => "frame open",
@@ -476,8 +601,10 @@ mod stack_tests {
             .collect();
         std::thread::Builder::new()
             .stack_size(bytes)
-            .spawn(move || match Cli::try_parse_from(argv) {
-                Ok(cli) => format!("parsed ({} bytes)", std::mem::size_of_val(&cli)),
+            // The parser the binary builds: the engine's commands with the
+            // stock extensions' (#1553)
+            .spawn(move || match stock_command().try_get_matches_from(argv) {
+                Ok(m) => format!("parsed {:?}", m.subcommand_name()),
                 Err(e) => e.render().to_string(),
             })
             .unwrap()
@@ -500,6 +627,7 @@ mod stack_tests {
             "--help",
             "render --help",
             "render x.scene.toml --set post.exposure=2",
+            "asset generate --help",
         ] {
             let words: Vec<&str> = line.split_whitespace().collect();
             let out = parse_on_stack(&words, WINDOWS_DEFAULT_STACK);
@@ -540,6 +668,7 @@ mod stack_tests {
             "--help",
             "render --help",
             "render x.scene.toml --set post.exposure=2",
+            "asset generate --help",
         ] {
             let (mut lo, mut hi) = (16, 16384);
             assert!(fits(line, hi), "{line}: overflows {hi} KB");

@@ -70,5 +70,5 @@ In The Capitol, the 16-sound synthesized library loads in 5 ms.
   2026-10-17"
 - Code now: `crates/flint-player/src/extension.rs` (`ExtensionAudio`,
   `SoundOptions`); book:
-  [Player Extensions](../book/src/guides/player-extensions.md), "Sound",
-  and [Audio](../book/src/concepts/audio.md)
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Sound",
+  and [Audio](https://docs.chaps.dev/flint/concepts/audio.html)

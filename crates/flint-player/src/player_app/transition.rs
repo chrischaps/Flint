@@ -170,12 +170,14 @@ impl PlayerApp {
 
         // The registry the scene was loaded with, for archetype defaults:
         // kept on the app, never re-read for a chunk (#683)
-        let registry = self.schemas.held_or_read(&self.schema_dirs.dirs);
-        // What is wrong with the chunk's entities, said once (ADR 0115)
-        flint_core::diagnostic::log_summary(
-            &flint_core::project::shown(&chunk_path),
-            &flint_scene::diagnose_scene(&scene_file, Some(&chunk_path), &registry),
-        );
+        let registry = self
+            .schemas
+            .held_or_read(&self.schema_dirs.dirs, self.schema_dirs.packages.as_ref());
+        // What is wrong with the chunk's entities, said once (ADR 0115), a
+        // left-out package's in `flint check`'s words (#1528)
+        let mut found = flint_scene::diagnose_scene(&scene_file, Some(&chunk_path), &registry);
+        flint_scene::name_unlisted(&registry, &mut found);
+        flint_core::diagnostic::log_summary(&flint_core::project::shown(&chunk_path), &found);
 
         let mut spawned_ids = Vec::new();
 
@@ -245,20 +247,16 @@ impl PlayerApp {
             }
         }
 
-        // Re-sync physics for new entities, the chunk's mesh colliders
-        // given their models' triangles first (#729)
-        let collider_meshes: Vec<_> = super::collider_meshes::requests(&self.core.world)
-            .into_iter()
-            .filter(|(id, _)| spawned_ids.contains(id))
-            .collect();
+        // What a package reads of the chunk before its models load (the
+        // physics package's mesh colliders, #729, #1617)
+        self.read_scene_for_packages(Some(&spawned_ids));
         // The chunk's models (#1107), after the colliders have asked for
         // their triangles (a model of several nodes leaves its parent with
         // no `model`) and inside the chunk's note and load report
         self.load_late_models();
-        self.prepare_physics(&collider_meshes);
-        self.core
-            .physics
-            .sync_new_entities(&mut self.core.world, &spawned_ids);
+        // Each subsystem takes the chunk's entities in: physics their mesh
+        // colliders' triangles, then their bodies
+        self.subsystems_chunk_loaded(&spawned_ids);
 
         // Re-sync scripts for new entities: each found by the project's one
         // rule (`AssetKind::Scripts`), searched for from the chunk's folder
@@ -334,8 +332,9 @@ impl PlayerApp {
     pub(super) fn unload_chunk(&mut self, chunk_id: &str) {
         if let Some(entity_ids) = self.loaded_chunks.remove(chunk_id) {
             let count = entity_ids.len();
+            // Each subsystem lets the chunk's entities go (physics' bodies)
+            self.subsystems_chunk_unloading(&entity_ids);
             for id in &entity_ids {
-                self.core.physics.remove_entity(*id);
                 self.core.script.remove_entity(*id);
                 let _ = self.core.world.despawn(*id);
             }
@@ -411,7 +410,7 @@ impl PlayerApp {
             let _state_scope = self.core.script.state_scope(
                 &mut self.core.state_machine,
                 &mut self.core.store,
-                &self.core.physics,
+                &self.core.resources,
             );
             self.core.script.call_scene_exits(&mut self.core.world);
         }
@@ -429,24 +428,30 @@ impl PlayerApp {
         self.style.preloaded_looks.clear();
 
         // Clear all systems
+        // The sound forgot the scene at its subsystem's `scene_unloading`,
+        // after the music's (#1619)
         self.core.script.clear();
-        self.audio.clear();
-        self.core.physics.clear();
+        // Physics cleared itself as its subsystem heard the scene go (#1617),
+        // and the sound as audio's did, after the music's (#1619)
+        self.core.forget_player_view();
         // The old scene's contacts name entities that are going; a script's
         // or an extension's own events go on to the next scene's scripts
         // (#727: they used to be lost with physics' queue).
         self.core.events.retain(|event| !event.is_contact());
-        self.core.animation.clear();
-        self.core.particles.clear();
-        #[cfg(feature = "procgen")]
-        self.core.procgen_resolver.clear_queue();
+
+        // What the asset makers queued for the scene going (procgen's)
+        for maker in self.core.asset_makers() {
+            maker.scene_gone(&mut self.core.resources);
+        }
 
         // Clear world, keeping its ids: nothing spawned before the next
         // scene's world is installed reuses one
         self.core.world = FlintWorld::after(&self.core.world);
 
-        // Clear terrain
-        self.terrain = None;
+        // Clear terrain: its ground goes with it (#1623)
+        self.core
+            .resources
+            .remove::<flint_geometry::ground::SceneGround>();
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.clear_terrain();
             // Entity ids are never reused, so the old scene's bones are garbage.
@@ -455,15 +460,14 @@ impl PlayerApp {
         }
 
         // Clear transient rendering state
-        self.skeletal_entity_assets.clear();
+        self.scene_models = None;
         self.hud.textures.clear();
         self.hud.draw_commands.clear();
         self.hud.world_texts.clear();
         self.loaded_chunks.clear();
-        // Style tweens name the old scene's entities (#370), as field
-        // tweens do (#734)
+        // Style tweens name the old scene's entities (#370); the field
+        // tweens (#734) go with the animation subsystem, which is the scene's
         self.core.style_tweens.clear();
-        self.core.field_tweens.clear();
     }
 
     /// The registry for `scene`, after asking the one resolver (ADR 0114)
@@ -478,10 +482,13 @@ impl PlayerApp {
     /// was, so the scene never loads with an empty registry.
     fn schemas_for_scene(&mut self, scene: &str) -> std::sync::Arc<flint_schema::SchemaRegistry> {
         match self.schema_dirs.for_scene(Path::new(scene)) {
-            Ok(dirs) => self.schema_dirs = dirs,
+            // A host list brings its engine's packages again: only those
+            // this player has (#1529)
+            Ok(dirs) => self.schema_dirs = crate::packages::built_schema_dirs(dirs),
             Err(e) => tracing::error!("{e}; keeping the schema directories already loaded"),
         }
-        self.schemas.for_dirs(&self.schema_dirs.dirs)
+        self.schemas
+            .for_dirs(&self.schema_dirs.dirs, self.schema_dirs.packages.as_ref())
     }
 
     /// Resolve and load `target_scene` without touching the scene playing.
@@ -498,17 +505,15 @@ impl PlayerApp {
         let schema_dirs = self.schema_dirs.clone();
         let registry = self.schemas_for_scene(&path);
 
-        // Living props' tables are checked and their preset filled in, as at
-        // the first load (#686): a scene that won't settle doesn't load.
+        // The packages' tables are settled, as at the first load (#686,
+        // #1558: living's checked and its preset filled in): a scene that
+        // won't settle doesn't load.
         // Its ids start past the scene playing's (#688), so an id a script
         // kept (a persistent value, an event that outlives the scene) names
         // nothing in the next one, as it did under the old global counter
         let loaded = flint_scene::load_scene_after(&path, &registry, &self.core.world).and_then(
             |(world, mut file)| {
-                #[cfg(feature = "living")]
-                flint_procgen::settle_scene(&mut file, Path::new(&path))?;
-                #[cfg(not(feature = "living"))]
-                let _ = &mut file;
+                crate::settle_scene(&mut file, Path::new(&path))?;
                 Ok((world, file))
             },
         );

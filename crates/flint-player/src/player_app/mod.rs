@@ -13,15 +13,20 @@ mod camera_cut;
 mod catalog_root_tests;
 #[cfg(test)]
 mod collider_mesh_tests;
-mod collider_meshes;
-#[cfg(all(test, feature = "procgen"))]
+#[cfg(test)]
 mod made_collider_mesh_tests;
+// A spec's asset in a project whose `[packages]` leaves procgen out (#1578)
+#[cfg(test)]
+mod made_left_out_tests;
+// A sequence cue on a flipbook's frame reaches its script (#1620)
+#[cfg(test)]
+mod flipbook_cue_tests;
 // The load summary and controls line a scene says when it comes up (#716)
 #[cfg(test)]
 mod capture_gate_tests;
 #[cfg(test)]
 mod character_input_tests;
-#[cfg(all(test, feature = "debug-hud"))]
+#[cfg(test)]
 mod component_panel_tests;
 mod console;
 #[cfg(test)]
@@ -33,7 +38,6 @@ mod egui_input;
 mod event_bus_tests;
 mod events;
 pub mod expression_feed;
-#[cfg(feature = "debug-hud")]
 mod expression_panel;
 #[cfg(test)]
 mod extension_hooks_tests;
@@ -53,7 +57,6 @@ mod frame_history;
 mod frame_notes_tests;
 pub mod frame_rate;
 pub mod game_core;
-pub mod headless_animation;
 pub mod headless_game;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless_hud;
@@ -75,18 +78,9 @@ mod key_note;
 mod late_models;
 #[cfg(test)]
 mod late_models_tests;
-#[cfg(feature = "living")]
-mod living_ab;
-#[cfg(feature = "living")]
-mod living_api;
-#[cfg(feature = "living")]
-pub mod living_props;
-#[cfg(feature = "living")]
-mod living_ramps;
-#[cfg(feature = "living")]
-mod living_subsystem;
-#[cfg(feature = "living")]
-pub(crate) mod living_tuning;
+// The living package's tests that bring a scene up in the player (#1558)
+#[cfg(test)]
+mod living_tests;
 #[cfg(test)]
 mod load_report_tests;
 mod os_pacing;
@@ -96,7 +90,7 @@ mod load_timing;
 mod look_read_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod loopback;
-mod missing_features;
+pub(crate) mod missing_features;
 pub(crate) mod offscreen;
 mod pacing;
 mod perf;
@@ -104,8 +98,8 @@ mod perf_report;
 mod persist;
 pub mod playtest;
 pub mod playtest_warnings;
-#[cfg(feature = "procgen")]
-pub mod procgen_assets;
+#[cfg(test)]
+mod procgen_extension_tests;
 mod quality;
 pub mod render_scale;
 mod sampler_marks;
@@ -113,6 +107,9 @@ mod scene_entry;
 #[cfg(test)]
 mod scene_entry_tests;
 pub(crate) mod scene_loading;
+mod scene_prewarm;
+#[cfg(test)]
+mod scene_prewarm_tests;
 mod schemas;
 #[cfg(test)]
 mod scope_coverage_tests;
@@ -121,8 +118,6 @@ mod script_bus_tests;
 pub mod script_commands;
 #[cfg(test)]
 mod script_duck_tests;
-#[cfg(feature = "debug-hud")]
-mod script_error_card;
 #[cfg(test)]
 mod script_sound_tests;
 mod state;
@@ -160,11 +155,11 @@ mod world_text;
 
 #[cfg(target_os = "android")]
 use events::AndroidGamepadTracker;
-use flint_audio::AudioSystem;
 use flint_render::{Camera, RenderContext, SceneRenderer};
 use flint_runtime::pad::Gilrs;
 use flint_runtime::InputState;
 pub use game_core::GameCore;
+pub use scene_prewarm::MAX_PREWARM;
 pub use state::{LaunchOptions, ProcGenMode, SceneSettings};
 pub use stats_view::StatsView;
 use std::collections::HashMap;
@@ -380,12 +375,11 @@ impl CaptureConfig {
 pub struct PlayerApp {
     /// The game with no window (ADR 0117 decision 4): the world, its clock,
     /// scripts, physics, animation, particles, states and the subsystems,
-    /// and the frame order (`game_core::step`). Declared before `audio`, so
-    /// whatever a subsystem holds of the audio engine goes before the
-    /// engine.
+    /// and the frame order (`game_core::step`). The sound is its resource
+    /// (the audio package's, #1619), dropped after the subsystems, so
+    /// whatever one holds of the audio engine goes before the engine.
     pub core: GameCore,
     pub input: InputState,
-    pub audio: AudioSystem,
 
     /// What the host asked for before the event loop started (the command
     /// line, the page's query, a dev profile).
@@ -406,8 +400,10 @@ pub struct PlayerApp {
     /// every one, as the desktop always does. See `set_frame_rate`.
     frame_pacer: Option<frame_rate::FramePacer>,
 
-    // Skeletal animation: entity_id → asset name for bone matrix updates
-    skeletal_entity_assets: HashMap<flint_core::EntityId, String>,
+    /// What the model loader made of the scene's models (skeletons, clips),
+    /// kept from the renderer's share of the entry until the scene's
+    /// subsystems are built (`SceneCtx::models`, #1620)
+    scene_models: Option<flint_render::model_loader::ModelLoadResult>,
 
     /// egui, the scripts' 2D draw commands and world text, and their fonts
     hud: state::Hud,
@@ -421,11 +417,6 @@ pub struct PlayerApp {
     /// The post-processing scripts asked for this frame, stamped over the
     /// renderer's config before it draws
     post: state::PostOverrides,
-
-    /// `vfs::generation()` when the scene's audio was last loaded. A late
-    /// bundle (#98) installs a grown file source mid-game; when the count
-    /// moves, the audio that couldn't be found before is loaded.
-    pub(super) audio_vfs_generation: u64,
 
     /// Screenshot capture driven by `--screenshot` / `--screenshot-at` /
     /// `--screenshot-every` / `--exit-after`. Captures the presented frame
@@ -472,22 +463,22 @@ pub struct PlayerApp {
     // Schema directories and where the list came from (ADR 0114), kept for
     // transitions and chunks
     schema_dirs: flint_core::project::SchemaDirs,
+    // Whether the project's `[packages]` was already held to this binary
+    // (`PlayerArgs::prepare` did, or a bundle, which never is): a game's own
+    // binary that built the app itself is held at its first resume (#1532)
+    pub(crate) packages_held: bool,
     // The registry itself, read once and kept (ADR 0115, #683): a chunk
     // uses it as it is, a transition re-reads only for other directories,
     // and a failed read keeps it
     schemas: schemas::HeldSchemas,
-
-    // Terrain data for height queries
-    terrain: Option<(flint_terrain::Terrain, flint_terrain::TerrainConfig)>,
 
     /// The scene as the renderer binds it (#739): made when the scene's
     /// settings are read, which registers its user styles, and taken by
     /// `stage_scene`'s `bind_scene`.
     scene_binding: Option<flint_render::SceneBinding>,
 
-    // Debug overlay panels (F3 toggle)
-    #[cfg(feature = "debug-hud")]
-    debug_panels: Vec<Box<dyn flint_debug_ui::DebugPanel>>,
+    // Debug overlay panels (F3 toggle): the run's `DebugPanels` resource,
+    // `core.resources` (`debug_panels_mut`, #1550)
     /// F3 Particles panel toggle: when false the sim still runs but nothing
     /// is uploaded to the renderer (ADR 0068).
     particles_render_enabled: bool,

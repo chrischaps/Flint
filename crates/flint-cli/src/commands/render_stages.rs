@@ -30,6 +30,12 @@ pub(super) fn on_clock(args: &RenderArgs) -> bool {
     args.clock.time.is_some() || args.seq.frames.is_some()
 }
 
+/// Whether the clock stops once, at one moment (`--time 3`): a still, or a
+/// sweep's sheet of them, rather than a span, a list or --frames.
+pub(super) fn is_still(args: &RenderArgs) -> bool {
+    matches!(args.clock.time, Some(TimeSpec::At(_))) && args.seq.frames.is_none()
+}
+
 /// A render with clocks (#216): a [`Stage`] a sweep cell, each captured at
 /// every moment asked for, the cells composed into one sheet a moment (a row,
 /// or a grid for two sweeps), and a span written as a GIF or a PNG a frame.
@@ -67,10 +73,11 @@ pub(super) fn run_stages(
              several: give --time T (--report json reports every capture's props)"
         );
     }
-    if args.refine.ai_refine && (animated || moments) {
+    let refine = refines(args);
+    if refine.is_some() && (animated || moments) {
         anyhow::bail!("--ai-refine refines a look at one moment: give --time T");
     }
-    if args.refine.ai_refine && report_json {
+    if refine.is_some() && report_json {
         anyhow::bail!("--ai-refine writes its own log beside the refined look: drop --report json");
     }
     let wants_text = args.out.ascii_text.is_some() || args.out.ascii_text_ansi.is_some();
@@ -84,13 +91,30 @@ pub(super) fn run_stages(
     let mut scenes = Vec::with_capacity(count);
     scenes.push(first);
     for _ in 1..count {
-        scenes.push(load_settled(&args.scene, registry)?);
+        let (mut world, scene_file) = load_settled(&args.scene, registry)?;
+        render_post::lay_entity_sets(args, &mut world, registry)?;
+        scenes.push((world, scene_file));
+    }
+    // An entity column is its world with the column's value in the field
+    // (#1699), before the stage's renderer binds it
+    if let Some(grid) = grid.filter(|g| g.writes_entities()) {
+        for ((world, _), &(column, row)) in scenes.iter_mut().zip(&cells) {
+            for (field, value) in grid.entity_axes(column, row) {
+                field
+                    .lay(world, registry, value)
+                    .map_err(|e| anyhow::anyhow!("--sweep {}={value}: {e}", field.name()))?;
+            }
+        }
     }
     // An echoes column is its scene with the column's [living] echoes (#531),
-    // written before anything reads the table
-    if let Some(grid) = grid.filter(|g| g.is_living()) {
+    // written by the package that draws them (#1595) before anything reads
+    // the table. A render without it refused the sweep before its scene
+    // loaded.
+    if let (Some(grid), Some(stages)) = (grid.filter(|g| g.writes_tables()), super::stages()) {
         for ((_, scene_file), &(column, row)) in scenes.iter_mut().zip(&cells) {
-            grid.lay_living(column, row, &mut scene_file.tables);
+            let axes = grid.table_axes(column, row);
+            let axes: Vec<(&str, &str)> = axes.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            stages.lay_tables(&mut scene_file.tables, &axes);
         }
     }
     let scene_name = scenes[0].1.scene.name.clone();
@@ -100,7 +124,7 @@ pub(super) fn run_stages(
         Some(_) => view.render_size(args.width, args.height),
         // A refine's rounds are sheet cells
         // A refine's rounds are sheet cells, and so are a strip's tiles
-        None if args.refine.ai_refine || strip => {
+        None if refine.is_some() || strip => {
             let (w, h) = crate::commands::sweep::CELL_SIZE;
             (args.width.unwrap_or(w), args.height.unwrap_or(h))
         }
@@ -144,6 +168,7 @@ pub(super) fn run_stages(
                 look: stage_look(args, grid, (column, row), scene_pp),
                 timeline: timeline.clone(),
                 resolve_procgen: false,
+                packages: registry.packages().cloned(),
             },
         )?);
     }
@@ -154,8 +179,7 @@ pub(super) fn run_stages(
 
     // --ai-refine (#357) at a moment: each candidate is the one stage redrawn
     // at that moment under the candidate's look, its clocks never rewound
-    #[cfg(feature = "ai")]
-    if args.refine.ai_refine {
+    if let Some(refine) = refine {
         let look = look.expect("clap requires --look with --ai-refine");
         let reference = reference.expect("clap requires --reference with --ai-refine");
         let t = match args.clock.time {
@@ -163,13 +187,13 @@ pub(super) fn run_stages(
             _ => 0.0,
         };
         let stage = &mut stages[0];
-        return refine_look(args, look, reference, &mut |table| {
+        return refine_look(args, refine, look, reference, &mut |table| {
             let def = crate::commands::look::overlay(scene_pp, table)?;
             let config = post_process_config(args, Some(&def), stage.renderer.styles())?;
             let scale = reads_glyphs.then(|| ink_scale(args, &config));
             let image = stage.redraw(args, ctx, t, frame_step, config)?;
             let ink = scale.and_then(|s| frame_ink(&stage.renderer, ctx, &s));
-            Ok(crate::commands::look_refine::Frame { image, ink })
+            Ok(Frame { image, ink })
         });
     }
 
@@ -270,7 +294,7 @@ pub(super) fn run_stages(
                     stage.replay_inputs.take().map(|inputs| {
                         crate::commands::render_frame_dump::ReplayFacts {
                             inputs,
-                            particles: Some(&stage.game.particles().sync),
+                            particles: stage.game.particles(),
                         }
                     }),
                 )?;
@@ -744,34 +768,37 @@ fn stage_sheet(
 
 /// Try every cell of a sweep that turns a wooze knob on a field of its own,
 /// before anything is loaded. A preset may be a file beside the scene (#249),
-/// which has to read. A build without the living package runs no field,
-/// so it refuses the sweep, naming the package (#1333).
-#[cfg(not(feature = "living"))]
-pub(super) fn check_wooze_sweep(
-    _: &RenderArgs,
-    grid: &crate::commands::sweep::SweepGrid,
-) -> Result<()> {
-    Err(crate::commands::absent::missing(
-        format!("flint render --sweep {}", grid.name()),
-        "living",
-    ))
-}
-
-#[cfg(feature = "living")]
+/// which has to read. A build without the package that runs the field
+/// refuses the sweep, naming it from its manifest (#1333, #1595); with it,
+/// the package's render part holds each cell (#1558).
 pub(super) fn check_wooze_sweep(
     args: &RenderArgs,
     grid: &crate::commands::sweep::SweepGrid,
 ) -> Result<()> {
+    let Some(stages) = super::stages() else {
+        return Err(super::undrawn_sweep(grid));
+    };
     for (column, row) in grid.cells() {
-        let (_, Some(table)) = cell_knobs(args, Some(grid), (column, row))? else {
-            continue;
-        };
-        let mut field = flint_wooze::WoozeField::new(flint_wooze::WoozeSample::NEUTRAL);
-        field
-            .set_global(&table, 0.0, 0.0)
-            .map_err(|reason| anyhow!("--sweep {}: {reason}", grid.name()))?;
+        let axes = wooze_axes(Some(grid), (column, row));
+        stages.check_cell(Path::new(&args.scene), &grid.name(), &axes)?;
     }
     Ok(())
+}
+
+/// The wooze values a sweep cell turns, `(knob, value)` an axis, in axis
+/// order: what the living package's part lays over the scene's `[wooze]`
+/// (`StagePart::stage`). Empty without a grid or with no wooze axis.
+pub(super) fn wooze_axes(
+    grid: Option<&crate::commands::sweep::SweepGrid>,
+    (column, row): (usize, usize),
+) -> Vec<(&str, &str)> {
+    let Some(grid) = grid else {
+        return Vec::new();
+    };
+    grid.axes(column, row)
+        .into_iter()
+        .filter_map(|(sweep, i)| Some((sweep.wooze_knob()?, sweep.values[i].as_str())))
+        .collect()
 }
 
 /// Whether a render is of a moment of the game (#216): a time, frames of it, or
@@ -851,71 +878,6 @@ fn still_props(stage: &Stage) -> Vec<String> {
         })
         .map(|entity| entity.name)
         .collect()
-}
-
-/// The preset file a `--sweep wooze.preset=...` value names, if it's a file the
-/// scene can see rather than a built-in (#249).
-fn preset_file_of(
-    args: &RenderArgs,
-    sweep: &crate::commands::sweep::Sweep,
-    index: usize,
-) -> Result<Option<flint_procgen::WoozePreset>> {
-    if sweep.wooze_knob() != Some("preset") {
-        return Ok(None);
-    }
-    let name = &sweep.values[index];
-    match flint_procgen::read_preset(Path::new(&args.scene), name) {
-        None => Ok(None),
-        Some(Ok(preset)) => Ok(Some(preset)),
-        Some(Err(reason)) => Err(anyhow!("--sweep: preset '{name}': {reason}")),
-    }
-}
-
-/// What a sweep cell lays over the scene's `[wooze]` table: a preset file one
-/// of its axes names (its knobs first), then every other wooze value it takes,
-/// so a `wooze.glide` row turns the glide a preset column set (#596). `None`
-/// for a cell no axis of which is a wooze knob.
-pub(super) fn cell_knobs(
-    args: &RenderArgs,
-    grid: Option<&crate::commands::sweep::SweepGrid>,
-    (column, row): (usize, usize),
-) -> Result<(Option<flint_procgen::WoozePreset>, Option<toml::Table>)> {
-    let Some(grid) = grid else {
-        return Ok((None, None));
-    };
-    let axes = grid.axes(column, row);
-    let mut preset = None;
-    for &(sweep, i) in &axes {
-        if let Some(file) = preset_file_of(args, sweep, i)? {
-            preset = Some(file);
-        }
-    }
-    let mut table = preset.as_ref().map(|p| preset_wooze_table(&p.wooze));
-    for &(sweep, i) in &axes {
-        if preset.is_some() && sweep.wooze_knob() == Some("preset") {
-            continue;
-        }
-        if let Some(knobs) = sweep.wooze_table(i) {
-            table.get_or_insert_with(toml::Table::new).extend(knobs);
-        }
-    }
-    Ok((preset, table))
-}
-
-/// A preset's `[wooze]` knobs as the table the field takes.
-fn preset_wooze_table(knobs: &flint_procgen::WoozeKnobs) -> toml::Table {
-    let mut table = toml::Table::new();
-    for (key, value) in [
-        ("amplitude", knobs.amplitude),
-        ("step", knobs.step),
-        ("glide", knobs.glide),
-        ("jitter", knobs.jitter),
-    ] {
-        if let Some(value) = value {
-            table.insert(key.to_string(), toml::Value::Float(f64::from(value)));
-        }
-    }
-    table
 }
 
 /// `   N living props` for a sheet's subtitle, or nothing in a scene without.

@@ -6,16 +6,15 @@
 
 use super::input_config::{read_user_override_file, resolve_input_paths, resolve_user_override};
 use super::scene_loading;
-use super::scene_loading::load_particle_textures_from_world;
 use super::state::{AssetSources, InputLayers};
 #[cfg(target_os = "android")]
 use super::AndroidGamepadTracker;
 use super::TransitionPhase;
 use super::{CaptureConfig, LaunchOptions, PlayerApp, SceneSettings};
 use anyhow::{Context, Result};
-use flint_audio::AudioSystem;
 use flint_core::vfs;
 use flint_ecs::FlintWorld;
+use flint_package::sound::{Output, SoundPoint};
 use flint_render::{Camera, RenderContext, SceneRenderer};
 use flint_runtime::pad::Gilrs;
 use flint_runtime::{InputConfig, InputState};
@@ -114,24 +113,20 @@ impl PlayerApp {
             fullscreen,
             input_config_override,
             scene_input_config,
-            // Opening the sound device can take a second (#1092)
-            flint_core::load_report::timed(
-                flint_core::load_report::Stage::AudioDevice,
-                String::new,
-                AudioSystem::new,
-            ),
+            Output::Device,
         )
     }
 
-    /// [`new`](Self::new) with its sound given: `AudioSystem::silent()`
-    /// for a run that must open no device (a headless playtest, #714).
+    /// [`new`](Self::new) with its sound given: `Output::Silent` for a run
+    /// that must open no device (a headless playtest, #714). A build
+    /// without the audio package opens none either way (#1619).
     pub fn with_audio(
         world: FlintWorld,
         scene_path: String,
         fullscreen: bool,
         input_config_override: Option<String>,
         scene_input_config: Option<String>,
-        audio: AudioSystem,
+        output: Output,
     ) -> Self {
         // The profiler's client, before the first scope (ADR 0109). Tracy's
         // viewer connects to it while the game runs; starting it twice is
@@ -141,10 +136,23 @@ impl PlayerApp {
         // Before the file source may be final (the web installs its bundle
         // later): `refresh_project` asks again when the scene loads.
         let project = flint_core::project::Project::for_scene(Path::new(&scene_path));
+        let mut core = super::GameCore::new(world, scene_path, project);
+        // The run's sound, the audio package's resource (#1619): opening
+        // the device can take a second (#1092)
+        if let Some(point) = crate::packages::registry().point::<SoundPoint>() {
+            flint_package::sound::open(point, &mut core.resources, output);
+        }
+        // The run's debug HUD, when the launcher lists the package (#1559),
+        // and the F3/F4 panels with it, lent to every subsystem through its
+        // context's resources (ADR 0137, #1550): a capture has neither
+        let debug = crate::packages::registry().hud().map(|make| {
+            core.resources
+                .insert(flint_package::panels::DebugPanels::default());
+            make()
+        });
         Self {
-            core: super::GameCore::new(world, scene_path, project),
+            core,
             input: InputState::new(),
-            audio,
             launch: LaunchOptions {
                 fullscreen,
                 ..Default::default()
@@ -160,12 +168,14 @@ impl PlayerApp {
             style: Default::default(),
             quality: Default::default(),
             frame_pacer: None,
-            skeletal_entity_assets: HashMap::new(),
-            hud: Default::default(),
+            scene_models: None,
+            hud: super::state::Hud {
+                debug,
+                ..Default::default()
+            },
             assets: AssetSources::default(),
             focus: Default::default(),
             post: Default::default(),
-            audio_vfs_generation: flint_core::vfs::generation(),
             capture: CaptureConfig::default(),
             frame_captures: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -181,11 +191,9 @@ impl PlayerApp {
             saves: Default::default(),
             transition_phase: TransitionPhase::Idle,
             schema_dirs: Default::default(),
+            packages_held: false,
             schemas: Default::default(),
-            terrain: None,
             scene_binding: None,
-            #[cfg(feature = "debug-hud")]
-            debug_panels: Vec::new(),
             particles_render_enabled: true,
             stats: Default::default(),
             loaded_chunks: HashMap::new(),
@@ -211,8 +219,8 @@ impl PlayerApp {
     pub fn add_extension(&mut self, mut extension: Box<dyn crate::extension::PlayerExtension>) {
         extension.register_script_api(self.core.script.rhai_engine_mut());
         extension.declare_script_api(&mut self.core.script.script_api());
-        #[cfg(feature = "procgen")]
-        extension.register_generators(self.core.procgen_resolver.registry_mut());
+        // A package's registration points for a game (procgen's generators)
+        extension.resources(&mut self.core.resources);
         // The game's own script modules (#754): declared, and enabled for
         // the run beside whatever the scene's subsystems enable
         for module in extension.script_modules() {
@@ -241,23 +249,7 @@ impl PlayerApp {
             self.refresh_project_fonts();
         }
         // And its debug panels, before the next scene load builds them again.
-        #[cfg(feature = "debug-hud")]
         self.create_extension_debug_panels();
-    }
-
-    /// Give the procgen resolver a disk tier (#181). The resolver is
-    /// rebuilt around it, and its generators move across, built-ins and the
-    /// ones extensions registered alike (#195).
-    #[cfg(feature = "procgen")]
-    pub(super) fn use_procgen_disk(&mut self, disk: flint_procgen::DiskCacheConfig) {
-        let registry = std::mem::take(self.core.procgen_resolver.registry_mut());
-        self.core.procgen_resolver = flint_procgen::ProcGenResolver::with_registry(
-            flint_procgen::ProcGenCacheConfig {
-                disk: Some(disk),
-                ..Default::default()
-            },
-            registry,
-        );
     }
 
     /// A handle on the camera scripts' `world_to_screen` uses, for native
@@ -281,6 +273,7 @@ impl PlayerApp {
     pub fn apply_scene_settings(&mut self, scene_file: &flint_scene::SceneFile) {
         self.scene.preload_audio = scene_file.scene.preload_audio;
         self.scene.input_config = scene_file.scene.input_config.clone();
+        self.scene.prewarm = scene_file.scene.prewarm;
 
         // No shadows, no built-in lights (#627)
         let env = scene_file.environment.as_ref();
@@ -319,30 +312,28 @@ impl PlayerApp {
         }
         self.core.styles = binding.styles().clone();
         self.scene_binding = Some(binding);
-        // Living props' tables, with the preset `[wooze] preset` names
-        // filled in (it can set the shading boil in `[post_process]` too).
-        // `flint_scene::load_scene` did this until #686; a host that has
-        // already run `flint_procgen::settle_scene` loses nothing by it,
-        // since a preset that has been filled in is no longer named. On a
-        // copy of the tables: this takes the scene by reference.
-        // A build without the `living` feature (#754) reads neither table.
-        #[cfg(feature = "living")]
-        {
-            let mut settled = flint_scene::SceneFile::new(scene_file.scene.name.clone());
-            settled.tables = scene_file.tables.clone();
-            settled.post_process = scene_file.post_process.clone();
-            let scene_path = std::path::PathBuf::from(&self.core.scene_path);
-            if let Err(problem) = flint_procgen::settle_scene(&mut settled, &scene_path) {
-                tracing::warn!("{problem}");
-            }
-            self.set_scene_post_process(settled.post_process.clone());
-            let living_tables = flint_procgen::LivingTables::or_warn(&settled);
-            self.scene.living = living_tables.living;
-            self.scene.wooze = living_tables.wooze;
+        // The packages' tables settled (`Registry::settle_scene`, #1558):
+        // living's `[wooze] preset` names filled in, which can set the
+        // shading boil in `[post_process]` too. `flint_scene::load_scene`
+        // did this until #686; a host that has already settled the file
+        // (`crate::settle_scene`) loses nothing by it, since a preset that
+        // has been filled in is no longer named. On a copy of the tables:
+        // this takes the scene by reference. A build with no package that
+        // settles reads them as written.
+        let mut settled = flint_scene::SceneFile::new(scene_file.scene.name.clone());
+        settled.tables = scene_file.tables.clone();
+        settled.post_process = scene_file.post_process.clone();
+        let scene_path = std::path::PathBuf::from(&self.core.scene_path);
+        if let Err(problem) = crate::packages::registry().settle(&mut settled, &scene_path) {
+            tracing::warn!("{problem}");
         }
-        #[cfg(not(feature = "living"))]
-        self.set_scene_post_process(scene_file.post_process.clone());
-        self.scene.tables = scene_file.scene_tables();
+        self.set_scene_post_process(settled.post_process.clone());
+        // The tables as written, the settled ones over them: what a
+        // package's builder reads (`SceneCtx::tables`) and an extension's
+        // `scene_table`
+        let mut tables = scene_file.scene_tables();
+        tables.extend(settled.tables);
+        self.scene.tables = tables;
     }
 
     /// Take a scene's `[post_process]` block, with the look it names
@@ -446,7 +437,6 @@ impl PlayerApp {
                 });
             }
         }
-        #[cfg(feature = "debug-hud")]
         self.refresh_style_panels_after_look();
         Ok(())
     }
@@ -611,8 +601,44 @@ impl PlayerApp {
     /// answer to [`set_schemas`](Self::set_schemas) instead. The
     /// directories are read once, at the first transition or chunk.
     pub fn set_schema_paths(&mut self, paths: Vec<String>) {
-        self.schema_dirs = flint_core::project::host_schema_dirs(&paths, None);
+        self.schema_dirs =
+            crate::packages::built_schema_dirs(flint_core::project::host_schema_dirs(&paths, None));
         self.schemas.forget();
+    }
+
+    /// The packages `[packages]` lists that this binary's launcher didn't
+    /// register (#1532): what `flint-player`'s `prepare` refuses, for a
+    /// game's own binary. The list handed over with
+    /// [`set_schemas`](Self::set_schemas), else the scene's project's.
+    /// The first resume refuses to start with it, before the window.
+    pub fn unbuilt_packages(&self) -> Option<crate::packages::Unbuilt> {
+        let lacks = |m: &flint_core::package::Package| crate::packages::lacks(&m.name);
+        let binary = crate::packages::this_binary();
+        if self.schema_dirs.packages.is_some() {
+            return crate::packages::unbuilt(&self.schema_dirs, &binary, lacks);
+        }
+        // A list that doesn't resolve is the scene load's to say
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let scene = Path::new(&self.core.scene_path);
+            let dirs = flint_core::project::schema_dirs(Some(scene), &[] as &[&Path]).ok()?;
+            crate::packages::unbuilt(&dirs, &binary, lacks)
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
+
+    /// `false`, with the run's failure set, when it refuses to start.
+    pub(super) fn hold_packages_to_the_build(&mut self) -> bool {
+        if std::mem::replace(&mut self.packages_held, true) {
+            return true;
+        }
+        let Some(unbuilt) = self.unbuilt_packages() else {
+            return true;
+        };
+        tracing::error!("{unbuilt}");
+        self.outcome.init_error = Some(unbuilt.to_string());
+        false
     }
 
     /// Hand over the schema registry the first scene was loaded with, and
@@ -623,9 +649,14 @@ impl PlayerApp {
     /// that fails keeps this one, so a scene never loads with none.
     pub fn set_schemas(
         &mut self,
-        registry: flint_schema::SchemaRegistry,
+        mut registry: flint_schema::SchemaRegistry,
         dirs: flint_core::project::SchemaDirs,
     ) {
+        // A registry the host read itself knows no `[packages]`: the
+        // directories' list says which packages are in (#1528)
+        if registry.packages().is_none() {
+            registry.set_packages(dirs.packages.clone());
+        }
         self.schemas.set(registry, &dirs.dirs);
         self.schema_dirs = dirs;
     }
@@ -654,7 +685,7 @@ impl PlayerApp {
     /// With no registry handed over ([`set_schemas`](Self::set_schemas)),
     /// they are read once, at the first transition or chunk.
     pub fn set_schema_dirs(&mut self, dirs: flint_core::project::SchemaDirs) {
-        self.schema_dirs = dirs;
+        self.schema_dirs = crate::packages::built_schema_dirs(dirs);
         self.schemas.forget();
     }
 
@@ -783,6 +814,8 @@ impl PlayerApp {
                 &render_context,
                 flint_render::RendererConfig {
                     sample_count: self.launch.msaa_sample_count,
+                    // The packages' render features (ADR 0141, #1736)
+                    features: crate::packages::registry().render_features().make("player"),
                     ..Default::default()
                 },
             )
@@ -806,11 +839,11 @@ impl PlayerApp {
         // gpu_info() answer from the first frame.
         self.init_quality();
 
-        // Which project the scene is in, and the procgen disk tier (#181),
-        // set up once, before the first scene's assets are resolved.
+        // Which project the scene is in, and the asset makers' start (the
+        // procgen disk tier, #181), once, before the first scene's assets
+        // are made.
         self.refresh_project();
-        #[cfg(feature = "procgen")]
-        self.init_procgen_disk_cache();
+        self.start_asset_makers();
 
         self.enter_scene(super::scene_entry::SceneEntry::Start)
     }
@@ -843,22 +876,21 @@ impl PlayerApp {
         Ok(window)
     }
 
-    /// The procgen disk tier (#181), once: a resolver made with it is kept
-    /// for the run, transitions included.
-    #[cfg(feature = "procgen")]
-    fn init_procgen_disk_cache(&mut self) {
-        if self.core.procgen_resolver.disk_stats().is_some() {
-            return;
-        }
+    /// Each asset maker's start of the run (#1557): the procgen package's
+    /// disk tier (#181), kept for the run, transitions included. Before the
+    /// first scene's entry, so the project's `[packages]` is read from the
+    /// schema directories here: a maker of a package it leaves out never
+    /// starts (#1578).
+    pub(super) fn start_asset_makers(&mut self) {
         let scene_dir = self.scene_dir();
-        if let Some(disk) = self
-            .launch
-            .procgen_disk_cache
-            .then(|| procgen_disk_config(&self.core.project, &scene_dir))
-            .flatten()
-        {
-            tracing::debug!(target: "load", "[procgen] disk cache: {}", disk.dir.display());
-            self.use_procgen_disk(disk);
+        let packages = self.schema_dirs.packages.as_ref();
+        for maker in crate::packages::registry().asset_makers_in(packages) {
+            maker.run_starts(&mut flint_package::assets::RunStart {
+                resources: &mut self.core.resources,
+                project: &self.core.project,
+                scene_dir: &scene_dir,
+                disk: self.launch.procgen_disk_cache,
+            });
         }
     }
 
@@ -895,45 +927,6 @@ impl PlayerApp {
         );
         self.hud.egui_winit = Some(egui_winit);
         self.hud.egui_renderer = Some(egui_renderer);
-    }
-
-    /// Update the terrain height callback on the script system.
-    /// Call after terrain loading or clearing.
-    pub(super) fn update_terrain_height_fn(&mut self) {
-        if let Some((ref terrain, ref config)) = self.terrain {
-            let heights = terrain.heightmap.clone_heights();
-            let hm_w = terrain.heightmap.width;
-            let hm_d = terrain.heightmap.depth;
-            let world_w = config.width;
-            let world_d = config.depth;
-            let height_scale = config.height_scale;
-            self.core
-                .script
-                .set_terrain_height_fn(Some(Box::new(move |x: f32, z: f32| {
-                    // Convert world coords to normalized UV
-                    let u = x / world_w;
-                    let v = z / world_d;
-                    // Bilinear sample from heights array
-                    let fx = u * (hm_w as f32 - 1.0);
-                    let fz = v * (hm_d as f32 - 1.0);
-                    let ix = (fx as u32).min(hm_w - 2);
-                    let iz = (fz as u32).min(hm_d - 2);
-                    let tx = fx - ix as f32;
-                    let tz = fz - iz as f32;
-                    let idx = |col: u32, row: u32| -> f32 { heights[(row * hm_w + col) as usize] };
-                    let h00 = idx(ix, iz);
-                    let h10 = idx(ix + 1, iz);
-                    let h01 = idx(ix, iz + 1);
-                    let h11 = idx(ix + 1, iz + 1);
-                    let h = h00 * (1.0 - tx) * (1.0 - tz)
-                        + h10 * tx * (1.0 - tz)
-                        + h01 * (1.0 - tx) * tz
-                        + h11 * tx * tz;
-                    h * height_scale
-                })));
-        } else {
-            self.core.script.set_terrain_height_fn(None);
-        }
     }
 
     pub(super) fn configure_input_bindings(&mut self) -> Result<()> {
@@ -1062,28 +1055,16 @@ impl PlayerApp {
     /// with another table adds its buses. A manifest that doesn't read is
     /// said and the buses stay as they are.
     pub(crate) fn declare_audio_buses(&mut self) {
-        match flint_audio::Buses::for_project(&self.core.project) {
-            Ok(buses) => self.audio.engine.set_buses(&buses),
-            Err(e) => tracing::error!(target: "load", "audio buses: {e}"),
+        let project = &self.core.project;
+        if let Some(sound) = flint_package::sound::of_mut(&mut self.core.resources) {
+            sound.declare_buses(project);
         }
     }
 
-    /// Load image files referenced by particle_emitter texture fields into
-    /// the renderer's texture cache (no-op until renderer/context exist).
-    pub(super) fn load_particle_textures(&mut self) {
-        let (Some(renderer), Some(context)) =
-            (self.scene_renderer.as_mut(), self.render_context.as_ref())
-        else {
-            return;
-        };
-        load_particle_textures_from_world(
-            &self.core.particles,
-            renderer,
-            &context.device,
-            &context.queue,
-            &self.core.project,
-            &self.core.scene_path,
-        );
+    /// The run's sound, when this build has one and the run opened it
+    /// (`flint_package::sound`, #1619).
+    pub(crate) fn sound(&mut self) -> Option<&mut dyn flint_package::sound::Sound> {
+        flint_package::sound::of_mut(&mut self.core.resources)
     }
 
     /// (Re)load the fonts the scene sees (`fonts/`, by the project's one
@@ -1193,28 +1174,6 @@ impl PlayerApp {
             self.load_ui_texture(&name);
         }
     }
-}
-
-/// Where the procgen disk tier goes for a scene in `scene_dir` (#181):
-/// `FLINT_PROCGEN_CACHE=<dir>` if set (`0`, `off`, `false`, `no`: no disk tier),
-/// else `.flint/procgen-cache/` at the scene's project root
-/// (`Project::root_for`, ADR 0114), so every scene of a project shares one
-/// cache and the `.flint/` it makes marks the root that was already in use.
-#[cfg(feature = "procgen")]
-fn procgen_disk_config(
-    project: &flint_core::project::Project,
-    scene_dir: &Path,
-) -> Option<flint_procgen::DiskCacheConfig> {
-    match flint_core::env::PROCGEN_CACHE.get() {
-        Some(flint_core::env::Value::Off) => return None,
-        Some(flint_core::env::Value::Path(dir)) => {
-            return Some(flint_procgen::DiskCacheConfig::new(dir))
-        }
-        _ => {}
-    }
-    Some(flint_procgen::DiskCacheConfig::in_project(
-        &project.root_for(scene_dir),
-    ))
 }
 
 #[cfg(test)]

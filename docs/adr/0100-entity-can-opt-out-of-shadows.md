@@ -63,4 +63,4 @@ ground matches the unshadowed frame.
 - Code now: `crates/flint-render/src/scene_renderer/extract.rs`,
   `crates/flint-render/src/scene_renderer/render_passes.rs`,
   `schemas/components/material.toml`, `crates/flint-render/tests/runtime_mesh.rs`
-- Book: [Lighting](../book/src/concepts/lighting.md), "Turning casting off"
+- Book: [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "Turning casting off"

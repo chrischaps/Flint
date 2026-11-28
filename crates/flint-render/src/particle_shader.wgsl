@@ -142,6 +142,31 @@ fn fs_particle(in: VertexOutput) -> @location(0) vec4<f32> {
     return tex_color * in.color;
 }
 
+// What each blend mode is handed (#1722). `fs_particle` above is straight
+// colour, for alpha and additive. The two below hand their blend states the
+// premultiplied colour those states add up.
+
+// Premultiplied: the image is premultiplied (its rgb already times its own
+// alpha, so a texel with rgb and no alpha adds light), and the colour is
+// straight, so it is premultiplied here: a colour fading its alpha fades its
+// light with it. An untextured draw binds the soft disc's premultiplied form.
+@fragment
+fn fs_particle_premultiplied(in: VertexOutput) -> @location(0) vec4<f32> {
+    let tex_color = textureSample(particle_texture, particle_sampler, in.uv);
+    return tex_color * vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+}
+
+// Multiply: the image and colour are straight, and what's behind goes toward
+// itself times the colour by the alpha, dst * mix(1, rgb, a). The blend state
+// is src * dst + dst * (1 - a), so src is rgb * a. The colour is held to 1, so
+// a multiply never brightens, and alpha 0 leaves the pixel as it was.
+@fragment
+fn fs_particle_multiply(in: VertexOutput) -> @location(0) vec4<f32> {
+    let c = textureSample(particle_texture, particle_sampler, in.uv) * in.color;
+    let a = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * a, a);
+}
+
 // The style veil (#290): how much of the pixel this particle covers, for
 // the entity style mask, so fire in front of a styled entity takes that
 // share of the pixel back from the style. Drawn single-sample into an

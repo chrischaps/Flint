@@ -100,6 +100,24 @@ impl ScriptEngine {
         api::ScriptApi::new(&mut self.engine, self.ctx.clone(), &mut self.registry)
     }
 
+    /// Declare a package's module on this engine and enable it, as a host
+    /// whose subsystem owns it does (#698): what a package's own tests run
+    /// its functions with, with no player around them.
+    pub fn declare_enabled_module(&mut self, module: &dyn crate::ScriptModule) {
+        let gate = crate::module::Gate {
+            module: module.name(),
+            enabled_when: module.enabled_when(),
+        };
+        {
+            let mut api = self.script_api();
+            let mut m = api.gated_module(gate);
+            module.declare(&mut m);
+        }
+        crate::lock_or_recover(&self.ctx)
+            .enabled_modules
+            .push(gate.module);
+    }
+
     /// Every function declared through the builder (empty on the web).
     pub fn api_registry(&self) -> &api::ApiRegistry {
         &self.registry
@@ -233,6 +251,11 @@ impl ScriptEngine {
     /// Every script error of the run (#693).
     pub fn errors(&self) -> &crate::errors::ScriptErrors {
         &self.errors
+    }
+
+    /// The run's script errors, to quiet in a test.
+    pub fn errors_mut(&mut self) -> &mut crate::errors::ScriptErrors {
+        &mut self.errors
     }
 
     /// Count an error found outside a callback: a load or compile error.
@@ -431,6 +454,21 @@ impl ScriptEngine {
     /// frame's requests (`ScriptCallContext::take_commands`).
     pub fn drain_commands(&self) -> Vec<ScriptCommand> {
         crate::lock_or_recover(&self.ctx).take_commands()
+    }
+
+    /// Take only the module commands marked `before_steps` (#1648), in the
+    /// order they were asked; the rest stay queued for the next drain.
+    pub fn drain_before_steps(&self) -> Vec<ScriptCommand> {
+        let marked = |command: &ScriptCommand| matches!(command, ScriptCommand::Module(m) if m.is_before_steps());
+        let mut c = crate::lock_or_recover(&self.ctx);
+        if !c.commands.iter().any(marked) {
+            return Vec::new();
+        }
+        let (taken, kept) = std::mem::take(&mut c.commands)
+            .into_iter()
+            .partition(marked);
+        c.commands = kept;
+        taken
     }
 
     /// What scripts' `get_entity_style` and `get_style_param` ask (#372).

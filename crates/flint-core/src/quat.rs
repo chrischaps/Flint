@@ -50,6 +50,29 @@ pub fn euler_deg_to_quat(x_deg: f32, y_deg: f32, z_deg: f32) -> [f32; 4] {
     quat_normalize(&quat_mul(&quat_mul(&qz, &qy), &qx))
 }
 
+/// A quaternion as Euler degrees (pitch x, yaw y, roll z), ZYX order: the
+/// inverse of [`euler_deg_to_quat`], so the triple renders exactly as `q`
+/// does. x and z come back in [-180, 180], y in [-90, 90]. At y = ±90
+/// (gimbal lock) x and z turn about the same axis, so z is 0 and x carries
+/// the turn.
+pub fn quat_to_euler_deg(q: &[f32; 4]) -> [f32; 3] {
+    let [x, y, z, w] = quat_normalize(q).map(f64::from);
+    // Entries of the rotation matrix Rz * Ry * Rx that the angles come from
+    let sin_y = (2.0 * (w * y - x * z)).clamp(-1.0, 1.0);
+    let (pitch, yaw, roll) = if sin_y.abs() > 1.0 - 1e-9 {
+        let r01 = 2.0 * (x * y - w * z);
+        let r11 = 1.0 - 2.0 * (x * x + z * z);
+        ((sin_y * r01).atan2(r11), sin_y.asin(), 0.0)
+    } else {
+        (
+            (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+            sin_y.asin(),
+            (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+        )
+    };
+    [pitch, yaw, roll].map(|a| a.to_degrees() as f32)
+}
+
 /// Rotate a vector by a unit quaternion.
 pub fn quat_rotate_vec3(q: &[f32; 4], v: [f32; 3]) -> [f32; 3] {
     let [qx, qy, qz, qw] = *q;
@@ -235,6 +258,20 @@ impl Transform {
             None => euler_deg_to_quat(self.rotation.x, self.rotation.y, self.rotation.z),
         }
     }
+
+    /// The rotation this transform renders with, as Euler degrees:
+    /// `rotation` as written when there is no `rotation_quat`, otherwise the
+    /// quaternion converted ([`quat_to_euler_deg`]). Physics writes a moving
+    /// body's pose as `rotation_quat`, so this is the angle it is drawn at.
+    pub fn effective_euler_deg(&self) -> Vec3 {
+        match self.rotation_quat {
+            Some(q) => {
+                let [x, y, z] = quat_to_euler_deg(&q);
+                Vec3::new(x, y, z)
+            }
+            None => self.rotation,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +388,70 @@ mod tests {
         let mid = quat_nlerp(&a, &neg_b, 0.5);
         let v = quat_rotate_vec3(&mid, [1.0, 0.0, 0.0]);
         assert!(v[2] < 0.0 && v[0] > 0.0, "{v:?}");
+    }
+
+    #[test]
+    fn quat_to_euler_inverts_euler_to_quat() {
+        for e in [
+            [0.0, 0.0, 0.0],
+            [30.0, -70.0, 15.0],
+            [-120.0, 45.0, 170.0],
+            [0.0, 0.0, 34.3],
+            [89.0, -89.5, -10.0],
+            [180.0, 0.0, 0.0],
+        ] {
+            let q = euler_deg_to_quat(e[0], e[1], e[2]);
+            let back = quat_to_euler_deg(&q);
+            // In range, and the same rotation as what went in
+            assert!(back[1].abs() <= 90.0, "{e:?} -> {back:?}");
+            assert!(
+                quat_close(&euler_deg_to_quat(back[0], back[1], back[2]), &q),
+                "{e:?} -> {back:?}"
+            );
+            // Angles already in range come back as written
+            if e[1].abs() < 90.0 && e[0].abs() < 180.0 && e[2].abs() < 180.0 {
+                for i in 0..3 {
+                    assert!((back[i] - e[i]).abs() < 1e-2, "{e:?} -> {back:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quat_to_euler_survives_gimbal_lock() {
+        // y = ±90: x and z turn about the same axis, so z folds into x
+        for (e, want) in [
+            ([20.0, 90.0, 30.0], [-10.0, 90.0, 0.0]),
+            ([20.0, -90.0, 30.0], [50.0, -90.0, 0.0]),
+            ([0.0, 90.0, 0.0], [0.0, 90.0, 0.0]),
+        ] {
+            let q = euler_deg_to_quat(e[0], e[1], e[2]);
+            let back = quat_to_euler_deg(&q);
+            assert!(back.iter().all(|a| a.is_finite()), "{back:?}");
+            assert!(
+                quat_close(&euler_deg_to_quat(back[0], back[1], back[2]), &q),
+                "{e:?} -> {back:?}"
+            );
+            for i in 0..3 {
+                assert!((back[i] - want[i]).abs() < 0.05, "{e:?} -> {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn effective_euler_reads_the_quaternion_when_there_is_one() {
+        // #1764: physics writes rotation_quat and leaves rotation as the scene had it
+        let tipped = Transform::default().with_rotation_quat([0.0, 0.0, 0.295, 0.955]);
+        let e = tipped.effective_euler_deg();
+        assert!(close(e.x, 0.0) && close(e.y, 0.0), "{e:?}");
+        assert!((e.z - 34.32).abs() < 0.05, "{e:?}");
+        // Without one, the Euler angles as written, even past 180
+        let spun = Transform::default().with_rotation(Vec3::new(0.0, 270.0, 0.0));
+        let e = spun.effective_euler_deg();
+        assert!(
+            close(e.x, 0.0) && close(e.y, 270.0) && close(e.z, 0.0),
+            "{e:?}"
+        );
     }
 
     #[test]

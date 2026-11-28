@@ -1307,11 +1307,16 @@ pub(crate) struct Veil<'a> {
     pub light_bind_group: &'a wgpu::BindGroup,
     pub meshes: Vec<VeilMesh<'a>>,
     pub particles: Option<VeilParticles<'a>>,
+    /// The render features' items that draw their own coverage (ADR 0141,
+    /// `Coverage::Own`), drawn into the veil's pass after the meshes.
+    pub own: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
 }
 
 impl Veil<'_> {
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty() && self.particles.as_ref().is_none_or(|p| p.draws.is_empty())
+        self.meshes.is_empty()
+            && self.particles.as_ref().is_none_or(|p| p.draws.is_empty())
+            && self.own.is_none()
     }
 }
 
@@ -2209,6 +2214,11 @@ impl StyleMaskPass {
             pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.index_count, 0, 0..1);
         }
+        // The features' own coverage: "over" on one coverage is the same in
+        // any order, so after the meshes
+        if let Some(own) = veil.own {
+            own(&mut pass);
+        }
         if let (Some(particles), Some(pipelines)) = (&veil.particles, &self.veil_particles) {
             let pp = particles.buffers;
             pass.set_index_buffer(pp.quad_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -2216,7 +2226,7 @@ impl StyleMaskPass {
             pass.set_bind_group(1, pp.instance_bind_group(), &[]);
             let mut additive = None;
             for d in particles.draws {
-                let is_additive = d.blend == flint_particles::ParticleBlendMode::Additive;
+                let is_additive = d.blend == crate::particles::ParticleBlendMode::Additive;
                 if additive != Some(is_additive) {
                     pass.set_pipeline(if is_additive {
                         &pipelines.additive

@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/flint-core",
-    "crates/flint-wooze",
     "crates/flint-geometry",
     "crates/flint-schema",
     "crates/flint-ecs",
@@ -11,28 +10,19 @@ members = [
     "crates/flint-render",
     "crates/flint-constraint",
     "crates/flint-asset",
-    "crates/flint-asset-gen",
     "crates/flint-import",
     "crates/flint-pixels",
     "crates/flint-viewer",
+    "crates/flint-widgets",
     "crates/flint-runtime",
-    "crates/flint-physics",
+    "crates/flint-package",
     "crates/flint-player",
-    "crates/flint-audio",
-    "crates/flint-audio-worklet",
-    "crates/flint-music",
-    "crates/flint-rhythm",
-    "crates/flint-input-capture",
-    "crates/flint-animation",
     "crates/flint-script",
-    "crates/flint-particles",
-    "crates/flint-terrain",
-    "crates/flint-debug-ui",
-    "crates/flint-procgen",
-    "crates/flint-living",
-    "crates/flint-procgen-ai",
-    "crates/flint-ai-core",
     "crates/flint-cli",
+    "packages/*/crates/*",
+    # A game's launcher, which `flint build` writes for a game package with
+    # Rust (#1562, ADR 0137 decision 6): gitignored, and in no default build
+    "launch/*",
     "crates/flint-android",
     "tools/arch-analyzer",
 ]
@@ -44,7 +34,6 @@ members = [
 # too cannot build on a desktop, and then the reason goes here.
 default-members = [
     "crates/flint-core",
-    "crates/flint-wooze",
     "crates/flint-geometry",
     "crates/flint-schema",
     "crates/flint-ecs",
@@ -53,28 +42,16 @@ default-members = [
     "crates/flint-render",
     "crates/flint-constraint",
     "crates/flint-asset",
-    "crates/flint-asset-gen",
     "crates/flint-import",
     "crates/flint-pixels",
     "crates/flint-viewer",
+    "crates/flint-widgets",
     "crates/flint-runtime",
-    "crates/flint-physics",
+    "crates/flint-package",
     "crates/flint-player",
-    "crates/flint-audio",
-    "crates/flint-audio-worklet",
-    "crates/flint-music",
-    "crates/flint-rhythm",
-    "crates/flint-input-capture",
-    "crates/flint-animation",
     "crates/flint-script",
-    "crates/flint-particles",
-    "crates/flint-terrain",
-    "crates/flint-debug-ui",
-    "crates/flint-procgen",
-    "crates/flint-living",
-    "crates/flint-procgen-ai",
-    "crates/flint-ai-core",
     "crates/flint-cli",
+    "packages/*/crates/*",
     "tools/arch-analyzer",
 ]
 
@@ -216,7 +193,7 @@ skrifa = { version = "0.44", default-features = false, features = ["std", "autoh
 
 # Internal crates
 flint-core = { path = "crates/flint-core" }
-flint-wooze = { path = "crates/flint-wooze" }
+flint-wooze = { path = "packages/living/crates/flint-wooze" }
 flint-geometry = { path = "crates/flint-geometry" }
 flint-schema = { path = "crates/flint-schema" }
 flint-ecs = { path = "crates/flint-ecs" }
@@ -227,29 +204,52 @@ flint-constraint = { path = "crates/flint-constraint" }
 flint-asset = { path = "crates/flint-asset" }
 flint-import = { path = "crates/flint-import" }
 flint-pixels = { path = "crates/flint-pixels" }
-# Its `living` feature is flint-cli's to turn on (#1333)
+# Its `living` feature went with the living package's move (#1558): the field
+# clocks are the package's, through `field_clocks::SceneFields`
 flint-viewer = { path = "crates/flint-viewer", default-features = false }
+flint-widgets = { path = "crates/flint-widgets" }
 flint-runtime = { path = "crates/flint-runtime" }
-flint-physics = { path = "crates/flint-physics" }
+# The physics package (#1617): its crate in its folder
+flint-physics = { path = "packages/physics/crates/flint-physics" }
+# The first-person package (#1618): the character controller, on physics
+flint-first-person = { path = "packages/first-person/crates/flint-first-person" }
+flint-package = { path = "crates/flint-package" }
 # The crates that open devices take default-features = false here, so a
 # dependent says which devices it wants (#221): `device` (sound) on
-# flint-audio, flint-music and flint-rhythm, `gamepad` on flint-input-capture, and
+# flint-audio, flint-music, flint-rhythm and flint-rhythm-game, `gamepad` on
+# flint-input-capture and flint-rhythm-game, and
 # `audio` / `gamepad` / `debug-hud` on flint-player.
-flint-audio = { path = "crates/flint-audio", default-features = false }
-flint-audio-worklet = { path = "crates/flint-audio-worklet" }
-flint-music = { path = "crates/flint-music", default-features = false }
-flint-rhythm = { path = "crates/flint-rhythm", default-features = false }
-flint-input-capture = { path = "crates/flint-input-capture", default-features = false }
-flint-animation = { path = "crates/flint-animation" }
+flint-audio = { path = "packages/audio/crates/flint-audio", default-features = false }
+flint-audio-worklet = { path = "packages/audio/crates/flint-audio-worklet" }
+flint-music = { path = "packages/music/crates/flint-music", default-features = false }
+flint-rhythm = { path = "packages/rhythm/crates/flint-rhythm", default-features = false }
+flint-input-capture = { path = "packages/rhythm/crates/flint-input-capture", default-features = false }
+# The rhythm package's parts (#1556): `player`, the chart judge's
+# subsystem, and `cli`, `flint music calibrate|chart`
+flint-rhythm-game = { path = "packages/rhythm/crates/flint-rhythm-game", default-features = false }
+# The animation package's core (ADR 0139, #1620): its `player` feature is the
+# subsystem, the `animation` and `tween` modules and the clip-kind point
+flint-animation = { path = "packages/animation/crates/flint-animation", default-features = false }
+# The flipbook package (ADR 0139 section 6): sprite-sheet clips on its clock
+flint-flipbook = { path = "packages/flipbook/crates/flint-flipbook", default-features = false }
+# The rig package (ADR 0139, #1621): skeletons, node clips, blending and IK
+# as clip kinds; `player` registers them, `cli` is the model previewer
+flint-rig = { path = "packages/rig/crates/flint-rig", default-features = false }
 flint-script = { path = "crates/flint-script" }
-flint-asset-gen = { path = "crates/flint-asset-gen" }
-flint-particles = { path = "crates/flint-particles" }
-flint-terrain = { path = "crates/flint-terrain" }
-flint-procgen = { path = "crates/flint-procgen" }
-flint-living = { path = "crates/flint-living" }
-flint-procgen-ai = { path = "crates/flint-procgen-ai" }
-flint-ai-core = { path = "crates/flint-ai-core" }
-flint-debug-ui = { path = "crates/flint-debug-ui", default-features = false }
+flint-asset-gen = { path = "packages/ai/crates/flint-asset-gen" }
+flint-particles = { path = "packages/particles/crates/flint-particles" }
+# The terrain package (#1623): its `player` feature is the scene binder, the
+# subsystem and the `terrain` module; `cli` the terrain editor; `render` the
+# chunks built into a renderer, which both turn on
+flint-terrain = { path = "packages/terrain/crates/flint-terrain", default-features = false }
+# Its `living` feature (the [wooze] table's field and knob checks) is the
+# living package's to turn on (#1516)
+flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }
+flint-procgen-cli = { path = "packages/procgen/crates/flint-procgen-cli" }
+flint-living = { path = "packages/living/crates/flint-living" }
+flint-procgen-ai = { path = "packages/ai/crates/flint-procgen-ai" }
+flint-ai-core = { path = "packages/ai/crates/flint-ai-core" }
+flint-debug-ui = { path = "packages/debug-hud/crates/flint-debug-ui", default-features = false }
 flint-player = { path = "crates/flint-player", default-features = false }
 flint-android = { path = "crates/flint-android" }
 
@@ -362,7 +362,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
-# The AudioWorklet's mixer (#136, crates/flint-audio-worklet): its own small
+# The AudioWorklet's mixer (#136, packages/audio/crates/flint-audio-worklet): its own small
 # wasm, run on the audio thread against a deadline, so it is built for speed,
 # not bytes, in every build of the page (Trunk.toml's pre_build hook).
 [profile.worklet]

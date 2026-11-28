@@ -46,16 +46,8 @@ pub struct PlayerArgs {
     #[arg(long)]
     pub input_config: Option<String>,
 
-    /// Scales the music bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
-    #[arg(long, default_value_t = 1.0)]
-    pub music_volume: f64,
-
-    /// Scales the SFX bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
-    #[arg(long, default_value_t = 1.0)]
-    pub sfx_volume: f64,
-
+    // `--music-volume` and `--sfx-volume` are the audio package's flags
+    // since #1619 (`flint_audio::player::VolumeArgs`)
     /// MSAA sample count for the scene passes: 1 (off) or 4 (ADR 0058)
     #[arg(long, default_value_t = 1)]
     pub msaa: u32,
@@ -171,16 +163,6 @@ pub struct PlayerArgs {
     #[arg(long, value_name = "SECS")]
     pub screenshot_every: Option<f64>,
 
-    /// Compare two Living Props presets on the same grove from the start
-    /// (#238): A,B, each a preset's name, or nothing for the knobs as the scene
-    /// loaded them (",linklater"). F6 flips between them, F7 splits the view
-    #[arg(long, value_name = "A,B")]
-    pub compare: Option<String>,
-
-    /// With --compare: start split, A on the left and B on the right
-    #[arg(long, requires = "compare")]
-    pub split: bool,
-
     /// Exit the player once game time reaches this many seconds
     #[arg(long, value_name = "SECS")]
     pub exit_after: Option<f64>,
@@ -190,6 +172,14 @@ pub struct PlayerArgs {
     /// written: smooth offline video however slow the capture runs.
     #[arg(long, value_name = "SECS")]
     pub frame_step: Option<f64>,
+
+    /// Open the first scene already this many game seconds in: scripts,
+    /// physics and particles run them, silently, before the first frame,
+    /// over the scene's `[scene] prewarm` (0 turns it off). The run's own
+    /// times (--exit-after, --screenshot-at, an input script) count from
+    /// the first frame
+    #[arg(long, value_name = "SECS", value_parser = parse_prewarm)]
+    pub prewarm: Option<f64>,
 
     /// Seed scripts' `random()` and `random_range()`: one sequence, the same
     /// every run (#635). `--frame-step` seeds them too, with the seed
@@ -347,6 +337,14 @@ pub struct PlayerArgs {
     /// says, which its binary's `main` hands `logging::init` (#716)
     #[command(flatten)]
     pub log: crate::logging::LogArgs,
+
+    /// The packages' own flags (`Registry::player_args`, #1585: living's
+    /// `--compare` and `--split`), which the launchers add to the command
+    /// line from the run's registry ([`crate::packages::player_flags`]) and
+    /// read back here ([`crate::packages::read_player_flags`]); `prepare`
+    /// puts them in the run's resources. Empty from a plain `parse`.
+    #[arg(skip)]
+    pub packages: flint_package::PackageFlags,
 }
 
 /// `flint-player`'s command line: [`PlayerArgs`] and `--bundle`, the one
@@ -373,6 +371,20 @@ pub struct PlayerCli {
 }
 
 impl PlayerCli {
+    /// The process's command line, with the run's packages' flags
+    /// (living's `--compare`), as `flint-player`'s `main` parses it. A
+    /// mistake, `--help` and `--version` print and exit, as `parse` does.
+    pub fn parse_launched() -> Self {
+        use clap::{CommandFactory, FromArgMatches};
+        let mut command = crate::packages::player_flags(Self::command());
+        let matches = command.get_matches_mut();
+        let read = Self::from_arg_matches(&matches).and_then(|mut cli| {
+            cli.args.packages = crate::packages::read_player_flags(&matches)?;
+            Ok(cli)
+        });
+        read.unwrap_or_else(|e| e.format(&mut command).exit())
+    }
+
     /// Play what the command line names, from a bundle or the disk.
     pub fn run(mut self) -> Result<()> {
         self.args.json = self.json;
@@ -494,6 +506,7 @@ impl PlayerArgs {
             pass_knobs: self.pass_knobs.knobs()?,
             frame_step: self.frame_step,
             seed: self.seed,
+            prewarm: self.prewarm,
             perf: self.perf.then_some(true),
             ..Default::default()
         };
@@ -538,30 +551,30 @@ impl PlayerArgs {
         // discovery. A bundle settled its list when it was packed
         // (`args.schemas` holds it by now), plus what lies beside the scene.
         let scene_path = Path::new(&scene);
-        let (registry, schema_dirs) = if from_bundle {
-            let dirs = flint_core::project::host_schema_dirs(&args.schemas, Some(scene_path));
-            let registry = SchemaRegistry::load_from_directories(&dirs.dirs)
-                .context("Failed to load schemas")?;
-            (registry, dirs)
+        // Only the packages this player has bring their schemas (#1529)
+        let schema_dirs = if from_bundle {
+            flint_core::project::host_schema_dirs(&args.schemas, Some(scene_path))
         } else {
-            match SchemaRegistry::resolve(Some(scene_path), &args.schemas) {
-                Ok(loaded) => loaded,
-                // Says which directory and who named it: nothing to add
-                Err(flint_core::FlintError::SchemaDirs(e)) => return Err(e.into()),
-                Err(e) => return Err(e).context("Failed to load schemas"),
-            }
+            // Says which directory and who named it: nothing to add
+            flint_core::project::schema_dirs(Some(scene_path), &args.schemas)?
         };
+        let schema_dirs = crate::packages::built_schema_dirs(schema_dirs);
+        let mut registry = SchemaRegistry::load_from_directories(&schema_dirs.dirs)
+            .context("Failed to load schemas")?;
+        registry.set_packages(schema_dirs.packages.clone());
+        crate::packages::mark_built_without(&mut registry);
         // TEMPORARY, for one release (ADR 0114 decision 3, #765)
         for warning in schema_dirs.dropped_warnings() {
             tracing::warn!(target: "load", "{warning}");
         }
-        // A package the project lists that this build left out (#1335):
-        // its scenes would play without it, so stop and name `flint build`
-        if let Some(unbuilt) = crate::packages::unbuilt(
-            &schema_dirs,
-            &crate::packages::this_binary(),
-            crate::packages::lacks,
-        ) {
+        // A package the project lists that this binary's launcher didn't
+        // (#1335, #1552): its scenes would play without it, so stop and
+        // name `flint build`
+        if let Some(unbuilt) =
+            crate::packages::unbuilt(&schema_dirs, &crate::packages::this_binary(), |m| {
+                crate::packages::lacks(&m.name)
+            })
+        {
             return Err(unbuilt.into());
         }
         if schema_dirs.dirs.is_empty() {
@@ -587,7 +600,6 @@ impl PlayerArgs {
         // What the flags the web and Android share mean, each value read
         // and a bad one refused here (#1142)
         let options = args.options()?;
-        let compare = args.compare.as_deref().map(parse_compare).transpose()?;
         let input_script = args
             .input_script
             .as_deref()
@@ -619,12 +631,11 @@ impl PlayerArgs {
             None => None,
         };
 
-        #[cfg_attr(not(feature = "living"), allow(unused_mut))]
         let (world, mut scene_file) =
             load_scene(&scene, &registry).with_context(|| flint_scene::load_failed(&scene))?;
-        // Living props' tables: checked, and the preset [wooze] names filled in (#686)
-        #[cfg(feature = "living")]
-        flint_procgen::settle_scene(&mut scene_file, scene_path)
+        // The packages' tables settled: living's checked, and the preset
+        // [wooze] names filled in (#686, #1558)
+        crate::settle_scene(&mut scene_file, scene_path)
             .with_context(|| flint_scene::load_failed(scene_path))?;
         drop(read);
         // The scene's name and size are said with what it loaded, once it
@@ -684,29 +695,18 @@ impl PlayerArgs {
             app.capture.show_stats = true;
             app.capture.stats_view = view;
         }
-        if let Some((a, b)) = compare {
-            #[cfg(feature = "living")]
-            app.compare_living_at_start(&a, &b, args.split);
-            #[cfg(not(feature = "living"))]
-            tracing::warn!(
-                target: "player",
-                "[living] --compare {a},{b}: this player is built without the `living` feature"
-            );
-        }
+        // The packages' own flags (living's `--compare`, #1585), each by its
+        // own type, for its builder to read when the first scene is built
+        args.packages.put_in(&mut app.core.resources);
 
-        // The game's buses (#730), then the flags over them: each scales
-        // the volume its bus starts at (`--music-volume 0` mutes it)
+        // The game's buses (#730). The audio package's `--music-volume` and
+        // `--sfx-volume` scale them when the first scene is built (#1619)
         app.refresh_project();
-        for (bus, scale) in [
-            (flint_audio::Bus::MUSIC, args.music_volume),
-            (flint_audio::Bus::SFX, args.sfx_volume),
-        ] {
-            let declared = app.audio.engine.bus_volume(bus).unwrap_or(1.0);
-            app.audio.set_bus_volume(bus, declared * scale);
-        }
 
         // The registry and its directories, kept for transitions and chunks
         app.set_schemas(registry, schema_dirs);
+        // Held to the build above (a bundle's list never is)
+        app.packages_held = true;
         Ok(Prepared { app, late_bundles })
     }
 }
@@ -715,7 +715,11 @@ impl PlayerArgs {
 /// saying so, or an error that says what to pass.
 fn resolve_scene(scene: String) -> Result<String> {
     if !scene.is_empty() {
-        return Ok(scene);
+        // `shots/../x.scene.toml` is `x.scene.toml`: everything that walks
+        // up from the scene, or reads its folder's parent, sees where it
+        // really is (#1703)
+        let clean = flint_core::project::clean_path(Path::new(&scene));
+        return Ok(clean.to_string_lossy().into_owned());
     }
     let project = flint_core::project::Project::current()?;
     let default = flint_core::project::shown(&project.default_scene()?);
@@ -742,17 +746,6 @@ fn parse_safe_area(spec: &str) -> Result<[f32; 4]> {
         anyhow::bail!("--safe-area: insets are points, 0 or more");
     }
     Ok([l, t, r, b])
-}
-
-/// `--compare A,B`: two presets, A possibly empty (the scene's own knobs)
-fn parse_compare(spec: &str) -> Result<(String, String)> {
-    let (a, b) = spec
-        .split_once(',')
-        .ok_or_else(|| anyhow::anyhow!("--compare {spec}: two presets, as A,B"))?;
-    if b.trim().is_empty() {
-        anyhow::bail!("--compare {spec}: B needs a preset's name");
-    }
-    Ok((a.trim().to_owned(), b.trim().to_owned()))
 }
 
 /// Serve every read from a bundle, its start scene and schemas filling in
@@ -816,4 +809,13 @@ fn add_late_bundles_soon(mut source: vfs::MemorySource, paths: Vec<PathBuf>) {
         }
         vfs::install(Arc::new(source));
     });
+}
+
+/// `--prewarm`'s seconds: 0 or more, at most a scene's longest prewarm.
+fn parse_prewarm(s: &str) -> Result<f64, String> {
+    let max = crate::player_app::MAX_PREWARM;
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && (0.0..=max).contains(&v) => Ok(v),
+        _ => Err(format!("`{s}`: seconds from 0 to {max}")),
+    }
 }

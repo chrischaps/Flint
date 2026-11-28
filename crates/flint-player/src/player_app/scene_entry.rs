@@ -10,16 +10,14 @@
 //! `teardown_current_scene` in `transition.rs`.
 
 use super::scene_loading::{
-    build_model_load_config, load_animations_from_world, load_audio_from_world,
-    load_scripts_from_world, load_sequences_from_world, load_sprite_animations_from_world,
-    register_node_animation_data, register_skeletal_data, register_terrain_collider,
-    LoadedGrassInfo,
+    build_model_load_config, load_scripts_from_world, terrain_surface, LoadedGrassInfo,
 };
 use super::PlayerApp;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::load_report::{self, Stage};
 use flint_core::vfs;
+use flint_package::surfaces::{SurfaceMesh, Surfaces};
 use flint_render::model_loader;
 use flint_render::{Camera, SceneRenderer};
 use flint_runtime::RuntimeSystem;
@@ -41,7 +39,8 @@ impl PlayerApp {
     /// settings `apply_scene_settings` took) up: input bindings, camera,
     /// fonts, the renderer's share (models, lights, skybox, post-processing,
     /// terrain), the debug panels, then physics, audio,
-    /// animation, particles and scripts, in that order.
+    /// animation, the subsystems (the particles package first) and scripts,
+    /// in that order.
     ///
     /// An error is a startup failure (physics would not initialize); at a
     /// transition the same failure is logged and the scene plays on.
@@ -49,6 +48,10 @@ impl PlayerApp {
         flint_core::scope!("enter_scene");
         // Which project the scene is in, before anything is searched for
         self.refresh_project();
+        // ...and which packages its `[packages]` lets in, as its schema
+        // directories were named: a left-out one's props, panels,
+        // subsystems and modules stay out of this scene (#1528)
+        self.core.packages = self.schema_dirs.packages.clone();
 
         // The scene's `[scene] input_config`, else the project's, under the
         // player's own rebinds and the CLI's
@@ -66,19 +69,18 @@ impl PlayerApp {
             }
         });
 
-        // Which model each mesh collider takes its triangles from, before
-        // the renderer expands a model of several nodes and its parent
-        // loses its `model` (#729)
-        let collider_meshes = super::collider_meshes::requests(&self.core.world);
+        // What a package reads of the scene before the renderer expands a
+        // model of several nodes and its parent loses its `model`: physics'
+        // mesh colliders (#729, #1617)
+        self.read_scene_for_packages(None);
+        // The surfaces the renderer builds below (splines, terrains), for
+        // the physics package's builder; none the last scene's
+        self.core.resources.insert(Surfaces::default());
 
         let grass = self.stage_scene_in_renderer();
-        #[cfg(feature = "debug-hud")]
+        // The run's debug HUD makes the scene's panels (#1559)
         self.create_scene_debug_panels(grass);
-        #[cfg(not(feature = "debug-hud"))]
-        let _ = grass;
         self.apply_camera_tuning();
-        // The terrain height callback for scripts
-        self.update_terrain_height_fn();
 
         if entry == SceneEntry::Start {
             // The saved store (where: persist.rs) before any script's
@@ -92,12 +94,6 @@ impl PlayerApp {
             self.load_user_audio();
         }
 
-        // The project's collision layers and the mesh colliders' triangles,
-        // before physics makes the scene's bodies
-        frame_notes::timed(NoteKind::PhysicsBuild, String::new, || {
-            self.prepare_physics(&collider_meshes)
-        });
-
         self.start_scene_systems(entry)?;
         // The subsystems this scene uses, each told it is up
         self.subsystems_enter_scene();
@@ -107,18 +103,21 @@ impl PlayerApp {
         // warnings included), and one for the controls this scene binds (#716)
         self.say_loaded();
         self.say_controls();
+        // A scene that opens already running (#1760): its prewarm's frames,
+        // inside the bring-up, so a load report counts them as the load's
+        self.prewarm_scene(entry);
         // The load report's bring-up ends here; the first frame is next (#1092)
         self.load_brought_up();
 
         // On Android the cursor always counts as captured, so touch input
-        // flows without a click-to-capture gate; elsewhere a first-person
-        // player captures it.
+        // flows without a click-to-capture gate; elsewhere a player who
+        // looks with the mouse captures it.
         #[cfg(target_os = "android")]
         {
             self.focus.cursor_captured = true;
         }
         #[cfg(not(target_os = "android"))]
-        if self.core.physics.has_player_entity() && !self.focus.cursor_captured {
+        if self.core.player_view().mouse_look && !self.focus.cursor_captured {
             self.capture_cursor();
         }
         Ok(())
@@ -149,7 +148,19 @@ impl PlayerApp {
         let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
         let grass = match (renderer.as_mut(), gpu) {
             (Some(renderer), Some((device, queue))) => self.stage_scene(renderer, device, queue),
-            _ => None,
+            _ => {
+                // Nothing is drawn, but the scene is still stood on (#1343):
+                // the ground its packages would have bound, made with no GPU
+                let ground = crate::packages::registry().read_ground(
+                    self.core.packages.as_ref(),
+                    &flint_package::bind::GroundCtx {
+                        world: &self.core.world,
+                        scope: &self.kept_asset_scope(),
+                    },
+                );
+                self.keep_scene_ground(ground);
+                None
+            }
         };
         self.render_context = context;
         self.scene_renderer = renderer;
@@ -172,51 +183,54 @@ impl PlayerApp {
         // 0114); no style history, bones or levers of the last scene; and
         // its terrain and grass; its archetypes' placeholder boxes, from the
         // registry its world was made with (#751)
-        let schemas = self.schemas.held_or_read(&self.schema_dirs.dirs);
+        let schemas = self
+            .schemas
+            .held_or_read(&self.schema_dirs.dirs, self.schema_dirs.packages.as_ref());
         let binding = self
             .scene_binding
             .take()
             .unwrap_or_else(|| flint_render::SceneBinding::new(self.kept_asset_scope()))
             .with_archetypes(&schemas);
-        let bound = renderer.bind_scene(device, queue, &self.core.world, &binding);
+        let mut bound = renderer.bind_scene(device, queue, &self.core.world, &binding);
+        // The packages' share of the bind (#1623): the terrain's chunks and
+        // grass, which the renderer built in `bind_scene` until #1615, before
+        // the models as it was, and the ground it hands back
+        let ground = crate::packages::registry().bind_scene(
+            self.core.packages.as_ref(),
+            &mut flint_package::bind::BindCtx {
+                gpu: flint_package::assets::Gpu {
+                    renderer: &mut *renderer,
+                    device,
+                    queue,
+                },
+                world: &self.core.world,
+                bound: &mut bound,
+            },
+        );
         // The core's registry is the scene's (#742), and a game style an
         // extension added since the binding was made is in it
         renderer.set_styles(self.core.styles.clone());
 
-        let config = build_model_load_config(
+        let mut config = build_model_load_config(
             &self.core.project,
             &self.core.scene_path,
             &self.core.world,
             self.assets.of(&self.core.project),
         );
+        super::scene_loading::say_makers_asked(&mut config, !self.core.asset_makers().is_empty());
 
-        // What the scene says about living props, for the props procgen
-        // adds (their clocks and field are the living subsystem's)
-        #[cfg(feature = "living")]
-        self.core
-            .living_props
-            .set_defaults(super::living_props::defaults_of(self.scene.living.as_ref()));
-
-        // Procgen before the model loader: catalog > procgen > file (#32).
-        // A build without it (#754) says what it won't make.
-        #[cfg(not(feature = "procgen"))]
-        if let Some(line) = super::missing_features::procgen_line(
-            &self.core.world,
-            &self.core.project,
-            &self.core.scene_path,
-        ) {
-            tracing::warn!(target: "load", "{line}");
-        }
-        #[cfg(feature = "procgen")]
-        super::procgen_assets::resolve_scene(
-            &mut self.core,
-            self.launch.procgen_mode,
-            super::procgen_assets::GpuSink {
-                renderer,
+        // The asset makers before the model loader: catalog > procgen >
+        // file (#32). A run with none (#754, #1557) says what it won't make.
+        self.core.make_scene_assets(
+            flint_package::assets::Gpu {
+                renderer: &mut *renderer,
                 device,
                 queue,
-                config: &config,
             },
+            &self.scene.tables,
+            &config,
+            self.launch.procgen_mode,
+            true,
         );
 
         let load_result = model_loader::load_models_from_world(
@@ -226,10 +240,10 @@ impl PlayerApp {
             queue,
             &config,
         );
-        register_skeletal_data(&load_result, &mut self.core.animation);
-        register_node_animation_data(&load_result, &mut self.core.animation);
         self.late_models.remember_expanded(&load_result);
-        self.skeletal_entity_assets = load_result.skinned_entities;
+        // The skeletons and clips the models brought, for the scene's
+        // subsystems' builders (the animation package's, #1620)
+        self.scene_models = Some(load_result);
 
         // Meshes swept along the scene's splines (#750), each with its
         // collider unless it says `collider = false`
@@ -240,14 +254,16 @@ impl PlayerApp {
             device,
             queue,
         );
+        // Each a surface for the physics package's builder (#1617)
+        let surfaces = self.core.resources.get_or_insert_with(Surfaces::default);
         for c in splines.colliders {
-            self.core.physics.register_static_trimesh(
-                c.entity,
-                c.vertices,
-                c.triangles,
-                c.friction,
-                c.restitution,
-            );
+            surfaces.meshes.push(SurfaceMesh {
+                entity: c.entity,
+                vertices: c.vertices,
+                triangles: c.triangles,
+                friction: c.friction,
+                restitution: c.restitution,
+            });
         }
         // The scene's draws, read once its models and splines are in (#739:
         // the frame's own inputs replace these at its first sync)
@@ -309,12 +325,7 @@ impl PlayerApp {
             self.scene.post_process.as_ref(),
         );
 
-        // The terrain `bind_scene` loaded: its collider, and its heights for
-        // scripts
-        if let Some(loaded) = bound.terrain {
-            register_terrain_collider(&mut self.core.physics, &loaded);
-            self.terrain = Some((loaded.terrain, loaded.config));
-        }
+        self.keep_scene_ground(ground);
         bound.grass.map(|grass| LoadedGrassInfo {
             config: grass.config,
             terrain_entity_name: grass.entity_name,
@@ -322,106 +333,51 @@ impl PlayerApp {
         })
     }
 
-    /// The scene's debug panels. The last scene's go (grass, ocean,
-    /// particles, styles...); Rendering & Effects (F4) and the game's own
-    /// belong to the player and are kept, open or closed as they were.
-    /// Before #268 a transition dropped them and never made them again.
-    #[cfg(feature = "debug-hud")]
-    fn create_scene_debug_panels(&mut self, grass: Option<LoadedGrassInfo>) {
-        self.drop_scene_debug_panels();
-        if let Some(info) = grass {
-            let panel = flint_debug_ui::GrassDebugPanel::new(
-                info.config,
-                std::path::PathBuf::from(&self.core.scene_path),
-                info.terrain_entity_name,
-            )
-            .with_component(info.component);
-            self.debug_panels.push(Box::new(panel));
+    /// The ground the bind made (#1623), or with no renderer the packages'
+    /// ground readers (#1343): its surface (a heightfield collider, #1219,
+    /// for the physics package, #1617), and the run resource the terrain
+    /// package's subsystem hands its scripts (`terrain_height`). None: the
+    /// last scene's goes.
+    fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
+        match ground {
+            Some(ground) => {
+                self.core
+                    .resources
+                    .get_or_insert_with(Surfaces::default)
+                    .grids
+                    .push(terrain_surface(&ground));
+                self.core.resources.insert(ground);
+            }
+            None => {
+                self.core
+                    .resources
+                    .remove::<flint_geometry::ground::SceneGround>();
+            }
         }
-        self.create_ocean_debug_panel();
-        // A game's controllers, from their schemas (#744)
-        self.create_component_panels();
-        self.create_camera_debug_panel();
-        self.create_particles_debug_panel();
-        #[cfg(feature = "living")]
-        self.create_living_debug_panel();
-        self.create_styles_debug_panel();
-        // Rendering & Effects (ADR 0053): unconditional, F4 summons it
-        self.create_render_debug_panel();
-        // The game's own (ADR 0107), after the engine's.
-        self.create_extension_debug_panels();
     }
 
     /// Physics, audio, animation, particles and scripts, in that order. The
     /// scene's music is a subsystem, started on this audio when the
     /// subsystems hear the scene loaded, before the scripts' first frame.
     fn start_scene_systems(&mut self, entry: SceneEntry) -> Result<()> {
-        // Each system's start is a frame note (#1092): a transition's
-        // hitch names them, and a load report times them
-        let physics = frame_notes::timed(NoteKind::PhysicsBuild, String::new, || {
-            self.core.physics.initialize(&mut self.core.world)
-        })
-        .context("Failed to initialize physics");
-        match (physics, entry) {
-            (Err(e), SceneEntry::Start) => return Err(e),
-            (Err(e), SceneEntry::Transition) => tracing::warn!("{e:#}"),
-            (Ok(()), _) => {}
-        }
+        // Who the scene is played as starts over: a controller's builder
+        // says it below (the first-person package's, #1618), before the
+        // cursor and the controls line at the end of the entry and
+        // `on_init`'s interactables read it (ADR 0138, #1614). The scene's
+        // bodies are the physics package's builder's too. Each system's
+        // start is a frame note (#1092): a transition's hitch names them,
+        // and a load report times them
+        self.core.enter_player_view();
 
-        let audio_note = frame_notes::begin(NoteKind::AudioLoad, String::new);
-        load_audio_from_world(
-            &self.core.world,
-            &mut self.audio,
-            &self.core.project,
-            &self.core.scene_path,
-            self.scene.preload_audio,
-            // In the browser the audio may already be here, and decoding it
-            // all in one frame is the stall #124 removed: queue it. The
-            // desktop decodes up front, as a load can afford.
-            cfg!(target_arch = "wasm32"),
-        );
-        self.audio
-            .initialize(&mut self.core.world)
-            .unwrap_or_else(|e| tracing::warn!("Audio init failed: {:?}", e));
-        drop(audio_note);
+        // The scene's sounds load as the audio package's subsystem is
+        // built, below (#1619)
 
-        let animation_note = frame_notes::begin(NoteKind::AnimationLoad, String::new);
-        load_animations_from_world(
-            &self.core.project,
-            &self.core.scene_path,
-            &mut self.core.animation,
-        );
-        load_sprite_animations_from_world(
-            &self.core.project,
-            &self.core.scene_path,
-            &mut self.core.animation,
-        );
-        load_sequences_from_world(
-            &self.core.project,
-            &self.core.scene_path,
-            &mut self.core.animation,
-        );
-        self.core
-            .animation
-            .initialize(&mut self.core.world)
-            .unwrap_or_else(|e| tracing::warn!("Animation init failed: {:?}", e));
-        drop(animation_note);
-
-        // `particles/*.particles.toml` registered first, so `particle_effect`
-        // components resolve on the first sync
+        // The animation's load is the animation package's builder now
+        // (#1620), and the particles' (`particles/*.particles.toml` first, so
+        // `particle_effect` components resolve on the first sync) the
+        // particles package's (#1622), with the scene's subsystems below:
+        // the project as it stands for them
         self.refresh_project();
-        let particle_note = frame_notes::begin(NoteKind::ParticleLoad, String::new);
-        flint_particles::load_particle_effects_from_world(
-            &self.core.project,
-            &self.core.scene_path,
-            &mut self.core.particles,
-        );
-        self.core
-            .particles
-            .initialize(&mut self.core.world)
-            .unwrap_or_else(|e| tracing::warn!("Particles init failed: {:?}", e));
-        self.load_particle_textures();
-        drop(particle_note);
 
         // The subsystems this scene uses, and the script modules they own
         // (#698), before the scripts that may call them load
@@ -447,7 +403,7 @@ impl PlayerApp {
             let _state_scope = self.core.script.state_scope(
                 &mut self.core.state_machine,
                 &mut self.core.store,
-                &self.core.physics,
+                &self.core.resources,
             );
             self.core
                 .script

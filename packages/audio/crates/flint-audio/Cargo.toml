@@ -1,0 +1,57 @@
+[package]
+name = "flint-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Spatial audio system for Flint engine (Kira backend)"
+
+[features]
+default = ["device"]
+# The sound card: kira's cpal backend, which links ALSA on Linux. Off, the
+# engine runs silent, as it does on a machine with no device (#221).
+device = ["kira/cpal"]
+# Its player part (`player::PACKAGE`, #1619): the scene's subsystem, the
+# `audio` script module, the host's view of the sound
+# (`flint_package::sound::Sound`) and an extension's `player::audio`.
+# flint-player's generated `audio` feature turns it on; music and rhythm
+# turn it on for `engine::of_mut`.
+player = ["dep:flint-package", "dep:flint-script", "dep:rhai", "dep:clap"]
+
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+flint-runtime = { workspace = true }
+kira = { workspace = true }
+# Decoding a packet at a time (#124), as kira does in one call.
+symphonia = { workspace = true }
+web-time = { workspace = true }
+glam = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+# The player part's (`player`): the Package API, the script module's
+# builder and the volume flags
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+
+# The browser (#101). kira already turns on cpal's WebAudio host for wasm32;
+# naming it here keeps sound from hanging on that default, and cpal is what
+# `web::WebAudioBackend` builds its stream on.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { version = "0.16", features = ["wasm-bindgen"] }
+send_wrapper = "0.6"
+wasm-bindgen = "0.2"
+# The AudioWorklet's glue (#136, src/worklet.rs and src/worklet.js).
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "console", "Performance", "Window", "AudioContext", "BaseAudioContext",
+    "AudioContextState", "EventTarget", "Event", "Document",
+] }
+
+[dev-dependencies]
+# The worklet's mixer, to drive with a remote engine in the tests (#136).
+flint-audio-worklet = { workspace = true }
+
+[lints]
+workspace = true

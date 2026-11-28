@@ -15,7 +15,6 @@ const TIME: &str = "Time";
 const SEQUENCE: &str = "Sequences";
 const SWEEP: &str = "Sweep and variants";
 const MEASURE: &str = "Measure and report";
-const REFINE: &str = "Refine a look";
 const DEBUG_LISTS: &str = "Debug, lists, GPU and schemas";
 
 /// Every `flint render` flag. Each help heading is its own flattened struct,
@@ -71,8 +70,12 @@ pub struct RenderArgs {
     /// lists every key with its kind and range), or `<style>.<key>=v`, a key
     /// of a style's table, leaving the style on or off as it was
     /// (`ascii.cell=12`; `--style` turns a style on, `--list-styles` lists
-    /// its keys). The keys `--sweep` takes, one value each. Over the scene
-    /// and the look, in the order given; --style applies after
+    /// its keys), or `<entity>.<component>.<field>=v`, one field of an
+    /// entity's component, written before the scene is bound
+    /// (`island.terrain.grass.density=60`, `sun.light.direction=0.8,0.1,-0.3`;
+    /// `flint schema <component>` lists its fields). The keys `--sweep`
+    /// takes, one value each. Over the scene and the look, in the order
+    /// given; --style applies after
     #[arg(long, value_name = "KEY=VALUE", value_parser = super::render_post::parse_set,
           action = clap::ArgAction::Append, help_heading = POST)]
     pub set: Vec<super::render_post::Set>,
@@ -107,8 +110,11 @@ pub struct RenderArgs {
     #[command(flatten)]
     pub measure: MeasureArgs,
 
+    /// The flags packages add to `render` (#1572): the ai package's
+    /// `--ai-refine` group, here so its heading keeps its place in `--help`
+    /// (`flint_package::cli::flags`). A build without the package has none.
     #[command(flatten)]
-    pub refine: RefineArgs,
+    pub packages: flint_package::cli::render::RenderFlags,
 
     #[command(flatten)]
     pub debug: DebugArgs,
@@ -147,7 +153,7 @@ pub struct OutputArgs {
     /// else loads the scene again on the same GPU. One line a render, with
     /// its time and any style error. Ctrl-C stops it
     #[arg(long,
-          conflicts_with_all = ["ai_refine", "list_gpus", "list_styles", "list_effects"])]
+          conflicts_with_all = ["list_gpus", "list_styles", "list_effects"])]
     pub watch: bool,
 }
 
@@ -160,15 +166,15 @@ pub struct CameraArgs {
     pub distance: Option<f32>,
 
     /// Camera horizontal angle in degrees
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub yaw: Option<f32>,
 
     /// Camera vertical angle in degrees
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub pitch: Option<f32>,
 
-    /// Camera look-at point (comma-separated x,y,z)
-    #[arg(long, value_parser = parse_vec3)]
+    /// Camera look-at point (comma-separated x,y,z; `-60,2,120` too)
+    #[arg(long, value_name = "X,Y,Z", value_parser = parse_vec3, allow_hyphen_values = true)]
     pub target: Option<[f32; 3]>,
 
     /// Field of view in degrees
@@ -229,7 +235,7 @@ pub struct ShadingArgs {
     pub sheen_strength: Option<f32>,
 
     /// Charlie-sheen rim tint as comma-separated R,G,B (default: 1,1,1)
-    #[arg(long, value_parser = parse_vec3)]
+    #[arg(long, value_name = "R,G,B", value_parser = parse_vec3, allow_hyphen_values = true)]
     pub sheen_color: Option<[f32; 3]>,
 }
 
@@ -278,7 +284,9 @@ pub struct ClockArgs {
     /// Run the scene's scripts to game time T and capture there: --scripts
     /// --time T in one flag, beside --particle-time and --anim-time (#371), so a
     /// style beat, a flickering light or a door a script drives is in the
-    /// picture. Takes what --time takes: 3, a span 0..8 with -o x.gif, a list 2,5
+    /// picture. The particles step on the scripts' clock, so an emitter a script
+    /// flies lays its trail. Takes what --time takes: 3, a span 0..8 with -o
+    /// x.gif, a list 2,5
     #[arg(long, value_name = "T", value_parser = render_plan::parse_time,
           conflicts_with = "time")]
     pub script_time: Option<TimeSpec>,
@@ -312,7 +320,10 @@ pub struct ClockArgs {
 
     /// Simulate particle emitters and effects for N seconds at a fixed
     /// 1/60 s step before capturing (deterministic: same value, same
-    /// pixels). Default: no particles, so existing snapshots are unchanged
+    /// pixels). With --script-time the particles keep the scripts' clock and
+    /// stop at N (#1727); a still whose N is past it runs them on from the
+    /// world the scripts left. Default: no particles, so existing snapshots
+    /// are unchanged
     #[arg(long)]
     pub particle_time: Option<f32>,
 
@@ -340,7 +351,7 @@ pub struct StripArgs {
     /// tile drawn as a first frame, so a tile is the pixels of --time
     /// <its t> rendered alone at the tile's size. Tiles default to 640x360
     #[arg(long, requires = "clock",
-          conflicts_with_all = ["sweep", "frames", "mesh", "variant", "variants", "ai_refine"])]
+          conflicts_with_all = ["sweep", "frames", "mesh", "variant", "variants"])]
     pub strip: bool,
 
     /// With --strip and a span: seconds of game time from one tile to the
@@ -458,7 +469,10 @@ pub struct SweepArgs {
     /// `wooze.glide=0,0.5,1` (#216: .amplitude, .step, .glide, .jitter and
     /// .preset; it sets the scene's global value, and zones still apply), or
     /// `living.echoes.spread=0,0.9,1.8` (#531: .count, .spread and .alpha,
-    /// each column drawing what the scene would with that `[living] echoes`).
+    /// each column drawing what the scene would with that `[living] echoes`),
+    /// or an entity's field, `island.terrain.grass.density=10,30,60` (#1699:
+    /// `<entity>.<component>.<field>`, a world a column, so what the scene
+    /// builds from it at load, a terrain's grass, differs too).
     /// --width/--height size each cell. Give it twice for a grid (#358):
     /// the first key across, the second down
     #[arg(long, value_parser = super::sweep::parse_sweep, action = clap::ArgAction::Append,
@@ -490,13 +504,13 @@ pub struct SweepArgs {
     /// in one process on one GPU device
     #[arg(long, value_parser = super::variants::parse_variant,
           action = clap::ArgAction::Append, allow_hyphen_values = true,
-          conflicts_with_all = ["ai_refine", "frames", "mesh"])]
+          conflicts_with_all = ["frames", "mesh"])]
     pub variant: Vec<super::variants::Variant>,
 
     /// A file of variants (#291): `[[variant]]` tables of `label` and
     /// `flags` (a line, or an array of words), with an optional `title` and
     /// `zoom = ["X0,Y0,X1,Y1@N"]`. Its variants come before any --variant
-    #[arg(long, value_name = "FILE.toml", conflicts_with_all = ["ai_refine", "frames", "mesh"],
+    #[arg(long, value_name = "FILE.toml", conflicts_with_all = ["frames", "mesh"],
           help_heading = SWEEP)]
     pub variants: Option<String>,
 
@@ -582,46 +596,6 @@ pub struct MeasureArgs {
     /// `--gpu-time`, a repeated part's row grows N-fold
     #[command(flatten)]
     pub pass_knobs: flint_player::PassKnobArgs,
-}
-
-/// `--ai-refine`: a look refined toward a reference.
-#[derive(clap::Args)]
-#[command(next_help_heading = REFINE)]
-pub struct RefineArgs {
-    /// Refine --look toward --reference (#357): an agent proposes edits,
-    /// each is rendered and measured, the best is kept while the distance
-    /// falls. Writes the refined look (--refine-out), a JSON log beside it
-    /// and a sheet of the rounds (-o). Calls go through the cost meter and
-    /// ledger (.flint/procgen_costs.json)
-    #[arg(long, requires_all = ["look", "reference"],
-          conflicts_with_all = ["sweep", "frames", "mesh"])]
-    pub ai_refine: bool,
-
-    /// Most refine rounds
-    #[arg(long, default_value_t = 4)]
-    pub refine_rounds: u32,
-
-    /// Candidates rendered a round
-    #[arg(long, default_value_t = 4)]
-    pub refine_candidates: usize,
-
-    /// Where the refined look goes [default: <look>_refined.look.toml
-    /// beside -o]; its log is the same path with .json
-    #[arg(long, value_name = "FILE.look.toml")]
-    pub refine_out: Option<String>,
-
-    /// Who proposes refine edits: `anthropic` (Claude; ANTHROPIC_API_KEY)
-    /// or `mock` (free, offline: walks the look's tune sweeps)
-    #[arg(long, default_value = "anthropic")]
-    pub ai_provider: String,
-
-    /// The Claude model for --ai-refine
-    #[arg(long)]
-    pub ai_model: Option<String>,
-
-    /// Refuse any call that could take the run's spend past this (USD)
-    #[arg(long)]
-    pub max_cost: Option<f64>,
 }
 
 /// Debug views, the lists, the GPU and the schemas.

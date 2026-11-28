@@ -18,16 +18,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// When the player generates a scene's procgen assets (`LaunchOptions::procgen_mode`).
-/// A build without the `procgen` feature (#754) generates none either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ProcGenMode {
-    /// Generate during scene load; the first frame shows the real assets.
-    #[default]
-    Immediate,
-    /// Show placeholders at once and generate on the frame-budgeted queue.
-    Deferred,
-}
+/// When the player makes a scene's made assets (`LaunchOptions::procgen_mode`):
+/// the kernel's [`MakeMode`](flint_package::assets::MakeMode), under the name
+/// games set it by. A run without the procgen package makes none either way.
+pub use flint_package::assets::MakeMode as ProcGenMode;
 
 /// What the host asked for before the event loop started: the command line's
 /// flags (`flint-player`, `flint play`), the web page's query, an Android dev
@@ -99,6 +93,10 @@ pub struct LaunchOptions {
     /// screenshot (#102, the web's `?hold_at=`); `--screenshot-at` is the
     /// desktop's way.
     pub hold_at: Option<f64>,
+    /// `--prewarm SECS` (#1760, the web's `?prewarm=`): the first scene
+    /// opens already this many game seconds in, over its `[scene] prewarm`
+    /// (0 turns the scene's off). `scene_prewarm.rs`.
+    pub prewarm: Option<f64>,
     /// `--look` (#435): a look (a name or a `.look.toml` path) merged over
     /// every scene's `[post_process]` as it loads, as `flint render --look`
     /// does. Found again at each load, after that scene's user styles.
@@ -121,11 +119,6 @@ pub struct LaunchOptions {
     /// `on_expression` (`--expression-timeline`, `--expression-listen`;
     /// Flint#518). `None` when neither was given.
     pub expression_feed: Option<expression_feed::ExpressionFeed>,
-    /// `--compare A,B` (#238): the Living Props presets to compare, kept
-    /// across scenes and changed by the panel's picks, and whether to start
-    /// comparing (split or not) once a scene has props to compare.
-    pub compare: Option<(String, String)>,
-    pub compare_at_start: Option<bool>,
     /// `--strict-scripts` (#693): a run with any script error, at load or
     /// run time, fails (`PlayerApp::run_failure`), so a headless run of a
     /// broken game can't exit 0.
@@ -183,14 +176,13 @@ impl Default for LaunchOptions {
             safe_area: None,
             touch_device: false,
             hold_at: None,
+            prewarm: None,
             look: None,
             style_specs: Vec::new(),
             style_time: None,
             motion_hold: None,
             save_dir: None,
             expression_feed: None,
-            compare: None,
-            compare_at_start: None,
             strict_scripts: false,
             saves_in_memory: false,
             save_seed: None,
@@ -229,14 +221,13 @@ impl std::fmt::Debug for LaunchOptions {
             safe_area,
             touch_device,
             hold_at,
+            prewarm,
             look,
             style_specs,
             style_time,
             motion_hold,
             save_dir,
             expression_feed,
-            compare,
-            compare_at_start,
             strict_scripts,
             saves_in_memory,
             save_seed,
@@ -266,14 +257,13 @@ impl std::fmt::Debug for LaunchOptions {
             .field("safe_area", safe_area)
             .field("touch_device", touch_device)
             .field("hold_at", hold_at)
+            .field("prewarm", prewarm)
             .field("look", look)
             .field("style_specs", style_specs)
             .field("style_time", style_time)
             .field("motion_hold", motion_hold)
             .field("save_dir", save_dir)
             .field("expression_feed", &expression_feed.is_some())
-            .field("compare", compare)
-            .field("compare_at_start", compare_at_start)
             .field("strict_scripts", strict_scripts)
             .field("saves_in_memory", saves_in_memory)
             .field("save_seed", save_seed)
@@ -321,12 +311,10 @@ pub struct SceneSettings {
     /// `[scene] input_config`: the scene's own input config, over the
     /// project's.
     pub input_config: Option<String>,
-    /// The scene's `[living]` and `[wooze]` tables (living props, #211-#252),
-    /// with a `[wooze] preset` filled in.
-    #[cfg(feature = "living")]
-    pub living: Option<flint_procgen::LivingDef>,
-    #[cfg(feature = "living")]
-    pub wooze: Option<flint_procgen::WoozeDef>,
+    /// `[scene] prewarm` (#1760): game seconds the scene has run when its
+    /// first frame is drawn (`scene_prewarm.rs`). `--prewarm` stands in for
+    /// it on the first scene.
+    pub prewarm: Option<f64>,
 }
 
 impl Default for SceneSettings {
@@ -344,10 +332,7 @@ impl Default for SceneSettings {
             tables: toml::Table::new(),
             preload_audio: true,
             input_config: None,
-            #[cfg(feature = "living")]
-            living: None,
-            #[cfg(feature = "living")]
-            wooze: None,
+            prewarm: None,
         }
     }
 }
@@ -372,7 +357,6 @@ pub(super) struct PostOverrides {
     /// (ADR 0053): while true the per-frame script/ladder override stamp is
     /// skipped so panel edits to contended post fields stick. Cached from
     /// the panel each frame (one-frame toggle lag, imperceptible).
-    #[cfg(feature = "debug-hud")]
     pub(super) debug_freeze: bool,
 }
 
@@ -469,6 +453,10 @@ pub(super) struct Hud {
     pub(super) key_note: super::key_note::KeyNote,
     /// The F1 card of the run's debug keys is showing (#717).
     pub(super) key_table_open: bool,
+    /// The run's debug HUD (#1559): what the debug-hud package registered
+    /// (`flint_package::hud`), made once a run with the run's panels.
+    /// `None` without the package: no panels, no F3, F4 or graph.
+    pub(super) debug: Option<Box<dyn flint_package::DebugHud>>,
 }
 
 impl Default for Hud {
@@ -493,6 +481,7 @@ impl Default for Hud {
             fonts_installed: false,
             key_note: Default::default(),
             key_table_open: false,
+            debug: None,
         }
     }
 }
@@ -505,8 +494,8 @@ pub(super) struct Stats {
     /// What the last HUD pass drew: a view drawn for the first frame since
     /// it changed leaves a note of what it cost (#1129)
     pub(super) drawn_view: super::StatsView,
-    /// The frame-time graph's buffers and ceiling, kept across frames
-    #[cfg(feature = "debug-hud")]
+    /// The frame-time graph's buffers, kept across frames (the debug HUD
+    /// draws them, and keeps the widget's ceiling)
     pub(super) graph: super::stats_view::StatsGraph,
     pub(super) frame_times: std::collections::VecDeque<f64>,
     /// The player turned the renderer's GPU timing on for the overlay
@@ -544,7 +533,6 @@ impl Default for Stats {
         Self {
             view: super::StatsView::Off,
             drawn_view: super::StatsView::Off,
-            #[cfg(feature = "debug-hud")]
             graph: Default::default(),
             frame_times: Default::default(),
             gpu_timing: false,

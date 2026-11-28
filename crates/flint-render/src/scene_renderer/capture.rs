@@ -481,6 +481,8 @@ impl SceneRenderer {
             echo_lighten,
             // Below, from the styles
             style_history: Vec::new(),
+            // Each render feature's own (ADR 0141 section 9)
+            features: self.capture_features(),
         };
         capture.renderer = renderer;
         // Each style's frame-to-frame history (#1136): the textures it read
@@ -622,6 +624,9 @@ impl SceneRenderer {
         self.set_selected_entity(selected);
         // The floor grid, drawn in the scene pass (#1211)
         self.set_show_grid(device, state.grid);
+        // Each render feature's section; one this build lacks is said, and
+        // the frame drawn without it (ADR 0141 section 9)
+        let missing = self.restore_features(&state.features);
         let mut said: Vec<String> = unknown
             .into_iter()
             .map(|n| format!("the capture's renderer state names {n:?}, which the replay's world has no entity of"))
@@ -631,6 +636,7 @@ impl SceneRenderer {
                 "{short} bone palettes run past the end of skinning.bin"
             ));
         }
+        said.extend(missing);
         said
     }
 }

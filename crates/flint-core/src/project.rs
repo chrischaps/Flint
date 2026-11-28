@@ -757,6 +757,17 @@ pub fn packed_schema_dirs(
 }
 
 impl SchemaDirs {
+    /// The list less every package schema directory (`<..>/packages/<name>/schemas`,
+    /// [`package_named_by`]) of a package `lacks` names: what a player that
+    /// was built or launched without a package reads (#1529), so it doesn't
+    /// know that package's components and tables, whatever the disk or a
+    /// bundle holds. The engine's own directories and the game's stay.
+    pub fn without_packages(mut self, lacks: impl Fn(&str) -> bool) -> Self {
+        self.dirs
+            .retain(|dir| package_named_by(dir).is_none_or(|name| !lacks(&name)));
+        self
+    }
+
     /// TEMPORARY, for one release (ADR 0114 decision 3, #765): one line for
     /// each directory in [`dropped`](Self::dropped), for a command that
     /// used to add it to its `--schemas` flags (play, render, validate, the
@@ -851,7 +862,12 @@ pub fn package_schema_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
     if !vfs::is_file(&kernel) {
         return Vec::new();
     }
-    let mut found: Vec<(String, PathBuf)> = vfs::read_dir(&packages)
+    schemas_in(&packages)
+}
+
+/// Each package's schema directory in a package folder, by name.
+fn schemas_in(packages: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = vfs::read_dir(packages)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|package| {
@@ -862,6 +878,21 @@ pub fn package_schema_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     found.sort();
     found
+}
+
+/// A game's own package folder (#1562): the `packages/` beside a schema
+/// directory that is no engine's (a game's `schemas`), in a folder with a
+/// `flint.toml`, when it is there. Its packages' schemas follow that
+/// directory as the engine's follow the engine's, and a `[packages]` list
+/// is held to its manifests too.
+pub fn game_packages_beside(dir: &Path) -> Option<PathBuf> {
+    let root = dir.parent()?;
+    let packages = root.join(crate::package::PACKAGES_DIR);
+    (vfs::is_dir(&packages)
+        && vfs::is_file(root.join(MANIFEST_FILE))
+        && !is_engine_packages(&packages)
+        && !is_engine_checkout(root))
+    .then_some(packages)
 }
 
 /// The kernel's package, whose manifest marks an engine tree.
@@ -894,23 +925,8 @@ fn with_packages(
     dirs: Vec<PathBuf>,
     list: Option<&crate::package::PackageList>,
 ) -> Result<(Vec<PathBuf>, Option<crate::package::InUse>), SchemaDirsError> {
-    let in_use = match list {
-        None => None,
-        Some(list) => match dirs.iter().find_map(|d| engine_packages_of(d)) {
-            None => None,
-            Some(packages_dir) => {
-                let packages = crate::package::Packages::read(&packages_dir);
-                Some(
-                    crate::package::InUse::resolve(list, &packages).map_err(|problems| {
-                        SchemaDirsError::Packages {
-                            file: list.file.clone(),
-                            problems,
-                        }
-                    })?,
-                )
-            }
-        },
-    };
+    let game = dirs.iter().find_map(|d| game_packages_beside(d));
+    let in_use = packages_in_use(list, &dirs)?;
     let wanted = |name: &str| in_use.as_ref().is_none_or(|u| u.is_on(name));
     let dirs: Vec<PathBuf> = dirs
         .into_iter()
@@ -922,7 +938,10 @@ fn with_packages(
         listed.push(same_dir_key(dir));
     }
     for dir in dirs {
-        let brings = package_schema_dirs(&dir);
+        let mut brings = package_schema_dirs(&dir);
+        if let Some(own) = game_packages_beside(&dir).filter(|own| Some(own) == game.as_ref()) {
+            brings.extend(schemas_in(&own));
+        }
         out.push(dir);
         for (name, package) in brings {
             if !wanted(&name) {
@@ -936,6 +955,29 @@ fn with_packages(
         }
     }
     Ok((out, in_use))
+}
+
+/// What `list` (a project's `[packages]`) lets in, held to the manifests of
+/// the first engine among `dirs` ([`engine_packages_for`]): the answer every
+/// schema list is filtered by, and what `flint bundle` packs by (#1529).
+/// `None` with no list, or with no engine among `dirs` to read the
+/// manifests from; the list's mistakes are [`SchemaDirsError::Packages`].
+pub fn packages_in_use(
+    list: Option<&crate::package::PackageList>,
+    dirs: &[PathBuf],
+) -> Result<Option<crate::package::InUse>, SchemaDirsError> {
+    let (Some(list), Some(packages_dir)) = (list, engine_packages_for(dirs)) else {
+        return Ok(None);
+    };
+    // The engine's packages, then the game's own (#1562)
+    let game = dirs.iter().find_map(|d| game_packages_beside(d));
+    let packages = crate::package::Packages::read_with_game(&packages_dir, game.as_deref());
+    crate::package::InUse::resolve(list, &packages)
+        .map(Some)
+        .map_err(|problems| SchemaDirsError::Packages {
+            file: list.file.clone(),
+            problems,
+        })
 }
 
 /// The engine's package folder (`<engine>/packages`) of the first engine
@@ -959,6 +1001,26 @@ fn engine_packages_of(dir: &Path) -> Option<PathBuf> {
 /// in it.
 fn is_engine_packages(dir: &Path) -> bool {
     vfs::is_file(dir.join(KERNEL_PACKAGE).join(crate::package::MANIFEST_FILE))
+}
+
+/// The package whose schema directory `dir` is laid out as: `name` for
+/// `<..>/packages/<name>/schemas`, the place the engine's tree and a bundle
+/// both keep one (#1332). Unlike the resolver's own test it reads no
+/// manifest, since a bundle packs only the schemas: it is for a host that
+/// knows which packages it has and drops the rest
+/// ([`SchemaDirs::without_packages`]).
+pub fn package_named_by(dir: &Path) -> Option<String> {
+    if dir.file_name()? != PACKAGE_SCHEMAS_DIR {
+        return None;
+    }
+    let package = dir.parent()?;
+    (package.parent()?.file_name()? == crate::package::PACKAGES_DIR)
+        .then(|| {
+            package
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .flatten()
 }
 
 /// `(<engine>/packages, name)` when `dir` is a package's schema directory,
@@ -1019,6 +1081,9 @@ fn same_dir_key(dir: &Path) -> String {
 /// `schemas/` beside a scene and one level up, appended where they exist
 /// and aren't listed yet. The whole of what "discovery" means for a scene.
 fn add_dirs_beside(scene: &Path, dirs: &mut Vec<PathBuf>) {
+    // `shots/../x.scene.toml`'s folder one level up is the game's parent,
+    // not `shots` (#1703)
+    let scene = clean_path(scene);
     let scene_dir = scene.parent().unwrap_or_else(|| Path::new("."));
     for dir in [Some(scene_dir), scene_dir.parent()].into_iter().flatten() {
         let schemas = dir.join("schemas");
@@ -1165,23 +1230,64 @@ fn kind_of(value: &toml::Value) -> &'static str {
     }
 }
 
-/// Where a path is walked from. An absolute path is itself. A relative one
-/// is taken from the working directory when that directory is in the file
-/// source (the disk), and otherwise is the source's own: cleaned of `.` and
-/// folded `..`, with `.` for the source's root.
+/// A path with its `.` parts dropped and each `..` folded into the part
+/// before it, without asking the disk (#1703). A `..` with nothing before it
+/// to fold stays, so a relative path stays relative and means the same; one
+/// at a root (`/..`, `C:\..`) is dropped, as the system takes it. Nothing is
+/// read, so a link is not followed: `a/link/..` is `a`. The empty path, and
+/// one that folds away whole, is `.`. A path with no `.` or `..` part comes
+/// back as it was spelled, slashes and all.
+///
+/// What a walk up from a file starts from: `shots/../x.scene.toml`'s folder
+/// is spelled `shots/..`, which has no parent by its spelling, so a walk
+/// from it stopped at once and found no project.
+pub fn clean_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let dotted = path
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir));
+    if dotted || path.as_os_str().is_empty() {
+        fold_parts(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// [`clean_path`]'s folding, the path always put back together by part.
+fn fold_parts(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut parts: Vec<Component> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => parts.push(part),
+            },
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return PathBuf::from(".");
+    }
+    parts.iter().collect()
+}
+
+/// Where a path is walked from, [`clean_path`]ed so its spelling is where it
+/// really is. An absolute path is itself. A relative one is taken from the
+/// working directory when that directory is in the file source (the disk),
+/// and otherwise is the source's own: cleaned of `.` and folded `..`, with
+/// `.` for the source's root.
 fn anchor(p: &Path) -> PathBuf {
     if p.is_absolute() {
-        return p.to_path_buf();
+        return clean_path(p);
     }
     match std::env::current_dir() {
-        Ok(mut cwd) if vfs::is_dir(&cwd) => {
-            // Pushed by component, so `.` is the working directory itself.
-            cwd.extend(
-                p.components()
-                    .filter(|c| !matches!(c, std::path::Component::CurDir)),
-            );
-            cwd
-        }
+        // Put back together by part, so `.` is the working directory itself
+        Ok(cwd) if vfs::is_dir(&cwd) => fold_parts(&cwd.join(p)),
         _ => {
             let clean = vfs::normalize(p);
             if clean.is_empty() {
@@ -2298,7 +2404,8 @@ save_version = 1.5
         assert_eq!(anchor(Path::new(".")), cwd);
         assert_eq!(anchor(Path::new("")), cwd);
         assert_eq!(anchor(Path::new("./src")), cwd.join("src"));
-        assert_eq!(anchor(Path::new("../x")), cwd.join("..").join("x"));
+        assert_eq!(anchor(Path::new("../x")), cwd.parent().unwrap().join("x"));
+        assert_eq!(anchor(&cwd.join("a/../b/./c")), cwd.join("b").join("c"));
     }
 
     #[test]
@@ -2310,5 +2417,106 @@ save_version = 1.5
         assert!(p.root.is_absolute());
         assert!(here.starts_with(&p.root));
         assert_ne!(p.found, Found::Fallback);
+    }
+
+    #[test]
+    fn a_path_is_cleaned_by_its_spelling_alone() {
+        let clean = |p: &str| clean_path(Path::new(p));
+        assert_eq!(
+            clean("a/shots/../x.scene.toml"),
+            Path::new("a/x.scene.toml")
+        );
+        assert_eq!(clean("./a/./b/"), Path::new("a/b"));
+        assert_eq!(clean("../x"), Path::new("../x"));
+        assert_eq!(clean("a/../../x"), Path::new("../x"));
+        assert_eq!(clean("a/.."), Path::new("."));
+        assert_eq!(clean(""), Path::new("."));
+        assert_eq!(clean("/.."), Path::new("/"));
+        assert_eq!(clean("/a/b/../../../c"), Path::new("/c"));
+        if cfg!(windows) {
+            assert_eq!(clean(r"C:\a\shots\..\x"), Path::new(r"C:\a\x"));
+            assert_eq!(clean(r"C:\.."), Path::new(r"C:\"));
+        }
+    }
+
+    /// #1703: a shot list in `demos/relief/shots/` names its scene
+    /// `../relief.scene.toml`, and `flint capture` joined that to the list's
+    /// folder. The walk up from `<game>/demos/relief/shots/..` stopped at
+    /// once (a spelling ending in `..` has no parent), so the flint.toml at
+    /// the game's root was never found: no schemas, and `load_data` read
+    /// under `shots/`.
+    #[test]
+    fn a_scene_spelled_through_a_subfolder_and_back_finds_its_project() {
+        let game = std::env::temp_dir().join(format!("flint-1703-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        let relief = game.join("demos").join("relief");
+        std::fs::create_dir_all(relief.join("shots")).unwrap();
+        std::fs::create_dir_all(game.join("schemas")).unwrap();
+        std::fs::write(
+            game.join("flint.toml"),
+            "[project]\nschemas = [\"schemas\"]\n",
+        )
+        .unwrap();
+        std::fs::write(relief.join("x.scene.toml"), "[scene]\nname = \"x\"\n").unwrap();
+        let through = relief.join("shots").join("..").join("x.scene.toml");
+        let found = Project::discover_with_home(&through, None).unwrap();
+        assert_eq!(found.found, Found::Manifest, "{}", found.root.display());
+        assert!(same_path(&found.root, &game), "{}", found.root.display());
+        let for_path = Project::for_path(&through).unwrap();
+        assert!(
+            same_path(&for_path.root, &game),
+            "{}",
+            for_path.root.display()
+        );
+        let dirs = schema_dirs(Some(&through), &[] as &[&Path]).unwrap();
+        assert!(
+            matches!(dirs.source, SchemaSource::Manifest(_)),
+            "{:?}",
+            dirs.source
+        );
+        assert!(
+            same_path(&dirs.dirs[0], &game.join("schemas")),
+            "{:?}",
+            dirs.dirs
+        );
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    /// A player without a package drops that package's schema folders
+    /// (#1529), spelled as the engine's tree keeps them or as a bundle packs
+    /// them (no manifests packed beside them), and nothing else.
+    #[test]
+    fn a_host_without_a_package_drops_its_schema_folders_only() {
+        assert_eq!(
+            package_named_by(Path::new("engine/packages/living/schemas")).as_deref(),
+            Some("living")
+        );
+        assert_eq!(
+            package_named_by(Path::new("C:/Flint/packages/music/schemas")).as_deref(),
+            Some("music")
+        );
+        assert_eq!(package_named_by(Path::new("engine/schemas")), None);
+        assert_eq!(package_named_by(Path::new("living/schemas")), None);
+        assert_eq!(package_named_by(Path::new("packages/living")), None);
+
+        let dirs = SchemaDirs {
+            dirs: [
+                "engine/schemas",
+                "engine/packages/living/schemas",
+                "engine/packages/music/schemas",
+                "schemas",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+            source: SchemaSource::Host,
+            dropped: Vec::new(),
+            packages: None,
+        };
+        let kept = dirs.clone().without_packages(|p| p == "living");
+        assert_eq!(
+            paths(&kept),
+            ["engine/schemas", "engine/packages/music/schemas", "schemas"]
+        );
+        assert_eq!(dirs.clone().without_packages(|_| false), dirs);
     }
 }

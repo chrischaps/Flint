@@ -375,6 +375,207 @@ pub trait Editor {
     fn on_debug_key(&mut self, _action: &str) {}
 }
 
+/// An editor a package made (#1557), boxed: the host runs it as it runs
+/// its own, every hook forwarded.
+impl<E: Editor + ?Sized> Editor for Box<E> {
+    fn title(&self) -> String {
+        (**self).title()
+    }
+    fn init(&mut self, cx: InitCx) -> Result<()> {
+        (**self).init(cx)
+    }
+    fn orbit(&mut self) -> Option<(&mut Camera, &mut OrbitCameraController)> {
+        (**self).orbit()
+    }
+    fn camera(&mut self) -> Option<&mut Camera> {
+        (**self).camera()
+    }
+    fn watched_files(&self) -> Vec<PathBuf> {
+        (**self).watched_files()
+    }
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        (**self).watched_folders()
+    }
+    fn file_change_counts(&self, path: &Path) -> bool {
+        (**self).file_change_counts(path)
+    }
+    fn on_file_changed(&mut self) {
+        (**self).on_file_changed()
+    }
+    fn early_event(&mut self, event: &WindowEvent) -> Flow {
+        (**self).early_event(event)
+    }
+    fn event(&mut self, event: &WindowEvent) -> Flow {
+        (**self).event(event)
+    }
+    fn resized(&mut self, gpu: &Gpu) {
+        (**self).resized(gpu)
+    }
+    fn update(&mut self, tick: Tick) {
+        (**self).update(tick)
+    }
+    fn times_frames(&self) -> bool {
+        (**self).times_frames()
+    }
+    fn frame_timed(&mut self, times: &FrameTimes) {
+        (**self).frame_timed(times)
+    }
+    fn draw(&mut self, target: &Target) {
+        (**self).draw(target)
+    }
+    fn show_ui(&self) -> bool {
+        (**self).show_ui()
+    }
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        (**self).ui(ui)
+    }
+    fn overlay(&mut self, ctx: &egui::Context) {
+        (**self).overlay(ctx)
+    }
+    fn still(&mut self, options: &StillOptions) -> Result<Option<image::RgbaImage>> {
+        (**self).still(options)
+    }
+    fn still_note(&self) -> Option<String> {
+        (**self).still_note()
+    }
+    fn debug_keys(&self) -> Option<DebugKeyGroup> {
+        (**self).debug_keys()
+    }
+    fn debug_keys_live(&self) -> bool {
+        (**self).debug_keys_live()
+    }
+    fn on_debug_key(&mut self, action: &str) {
+        (**self).on_debug_key(action)
+    }
+}
+
+/// Which of a package's spec editors a `.procgen.toml` opens in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecKind {
+    /// A spec whose generator makes a mesh: the procgen previewer.
+    Mesh,
+    /// A spec whose generator makes images: the same previewer, a texture.
+    Texture,
+    /// A `texture_v1` pipeline: the node graph editor.
+    Graph,
+}
+
+/// What `flint edit <spec>` hands the editor it opens.
+#[derive(Debug, Clone)]
+pub struct SpecEdit {
+    pub spec: String,
+    pub seed: Option<u64>,
+    pub width: u32,
+    pub height: u32,
+    pub no_grid: bool,
+    pub auto_orbit: bool,
+}
+
+/// The editors a package opens a procgen spec in (#1557): a registration
+/// point the procgen package's CLI side fills, which `flint edit` asks for
+/// a `.procgen.toml` (as a `flint_package::cli::Points` value). A flint
+/// without the package has none, and names the package.
+pub struct SpecEditors {
+    /// Which editor the spec at the path opens in (`TexturePipeline` files
+    /// are told apart by the router before this is asked).
+    pub kind: fn(&Path) -> Result<SpecKind>,
+    /// The editor for it.
+    pub open: fn(SpecKind, SpecEdit) -> Result<Box<dyn Editor>>,
+}
+
+/// What `flint edit <model>.glb` (and the hidden `flint preview`) hands
+/// the model previewer it opens: its flags, as the command parsed them.
+#[derive(Debug, Clone, Default)]
+pub struct ModelEdit {
+    /// The `.glb` / `.gltf`; none opens an empty window to drop one on.
+    pub model: Option<String>,
+    /// `--render`: a still to this file, not a window.
+    pub render: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub distance: Option<f32>,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+    pub target: Option<[f32; 3]>,
+    pub fov: Option<f32>,
+    pub no_grid: bool,
+    pub watch: bool,
+    pub no_animate: bool,
+    pub clip: Option<String>,
+    pub anim_speed: f32,
+    pub anim_time: Option<f32>,
+    /// `--layer clip[:weight[:mask[:mode]]]`, in order.
+    pub layers: Vec<String>,
+    pub sequence: Option<String>,
+    pub sequence_loop: bool,
+    pub auto_orbit: bool,
+    /// `--style` words, in order, each already parsed once.
+    pub styles: Vec<String>,
+    pub style_time: Option<f32>,
+    /// `--pose-bone joint:x,y,z`, in order.
+    pub pose_bones: Vec<String>,
+    pub show_skeleton: bool,
+    pub motion_hold: Option<f32>,
+}
+
+impl ModelEdit {
+    /// A still of `model` alone: auto-framed on the default camera, no
+    /// grid, nothing animating (the `ModelStill` point's).
+    pub fn still_of(model: String, width: u32, height: u32) -> Self {
+        Self {
+            model: Some(model),
+            width,
+            height,
+            no_grid: true,
+            no_animate: true,
+            anim_speed: 1.0,
+            ..Default::default()
+        }
+    }
+}
+
+/// The editor a package opens a model in (#1621): a registration point the
+/// rig package's CLI side fills (the model previewer, with its clips,
+/// layers, sequences and skeleton), which `flint edit` asks for a `.glb` /
+/// `.gltf` (as a `flint_package::cli::Points` value). A flint without the
+/// package has none, and names the package.
+pub struct ModelEditors {
+    /// The previewer, for the host to open in a window or draw as a still.
+    pub open: fn(ModelEdit) -> Result<Box<dyn Editor>>,
+}
+
+/// The editor a `.terrain.toml` opens in (#1623): a registration point the
+/// terrain package's CLI side fills, which `flint edit` and `flint
+/// terrain-edit` ask for (as a `flint_package::cli::Points` value). A flint
+/// without the package has none, and names the package.
+pub struct TerrainEditors {
+    /// The editor for the spec (`SpecEdit::auto_orbit` is not read).
+    pub open: fn(SpecEdit) -> Result<Box<dyn Editor>>,
+}
+
+/// What `flint edit <x>.particles.toml` hands the particles package's effect
+/// editor (#1622): the file, made from `preset` when it isn't there, and
+/// the editor's own flags.
+#[derive(Debug, Clone, Default)]
+pub struct EffectEdit {
+    pub file: String,
+    /// `--preset` for a new file: fire, smoke, sparks, rain.
+    pub preset: Option<String>,
+    pub no_grid: bool,
+    /// `--style` words, laid over a `--render` still's config.
+    pub styles: Vec<String>,
+    /// `--style-time`: the post time a still's animated styles see.
+    pub style_time: Option<f32>,
+}
+
+/// The editor a package opens a particle effect in (#1622): a registration
+/// point the particles package's CLI side fills, which `flint edit` asks
+/// for a `.particles.toml`. A flint without the package has none, and names
+/// the package.
+pub struct EffectEditors {
+    pub open: fn(EffectEdit) -> Result<Box<dyn Editor>>,
+}
+
 /// The host's own debug key action: show or hide the table.
 pub const SHOW_KEYS_ACTION: &str = "keys";
 

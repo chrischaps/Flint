@@ -14,9 +14,7 @@
 //! frame reads it once. A model that wasn't found is not looked for again
 //! this scene (it would warn a frame).
 
-use super::scene_loading::{
-    build_model_load_config_of, register_node_animation_data, register_skeletal_data,
-};
+use super::scene_loading::build_model_load_config_of;
 use super::PlayerApp;
 use flint_core::components as comp;
 use flint_core::EntityId;
@@ -123,49 +121,53 @@ impl PlayerApp {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) {
-        let config = build_model_load_config_of(
+        let mut config = build_model_load_config_of(
             &self.core.project,
             &self.core.scene_path,
             &self.core.world,
             ids,
             self.assets.of(&self.core.project),
         );
+        super::scene_loading::say_makers_asked(&mut config, !self.core.asset_makers().is_empty());
 
-        // Procgen before the file, for the names it has a spec of
-        #[cfg(feature = "procgen")]
-        {
-            use super::procgen_assets::{collect_requests_of, resolve, GpuSink};
-            let mut sink = GpuSink {
-                renderer,
-                device,
-                queue,
-                config: &config,
-            };
-            let requests = collect_requests_of(
-                &self.core.world,
+        // The asset makers before the file (procgen, for the names it has a
+        // spec of), each mesh's triangles kept for the colliders naming it
+        let makers = self.core.asset_makers();
+        let mut made = if makers.is_empty() {
+            Default::default()
+        } else {
+            self.core
+                .resources
+                .remove::<flint_package::surfaces::MadeTriangles>()
+                .unwrap_or_default()
+        };
+        for &maker in &makers {
+            maker.spawned(
+                &mut flint_package::assets::MakeCtx {
+                    world: &mut self.core.world,
+                    scene_path: &self.core.scene_path,
+                    tables: &self.scene.tables,
+                    config: &config,
+                    gpu: flint_package::assets::Gpu {
+                        renderer: &mut *renderer,
+                        device,
+                        queue,
+                    },
+                    colliders: &mut made,
+                    resources: &mut self.core.resources,
+                    registry: crate::packages::registry(),
+                    packages: self.core.packages.as_ref(),
+                    mode: self.launch.procgen_mode,
+                },
                 ids,
-                &config,
-                &self.core.procgen_resolver,
-                &sink,
             );
-            if !requests.is_empty() {
-                // Each mesh's triangles kept for the colliders naming it
-                // (#1222)
-                let mut recording = super::collider_meshes::Recording {
-                    sink: &mut sink,
-                    sources: &mut self.core.collider_sources,
-                };
-                resolve(
-                    &requests,
-                    &mut self.core.procgen_resolver,
-                    &mut recording,
-                    self.launch.procgen_mode,
-                );
-            }
+        }
+        if !makers.is_empty() {
+            self.core.resources.insert(made);
         }
 
         let wanted = model_loader::model_assets_of(&self.core.world, ids);
-        let mut loaded = model_loader::load_models_of(
+        let loaded = model_loader::load_models_of(
             &mut self.core.world,
             ids,
             renderer,
@@ -180,28 +182,11 @@ impl PlayerApp {
             }
         }
 
-        // A skinned mesh already cached gives its new entity no import to
-        // build a skeleton from: it takes a copy of one an entity drawing
-        // the same asset has, in that entity's pose until it animates
-        loaded.models.retain(|model| {
-            if !model.is_skinned || model.import_result.is_some() {
-                return true;
-            }
-            let donor = self
-                .skeletal_entity_assets
-                .iter()
-                .filter(|(_, asset)| **asset == model.asset_name)
-                .find_map(|(id, _)| self.core.animation.skeleton(id).cloned());
-            match donor {
-                Some(skeleton) => {
-                    self.core.animation.add_skeleton(model.entity_id, skeleton);
-                    false
-                }
-                None => true,
-            }
-        });
-        register_skeletal_data(&loaded, &mut self.core.animation);
-        register_node_animation_data(&loaded, &mut self.core.animation);
-        self.skeletal_entity_assets.extend(loaded.skinned_entities);
+        // What the models brought (a skinned one's skeleton, clips) to the
+        // subsystems: the animation package's (#1620), before the frame's
+        // animation sees them
+        self.core
+            .subsystems
+            .late_models(&mut self.core.world, &loaded);
     }
 }

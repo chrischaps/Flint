@@ -18,7 +18,8 @@
 # it with no edit here. For each configuration it
 #
 #   1. reads `cargo tree` and fails if a left-out package's crates
-#      (`[provides] crates`) are linked, naming who pulls each;
+#      (`[provides] crates`) are linked, naming who pulls each (and, once,
+#      that the Package API crate, flint-package, links none at all);
 #   2. with --build, runs `cargo check` (tests and examples included), all
 #      configurations in the one target dir, and fails naming each that
 #      didn't compile.
@@ -43,15 +44,14 @@ for arg in "$@"; do
     esac
 done
 
-# Crates a tree may hold although their package is out, each with the ticket
-# that frees it. Each rule is checked both ways: when the crate is gone where
-# the rule allowed it, the run fails until the rule comes out.
-#   flint-cli links flint-procgen in every build (flint-viewer reads the
-#   [living] and [wooze] tables with it), and flint-procgen links flint-wooze
-#   (#1516; owners.rs's LINKED_ANYWAY is the same row).
-CLI_ALWAYS="flint-procgen"
-WITH_PROCGEN="flint-wooze"
-EXCEPTION_TICKET="#1516"
+# The crates a binary links whether its package is in or out, each with the
+# issue that ends it: `binary crate` -> reason. An exception whose edge is
+# gone (no configuration that leaves the package out links it) fails too, so
+# the list only shrinks. flint-cli's flint-procgen went optional with #1543,
+# and its flint-animation (the model previewer, --anim-time, the still's IK)
+# with #1621: none is left.
+declare -A EXCEPTIONS=()
+declare -A EXCUSED_SEEN=()
 
 # --- the manifests --------------------------------------------------------
 
@@ -184,23 +184,13 @@ for bin in flint-player flint-cli; do
             in_list "$p" $on && continue
             for c in ${CRATES[$p]}; do
                 printf '%s\n' "$tree" | grep -qx "$c" || continue
-                if [ "$bin" = flint-cli ] && in_list "$c" $CLI_ALWAYS; then continue; fi
-                if in_list "$c" $WITH_PROCGEN && printf '%s\n' "$tree" | grep -qx flint-procgen; then continue; fi
+                if [ -n "${EXCEPTIONS[$bin $c]:-}" ]; then
+                    EXCUSED_SEEN[$bin $c]=1
+                    continue
+                fi
                 bad+=("$c ($p)")
             done
         done
-        # The exceptions, held both ways
-        stale=()
-        if [ "$bin" = flint-cli ]; then
-            for c in $CLI_ALWAYS; do
-                printf '%s\n' "$tree" | grep -qx "$c" || stale+=("flint-cli no longer links $c in every build")
-            done
-        fi
-        if printf '%s\n' "$tree" | grep -qx flint-procgen; then
-            for c in $WITH_PROCGEN; do
-                printf '%s\n' "$tree" | grep -qx "$c" || stale+=("flint-procgen no longer brings $c")
-            done
-        fi
 
         tree_result="ok"
         if [ ${#bad[@]} -gt 0 ]; then
@@ -213,14 +203,6 @@ for bin in flint-player flint-cli; do
             done
             FAILURES+=("$name: links ${bad[*]}")
             annotate "$name links ${bad[*]} (cargo tree -p $bin $flags)"
-        fi
-        if [ ${#stale[@]} -gt 0 ]; then
-            tree_result="FAIL"
-            for s in "${stale[@]}"; do
-                echo "FAIL $name: $s: take its exception ($EXCEPTION_TICKET) out of scripts/package-check.sh" >&2
-                FAILURES+=("$name: $s ($EXCEPTION_TICKET's exception is stale)")
-                annotate "$name: $s; remove the $EXCEPTION_TICKET exception from scripts/package-check.sh"
-            done
         fi
         crates=$(printf '%s\n' "$tree" | grep -c . || true)
         echo "-- $name: tree $tree_result, $crates crates ($flags)"
@@ -245,10 +227,44 @@ for bin in flint-player flint-cli; do
     unset done_sets
 done
 
+# --- the Package API ------------------------------------------------------
+
+# flint-package (ADR 0137, #1550) is what a package's crate builds against:
+# it may link no package's crate, nor flint-player or flint-cli, or a package
+# depending on it would make a cycle Cargo refuses. Dev-dependencies count.
+api_tree=$(cargo tree -q -p flint-package -e normal,build,dev --prefix none | cut -d' ' -f1 | sort -u)
+api_bad=()
+for p in "${PACKAGES[@]}"; do
+    for c in ${CRATES[$p]}; do
+        printf '%s\n' "$api_tree" | grep -qx "$c" && api_bad+=("$c ($p)")
+    done
+done
+for c in flint-player flint-cli; do
+    printf '%s\n' "$api_tree" | grep -qx "$c" && api_bad+=("$c")
+done
+if [ ${#api_bad[@]} -gt 0 ]; then
+    echo "FAIL flint-package links ${api_bad[*]}; who pulls each: cargo tree -p flint-package -e normal,build,dev -i <crate>" >&2
+    FAILURES+=("flint-package (the Package API): links ${api_bad[*]}")
+    annotate "flint-package links ${api_bad[*]} (cargo tree -p flint-package)"
+else
+    echo "-- flint-package: tree ok, no package's crate and no binary"
+fi
+
+# An exception that excused nothing (a full run only: a run of named
+# configurations may not have left its package out)
+if [ ${#only[@]} -eq 0 ]; then
+    for key in "${!EXCEPTIONS[@]}"; do
+        if [ -z "${EXCUSED_SEEN[$key]:-}" ]; then
+            FAILURES+=("the exception for $key excuses nothing now (${EXCEPTIONS[$key]}): take it out of scripts/package-check.sh")
+        else
+            echo "-- excused: $key links whatever its package's switch says (${EXCEPTIONS[$key]})"
+        fi
+    done
+fi
+
 echo
 printf '%-12s %-9s %-38s %-5s %-5s %6s\n' binary config packages tree check crates
 printf '%s\n' "${SUMMARY[@]}"
-echo "exceptions: flint-cli links $CLI_ALWAYS in every build, and $WITH_PROCGEN comes with flint-procgen ($EXCEPTION_TICKET)"
 
 if [ ${#FAILURES[@]} -gt 0 ]; then
     echo >&2

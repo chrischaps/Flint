@@ -110,6 +110,7 @@ fn a_render_scale_step_keeps_the_style_targets() {
         super::RendererConfig {
             show_grid: false,
             sample_count: 1,
+            ..Default::default()
         },
     );
     let probe = |r: &super::SceneRenderer| {
@@ -144,6 +145,8 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
     let modes = [BlendMode::Alpha, BlendMode::Additive, BlendMode::Multiply];
     let mut main = vec![
         MainPipe::Terrain,
+        MainPipe::TerrainDebug,
+        MainPipe::TerrainUnderLines,
         MainPipe::Line,
         MainPipe::SkinnedSoftEdge,
         MainPipe::Billboard,
@@ -165,7 +168,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         }
         main.push(MainPipe::Echo { lighten: woozy });
     }
-    main.extend(flint_particles::ParticleBlendMode::ALL.map(MainPipe::Particles));
+    main.extend(crate::particles::ParticleBlendMode::ALL.map(MainPipe::Particles));
     let mut casters = Vec::new();
     for woozy in bools {
         for double_sided in bools {
@@ -189,5 +192,5 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    assert_eq!(names.len(), 30 + 8);
+    assert_eq!(names.len(), 32 + 8);
 }

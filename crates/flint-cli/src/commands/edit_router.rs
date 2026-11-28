@@ -6,7 +6,9 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use flint_viewer::host::{self, CameraFlags, Editor, HostOptions, StillOptions};
 
-use super::{gen_preview, particle_edit, preview, spline_edit, terrain_edit, tex_edit};
+use super::{preview, spline_edit};
+use flint_package::cli::Points;
+use flint_viewer::host::{EffectEdit, EffectEditors, SpecEdit, SpecKind};
 
 /// Recognised file kinds that `flint edit` can route to.
 pub enum FileKind {
@@ -130,15 +132,16 @@ pub struct EditArgs {
     pub distance: Option<f32>,
 
     /// Camera horizontal angle in degrees (editors with a 3D view)
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub yaw: Option<f32>,
 
     /// Camera vertical angle in degrees (editors with a 3D view)
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub pitch: Option<f32>,
 
     /// Camera look-at point as comma-separated x,y,z (editors with a 3D view)
-    #[arg(long, value_parser = crate::commands::common_args::parse_vec3)]
+    #[arg(long, value_name = "X,Y,Z", value_parser = crate::commands::common_args::parse_vec3,
+          allow_hyphen_values = true)]
     pub target: Option<[f32; 3]>,
 
     /// Field of view in degrees (editors with a 3D view)
@@ -410,22 +413,67 @@ fn check_flags(args: &EditArgs, kind: EditorKind) -> Result<()> {
 }
 
 pub fn run(args: EditArgs) -> Result<()> {
+    run_in(args, crate::points())
+}
+
+/// [`run`] against `points`, for a test's own.
+pub(crate) fn run_in(args: EditArgs, points: &Points) -> Result<()> {
     let path = Path::new(&args.file);
+    // A spec's previewers are the procgen package's (#1543, #1557): the
+    // editors it registered, or the package named before the file is read,
+    // as a left-out command is before its arguments
+    let spec_editors = if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".procgen.toml"))
+    {
+        Some(super::spec_edit::editors(
+            points,
+            &format!("flint edit {}", args.file),
+            &["gen-preview"],
+        )?)
+    } else {
+        None
+    };
+    // A terrain spec's editor is the terrain package's (#1623), asked the
+    // same way
+    let terrain_editors = if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".terrain.toml"))
+    {
+        Some(super::terrain_edit::editors(
+            points,
+            &format!("flint edit {}", args.file),
+            &["terrain-edit"],
+        )?)
+    } else {
+        None
+    };
     let file_kind = detect_file_kind(path)?;
-    let kind = match file_kind {
-        FileKind::Scene if args.spline => K::Track,
-        FileKind::Scene => K::Scene,
-        FileKind::ProcGenSpec => {
-            if gen_preview::draws_images(path)? {
-                K::Texture
-            } else {
-                K::Mesh
-            }
+    // An effect's editor is the particles package's (#1622): the editor it
+    // registered, or the package named before the file is read or made
+    let effect_editors = match file_kind {
+        FileKind::ParticleEffect => Some(points.get::<EffectEditors>().ok_or_else(|| {
+            super::absent::missing_component_owner(
+                format!("flint edit {}", args.file),
+                flint_core::components::PARTICLE_EFFECT,
+            )
+        })?),
+        _ => None,
+    };
+    let kind = match (file_kind, spec_editors) {
+        (FileKind::Scene, _) if args.spline => K::Track,
+        (FileKind::Scene, _) => K::Scene,
+        (FileKind::ProcGenSpec, Some(editors)) => match (editors.kind)(path)? {
+            SpecKind::Texture => K::Texture,
+            _ => K::Mesh,
+        },
+        (FileKind::TexturePipeline, Some(_)) => K::TextureGraph,
+        (FileKind::ProcGenSpec | FileKind::TexturePipeline, None) => {
+            unreachable!("a .procgen.toml found its editors above")
         }
-        FileKind::TexturePipeline => K::TextureGraph,
-        FileKind::TerrainSpec => K::Terrain,
-        FileKind::Model => K::Model,
-        FileKind::ParticleEffect => K::Particles,
+        (FileKind::TerrainSpec, _) => K::Terrain,
+        (FileKind::Model, _) => K::Model,
+        (FileKind::ParticleEffect, _) => K::Particles,
     };
     check_flags(&args, kind)?;
     // A window can't answer --json (#710); a still of any kind can (#712)
@@ -485,68 +533,79 @@ pub fn run(args: EditArgs) -> Result<()> {
             viewer.set_load_summary(player_load_summary());
             launch.go(viewer)
         }
-        K::Mesh | K::Texture => launch.go(gen_preview::editor(gen_preview::GenPreviewArgs {
-            spec: args.file,
-            seed: args.seed,
-            width: options.width,
-            height: options.height,
-            no_grid: args.no_grid,
-            auto_orbit: args.auto_orbit,
-        })?),
-        K::TextureGraph => launch.go(tex_edit::editor(tex_edit::TexEditArgs {
-            spec: args.file,
-            seed: args.seed,
-            width: options.width,
-            height: options.height,
-        })?),
-        K::Terrain => launch.go(terrain_edit::editor(terrain_edit::TerrainEditArgs {
-            spec: args.file,
-            seed: args.seed,
-            width: options.width,
-            height: options.height,
-            no_grid: args.no_grid,
-        })?),
-        K::Particles => launch.go(particle_edit::editor(particle_edit::ParticleEditArgs {
-            file: args.file,
-            width: options.width,
-            height: options.height,
-            no_grid: args.no_grid,
-            auto_orbit: args.auto_orbit,
-            render: args.render,
-            anim_time: args.anim_time,
-            preset: args.preset,
-            distance: args.distance,
-            yaw: args.yaw,
-            pitch: args.pitch,
-            target: args.target,
-            fov: args.fov,
-            style: args.style,
-        })?),
-        K::Model => launch.go(preview::editor(preview::PreviewArgs {
-            model: Some(args.file),
-            render: args.render,
-            width: options.width,
-            height: options.height,
-            distance: args.distance,
-            yaw: args.yaw,
-            pitch: args.pitch,
-            target: args.target,
-            fov: args.fov,
-            no_grid: args.no_grid,
-            watch: args.watch,
-            no_animate: args.no_animate,
-            clip: args.clip,
-            anim_speed: args.anim_speed.unwrap_or(1.0),
-            anim_time: args.anim_time,
-            layers: args.layers,
-            sequence: args.sequence,
-            sequence_loop: args.sequence_loop,
-            auto_orbit: args.auto_orbit,
-            style: args.style,
-            pose_bones: args.pose_bones,
-            show_skeleton: args.show_skeleton,
-            motion_hold: args.motion_hold,
-        })?),
+        K::Mesh | K::Texture | K::TextureGraph => {
+            let editors = spec_editors.expect("a .procgen.toml found its editors above");
+            let spec_kind = match kind {
+                K::TextureGraph => SpecKind::Graph,
+                K::Texture => SpecKind::Texture,
+                _ => SpecKind::Mesh,
+            };
+            launch.go((editors.open)(
+                spec_kind,
+                SpecEdit {
+                    spec: args.file,
+                    seed: args.seed,
+                    width: options.width,
+                    height: options.height,
+                    no_grid: args.no_grid,
+                    auto_orbit: args.auto_orbit,
+                },
+            )?)
+        }
+        K::Terrain => {
+            let editors = terrain_editors.expect("a .terrain.toml found its editor above");
+            launch.go((editors.open)(SpecEdit {
+                spec: args.file,
+                seed: args.seed,
+                width: options.width,
+                height: options.height,
+                no_grid: args.no_grid,
+                auto_orbit: false,
+            })?)
+        }
+        K::Particles => {
+            let editors = effect_editors.expect("a .particles.toml found its editor above");
+            launch.go((editors.open)(EffectEdit {
+                file: args.file,
+                preset: args.preset,
+                no_grid: args.no_grid,
+                styles: args.style.styles,
+                style_time: args.style.style_time,
+            })?)
+        }
+        // The model previewer is the rig package's (#1621)
+        K::Model => launch.go((preview::editors(
+            points,
+            &format!("flint edit {}", args.file),
+        )?
+        .open)(
+            preview::PreviewArgs {
+                model: Some(args.file),
+                render: args.render,
+                width: options.width,
+                height: options.height,
+                distance: args.distance,
+                yaw: args.yaw,
+                pitch: args.pitch,
+                target: args.target,
+                fov: args.fov,
+                no_grid: args.no_grid,
+                watch: args.watch,
+                no_animate: args.no_animate,
+                clip: args.clip,
+                anim_speed: args.anim_speed.unwrap_or(1.0),
+                anim_time: args.anim_time,
+                layers: args.layers,
+                sequence: args.sequence,
+                sequence_loop: args.sequence_loop,
+                auto_orbit: args.auto_orbit,
+                style: args.style,
+                pose_bones: args.pose_bones,
+                show_skeleton: args.show_skeleton,
+                motion_hold: args.motion_hold,
+            }
+            .edit(),
+        )?),
     }
 }
 
@@ -702,8 +761,8 @@ name = \"x\"
     /// #712's first done-when: one `initialize`. Every editor `flint edit`
     /// opens is a `flint_viewer::host::Editor`, and the host is the only
     /// place a window, a render context or egui's window state is made.
-    /// The play-chart window (`flint music chart play`) is no editor, and nor is
-    /// the frame debugger (`flint frame open`, #1088): it edits nothing,
+    /// The play-chart window (`flint music chart play`, the rhythm package's
+    /// own since #1556) is no editor, and nor is the frame debugger (`flint frame open`, #1088): it edits nothing,
     /// orbits no camera and watches no file, and its `--screenshot` draws
     /// the egui window itself, where the host's still draws a scene (#1202).
     #[test]
@@ -711,7 +770,6 @@ name = \"x\"
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let allowed = [
             "flint-viewer/src/host.rs",
-            "flint-cli/src/commands/play_chart_window.rs",
             "flint-cli/src/commands/frame/open/host.rs",
         ];
         let mut found = Vec::new();
@@ -751,25 +809,32 @@ name = \"x\"
         );
     }
 
-    /// Every source file of the viewer and the `flint edit` modules
+    /// Every source file of the viewer and the `flint edit` modules, the
+    /// procgen package's editors among them (#1557)
     fn editor_sources() -> Vec<PathBuf> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let commands = root.join("flint-cli/src/commands");
+        let procgen = root.join("../packages/procgen/crates/flint-procgen-cli/src");
         let mut files: Vec<PathBuf> = [
             "edit_router.rs",
-            "gen_preview.rs",
-            "gen_preview_common.rs",
             "preview.rs",
+            "spec_edit.rs",
             "spline_edit.rs",
             "terrain_edit.rs",
-            "tex_edit.rs",
         ]
         .iter()
         .map(|f| commands.join(f))
+        .chain(
+            ["gen_preview.rs", "gen_preview_common.rs", "tex_edit.rs"]
+                .iter()
+                .map(|f| procgen.join(f)),
+        )
         .collect();
         let mut stack = vec![
             root.join("flint-viewer/src"),
-            commands.join("particle_edit"),
+            root.join("../packages/particles/crates/flint-particles/src/cli"),
+            // The model previewer, the rig package's since #1621
+            root.join("../packages/rig/crates/flint-rig/src/cli"),
         ];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {

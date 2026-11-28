@@ -3,6 +3,47 @@ use crate::project::{schema_dirs, Project, SchemaDirsError};
 use crate::vfs::{self, MemorySource};
 use std::sync::Arc;
 
+/// A package a binary was built without names its own components and
+/// tables as unknown, and nothing else (#1601).
+#[test]
+fn built_without_names_only_its_own_unknowns() {
+    let living = BuiltWithout {
+        package: "living".into(),
+        components: vec!["living_prop".into()],
+        scene_tables: vec!["wooze".into()],
+        archetypes: Vec::new(),
+    };
+    let unknown = |name: &str| Diagnostic::error(codes::UNKNOWN_COMPONENT, "").component(name);
+    let table = |name: &str| Diagnostic::warning(codes::UNKNOWN_TABLE, "").table(name);
+    assert!(living.names(&unknown("living_prop")));
+    assert!(living.names(&table("wooze")));
+    assert!(!living.names(&unknown("moss")));
+    assert!(
+        !living.names(&table("living_prop")),
+        "a table is no component"
+    );
+    let bad_field = Diagnostic::error(codes::BAD_TYPE, "").component("living_prop");
+    assert!(!living.names(&bad_field), "only a name it doesn't know");
+
+    // An archetype is named by its message (#1618: first-person's `player`)
+    let walker = BuiltWithout {
+        package: "first-person".into(),
+        components: vec!["character_controller".into()],
+        scene_tables: Vec::new(),
+        archetypes: vec!["player".into()],
+    };
+    let archetype = |name: &str| {
+        Diagnostic::error(
+            codes::UNKNOWN_ARCHETYPE,
+            format!("no archetype named `{name}`, so the entity gets no defaults"),
+        )
+        .field("archetype")
+    };
+    assert!(walker.names(&archetype("player")));
+    assert!(!walker.names(&archetype("crate")));
+    assert!(!living.names(&archetype("player")));
+}
+
 fn manifest(name: &str, tier: &str, extra: &str) -> String {
     let range = if tier == "kernel" {
         "api = \"0.1.0\""
@@ -269,4 +310,56 @@ fn the_project_keeps_the_list_as_written() {
         let project = Project::discover(Path::new("scenes/a.scene.toml")).unwrap();
         assert_eq!(project.packages, None);
     });
+}
+
+/// A game's own package (#1562): listed, its schemas follow the game's;
+/// unlisted, it is left out and its component named; any tier but `game`
+/// in the game's folder is refused.
+#[test]
+fn a_games_own_package_is_listed_like_a_feature_package() {
+    let run = |list: &str, tier: &str| {
+        let mut files = game(&format!(
+            "{SCHEMAS}[packages]
+{list}"
+        ));
+        files.insert(
+            "packages/toy/package.toml",
+            manifest(
+                "toy",
+                tier,
+                "[provides]
+components = [\"toy_spin\"]
+",
+            ),
+        );
+        files.insert("packages/toy/schemas/components/toy_spin.toml", "");
+        vfs::scoped(Arc::new(files), || {
+            schema_dirs(Some(Path::new("scenes/a.scene.toml")), &[] as &[&Path])
+        })
+    };
+    let listed = run(
+        "toy = \"*\"
+",
+        "game",
+    )
+    .unwrap();
+    let dirs: Vec<String> = listed.dirs.iter().map(|d| vfs::normalize(d)).collect();
+    assert_eq!(dirs, ["engine/schemas", "schemas", "packages/toy/schemas"]);
+    let left = run("", "game").unwrap().packages.unwrap();
+    let mut found = vec![Diagnostic::error(codes::UNKNOWN_COMPONENT, "").component("toy_spin")];
+    left.name_unlisted(&mut found);
+    let hint = found[0].hint.clone().unwrap_or_default();
+    assert!(
+        hint.starts_with("add `toy = \"*\"` under [packages]"),
+        "{hint}"
+    );
+    assert!(
+        run(
+            "toy = \"*\"
+",
+            "feature"
+        )
+        .is_err(),
+        "a game's package is tier game"
+    );
 }

@@ -120,4 +120,4 @@ renderer and its styles write one value a frame.
   look, is byte-identical to the frame. That includes the sRGB round trip
   through `textureLoad` (`tests/panels.rs`).
 
-Book: [Comic Panels](../book/src/concepts/comic-panels.md).
+Book: [Comic Panels](https://docs.chaps.dev/flint/concepts/comic-panels.html).

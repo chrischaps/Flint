@@ -159,7 +159,7 @@ flint render scenes/main.scene.toml --scripts --time 0.2 --ui-show pause_menu --
 
 ## Packages
 
-The engine comes in packages, and the game has only those it lists under `[packages]` in `flint.toml`. The kernel is always in. The standard packages, `procgen` (models and textures from procgen specs) and `debug-hud` (the F3/F4 debug panels), are in unless set to `false`. A feature package is in only when listed: `living` (living props and the wooze field), `music` (music sessions), `rhythm` (charts judged against the music) or `ai` (AI asset generation). A left-out package's components, scene tables and script functions aren't in the game's schemas or script API, and its code isn't in the game's binaries.
+The engine comes in packages, and the game has only those it lists under `[packages]` in `flint.toml`. The kernel is always in: scenes, sprites, cameras, the renderer, scripts, input and UI. The standard packages are in unless set to `false`: `physics` (bodies, colliders, joints, raycasts), `first-person` (the walker and its eye; it needs physics), `audio` (sound), `animation` (clips, tweens, sequences), `flipbook` (sprite-sheet clips), `rig` (skeletons and IK), `particles`, `terrain` (heightmap ground), `procgen` (models and textures from procgen specs) and `debug-hud` (the F3/F4 debug panels). A feature package is in only when listed: `living` (living props and the wooze field), `music` (music sessions), `rhythm` (charts judged against the music), `vehicle` (raycast-wheel vehicles) or `ai` (AI asset generation). The 2d template sets `physics`, `first-person`, `rig`, `particles` and `terrain` to `false`, each with a comment saying what deleting the line brings back. A left-out package's components, scene tables and script functions aren't in the game's schemas or script API, and its code isn't in the game's binaries.
 
 ```bash
 flint package list
@@ -167,7 +167,7 @@ flint package used
 flint build --dry-run
 ```
 
-`flint package list` shows every package and what it owns. `flint package used` names the packages the scenes, prefabs and scripts reach, and `flint package used --write` adds them to `[packages]`.
+`flint package list` shows every package and what it owns. `flint package used` names the packages the scenes, prefabs and scripts reach, and `flint package used --write` adds them to `[packages]`. When nothing names a procgen spec it also prints `procgen = false` as a line to add: that line leaves procgen out of the game's player, and it is yours to write.
 
 **To add a package** (living props, say):
 
@@ -176,6 +176,8 @@ flint build --dry-run
 3. Run `flint check`. Before the rebuild it reports `unbuilt-package`: the `flint` you ran lacks a listed package. A use of a package the list doesn't name is `unlisted-package`, and its hint is the line to add.
 
 To leave a package out, delete its line, or set a standard one to `false` (`debug-hud = false`), and run `flint build` again. `flint check` names whatever still uses it.
+
+**The game's own packages.** `flint init --package <name>` writes a package of this game's in `packages/<name>/`: a manifest, a component, a script module, a command and the Rust crate that holds them, and its `[packages]` line. `flint build` builds its crate into this game's `flint` and `flint-player`. Delete the folder and its line to take it out.
 
 ## The engine
 

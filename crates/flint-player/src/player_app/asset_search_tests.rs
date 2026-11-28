@@ -2,11 +2,12 @@
 //! each kind is found from a scene two folders deep, and a miss says where
 //! it looked.
 
-use super::scene_loading::{
-    build_model_load_config, load_animations_from_world, load_audio_from_world,
-    load_sequences_from_world, load_sprite_animations_from_world, visible_files,
-};
+use super::scene_loading::{build_model_load_config, say_makers_asked};
 use super::PlayerApp;
+// The animation package's loaders (#1620), on the same search
+use flint_animation::player::loading::{
+    load_animations_from_world, load_sequences_from_world, visible_files,
+};
 use flint_animation::AnimationSystem;
 use flint_core::project::{shown, AssetKind, Project};
 use flint_core::vfs::{self, MemorySource};
@@ -114,6 +115,20 @@ fn a_missing_model_says_every_path_tried_and_what_was_asked_first() {
     });
 }
 
+/// With no asset maker running (a build without procgen, or `[packages]`
+/// leaving it out, #1578), a miss doesn't claim a spec was asked first.
+#[test]
+fn a_missing_model_with_no_maker_running_names_no_spec_asked() {
+    in_game(|project| {
+        let mut config = build_model_load_config(project, DEEP, &FlintWorld::new(), None);
+        say_makers_asked(&mut config, false);
+        let missing = resolve_model_path(&config, "boulder").unwrap_err();
+        let text = config.not_found_text(&missing);
+        assert!(!text.contains("procgen"), "{text}");
+        assert_eq!(text.lines().count(), 9, "{text}");
+    });
+}
+
 #[test]
 fn a_catalog_path_is_asked_before_the_files() {
     in_game(|project| {
@@ -152,10 +167,9 @@ fn a_deep_scene_loads_the_projects_sequences_and_a_miss_lists_the_folders() {
         ] {
             assert_eq!(visible_files(project, kind, DEEP), [PathBuf::from(file)]);
         }
-        // The other two loaders read the same folders (the files here are
+        // The property loader reads the same folders (the files here are
         // empty, so they warn and register nothing; they must not panic).
         load_animations_from_world(project, DEEP, &mut animation);
-        load_sprite_animations_from_world(project, DEEP, &mut animation);
     });
 }
 
@@ -200,14 +214,18 @@ fn a_deep_scene_finds_the_projects_sounds_by_path_and_preloads_its_audio_folder(
         // Queued, as the web does: nothing is decoded, so the bytes needn't
         // be sound.
         let mut audio = flint_audio::AudioSystem::new();
-        load_audio_from_world(&world, &mut audio, project, DEEP, true, true);
+        flint_audio::player::loading::load_audio_from_world(
+            &world, &mut audio, project, DEEP, true, true,
+        );
         assert!(audio.engine.is_queued("audio/hit.ogg"));
         assert!(audio.engine.is_queued("audio/wind.wav"));
         assert_eq!(audio.engine.queued_count(), 2);
 
         // With the preload off, only what a source names.
         let mut audio = flint_audio::AudioSystem::new();
-        load_audio_from_world(&world, &mut audio, project, DEEP, false, true);
+        flint_audio::player::loading::load_audio_from_world(
+            &world, &mut audio, project, DEEP, false, true,
+        );
         assert!(audio.engine.is_queued("audio/hit.ogg"));
         assert_eq!(audio.engine.queued_count(), 1);
     });

@@ -86,7 +86,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "register_state",
-        "Make a state: a system's name (physics, scripts, animation, particles, audio, living) to \"run\" or \"pause\"; one left out runs. An unknown name is an error.",
+        "Make a state: a system's name (the kernel's physics, scripts, animation, particles and audio, or one a package adds) to \"run\" or \"pause\"; one left out runs. An unknown name is an error naming those there are.",
     )
     .arg("name", Str)
     .arg("config", Map)
@@ -107,7 +107,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 mod tests {
     use super::*;
 
-    use flint_runtime::state::{AUDIO, PHYSICS, SCRIPTS};
+    use flint_runtime::state::{PHYSICS, SCRIPTS};
     use flint_runtime::{GameStateMachine, PersistentStore};
 
     #[test]
@@ -117,7 +117,7 @@ mod tests {
         config.insert("audio".into(), "Run".into());
         let c = state_config(&config).unwrap();
         assert!(!c.runs(PHYSICS));
-        assert!(c.runs(AUDIO));
+        assert!(c.runs("audio"));
         assert!(c.runs(SCRIPTS));
     }
 
@@ -140,8 +140,8 @@ mod tests {
     fn register_error(sm: &mut GameStateMachine, script: &str) -> String {
         let engine = crate::engine::ScriptEngine::new();
         let mut store = PersistentStore::new();
-        let physics = flint_physics::PhysicsSystem::new();
-        let _scope = crate::context::StateScope::new(&engine.ctx, sm, &mut store, &physics);
+        let resources = flint_core::resources::Resources::new();
+        let _scope = crate::context::StateScope::new(&engine.ctx, sm, &mut store, &resources);
         match engine.rhai_engine().eval::<()>(script) {
             Ok(()) => String::new(),
             Err(e) => e.to_string(),

@@ -4,7 +4,7 @@ Plans and designs whose work has shipped or been dropped, kept for their history
 
 What lives elsewhere:
 
-- **The engine as it is**: the book, `docs/book/src/`.
+- **The engine as it is**: the book, https://docs.chaps.dev/flint (its source is chrischaps/flint-book, cloned at `docs/book`).
 - **Decisions**: `docs/adr/`, one file per numbered record.
 - **Living design notes**: `docs/design/`, documents still being written against or measured by (the web port, the showcase film, Living Props targets, spike results).
 - **Work to do**: GitHub issues. A plan here never holds an open item: when a plan moves to the archive, each of its unchecked items that is still true becomes an issue first (#756 did this for `TODO_REMAINING_PLAN.md`).

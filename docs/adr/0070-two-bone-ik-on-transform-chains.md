@@ -63,4 +63,4 @@ script as simple as a `set_rotation`, and the model carries the targets.
   `crates/flint-player/src/player_app/game_core.rs`,
   `crates/flint-player/src/player_app/headless_animation.rs`,
   `schemas/components/ik_two_bone.toml`
-- Book: [Animation](../book/src/concepts/animation.md), "Two-Bone IK"
+- Book: [Animation](https://docs.chaps.dev/flint/concepts/animation.html), "Two-Bone IK"

@@ -9,6 +9,7 @@ mod draw_list;
 mod draw_times;
 mod draws;
 mod extract;
+mod features;
 mod fog_veil;
 mod frame;
 mod grass;
@@ -31,18 +32,21 @@ mod style_mask;
 mod terrain;
 mod water;
 
-pub use binding::{BoundGrass, BoundScene, LoadedTerrain, SceneBinding};
+pub use binding::{BoundGrass, BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
 pub use describe::FrameHost;
-use draw_list::{Blend, Draw, DrawItem, DrawList, Layer, VertexStage};
+pub use draw_list::Blend;
+use draw_list::{Draw, DrawItem, DrawList, Layer, Slot, Stage, VertexStage};
 pub use draw_times::DrawTimesRead;
-pub(crate) use fog_veil::FOG_VEIL_FORMAT;
+pub(crate) use features::ItemSink;
+pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
 pub use particles::load_scene_particle_textures;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
 pub use splines::{load_scene_splines, LoadedSplines, SplineCollider};
+pub use terrain::TerrainSplat;
 
 pub use lights::LightingLevers;
 use skinning::{CachedBoneBind, SHADOW_BONE_KEY};
@@ -500,6 +504,10 @@ pub struct RendererConfig {
     /// shadow/blit passes stay single-sample; depth consumers read a
     /// sample-0 resolve.
     pub sample_count: u32,
+    /// The render features it draws (ADR 0141, #1736), in the launcher's
+    /// package order: what the packages' makers made for this renderer
+    /// (`flint_package::render::RenderFeatures`). None: the kernel's frame.
+    pub features: Vec<Box<dyn crate::feature::RenderFeature>>,
 }
 
 impl Default for RendererConfig {
@@ -507,6 +515,7 @@ impl Default for RendererConfig {
         Self {
             show_grid: false,
             sample_count: 1,
+            features: Vec::new(),
         }
     }
 }
@@ -518,6 +527,9 @@ pub struct SceneRenderer {
     /// Every pipeline that bakes in the MSAA sample count, and that count,
     /// replaced whole by `set_msaa` (ADR 0118, #735).
     pipelines: ScenePipelines,
+    /// The render features it draws (ADR 0141, #1736), each with its
+    /// kinds as draw-list slots.
+    features: features::FeatureSet,
     /// Shallow wooze (#215): each entity's drift this frame, from the caller.
     /// Its pipelines are in `pipelines`, built when the first draw needs them.
     shallow_wooze: HashMap<flint_core::EntityId, ShallowWoozeDraw>,
@@ -635,7 +647,7 @@ pub struct SceneRenderer {
     /// Texture bind groups keyed by texture-cache name ("" = white).
     particle_texture_bind_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>>,
     /// Reused CPU staging for the per-frame instance upload.
-    particle_upload_scratch: Vec<flint_particles::ParticleInstance>,
+    particle_upload_scratch: Vec<crate::particles::ParticleInstance>,
     /// Editor/gizmo line overlay, drawn on top regardless of debug mode.
     debug_overlay_draws: Vec<DrawCall>,
     /// Depth-tested script lines for the next frame (ADR 0083), and the
@@ -763,8 +775,21 @@ impl SceneRenderer {
         let sample_count = Self::resolve_sample_count(config.sample_count);
 
         let layouts = SceneLayouts::new(device);
-        let pipelines =
-            ScenePipelines::build(device, scene_format, sample_count, &layouts, Present::NEW);
+        // The features before the first pipeline: `ScenePipelines::build`
+        // builds theirs too (ADR 0141 section 5)
+        let mut features = features::FeatureSet::new(config.features);
+        let pipelines = ScenePipelines::build(
+            device,
+            scene_format,
+            sample_count,
+            &layouts,
+            Present::NEW,
+            &mut features,
+        );
+        let mut draws = DrawList::default();
+        if !features.is_empty() {
+            draws.set_kinds(features.order.clone(), features.sorts());
+        }
         let archetype_visuals = HashMap::new();
         let texture_cache = TextureCache::new(device, queue);
 
@@ -807,6 +832,7 @@ impl SceneRenderer {
         Self {
             layouts,
             pipelines,
+            features,
             shallow_wooze: HashMap::new(),
             archetype_visuals,
             mesh_cache: MeshCache::new(),
@@ -818,7 +844,7 @@ impl SceneRenderer {
             ray_scene: Arc::default(),
             skinning: Default::default(),
             grid_draw,
-            draws: DrawList::default(),
+            draws,
             debug_state: DebugState::default(),
             wireframe_overlay_draws: Vec::new(),
             normal_arrow_draws: Vec::new(),
@@ -912,12 +938,12 @@ impl SceneRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        chunks: &[flint_terrain::TerrainChunk],
+        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
         texture_tile: f32,
         metallic: f32,
         roughness: f32,
-        splat_path: &str,
+        splat: terrain::TerrainSplat<'_>,
         layer_paths: &[String; 4],
         scene_dir: &Path,
     ) {
@@ -934,7 +960,7 @@ impl SceneRenderer {
             texture_tile,
             metallic,
             roughness,
-            splat_path,
+            splat,
             layer_paths,
             scene_dir,
         );
@@ -945,7 +971,7 @@ impl SceneRenderer {
     pub fn reload_terrain_geometry(
         &mut self,
         device: &wgpu::Device,
-        chunks: &[flint_terrain::TerrainChunk],
+        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
     ) {
         self.terrain.reload_terrain_geometry(
@@ -963,7 +989,7 @@ impl SceneRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        chunks: &[flint_terrain::TerrainChunk],
+        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
         texture_tile: f32,
         metallic: f32,
@@ -995,9 +1021,32 @@ impl SceneRenderer {
     /// `style_mask` (or a style's own component) on it, or on an ancestor,
     /// then masks the terrain's chunks like any styled mesh. Hosts call it
     /// beside [`load_terrain`](Self::load_terrain); `None` leaves the
-    /// terrain unmasked, as it was before.
-    pub(crate) fn set_terrain_entity(&mut self, entity: Option<flint_core::EntityId>) {
+    /// terrain unmasked, as it was before. Public since #1615: the terrain
+    /// package builds the terrain (its scene binder, #1623).
+    pub fn set_terrain_entity(&mut self, entity: Option<flint_core::EntityId>) {
         self.terrain.entity = entity;
+    }
+
+    /// Change the loaded terrain's material at run time (#1698): its
+    /// `texture_tile`, `metallic` and `roughness`, written into the
+    /// uniform every chunk shares, so the next frame draws them. One
+    /// 12-byte write, no new buffer or bind group; nothing with no terrain.
+    pub fn set_terrain_material(
+        &mut self,
+        queue: &wgpu::Queue,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+    ) {
+        if let Some(buf) = &self.terrain.material_buffer {
+            // texture_tile, metallic, roughness lead TerrainUniforms;
+            // the per-frame tonemapping flag at byte 12 is left as it is
+            queue.write_buffer_counted(
+                buf,
+                0,
+                bytemuck::cast_slice(&[texture_tile, metallic, roughness]),
+            );
+        }
     }
 
     /// Clear terrain draw calls (for scene transitions)
@@ -1534,6 +1583,15 @@ impl SceneRenderer {
         {
             flint_core::scope!("extract::shallow_wooze");
             self.apply_shallow_wooze(device);
+        }
+
+        // A debug view of a terrain (#1692): its pipelines and, for the two
+        // wireframes, each chunk shape's edges, made the first frame one draws
+        if !self.terrain.draws.is_empty() && (need_overlay || self.debug_state.mode.as_u32() != 0) {
+            self.pipelines.ensure_terrain_debug(device);
+            if need_overlay {
+                self.terrain.ensure_wires(device);
+            }
         }
 
         // Drop cached resources nothing used this frame (despawned entities,

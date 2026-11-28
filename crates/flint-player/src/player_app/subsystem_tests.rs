@@ -148,9 +148,9 @@ fn a_scene_with_no_subsystem_has_none() {
     vfs::scoped(Arc::new(game()), || {
         let app = started_in_a(None);
         assert!(
-            app.core.subsystems.is_empty(),
+            app.core.subsystems.own_names().is_empty(),
             "{:?}",
-            app.core.subsystems.names()
+            app.core.subsystems.own_names()
         );
     });
 }
@@ -194,7 +194,7 @@ fn a_transition_unloads_last_added_first_and_drops_the_scenes_own() {
             .map(String::from),
             "the scene's toy goes with A, before B comes up"
         );
-        assert_eq!(app.core.subsystems.names(), ["run"]);
+        assert_eq!(app.core.subsystems.own_names(), ["run"]);
     });
 }
 
@@ -232,7 +232,7 @@ fn the_expression_feed_is_a_subsystem_only_when_the_run_has_one() {
             ..Default::default()
         };
         let mut app = started_in_a(Some(feed));
-        assert_eq!(app.core.subsystems.names(), ["expression feed"]);
+        assert_eq!(app.core.subsystems.own_names(), ["expression feed"]);
         assert!(app.launch.expression_feed.is_none(), "the subsystem has it");
 
         // Its states reach scripts at Stage::Input, as the feed's did
@@ -258,7 +258,7 @@ fn the_expression_feed_is_a_subsystem_only_when_the_run_has_one() {
 
         // A transition keeps it: it belongs to the run, not the scene
         assert!(app.execute_scene_transition("b.scene.toml"));
-        assert_eq!(app.core.subsystems.names(), ["expression feed"]);
+        assert_eq!(app.core.subsystems.own_names(), ["expression feed"]);
     });
 }
 
@@ -344,17 +344,19 @@ fn a_taken_port_ends_the_run_when_the_socket_would_open() {
 }
 
 /// The F3 Expression panel the feed added, if any (#525).
-#[cfg(feature = "debug-hud")]
 fn expression_panel(app: &mut PlayerApp) -> Option<&mut super::expression_panel::ExpressionPanel> {
-    app.debug_panels
+    app.debug_panels_mut()
         .iter_mut()
         .find_map(|p| p.as_any_mut().downcast_mut())
 }
 
-#[cfg(feature = "debug-hud")]
+/// The panel goes in only where the run has a debug HUD (#1559).
 #[test]
 fn the_expression_panel_shows_each_state_the_frame_it_arrives() {
-    use flint_debug_ui::DebugPanel;
+    use flint_package::DebugPanel;
+    if crate::packages::lacks("debug-hud") {
+        return;
+    }
     vfs::scoped(Arc::new(game()), || {
         // No feed, no panel
         let mut app = started_in_a(None);
@@ -411,12 +413,15 @@ fn the_expression_panel_shows_each_state_the_frame_it_arrives() {
     });
 }
 
-#[cfg(all(feature = "debug-hud", not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_malformed_socket_line_raises_the_panels_dropped_count() {
-    use flint_debug_ui::DebugPanel;
+    use flint_package::DebugPanel;
     use std::io::Write;
     use std::time::{Duration, Instant};
+    if crate::packages::lacks("debug-hud") {
+        return;
+    }
     vfs::scoped(Arc::new(game()), || {
         let feed = ExpressionFeed::open(None, Some("127.0.0.1:0"))
             .unwrap()
@@ -455,32 +460,38 @@ fn a_malformed_socket_line_raises_the_panels_dropped_count() {
     });
 }
 
-#[cfg(feature = "living")]
 #[test]
 fn a_scene_with_a_wooze_field_gets_living_props_and_the_next_scene_drops_it() {
+    // The living package's: a launcher without it has none to run
+    if !crate::packages::registry().has("living") {
+        return;
+    }
     vfs::scoped(Arc::new(game()), || {
         let mut app = started_in_a(None);
         assert!(app.execute_scene_transition("woozy.scene.toml"));
-        assert_eq!(app.core.subsystems.names(), ["living"]);
+        assert_eq!(app.core.subsystems.own_names(), ["living"]);
 
         assert!(app
             .core
             .subsystems
-            .find::<super::living_subsystem::LivingSubsystem>()
+            .find::<flint_living::player::subsystem::LivingSubsystem>()
             .is_some());
 
         assert!(app.execute_scene_transition("b.scene.toml"));
         assert!(
-            app.core.subsystems.is_empty(),
+            app.core.subsystems.own_names().is_empty(),
             "{:?}",
-            app.core.subsystems.names()
+            app.core.subsystems.own_names()
         );
     });
 }
 
-#[cfg(feature = "living")]
 #[test]
 fn a_state_pauses_the_grove_by_its_living_entry_and_not_by_animation() {
+    // The living package's: a launcher without it has none to run
+    if !crate::packages::registry().has("living") {
+        return;
+    }
     use flint_runtime::{StateConfig, SystemPolicy};
     vfs::scoped(Arc::new(game()), || {
         let mut app = started_in_a(None);
@@ -488,7 +499,7 @@ fn a_state_pauses_the_grove_by_its_living_entry_and_not_by_animation() {
         let time = |app: &PlayerApp| {
             app.core
                 .subsystems
-                .find::<super::living_subsystem::LivingSubsystem>()
+                .find::<flint_living::player::subsystem::LivingSubsystem>()
                 .expect("the grove")
                 .wooze_time
         };

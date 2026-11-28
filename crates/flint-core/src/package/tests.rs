@@ -49,6 +49,114 @@ fn a_manifest_reads_whole() {
     assert_eq!(p.provides.of(Kind::Component), ["living_prop"]);
     assert!(p.provides.of(Kind::Command).is_empty());
     assert_eq!(p.dir(), Path::new("packages/living"));
+    assert_eq!(p.cli, None);
+}
+
+/// `[rust] cli` names the crate the CLI launcher lists (#1554): one of the
+/// package's own crates, and nothing else is a key there.
+#[test]
+fn rust_cli_is_one_of_the_packages_crates() {
+    let with = |rust: &str| format!("{LIVING}[rust]\n{rust}\n");
+    let p = parse(&with("cli = \"flint-living\""), file()).unwrap();
+    assert_eq!(p.cli.as_deref(), Some("flint-living"));
+    assert_eq!(
+        mistakes(&with("cli = \"flint-core\"")),
+        ["rust.cli: `flint-core` is no crate of this package: name one of [provides] crates"]
+    );
+    let found = mistakes(&with("cly = \"flint-living\""));
+    assert!(
+        found[0].starts_with(
+            "rust.cly: unknown key `cly` in [rust] (the keys are player, cli, devices)"
+        ),
+        "{found:#?}"
+    );
+}
+
+/// `[rust] player` names the crate the player launcher lists (#1555), held
+/// to the package's crates as `cli` is.
+#[test]
+fn rust_player_is_one_of_the_packages_crates() {
+    let with = |rust: &str| format!("{LIVING}[rust]\n{rust}\n");
+    let p = parse(&with("player = \"flint-living\""), file()).unwrap();
+    assert_eq!(
+        (p.player.as_deref(), p.cli.as_deref()),
+        (Some("flint-living"), None)
+    );
+    assert_eq!(
+        mistakes(&with("player = \"flint-core\"")),
+        ["rust.player: `flint-core` is no crate of this package: name one of [provides] crates"]
+    );
+}
+
+/// `[rust.devices]` (#1568): for a launcher's device feature, the package's
+/// crates' features it turns on, each `crate/feature` of a crate of its own.
+#[test]
+fn rust_devices_name_features_of_the_packages_crates() {
+    let with = |devices: &str| format!("{LIVING}[rust.devices]\n{devices}\n");
+    let p = parse(&with("audio = [\"flint-living/device\"]"), file()).unwrap();
+    assert_eq!(
+        p.devices.get("audio").map(Vec::as_slice),
+        Some(&["flint-living/device".to_string()][..])
+    );
+    assert!(parse(LIVING, file()).unwrap().devices.is_empty());
+    assert_eq!(
+        mistakes(&with("audio = [\"flint-core/device\", \"flint-living\"]")),
+        [
+            "rust.devices.audio[0]: `flint-core` is no crate of this package: name one of [provides] crates",
+            "rust.devices.audio[1]: `flint-living` is no crate's feature: write `crate/feature`",
+        ]
+    );
+    assert_eq!(
+        mistakes(&format!("{LIVING}[rust]\ndevices = \"audio\"\n")),
+        ["rust.devices: a table, not a string"]
+    );
+}
+
+/// `[with.<package>] features` (ADR 0137 decision 9, #1558): a part that
+/// needs another package listed too. Each names features, and nothing else
+/// is a key there; a part with the package itself is a mistake.
+#[test]
+fn a_part_with_another_package_names_its_features() {
+    let with = |part: &str| format!("{LIVING}{part}\n");
+    let p = parse(
+        &with("[with.debug-hud]\nfeatures = [\"flint-living/debug-hud\"]"),
+        file(),
+    )
+    .unwrap();
+    assert_eq!(
+        p.with.get("debug-hud").map(Vec::as_slice),
+        Some(&["flint-living/debug-hud".to_string()][..])
+    );
+    assert!(parse(LIVING, file()).unwrap().with.is_empty());
+    let found = mistakes(&with("[with.debug-hud]\nfeature = [\"x\"]"));
+    assert!(
+        found[0].starts_with("with.debug-hud.feature: unknown key `feature`"),
+        "{found:#?}"
+    );
+    assert_eq!(
+        mistakes(&with("[with.living]\nfeatures = []")),
+        ["with.living: a package's part with itself is the package: put it in [build]"]
+    );
+}
+
+/// A part with a package no manifest names is the cross-file check's.
+#[test]
+fn a_part_with_no_package_is_named() {
+    let mut src = MemorySource::new();
+    src.insert("p/engine/package.toml", KERNEL);
+    src.insert("p/procgen/package.toml", PROCGEN);
+    src.insert(
+        "p/living/package.toml",
+        format!("{LIVING}[with.debug-hd]\nfeatures = []\n"),
+    );
+    vfs::scoped(Arc::new(src), || {
+        let read = Packages::read(Path::new("p"));
+        let said: Vec<String> = read.problems.iter().map(|d| d.message.clone()).collect();
+        assert!(
+            said.contains(&"has a part with `debug-hd`, and no package is named that".to_string()),
+            "{said:#?}"
+        );
+    });
 }
 
 #[test]
@@ -84,7 +192,8 @@ fn every_mistake_is_reported_at_once() {
     let text =
         "[package]\nname = \"Living\"\nversion = \"1\"\ntier = \"feture\"\nsummary = \"a\\nb\"\n\
         engine = \"not a range\"\n[requires]\nmusic = 3\n[provides]\ncrates = [\"a\", \"a\", 4]\n\
-        commands = [\"music --chart\"]\n";
+        commands = [\"music --chart\"]\nflags = [\"--ai-refine\", \"render --ai-refine a b\"]\n\
+        fields = [\"chart\", \"music_session.lean.mode\", \"music_session.chart\"]\n";
     let found = mistakes(text);
     for want in [
         "package.name: `Living` is no package name",
@@ -96,11 +205,37 @@ fn every_mistake_is_reported_at_once() {
         "provides.crates[1]: `a` is listed twice",
         "provides.crates[2]: a string, not an integer",
         "provides.commands[0]: `music --chart` is no command path",
+        "provides.flags[0]: `--ai-refine` is no flag line",
+        "provides.flags[1]: `render --ai-refine a b` is no flag line",
+        "provides.fields[0]: `chart` is no field",
+        "provides.fields[1]: `music_session.lean.mode` is no field",
     ] {
         assert!(
             found.iter().any(|f| f.starts_with(want)),
             "missing {want:?} in {found:#?}"
         );
+    }
+    assert!(
+        !found.iter().any(|f| f.starts_with("provides.fields[2]")),
+        "{found:#?}"
+    );
+}
+
+/// #1581: a `[provides] fields` entry is a component and one field.
+#[test]
+fn a_field_entry_is_a_component_and_one_of_its_fields() {
+    assert_eq!(
+        field_of("music_session.chart"),
+        Some(("music_session", "chart"))
+    );
+    for bad in [
+        "chart",
+        ".chart",
+        "music_session.",
+        "a.b.c",
+        "music session.chart",
+    ] {
+        assert_eq!(field_of(bad), None, "{bad}");
     }
 }
 
@@ -264,7 +399,94 @@ fn the_engines_manifests_read() {
     let read = Packages::read(&dir);
     let lines: Vec<String> = read.problems.iter().map(Diagnostic::one_line).collect();
     assert!(lines.is_empty(), "{lines:#?}");
-    assert_eq!(read.packages.len(), 7);
+    assert_eq!(read.packages.len(), 16);
     assert_eq!(read.packages[0].name, "engine");
     assert_eq!(read.packages[0].tier, Tier::Kernel);
+}
+
+/// `[without]` (#1585): what a build without the package still says of it
+/// and the policy names a game state may give in every build. Its keys are
+/// named, and an empty `does` is a mistake.
+#[test]
+fn without_says_what_a_build_without_the_package_knows() {
+    let p = parse(LIVING, file()).unwrap();
+    assert_eq!(p.without, Without::default());
+    let with = |without: &str| format!("{LIVING}[without]\n{without}\n");
+    let p = parse(
+        &with("does = \"stand still\"\npolicies = [\"living\"]"),
+        file(),
+    )
+    .unwrap();
+    assert_eq!(p.without.does.as_deref(), Some("stand still"));
+    assert_eq!(p.without.policies, ["living"]);
+    let found = mistakes(&with("does = \" \"\npolicy = \"living\""));
+    assert!(
+        found.iter().any(|f| f.starts_with("without.does: empty")),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|f| f.starts_with(
+            "without.policy: unknown key `policy` in [without] (the keys are does, policies)"
+        )),
+        "{found:#?}"
+    );
+}
+
+/// `[provides] specs` (#1595): a pattern of the spec files a package makes
+/// assets from, `*` and then their ending, which names a file by its path
+/// or its name and nothing shorter; anything else is a mistake.
+#[test]
+fn specs_name_the_spec_files_a_package_makes_assets_from() {
+    let text = format!("{PROCGEN}specs = [\"*.procgen.toml\"]\n");
+    let p = parse(&text, Path::new("packages/procgen/package.toml")).unwrap();
+    assert_eq!(p.provides.of(Kind::Spec), ["*.procgen.toml"]);
+    assert!(p.provides.makes_from("specs/oak.procgen.toml"));
+    assert!(p.provides.makes_from("oak.procgen.toml"));
+    assert!(!p.provides.makes_from(".procgen.toml"));
+    assert!(!p.provides.makes_from("oak.procgen.toml.bak"));
+    assert!(!p.provides.makes_from("oak.scene.toml"));
+    let packages = Packages {
+        dir: Path::new("packages").to_path_buf(),
+        packages: vec![p],
+        problems: Vec::new(),
+    };
+    assert_eq!(
+        packages
+            .spec_owner("woozy/grove_oak.procgen.toml")
+            .map(|p| p.name.as_str()),
+        Some("procgen")
+    );
+    assert!(packages.spec_owner("grove.scene.toml").is_none());
+
+    let found = mistakes(&format!(
+        "{LIVING}specs = [\"procgen.toml\", \"*\", \"*.a*b\", \"*specs/x.toml\"]\n"
+    ));
+    for i in 0..4 {
+        let want = format!("provides.specs[{i}]: `");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.starts_with(&want) && f.contains("is no spec pattern")),
+            "{found:#?}"
+        );
+    }
+}
+
+/// A flag line's value (#1595): one word, or `<prefix>.*` for every word
+/// past the prefix (`render --sweep wooze.*`).
+#[test]
+fn a_flag_lines_value_names_its_word_or_every_word_past_its_prefix() {
+    let sweep = FlagLine::parse("render --sweep wooze.*").unwrap();
+    assert_eq!(sweep.value, Some("wooze.*"));
+    assert!(sweep.names_value("wooze.glide"));
+    assert!(sweep.names_value("wooze.preset"));
+    assert!(!sweep.names_value("wooze."));
+    assert!(!sweep.names_value("woozey.glide"));
+    assert!(!sweep.names_value("ascii.cell"));
+    let strategy = FlagLine::parse("asset resolve --strategy ai_generate").unwrap();
+    assert!(strategy.names_value("ai_generate"));
+    assert!(!strategy.names_value("ai_generate_more"));
+    assert!(!FlagLine::parse("render --ai-refine")
+        .unwrap()
+        .names_value("x"));
 }

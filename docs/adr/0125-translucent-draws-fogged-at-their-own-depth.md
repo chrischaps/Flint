@@ -126,6 +126,6 @@ alternately three times, the least p50 of each pass:
 
 About 0.08 ms a frame while the veil is drawn; nothing on a frame without it.
 
-Book: [Post-Processing, Fog](../book/src/concepts/post-processing.md#fog).
+Book: [Post-Processing, Fog](https://docs.chaps.dev/flint/concepts/post-processing.html#fog).
 Bench: `flint-examples/fog_veil.scene.toml`. Test:
 `crates/flint-render/tests/runtime_mesh.rs::a_translucent_draw_is_fogged_at_its_own_depth`.

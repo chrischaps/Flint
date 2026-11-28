@@ -83,6 +83,10 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
+    // The launcher (ADR 0137 decision 5, #1552): every package this build
+    // has, as the desktop player's stock list (a game's own list on the web
+    // is Phase 3, #1537)
+    flint_player::packages::launch(&flint_player::packages::stock());
     web::run();
 }
 
@@ -364,22 +368,25 @@ mod web {
         // The engine's schemas are compiled in; the bundle's own (its engine
         // subtree's, then the game's) load over them, as `--schemas` does.
         let mut registry = engine_registry()?;
-        let schemas = flint_core::project::host_schema_dirs(
-            &manifest.schemas,
-            Some(std::path::Path::new(&scene_path)),
-        );
+        // Only the packages this player has (#1529): a bundle may pack
+        // one the build or the launcher left out
+        let schemas =
+            flint_player::packages::built_schema_dirs(flint_core::project::host_schema_dirs(
+                &manifest.schemas,
+                Some(std::path::Path::new(&scene_path)),
+            ));
         for dir in &schemas.dirs {
             registry
                 .load_directory(dir)
                 .map_err(|e| format!("schemas {}: {e}", dir.display()))?;
         }
+        // What it lacks is the player's line to name (#1601)
+        flint_player::packages::mark_built_without(&mut registry);
 
         status(&format!("loading {scene_path}"));
-        #[cfg_attr(not(feature = "living"), allow(unused_mut))]
         let (world, mut scene_file) = flint_scene::load_scene(&scene_path, &registry)
             .map_err(|e| format!("{scene_path}: {e}"))?;
-        #[cfg(feature = "living")]
-        flint_procgen::settle_scene(&mut scene_file, std::path::Path::new(&scene_path))
+        flint_player::settle_scene(&mut scene_file, std::path::Path::new(&scene_path))
             .map_err(|e| e.to_string())?;
         Ok((
             Loaded {
@@ -457,17 +464,20 @@ mod web {
 
     fn engine_registry() -> Result<SchemaRegistry, String> {
         let mut registry = SchemaRegistry::new();
-        for toml in engine_schemas::COMPONENTS {
+        // The kernel's, then each package's the run has (#1529): the build
+        // carries only its packages', and a launcher may list fewer
+        let ours = |package: &&(&str, &str)| !flint_player::packages::lacks(package.0);
+        for (_, toml) in engine_schemas::COMPONENTS.iter().filter(ours) {
             registry
                 .load_component_string(toml)
                 .map_err(|e| format!("engine component schema: {e}"))?;
         }
-        for toml in engine_schemas::ARCHETYPES {
+        for (_, toml) in engine_schemas::ARCHETYPES.iter().filter(ours) {
             registry
                 .load_archetype_string(toml)
                 .map_err(|e| format!("engine archetype schema: {e}"))?;
         }
-        for toml in engine_schemas::SCENE {
+        for (_, toml) in engine_schemas::SCENE.iter().filter(ours) {
             registry
                 .load_table_string(toml)
                 .map_err(|e| format!("engine scene-table schema: {e}"))?;

@@ -29,8 +29,19 @@ pub(super) const ASSET_FIELDS: &[(&str, &str, AssetKind)] = &[
     ("sprite", "texture", AssetKind::Textures),
     ("audio_source", "file", AssetKind::Audio),
     ("script", "source", AssetKind::Scripts),
-    ("terrain", "heightmap", AssetKind::Files),
-    ("terrain", "splat_map", AssetKind::Files),
+    // The terrain package's component (#1623), by the kernel's name for it
+    (
+        flint_core::components::TERRAIN,
+        "heightmap",
+        AssetKind::Files,
+    ),
+    (
+        flint_core::components::TERRAIN,
+        "splat_map",
+        AssetKind::Files,
+    ),
+    // The recipe a terrain is made from (#1697)
+    (flint_core::components::TERRAIN, "spec", AssetKind::Files),
     ("grass_ground", "mask", AssetKind::Files),
     ("spline", "file", AssetKind::Files),
     ("particle_emitter", "texture", AssetKind::ParticleTextures),
@@ -103,6 +114,8 @@ pub struct Memo {
     /// Procgen specs whose params have been checked: each is reported
     /// once a run, however many scenes name it.
     specs_checked: BTreeSet<PathBuf>,
+    /// The particle effect files loaded, each once a run (#1724).
+    pub(super) effects: super::effects::Effects,
 }
 
 impl Memo {
@@ -219,7 +232,11 @@ fn check_all(
     });
     let refused: &[&str] = parsed.as_ref().map_or(&[], |(_, _, refused)| refused);
     if !checks.schema {
-        found.retain(|d| stops_a_load(d) || refuses_a_table(d, refused));
+        // A package the project leaves out is a line to add, in a bundle too
+        // (#1529): its scene would play with the package's parts unread
+        found.retain(|d| {
+            stops_a_load(d) || refuses_a_table(d, refused) || d.code == codes::UNLISTED_PACKAGE
+        });
     }
     // This pass's own asset check asks the catalog and the specs first
     if checks.files {
@@ -259,15 +276,53 @@ fn check_all(
     // check, by the table's name. One mistake is said once (#807): the
     // scene pass has held the table to its `[table.<name>]` schema, which
     // the type mirrors, and named the field; that diagnostic becomes the
-    // error, and serde's message stands only when the pass said nothing
-    for (table, said) in flint_procgen::LivingTables::problems(&file) {
-        refuses_the_load(&mut out.diagnostics, scene, table, &said);
+    // error, and serde's message stands only when the pass said nothing.
+    // They are the living package's tables, which its CLI part reads
+    // (`TableChecks`, #1558): a flint without it reads neither, as its
+    // player doesn't, so nothing is refused (#1543, #1557)
+    let tables = crate::points().get::<flint_package::cli::TableChecks>();
+    if let Some(tables) = tables {
+        for (table, said) in (tables.refused)(&file) {
+            refuses_the_load(&mut out.diagnostics, scene, table, &said);
+        }
     }
     if checks.schema {
         if let Some(world) = &world {
             particle_emitters(scene, world, &mut out.diagnostics);
         }
+        // The effect files it sees load, as the player loads them (#1724)
+        super::effects::scene(
+            scene,
+            scene_dir,
+            &file,
+            world.as_ref(),
+            project,
+            &mut memo.effects,
+            &mut out.diagnostics,
+        );
         spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics);
+        // The components packages read beyond their schemas (#1697: a
+        // terrain against its recipe), each package's if the project lets
+        // it in
+        if let Some(found) = crate::points().get::<flint_package::cli::SceneChecks>() {
+            let at = flint_package::cli::TableCheck {
+                scene,
+                file: &file,
+                registry: &schemas.registry,
+                world: world.as_ref(),
+                project,
+            };
+            for (package, check) in &found.0 {
+                let left_out = schemas
+                    .dirs
+                    .packages
+                    .as_ref()
+                    .is_some_and(|in_use| !in_use.is_on(package));
+                if !left_out {
+                    out.diagnostics.extend(check(&at));
+                }
+            }
+        }
     }
     if checks.files {
         assets(scene, scene_dir, &file, project, memo, &mut out);
@@ -275,21 +330,33 @@ fn check_all(
     if checks.styles {
         styles(scene, scene_dir, &file, &text, memo, &mut out.diagnostics);
     }
-    if checks.tables {
-        let wooze = wooze(scene, &file, schemas);
-        // The scene pass has checked `[wooze]` against its `[table.wooze]`
-        // schema like any table (#686), and this check holds it to the same
-        // schema and to the field itself, one issue a zone, in the field's
-        // words and by the zone's name. One mistake is said once: these
-        // stay, and the pass's warnings (a key the schema doesn't declare)
-        // with them.
-        if !wooze.is_empty() {
-            out.diagnostics
-                .retain(|d| !(d.is_error() && d.table.as_deref() == Some("wooze")));
+    // `[wooze]` and `[living.species]` held to the field and the props
+    // through the living package's types: without it (#1543, #1557) the
+    // scene pass's schema half is what is said of them, as the player built
+    // without it reads neither table
+    if let (true, Some(tables)) = (checks.tables, tables) {
+        let found = (tables.check)(&flint_package::cli::TableCheck {
+            scene,
+            file: &file,
+            registry: &schemas.registry,
+            world: world.as_ref(),
+            project,
+        });
+        for (table, said) in found {
+            // The scene pass has checked `[wooze]` against its
+            // `[table.wooze]` schema like any table (#686), and the
+            // package's check holds it to the same schema and to the field
+            // itself, one issue a zone, in the field's words and by the
+            // zone's name. One mistake is said once: these stay, and the
+            // pass's warnings (a key the schema doesn't declare) with them.
+            if let (Some(table), false) = (table, said.is_empty()) {
+                out.diagnostics
+                    .retain(|d| !(d.is_error() && d.table.as_deref() == Some(table)));
+            }
+            out.diagnostics.extend(said);
         }
-        out.diagnostics.extend(wooze);
-        out.diagnostics
-            .extend(species(scene, &file, world.as_ref()));
+    }
+    if checks.tables {
         out.diagnostics.extend(fields(scene, &file));
     }
     if checks.constraints {
@@ -316,6 +383,8 @@ fn refuses_a_table(d: &Diagnostic, refused: &[&str]) -> bool {
 /// the spec's file with the parameter's path as its field. A spec found in
 /// the asset catalog first, one that doesn't parse (the files pass's
 /// `bad-spec`) or one whose generator is a game's own is passed over.
+/// The procgen package's (#1557, its `SpecChecks`): a flint without it holds
+/// no spec to a generator.
 fn spec_params(
     scene: &Path,
     scene_dir: &Path,
@@ -324,6 +393,9 @@ fn spec_params(
     memo: &mut Memo,
     out: &mut Vec<Diagnostic>,
 ) {
+    let Some(checks) = crate::points().get::<flint_package::cli::SpecChecks>() else {
+        return;
+    };
     let specs: BTreeMap<String, PathBuf> = project
         .list(AssetKind::Specs, scene_dir)
         .into_iter()
@@ -338,7 +410,6 @@ fn spec_params(
         .or_insert_with(|| HeldAssets::of(project));
     let in_catalog = |name: &str| catalog.as_ref().is_some_and(|c| c.holds(name));
     let to_be_made = flint_scene::declared_assets(file);
-    let registry = flint_procgen::GeneratorRegistry::with_built_ins();
 
     let mut names: Vec<&String> = file.entities.keys().collect();
     names.sort_unstable();
@@ -365,24 +436,21 @@ fn spec_params(
             if !memo.specs_checked.insert(path.clone()) {
                 continue;
             }
-            let Ok(spec) = flint_procgen::ProcGenSpec::from_file(path) else {
+            let Some((generator, issues)) = (checks.param_issues)(path) else {
                 continue;
             };
-            let Some(generator) = registry.get(&spec.generator) else {
-                continue;
-            };
-            for issue in flint_procgen::validate_params(&generator.param_schema(), &spec.params) {
-                let message = format!("procgen spec `{name}`: {issue}");
-                let d = if issue.is_error() {
+            for issue in issues {
+                let message = format!("procgen spec `{name}`: {}", issue.message);
+                let d = if issue.error {
                     Diagnostic::error(codes::SPEC_PARAM, message)
                 } else {
                     Diagnostic::warning(codes::SPEC_PARAM, message)
                 };
-                out.push(d.file(path).field(issue.key()).hint(format!(
+                out.push(d.file(path).field(issue.key).hint(format!(
                     "{} names it (entity '{entity}', {component}.{field}); \
                      `flint gen --describe {}` lists every parameter",
                     shown(scene),
-                    spec.generator
+                    generator
                 )));
             }
         }
@@ -431,7 +499,7 @@ fn assets(
 
     let mut names: Vec<&String> = file.entities.keys().collect();
     names.sort_unstable();
-    let mut bad_specs = BTreeSet::new();
+    let mut bad_specs: BTreeSet<PathBuf> = BTreeSet::new();
     let mut bad_splines = BTreeSet::new();
     // One asset missing is one problem, however many entities name it: the
     // first is the diagnostic's, the rest are counted in its message
@@ -458,8 +526,12 @@ fn assets(
             }
             if let Some(spec) = made.then(|| specs.get(name)).flatten() {
                 // A spec that doesn't parse is skipped by the player, and
-                // the name is then nobody's
-                if let Err(e) = flint_procgen::ProcGenSpec::from_file(spec) {
+                // the name is then nobody's. A flint without the procgen
+                // package (#1543) reads no spec, so it judges none
+                let parse_error = crate::points()
+                    .get::<flint_package::cli::SpecChecks>()
+                    .and_then(|checks| (checks.parse_error)(spec));
+                if let Some(e) = parse_error {
                     if bad_specs.insert(spec.clone()) {
                         out.diagnostics.push(
                             Diagnostic::error(
@@ -751,8 +823,9 @@ fn say_unmasked_user_styles(
 /// `registry` with the component schema of each style `styles` holds
 /// whose component it declares open or not at all (#556:
 /// `flint_render::stylize::add_component_schemas`), or `None` when there
-/// is none, so the registry the run loaded is used as it is.
-fn with_style_schemas(
+/// is none, so the registry the run loaded is used as it is. `flint schema`
+/// asks it too (#1522), so the export describes what this pass holds to.
+pub(crate) fn with_style_schemas(
     registry: &flint_schema::SchemaRegistry,
     styles: &flint_render::stylize::StyleRegistry,
 ) -> Option<flint_schema::SchemaRegistry> {
@@ -864,7 +937,12 @@ fn refuses_the_load(found: &mut Vec<Diagnostic>, scene: &Path, table: &str, said
 /// The schema's ranges and the texture's asset check stay.
 fn particle_emitters(scene: &Path, world: &FlintWorld, found: &mut Vec<Diagnostic>) {
     use flint_core::components::PARTICLE_EMITTER;
-    use flint_particles::EmitterDef;
+    // The emitter's reader is the particles package's (#1622): without it the
+    // schema pass's half is all that is said of the component, as a player
+    // without the package reads none
+    let Some(point) = crate::points().get::<flint_package::particles::Particles>() else {
+        return;
+    };
 
     let top = |field: &str| field.split(['.', '[']).next().unwrap_or(field).to_string();
     let mut ours = Vec::new();
@@ -878,7 +956,7 @@ fn particle_emitters(scene: &Path, world: &FlintWorld, found: &mut Vec<Diagnosti
             continue;
         };
         let entity = world.get_name(id).unwrap_or("").to_string();
-        for problem in EmitterDef::problems(table) {
+        for problem in (point.emitter_problems)(table) {
             let what = if problem.unknown {
                 format!(
                     "`{}` is not a key particle_emitter reads; the emitter plays without it",
@@ -915,32 +993,6 @@ fn particle_emitters(scene: &Path, world: &FlintWorld, found: &mut Vec<Diagnosti
     found.extend(ours);
 }
 
-/// What's wrong with the scene's `[wooze]` table and the preset it names.
-/// The zone, when it is about one, is the diagnostic's field.
-fn wooze(scene: &Path, file: &SceneFile, schemas: &SceneSchemas) -> Vec<Diagnostic> {
-    let mut file = file.clone();
-    let preset_issues = flint_procgen::apply_preset_file(&mut file, scene);
-    let Some(table) = flint_procgen::LivingTables::of(&file)
-        .ok()
-        .and_then(|tables| tables.wooze)
-    else {
-        return Vec::new();
-    };
-    preset_issues
-        .into_iter()
-        .chain(table.check(&schemas.registry))
-        .map(|issue| {
-            let d = Diagnostic::error(codes::BAD_WOOZE, issue.to_string())
-                .file(scene)
-                .component("wooze");
-            match &issue.zone {
-                Some(zone) => d.field(zone.clone()),
-                None => d,
-            }
-        })
-        .collect()
-}
-
 /// What's wrong with the fields the scene declares, `[field.<name>]`
 /// (#1014): each key and zone the player would leave out, in the field's
 /// words (the zones' are the wooze field's), placed by field and key
@@ -966,84 +1018,6 @@ fn fields(scene: &Path, file: &SceneFile) -> Vec<Diagnostic> {
             }
         })
         .collect()
-}
-
-/// The values of a species table the player would leave out.
-#[cfg(feature = "living")]
-fn species_problems(def: &flint_procgen::LivingSpeciesDef) -> Vec<String> {
-    flint_player::species_problems(def)
-}
-
-/// Built without the living package (#1333), whose player grows no props:
-/// only the species no prop grows from are said.
-#[cfg(not(feature = "living"))]
-fn species_problems(_: &flint_procgen::LivingSpeciesDef) -> Vec<String> {
-    Vec::new()
-}
-
-/// What's wrong with the scene's `[living.species.<spec>]` tables (#246): a
-/// value the player would leave out, and a species no living prop in the
-/// scene grows from, which is most likely a misspelt spec name and would
-/// change nothing. The species is the diagnostic's field.
-fn species(scene: &Path, file: &SceneFile, world: Option<&FlintWorld>) -> Vec<Diagnostic> {
-    let mut file = file.clone();
-    // A preset the scene names can hold species too, laid under its own.
-    flint_procgen::apply_preset_file(&mut file, scene);
-    let living = flint_procgen::LivingTables::of(&file)
-        .ok()
-        .and_then(|tables| tables.living);
-    let Some(living) = living.filter(|living| !living.species.is_empty()) else {
-        return Vec::new();
-    };
-    let grown: Option<Vec<String>> = world.map(|world| {
-        let mut grown: Vec<String> = world
-            .all_entities()
-            .iter()
-            .filter_map(|entity| {
-                let comps = world.get_components(entity.id)?;
-                comps.get(super::LIVING_PROP)?;
-                let asset = comps.get(flint_core::components::MODEL)?.get("asset")?;
-                Some(asset.as_str()?.to_string())
-            })
-            .collect();
-        grown.sort();
-        grown.dedup();
-        grown
-    });
-
-    let problem = |name: &str, message: String| {
-        Diagnostic::error(codes::BAD_SPECIES, message)
-            .file(scene)
-            .component("living")
-            .field(format!("species.{name}"))
-    };
-    let mut names: Vec<&String> = living.species.keys().collect();
-    names.sort_unstable();
-    let mut found = Vec::new();
-    for name in names {
-        for message in species_problems(&living.species[name]) {
-            found.push(problem(name, message));
-        }
-        // Which specs grow is the loaded world's to say
-        let Some(grown) = &grown else {
-            continue;
-        };
-        if !grown.contains(name) {
-            let species = if grown.is_empty() {
-                "it has no living props".to_string()
-            } else {
-                format!("its living props grow from {}", grown.join(", "))
-            };
-            found.push(problem(
-                name,
-                format!(
-                    "no living prop in this scene grows from '{name}', \
-                     so it changes nothing; {species}"
-                ),
-            ));
-        }
-    }
-    found
 }
 
 /// The constraints the scene breaks, each at the constraint's own severity

@@ -95,8 +95,7 @@ fn is_built(p: &Package) -> bool {
 pub(crate) fn packages_built() -> Vec<(String, bool)> {
     let read = Packages::read(&built_from().join(package::PACKAGES_DIR));
     if read.packages.is_empty() {
-        return crate::commands::absent::BUILT_FEATURES
-            .iter()
+        return crate::commands::absent::built_features()
             .map(|(f, on)| (f.to_string(), *on))
             .collect();
     }
@@ -109,8 +108,7 @@ pub(crate) fn packages_built() -> Vec<(String, bool)> {
 /// The Cargo features this binary was compiled with, of those a package
 /// can name.
 fn built_features() -> Vec<&'static str> {
-    crate::commands::absent::BUILT_FEATURES
-        .iter()
+    crate::commands::absent::built_features()
         .filter(|(_, on)| *on)
         .map(|(f, _)| *f)
         .collect()
@@ -149,19 +147,22 @@ fn built_text(read: &Packages, of: usize) -> String {
 /// Whether this flint lacks `feature`: one of the package features it
 /// can be built with, compiled out (#1333's `BUILT_FEATURES`).
 pub fn lacks(feature: &str) -> bool {
-    crate::commands::absent::BUILT_FEATURES
-        .iter()
-        .any(|(f, on)| *f == feature && !on)
+    crate::commands::absent::built_features().any(|(f, on)| *f == feature && !on)
 }
 
 /// The packages the project at `at` (a scene, or a project's flint.toml)
 /// lists that this flint was built without (#1335): what `flint render`
-/// refuses and `flint check` reports, naming `flint build`. `None` with no
-/// `[packages]` table, or schemas that don't resolve (that command says
-/// so itself).
+/// refuses and `flint check` reports, naming `flint build`, or the sync
+/// script first for one whose folder the launchers don't know yet (#1589).
+/// A `[build] features` entry this flint never heard of is one it lacks:
+/// it was built from launchers without it. `None` with no `[packages]`
+/// table, or schemas that don't resolve (that command says so itself).
 pub fn unbuilt_at(at: &Path, flags: &[String]) -> Option<flint_player::packages::Unbuilt> {
     let dirs = flint_core::project::schema_dirs(Some(at), flags).ok()?;
-    flint_player::packages::unbuilt(&dirs, &flint_player::packages::this_binary(), lacks)
+    let known = |f: &str| crate::commands::absent::built_features().any(|(k, _)| *k == f);
+    flint_player::packages::unbuilt(&dirs, &flint_player::packages::this_binary(), |m| {
+        m.features.iter().any(|f| lacks(f) || !known(f))
+    })
 }
 
 /// The engine's package folder for the working directory's project.
@@ -417,21 +418,24 @@ mod tests {
         let text = text(&repo());
         assert!(
             text.contains(
-                "living     feature   0.1.0  Props that hold and glide, and the wooze field\n"
+                "living        feature   0.1.0  Props that hold and glide, and the wooze field\n"
             ),
             "{text}"
         );
-        assert!(text.contains("           requires   procgen\n"), "{text}");
         assert!(
-            text.contains("           tables     [living], [wooze] (2)\n"),
+            text.contains("              requires   procgen\n"),
             "{text}"
         );
         assert!(
-            text.contains("           commands   music calibrate, music chart (2)\n"),
+            text.contains("              tables     [living], [wooze] (2)\n"),
             "{text}"
         );
         assert!(
-            text.trim_end().ends_with("7 packages in ") || text.contains("7 packages in "),
+            text.contains("              commands   music calibrate, music chart (2)\n"),
+            "{text}"
+        );
+        assert!(
+            text.trim_end().ends_with("16 packages in ") || text.contains("16 packages in "),
             "{text}"
         );
     }
@@ -460,13 +464,16 @@ living = \"*\"
         )
         .unwrap();
         let found = unbuilt_at(&dir.join("flint.toml"), &[]);
-        if cfg!(feature = "living") {
+        if crate::commands::absent::built_with("living") {
             assert_eq!(found, None);
         } else {
             let found = found.expect("a flint without living lacks it");
             assert!(found.packages.contains(&"living".to_string()), "{found:?}");
             let said = found.to_string();
-            assert!(said.contains("without the `living`"), "{said}");
+            // The no-package build lacks the standard ones too (`debug-hud`
+            // first since #1583), so `living` is somewhere in the list
+            assert!(said.contains("built without the `"), "{said}");
+            assert!(said.contains("`living`"), "{said}");
             assert!(said.contains("run `flint build`"), "{said}");
         }
         // With no list there is nothing to hold the build to
@@ -481,6 +488,88 @@ schemas = [\"{schemas}\"]
         .unwrap();
         assert_eq!(unbuilt_at(&dir.join("flint.toml"), &[]), None);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// #1589's done-when for `flint check` (and `flint render`, which ask
+    /// the same): a copy of this tree's engine with `buoy` dropped into its
+    /// `packages/` and the sync not run, listed by a game beside it. This
+    /// flint never heard of buoy's feature, so it lacks the package, and the
+    /// hint names the sync script before `flint build`; once both launchers
+    /// declare the feature, the same package is the plain `flint build`.
+    #[test]
+    fn a_listed_package_the_launchers_dont_know_names_the_sync_script() {
+        let real = built_from();
+        let root = std::env::temp_dir().join(format!("flint-unsynced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = root.join("engine");
+        std::fs::create_dir_all(engine.join("schemas")).unwrap();
+        for entry in std::fs::read_dir(real.join("packages")).unwrap() {
+            let file = entry.unwrap().path().join("package.toml");
+            if file.is_file() {
+                let to = engine
+                    .join("packages")
+                    .join(file.parent().unwrap().file_name().unwrap());
+                std::fs::create_dir_all(&to).unwrap();
+                std::fs::copy(&file, to.join("package.toml")).unwrap();
+            }
+        }
+        std::fs::create_dir_all(engine.join("packages/buoy")).unwrap();
+        std::fs::write(
+            engine.join("packages/buoy/package.toml"),
+            "[package]\nname = \"buoy\"\nversion = \"0.1.0\"\ntier = \"feature\"\n\
+             summary = \"A float on the water\"\nengine = \"^0.1\"\n\n\
+             [build]\nfeatures = [\"buoy\"]\n\n[rust]\nplayer = \"flint-buoy\"\n\n\
+             [provides]\ncrates = [\"flint-buoy\"]\ncomponents = [\"buoy\"]\n",
+        )
+        .unwrap();
+        let launchers = |synced: bool| {
+            for launcher in ["flint-player", "flint-cli"] {
+                let text =
+                    std::fs::read_to_string(real.join("crates").join(launcher).join("Cargo.toml"))
+                        .unwrap();
+                let text = if synced {
+                    text.replacen("[features]", "[features]\nbuoy = []", 1)
+                } else {
+                    text
+                };
+                let to = engine.join("crates").join(launcher);
+                std::fs::create_dir_all(&to).unwrap();
+                std::fs::write(to.join("Cargo.toml"), text).unwrap();
+            }
+        };
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let schemas = flint_core::project::shown(&engine.join("schemas"));
+        std::fs::write(
+            game.join("flint.toml"),
+            format!("[project]\nschemas = [\"{schemas}\"]\n\n[packages]\nbuoy = \"*\"\n"),
+        )
+        .unwrap();
+
+        launchers(false);
+        let found = unbuilt_at(&game.join("flint.toml"), &[]).expect("this flint lacks buoy");
+        // Among others: a flint with no package (CI's headless job) also lacks
+        // the standard tier, which the game gets unlisted (#1645). Those the
+        // launchers declare, so only buoy is unsynced in every build.
+        assert!(found.packages.iter().any(|p| p == "buoy"), "{found:?}");
+        assert_eq!(found.unsynced, ["buoy"]);
+        let hint = found.hint();
+        assert!(
+            hint.contains("run `python3 scripts/package-sync.py` in "),
+            "{hint}"
+        );
+        assert!(hint.contains("then `flint build` in the project"), "{hint}");
+
+        launchers(true);
+        let found = unbuilt_at(&game.join("flint.toml"), &[]).expect("still not built in");
+        assert!(found.unsynced.is_empty(), "{found:?}");
+        let hint = found.hint();
+        assert!(
+            hint.starts_with("run `flint build` in the project"),
+            "{hint}"
+        );
+        assert!(!hint.contains("package-sync"), "{hint}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

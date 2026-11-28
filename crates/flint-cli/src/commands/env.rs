@@ -138,8 +138,10 @@ fn text(shown: &[&Status]) -> String {
 fn book(dir: &Path, check: bool) -> Result<()> {
     if !dir.join("src").is_dir() {
         bail!(
-            "{} has no src/: give the book's folder (the one holding book.toml)",
-            dir.display()
+            "{} has no src/: give the book's folder (the one holding book.toml). The book \
+             is its own repository (#1753): `git clone {} docs/book` at the engine's root",
+            dir.display(),
+            crate::commands::script::book::REPO
         );
     }
     let path = dir.join("src").join(BOOK_PAGE);

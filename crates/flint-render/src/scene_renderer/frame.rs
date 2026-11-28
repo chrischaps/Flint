@@ -73,9 +73,10 @@ pub struct FrameInputs<'a> {
     pub pixels_per_point: f32,
     /// How 2D sprites and screen-anchored entities are placed (ADR 0063).
     pub view_2d: View2d,
-    /// The particles to draw, packed (`ParticleSystem::pack`). `None` draws
-    /// none.
-    pub particles: Option<&'a flint_particles::ParticleSync>,
+    /// The particles to draw: each emitter's packed instances and how they
+    /// draw (`ParticleSync::draw_data`, after `ParticleSystem::pack`; #1615).
+    /// `None` draws none; a frame capture records whether it was given.
+    pub particles: Option<&'a [crate::particles::ParticleDraw<'a>]>,
     /// Depth-tested script lines (ADR 0083), widths in logical points.
     pub world_lines: &'a [flint_core::world_line::WorldLine],
     /// What bends the grass this frame (bend-on-contact). Empty bends none.
@@ -98,6 +99,10 @@ pub struct FrameInputs<'a> {
     /// style is off as at blend 0. Past `MAX_FIELD_SHAPES` the rest are
     /// dropped.
     pub style_field: &'a [flint_core::style_field::FieldShape],
+    /// Each render feature's input this frame, by type (ADR 0141 section
+    /// 6): what a package lends in its `Subsystem::frame_inputs`. Absent:
+    /// that feature is off for the frame.
+    pub features: crate::feature::FeatureInputs<'a>,
 }
 
 /// What a frame debugger's replay leaves out of a frame (#1089,
@@ -210,6 +215,7 @@ impl Default for FrameInputs<'_> {
             ocean_tint: None,
             draw_controls: None,
             style_field: &[],
+            features: Default::default(),
         }
     }
 }
@@ -284,10 +290,9 @@ impl SceneRenderer {
         self.overdraw.wanted = controls.is_some_and(|c| c.overdraw);
         self.take_inputs(queue, inputs);
         self.update_from_world(world, device);
-        match inputs.particles {
-            Some(sync) => self.update_particles_from(device, queue, sync),
-            None => self.update_particles(device, queue, &[]),
-        }
+        self.update_particles(device, queue, inputs.particles.unwrap_or_default());
+        // Each render feature's items for the frame (ADR 0141)
+        self.prepare_features(device, queue, world, &inputs.features);
     }
 
     /// [`prepare`](Self::prepare) again within the frame, for the other half
@@ -583,6 +588,17 @@ impl SceneRenderer {
                 .to_string()
             });
         }
+
+        // The render features placed before the shadows (ADR 0141)
+        self.encode_features(
+            crate::feature::Place::BeforeShadows,
+            device,
+            queue,
+            encoder,
+            &mut scopes,
+            None,
+            None,
+        );
 
         // Shadow pass: render depth from light perspective. It sees every
         // draw (culled per cascade), since a caster outside the view can
@@ -921,6 +937,18 @@ impl SceneRenderer {
             }
             self.tap_pass(device, &mut scopes, encoder, "Scene");
         }
+        // The render features placed after the scene (ADR 0141), against
+        // its single-sample depth
+        self.encode_features(
+            crate::feature::Place::AfterScene,
+            device,
+            queue,
+            encoder,
+            &mut scopes,
+            None,
+            Some(depth_view),
+        );
+
         // A replay's draw times (#1203) toward their read-back, and its
         // overdraw view of the pass just drawn
         self.draw_times.resolve(encoder);
@@ -1085,6 +1113,18 @@ impl SceneRenderer {
             scopes.skip("Selection outline", || "nothing selected".to_string());
         }
 
+        // The render features placed over the finished frame (ADR 0141),
+        // where world lines draw
+        self.encode_features(
+            crate::feature::Place::OverFrame,
+            device,
+            queue,
+            encoder,
+            &mut scopes,
+            Some(target_view),
+            Some(surface_depth_view),
+        );
+
         // World lines (ADR 0083) go over the finished image, tested against
         // the frame's single-sample depth. Without the HDR chain an MSAA depth
         // is never resolved, so they're skipped there.
@@ -1172,6 +1212,7 @@ impl SceneRenderer {
     /// `gpu objects` frame note when it created any.
     pub fn frame_submitted(&mut self) {
         flint_core::scope!("frame_submitted");
+        self.features_submitted();
         let now = crate::gpu_counts::totals();
         self.frame_gpu_calls = now.since(&self.gpu_calls_at);
         self.gpu_calls_at = now;

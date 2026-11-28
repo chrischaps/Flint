@@ -428,13 +428,13 @@ impl Escape {
     }
 }
 
-/// Whether a left click catches the cursor for mouse look: in a scene with
-/// a first-person player, while the cursor is free and the game state runs
-/// physics. A pause menu's state stops physics (`menu::toggle_pause` pushes
+/// Whether a left click catches the cursor for mouse look: in a scene whose
+/// player looks with the mouse (`PlayerView::mouse_look`), while the cursor
+/// is free and the game state runs physics. A pause menu's state stops physics (`menu::toggle_pause` pushes
 /// `paused`), and then a click is the menu's: catching the cursor there
 /// would hide the pointer over the buttons it was meant for (#1228).
-pub(crate) fn click_captures(cursor_captured: bool, has_player: bool, physics_runs: bool) -> bool {
-    !cursor_captured && has_player && physics_runs
+pub(crate) fn click_captures(cursor_captured: bool, mouse_look: bool, physics_runs: bool) -> bool {
+    !cursor_captured && mouse_look && physics_runs
 }
 
 /// The axes read again when the window regains focus.
@@ -454,6 +454,13 @@ impl ApplicationHandler for PlayerApp {
         // No window yet means first launch. (On the web the window exists
         // while the device is still on its way; don't start twice.)
         if self.window.is_none() && self.render_context.is_none() {
+            // A game's own binary that lacks a package its project lists
+            // stops here, naming `flint build`, as `flint-player` does in
+            // `prepare` (#1532)
+            if !self.hold_packages_to_the_build() {
+                event_loop.exit();
+                return;
+            }
             // Hot reload's polls are answered by a watcher thread from here
             // on, so none of them waits on the disk in a frame (#633); a
             // no-op after `--no-hot-reload` (`file_watch::disable`)
@@ -557,9 +564,7 @@ impl ApplicationHandler for PlayerApp {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
-                if !self
-                    .subsystems_take_input(super::subsystem::PlayerInput::Click { state, button })
-                {
+                if !self.subsystems_take_input(super::subsystem::click_of(state, button)) {
                     self.handle_mouse_input(state, button);
                 }
             }
@@ -894,11 +899,7 @@ impl PlayerApp {
     /// Whether egui sees input before the game: whenever it can have
     /// interactive UI on screen, an open debug panel or an extension's ui().
     fn egui_sees_input(&self) -> bool {
-        #[cfg(feature = "debug-hud")]
-        let any_panel_open = self.debug_panels.iter().any(|p| p.is_open());
-        #[cfg(not(feature = "debug-hud"))]
-        let any_panel_open = false;
-        any_panel_open || !self.extensions.is_empty()
+        self.panels_open() > 0 || !self.extensions.is_empty()
     }
 
     /// An event from `--input-script`, routed as a real device's would be.
@@ -1034,9 +1035,7 @@ impl PlayerApp {
         }
         match event {
             WindowEvent::MouseInput { state, button, .. } => {
-                if !self
-                    .subsystems_take_input(super::subsystem::PlayerInput::Click { state, button })
-                {
+                if !self.subsystems_take_input(super::subsystem::click_of(state, button)) {
                     self.handle_mouse_input(state, button);
                 }
             }
@@ -1076,18 +1075,13 @@ impl PlayerApp {
             .runs(flint_runtime::state::PHYSICS);
         if click_captures(
             self.focus.cursor_captured,
-            self.core.physics.has_player_entity(),
+            self.core.player_view().mouse_look,
             physics_runs,
         ) && state == ElementState::Pressed
             && button == MouseButton::Left
+            && self.panels_open() == 0
         {
-            #[cfg(feature = "debug-hud")]
-            let panel_open = self.debug_panels.iter().any(|p| p.is_open());
-            #[cfg(not(feature = "debug-hud"))]
-            let panel_open = false;
-            if !panel_open {
-                self.capture_cursor();
-            }
+            self.capture_cursor();
         }
     }
 
