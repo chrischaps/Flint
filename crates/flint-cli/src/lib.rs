@@ -331,6 +331,10 @@ fn points_of(extensions: &[Box<dyn CliExtension>]) -> flint_package::cli::Points
     // the hosts that have none of their own (the scene viewer). The model
     // still is the rig package's to register (#1621)
     points.insert(flint_player::packages::registry().scene_binders());
+    // The packages' render features (ADR 0141, #1736), which `flint
+    // render` and `flint edit` make their renderers' from; an extension
+    // may add its own after
+    points.insert(flint_player::packages::registry().render_features());
     for extension in extensions {
         extension.register(&mut points);
     }

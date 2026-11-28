@@ -94,9 +94,22 @@ pub struct RenderDebugPanel {
     /// by a host that fades looks ([`offer_look_fade`](Self::offer_look_fade)).
     pub look_seconds: f32,
     fades_looks: bool,
+    /// Each render feature's knobs (ADR 0141 section 10, #1736): a
+    /// section a feature, mirrored and written back by
+    /// [`sync_features`](Self::sync_features).
+    features: Vec<FeatureRows>,
     flags: RenderPanelFlags,
     open: bool,
     dirty: bool,
+}
+
+/// One render feature's F4 section: its knobs' descriptors and the values
+/// the panel shows, with the ones a hand moved since the last sync.
+struct FeatureRows {
+    name: &'static str,
+    knobs: &'static [flint_render::feature::Knob],
+    values: Vec<Option<flint_render::feature::KnobValue>>,
+    edited: Vec<bool>,
 }
 
 impl RenderDebugPanel {
@@ -127,9 +140,72 @@ impl RenderDebugPanel {
             look_seconds: 0.0,
             fades_looks: false,
             flags: RenderPanelFlags::default(),
+            features: Vec::new(),
             open: false,
             dirty: false,
         }
+    }
+
+    /// Write the feature knobs a hand moved into `renderer`'s features,
+    /// then mirror every feature's knobs (ADR 0141 section 10): the panel
+    /// draws a section a feature from its descriptors, so it names none.
+    /// Call once a frame, as [`refresh`](Self::refresh) is.
+    pub fn sync_features(&mut self, renderer: &mut flint_render::SceneRenderer) {
+        for rows in &mut self.features {
+            for (i, knob) in rows.knobs.iter().enumerate() {
+                if !std::mem::take(&mut rows.edited[i]) {
+                    continue;
+                }
+                if let (Some(value), Some(slot)) = (
+                    rows.values[i],
+                    renderer.feature_knob_mut(rows.name, knob.key),
+                ) {
+                    slot.set(value);
+                }
+            }
+        }
+        let listed: Vec<_> = renderer.feature_knobs().collect();
+        self.features = listed
+            .into_iter()
+            .filter(|(_, knobs)| !knobs.is_empty())
+            .map(|(name, knobs)| FeatureRows {
+                name,
+                knobs,
+                values: knobs
+                    .iter()
+                    .map(|k| renderer.feature_knob_mut(name, k.key).map(|m| m.get()))
+                    .collect(),
+                edited: vec![false; knobs.len()],
+            })
+            .collect();
+    }
+
+    /// The features' sections, as the panel draws them: each feature's
+    /// name and its knobs' labels (for the tests and a host's own list).
+    pub fn feature_sections(&self) -> Vec<(&'static str, Vec<&'static str>)> {
+        self.features
+            .iter()
+            .map(|r| (r.name, r.knobs.iter().map(|k| k.label).collect()))
+            .collect()
+    }
+
+    /// Set a feature knob as a hand would (the tests' and a script's way
+    /// in): written at the next [`sync_features`](Self::sync_features).
+    pub fn edit_feature_knob(
+        &mut self,
+        feature: &str,
+        key: &str,
+        value: flint_render::feature::KnobValue,
+    ) -> bool {
+        let Some(rows) = self.features.iter_mut().find(|r| r.name == feature) else {
+            return false;
+        };
+        let Some(i) = rows.knobs.iter().position(|k| k.key == key) else {
+            return false;
+        };
+        rows.values[i] = Some(value);
+        rows.edited[i] = true;
+        true
     }
 
     /// Mirror live renderer state into the widgets. No-op while the panel
@@ -478,6 +554,11 @@ impl RenderDebugPanel {
             }
         });
 
+        // A section a render feature, from its knobs (ADR 0141, #1736)
+        for rows in &mut self.features {
+            section(ui, rows.name, false, |ui| feature_rows(ui, rows));
+        }
+
         section(ui, "Camera", false, |ui| {
             let r = ui.horizontal(|ui| {
                 ui.label("Vertical FOV");
@@ -609,6 +690,39 @@ fn boil_status(boil: &flint_core::field_frame::BoilFrame) -> String {
 /// one spanning decades), a drag value, a colour or three channels, its
 /// help on hover. A value the scene set past the range is shown as it is
 /// and only clamped once the slider is moved.
+/// One feature's knobs as widgets: a checkbox, a slider over its range or
+/// a colour, each marking its knob edited when a hand moves it.
+fn feature_rows(ui: &mut egui::Ui, rows: &mut FeatureRows) {
+    use flint_render::feature::KnobValue as V;
+    for (i, knob) in rows.knobs.iter().enumerate() {
+        let Some(value) = &mut rows.values[i] else {
+            continue;
+        };
+        let (lo, hi) = knob.range;
+        let moved = match value {
+            V::Bool(v) => ui.checkbox(v, knob.label).changed(),
+            V::F32(v) => ui
+                .add(egui::Slider::new(v, lo..=hi).text(knob.label))
+                .changed(),
+            V::U32(v) => ui
+                .add(egui::Slider::new(v, lo as u32..=hi as u32).text(knob.label))
+                .changed(),
+            V::Rgb(v) => {
+                ui.horizontal(|ui| {
+                    let moved = ui.color_edit_button_rgb(v).changed();
+                    ui.label(knob.label);
+                    moved
+                })
+                .inner
+            }
+        };
+        if !knob.help.is_empty() {
+            ui.label(egui::RichText::new(knob.help).small().weak());
+        }
+        rows.edited[i] |= moved;
+    }
+}
+
 fn param_widget(ui: &mut egui::Ui, pp: &mut PostProcessConfig, param: &PostParam) -> bool {
     let Some(field) = pp.param_mut(param.key) else {
         return false;
@@ -725,6 +839,7 @@ impl DebugPanel for RenderDebugPanel {
     /// through, each group by its flag (the costly ones only when asked).
     fn sync(&mut self, ctx: &mut PanelCtx) {
         let renderer = &mut *ctx.renderer;
+        self.sync_features(renderer);
         ctx.host.freeze_scripts = Some(self.freeze_scripts);
         if self.dirty {
             let flags = self.take_flags();

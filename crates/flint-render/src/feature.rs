@@ -675,6 +675,39 @@ pub enum KnobMut<'a> {
     Rgb(&'a mut [f32; 3]),
 }
 
+/// A knob's value, held apart from the feature (the render panel's mirror).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KnobValue {
+    Bool(bool),
+    F32(f32),
+    U32(u32),
+    Rgb([f32; 3]),
+}
+
+impl KnobMut<'_> {
+    /// What it holds now.
+    pub fn get(&self) -> KnobValue {
+        match self {
+            KnobMut::Bool(v) => KnobValue::Bool(**v),
+            KnobMut::F32(v) => KnobValue::F32(**v),
+            KnobMut::U32(v) => KnobValue::U32(**v),
+            KnobMut::Rgb(v) => KnobValue::Rgb(**v),
+        }
+    }
+
+    /// Write `value`; one of another kind is left out, and `false` says so.
+    pub fn set(self, value: KnobValue) -> bool {
+        match (self, value) {
+            (KnobMut::Bool(v), KnobValue::Bool(x)) => *v = x,
+            (KnobMut::F32(v), KnobValue::F32(x)) => *v = x,
+            (KnobMut::U32(v), KnobValue::U32(x)) => *v = x,
+            (KnobMut::Rgb(v), KnobValue::Rgb(x)) => *v = x,
+            _ => return false,
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

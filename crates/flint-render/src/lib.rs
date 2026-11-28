@@ -24,6 +24,8 @@ mod context;
 mod debug;
 pub mod entity_style;
 pub mod feature;
+#[cfg(feature = "test-support")]
+pub mod feature_swatch;
 mod file_watch;
 pub mod frame_capture;
 #[cfg(not(target_arch = "wasm32"))]
