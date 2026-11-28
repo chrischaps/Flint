@@ -66,5 +66,5 @@ colour before it becomes albedo or per-vertex light.
   `crates/flint-render/src/shader.wgsl`, `schemas/components/material.toml`,
   `crates/flint-render/tests/runtime_mesh.rs`
   (`vertex_tint_colours_light_and_surface_after_upload`)
-- Book: [Rendering](../book/src/concepts/rendering.md), "Tinting vertex
+- Book: [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html), "Tinting vertex
   colours per entity"

@@ -66,5 +66,5 @@ visuals.
   `crates/flint-render/src/world_line_pipeline.rs`,
   `world_line_shader.wgsl`, `crates/flint-render/src/scene_renderer/mod.rs`
   (`render_world_lines`); book:
-  [Scripting](../book/src/concepts/scripting.md) (Lines in the world),
-  [Rendering](../book/src/concepts/rendering.md) (World lines)
+  [Scripting](https://docs.chaps.dev/flint/concepts/scripting.html) (Lines in the world),
+  [Rendering](https://docs.chaps.dev/flint/concepts/rendering.html) (World lines)

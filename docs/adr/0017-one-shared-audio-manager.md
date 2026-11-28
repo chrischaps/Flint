@@ -90,5 +90,5 @@ F2: 0.000 ms stem skew across full runs with a spatial one-shot every 2 s
   `crates/flint-player/src/player_app/state.rs` (`MusicState`),
   `crates/flint-player/src/player_app/transition.rs`,
   [ADR 0117](0117-player-subsystems-and-one-game-step.md),
-  [Audio](../book/src/concepts/audio.md),
+  [Audio](https://docs.chaps.dev/flint/concepts/audio.html),
   [Music Sessions](../../packages/music/docs/concepts/music-sessions.md), "Lifecycle"

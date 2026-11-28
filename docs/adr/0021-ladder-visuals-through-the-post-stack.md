@@ -64,6 +64,6 @@ Not recorded in the surviving text.
   (`LadderPostBase`, `merge_ladder_postprocess`, `MUSIC_BLUR_SCALE`),
   `crates/flint-render/src/composite_shader.wgsl`,
   `crates/flint-script/src/api/post_process.rs` (`set_desaturation`),
-  [Post-Processing](../book/src/concepts/post-processing.md),
+  [Post-Processing](https://docs.chaps.dev/flint/concepts/post-processing.html),
   [Music Sessions](../../packages/music/docs/concepts/music-sessions.md), "Post-Processing
   Integration"

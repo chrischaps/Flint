@@ -78,4 +78,4 @@ The Capitol, offline, 1280×720, `--stats`: vsync on, 60 fps, GPU 1.16 ms
   `crates/flint-render/src/scene_renderer/mod.rs` (`set_gpu_timing`,
   `encode_gpu_timings`, `frame_submitted`),
   `crates/flint-render/src/render_stats.rs`, `crates/flint-render/tests/gpu_timer.rs`
-- Book: [Profiling](../book/src/guides/profiling.md)
+- Book: [Profiling](https://docs.chaps.dev/flint/guides/profiling.html)

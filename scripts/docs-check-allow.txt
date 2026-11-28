@@ -1,0 +1,26 @@
+# What `python scripts/docs-check.py` (#375) lets through in Flint's own
+# files: names a CLAUDE.md, the README, an init template or a package's page
+# writes that aren't drift. The book's pages have their own list, in the
+# book's repository (docs/book/docs-check-allow.txt, #1753).
+#
+#   page: name name ...   allowed on that page (from the repo root for a
+#                         CLAUDE.md; a package's page by its book path,
+#                         `concepts/procgen.md`)
+#   name                  allowed on every page; keep these rare
+#
+# A name is a style (`greyscale`), a flag (`--foo`), a command's word
+# (`playtest` for `flint playtest`) or a package (`living`). Everything else
+# the check reports is a page that says what the code doesn't: fix the page,
+# don't list it here.
+
+# What `flint export web` / `flint bundle` write inside a flint-examples
+# clone (#984), cited as the paths they land at
+scripts/CLAUDE.md: dist/web    # its export web line, moved from the root by #992
+
+# A command a plan names before it exists (#714)
+crates/flint-player/CLAUDE.md: playtest
+
+# Package names that stand for any package (#1337): placeholders in the
+# notes (`x = "*"`, `name = "*"`, `InUse::on`)
+crates/flint-cli/CLAUDE.md: name x
+crates/flint-core/CLAUDE.md: on x

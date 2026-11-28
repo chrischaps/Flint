@@ -45,5 +45,5 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-scene/src/format.rs` (`preload_audio`),
   `crates/flint-player/src/player_app/scene_loading.rs`,
   `crates/flint-player/src/player_app/state.rs` (`SceneSettings`)
-- Book: [Scenes](../book/src/concepts/scenes.md);
-  [Audio](../book/src/concepts/audio.md), "Preloading"
+- Book: [Scenes](https://docs.chaps.dev/flint/concepts/scenes.html);
+  [Audio](https://docs.chaps.dev/flint/concepts/audio.html), "Preloading"

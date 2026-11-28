@@ -65,5 +65,5 @@ held flat over about 1,400 rebuilds of the water.
 - Code now: `crates/flint-render/src/scene_renderer/mod.rs`
   (`remove_mesh`, `cull_draws_to_camera`), `crates/flint-player/src/extension.rs`
   (`ExtensionGpu`, `attach_mesh`); book:
-  [Player Extensions](../book/src/guides/player-extensions.md), "Meshes at
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Meshes at
   runtime"

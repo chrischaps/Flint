@@ -66,5 +66,5 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-render/src/composite_shader.wgsl`
   (`height_fog_depth`), `crates/flint-render/src/postprocess.rs`
   (`PostProcessConfig`), `crates/flint-scene/src/format.rs`
-- Book: [Post-processing](../book/src/concepts/post-processing.md), fog;
-  [Formats](../book/src/formats/overview.md)
+- Book: [Post-processing](https://docs.chaps.dev/flint/concepts/post-processing.html), fog;
+  [Formats](https://docs.chaps.dev/flint/formats/overview.html)

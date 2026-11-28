@@ -124,5 +124,5 @@ What egui and eframe say, from their source in the cargo registry
 - Code: `crates/flint-player/src/extension.rs` (`PlayerExtension::ui`,
   `root_ui`, `draw_ui`), `crates/flint-player/src/player_app/frame.rs`,
   tests in `crates/flint-player/src/player_app/extension_tests.rs`; book:
-  [Player Extensions](../book/src/guides/player-extensions.md), "Game UI with egui", and
-  [Upgrading the Engine](../book/src/guides/upgrading-the-engine.md), "The game UI hook"
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Game UI with egui", and
+  [Upgrading the Engine](https://docs.chaps.dev/flint/guides/upgrading-the-engine.html), "The game UI hook"

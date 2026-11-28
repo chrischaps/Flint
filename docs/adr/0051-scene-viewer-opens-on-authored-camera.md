@@ -48,4 +48,4 @@ Not recorded in the surviving text.
 - Code now: `crates/flint-viewer/src/app.rs` (`seed_camera_from_scene`,
   `auto_orbit`), `crates/flint-cli/src/commands/edit_router.rs`
   (`EditArgs::auto_orbit`)
-- Book: [Viewing](../book/src/getting-started/viewing.md)
+- Book: [Viewing](https://docs.chaps.dev/flint/getting-started/viewing.html)

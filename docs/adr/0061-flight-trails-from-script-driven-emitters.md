@@ -61,4 +61,4 @@ Not recorded in the surviving text.
 - Vault: "2026-09-04 Flint Particles V2 Effect Assets And Editor"
 - Code now: `crates/flint-particles/src/emitter.rs` (`shape_offset`,
   `shape_axis_u`, `local_axes`), `schemas/components/particle_emitter.toml`
-- Book: [Particles](../book/src/concepts/particles.md)
+- Book: [Particles](https://docs.chaps.dev/flint/concepts/particles.html)

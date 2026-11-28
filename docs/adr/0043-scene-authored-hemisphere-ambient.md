@@ -58,4 +58,4 @@ Not recorded in the surviving text.
   `reset_ambient`, `apply_ambient_override`),
   `crates/flint-scene/src/format.rs` (`EnvironmentDef`),
   `crates/flint-player/src/player_app/scene_entry.rs`,
-  [Lighting](../book/src/concepts/lighting.md), "The environment block"
+  [Lighting](https://docs.chaps.dev/flint/concepts/lighting.html), "The environment block"

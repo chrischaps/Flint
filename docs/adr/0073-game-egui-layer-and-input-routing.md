@@ -67,6 +67,6 @@ before.
   "2026-10-11 Capitol Flint Spike Inscribes The Capitol"
 - Code now: `crates/flint-player/src/player_app/egui_input.rs`,
   `crates/flint-player/src/player_app/events.rs`; book:
-  [Input Gates](../book/src/concepts/input-gates.md),
-  [Player Extensions](../book/src/guides/player-extensions.md), "Game UI
+  [Input Gates](https://docs.chaps.dev/flint/concepts/input-gates.html),
+  [Player Extensions](https://docs.chaps.dev/flint/guides/player-extensions.html), "Game UI
   with egui"

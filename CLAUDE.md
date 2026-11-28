@@ -140,13 +140,13 @@ A bullet below that names a feature in a line or two has its full text in one of
 
 ## Documentation Pipeline
 
-A change a game can notice (a scene or schema key, a script function, a CLI flag, a format, a look) gets a changelog fragment, `bash scripts/changelog.sh new <issue> <slug>`, never an edit to `CHANGELOG.md` (#788). A change to what the book (`docs/book`) describes updates the book in the same PR, checked against the code.
+A change a game can notice (a scene or schema key, a script function, a CLI flag, a format, a look) gets a changelog fragment, `bash scripts/changelog.sh new <issue> <slug>`, never an edit to `CHANGELOG.md` (#788). A change the book describes gets a flint-book PR too, checked against the code.
 
 ## Project Structure
 
 - `schemas/` -- engine schemas, `schemas/examples/` the examples' room-builder layer; `styles/` style guides, looks; `packages/` manifests
 - `flint-examples/` -- the examples, their own repository (#984): clone it here (gitignored). `tests/fixtures/scenes/` -- frozen scenes the goldens load
-- `showcase_game/` -- the example game; `docs/book/` the book, `docs/design/` notes, `docs/adr/` ADRs
+- `showcase_game/` -- the example game; `docs/design/` notes, `docs/adr/` ADRs; `docs/book/` the book's clone (flint-book, #1753)
 - **Every byte here is in every game** (ADR 0122): `scripts/size-check.py` caps the tree and its root (`scripts/CLAUDE.md`)
 
 <!-- claims:begin (from chrischaps/Dashboard skills/setup-claims; re-run its install.sh to update) -->

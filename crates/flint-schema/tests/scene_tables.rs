@@ -119,33 +119,40 @@ fn schemas_components_holds_only_components() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(tables.contains("wooze") && tables.contains("post_process"));
-    assert_eq!(
-        tables,
-        book_tables(),
-        "the engine's scene tables against the ones the book's Scene-level tables \
-         section names (docs/book/src/concepts/schemas.md): a new table needs its line there"
-    );
+    // The book is its own repository (#1753), cloned at docs/book; its CI
+    // runs this test with it in place. Without it there is nothing to hold
+    if let Some(named) = book_tables() {
+        assert_eq!(
+            tables, named,
+            "the engine's scene tables against the ones the book's Scene-level tables \
+             section names (docs/book/src/concepts/schemas.md, in chrischaps/flint-book): \
+             a new table needs its line there"
+        );
+    } else {
+        eprintln!("no book at docs/book: the scene tables' sentence is left to the book's CI");
+    }
     assert!(components.len() > 40 && !components.contains("wooze"));
 }
 
 /// The tables the book names in its one sentence listing them: every
 /// `` `[name]` `` on the line that opens "A scene file has tables". Was a
 /// count in this file, which #880's `panels` broke while the book's list
-/// went on naming five (#928).
-fn book_tables() -> BTreeSet<String> {
+/// went on naming five (#928). None with no book cloned at docs/book.
+fn book_tables() -> Option<BTreeSet<String>> {
     let page = repo().join("docs/book/src/concepts/schemas.md");
-    let text = std::fs::read_to_string(&page).unwrap();
+    let text = std::fs::read_to_string(&page).ok()?;
     let line = text
         .lines()
         .find(|l| l.starts_with("A scene file has tables that belong to no entity:"))
         .unwrap_or_else(|| panic!("{}: no sentence listing the scene tables", page.display()));
     // The sentence alone: the next says each is a `[table.<name>]`
     let sentence = line.split_once(". ").map_or(line, |(first, _)| first);
-    sentence
+    let named = sentence
         .split("`[")
         .skip(1)
         .filter_map(|rest| rest.split_once("]`").map(|(name, _)| name.to_string()))
-        .collect()
+        .collect();
+    Some(named)
 }
 
 /// The registry loads them from `scene/`, with no lint, and each declares
