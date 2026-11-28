@@ -13,6 +13,10 @@ default = ["static-dxc"]
 # Windows with MSVC only; a no-op everywhere else. Its build fetches one
 # archive per machine (vendor/static-dxc/build.rs says from where).
 static-dxc = ["wgpu/static-dxc", "dep:mach-dxcompiler-rs"]
+# A render feature for the hosts' tests (`feature_swatch`, #1736): a flat
+# magenta square a host test registers on the package list. Dev-dependencies
+# turn it on; no build of a game has it.
+test-support = []
 
 [dependencies]
 flint-core = { workspace = true }

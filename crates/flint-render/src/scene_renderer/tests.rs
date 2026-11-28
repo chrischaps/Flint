@@ -110,6 +110,7 @@ fn a_render_scale_step_keeps_the_style_targets() {
         super::RendererConfig {
             show_grid: false,
             sample_count: 1,
+            ..Default::default()
         },
     );
     let probe = |r: &super::SceneRenderer| {

@@ -217,7 +217,8 @@ impl SceneRenderer {
                 | Draw::Echo(_)
                 | Draw::Billboard(_)
                 | Draw::Terrain(_)
-                | Draw::Particles(_) => None,
+                | Draw::Particles(_)
+                | Draw::Feature(_) => None,
             };
             let out = lod.is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale));
             item.set_lod_culled(out);
@@ -238,6 +239,12 @@ impl SceneRenderer {
         for item in self.draws.iter_mut() {
             let out = match &item.draw {
                 Draw::Static(d) => !d.is_wireframe && !draw_visible(d, frustum),
+                // Its kind's answer (ADR 0141): by its bounds, or never
+                Draw::Feature(d) => {
+                    d.answers.cull == crate::feature::Cull::Bounds
+                        && d.bounds
+                            .is_some_and(|(min, max)| !frustum.aabb_visible(min, max))
+                }
                 Draw::Skinned(_)
                 | Draw::Echo(_)
                 | Draw::Billboard(_)
@@ -447,7 +454,12 @@ impl SceneRenderer {
             let woozy = match &item.draw {
                 Draw::Static(d) => !d.is_wireframe,
                 Draw::Skinned(_) => true,
-                Draw::Echo(_) | Draw::Billboard(_) | Draw::Terrain(_) | Draw::Particles(_) => false,
+                // A feature's vertex stage is its own (ADR 0141 section 4)
+                Draw::Echo(_)
+                | Draw::Billboard(_)
+                | Draw::Terrain(_)
+                | Draw::Particles(_)
+                | Draw::Feature(_) => false,
             };
             let Some(wooze) = drift(item.entity).filter(|_| woozy) else {
                 continue;
@@ -460,7 +472,11 @@ impl SceneRenderer {
                     any_standard = true;
                 }
                 Draw::Skinned(_) => any_skinned = true,
-                Draw::Echo(_) | Draw::Billboard(_) | Draw::Terrain(_) | Draw::Particles(_) => {}
+                Draw::Echo(_)
+                | Draw::Billboard(_)
+                | Draw::Terrain(_)
+                | Draw::Particles(_)
+                | Draw::Feature(_) => {}
             }
             item.vertex = VertexStage::Wooze(wooze);
         }

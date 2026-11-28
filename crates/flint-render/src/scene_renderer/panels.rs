@@ -34,6 +34,10 @@ pub(crate) struct ViewSlot {
     surface_size: (u32, u32),
     style_passes: super::style_mask::StylePasses,
     selection_outline: Option<crate::selection_outline::SelectionOutline>,
+    /// Each render feature's size-keyed state (ADR 0141 section 13), what
+    /// its `new_view` made, by the renderer's feature order; `None` for a
+    /// feature that keeps none.
+    features: Vec<Option<Box<dyn std::any::Any + Send>>>,
 }
 
 /// One panel's picture, its depth and its view of the frame.
@@ -369,7 +373,10 @@ impl SceneRenderer {
         });
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let picture_bind = compositor.picture_bind(device, &color_view);
-        let mut slot = ViewSlot::default();
+        let mut slot = ViewSlot {
+            features: self.features.list.iter().map(|f| f.new_view()).collect(),
+            ..Default::default()
+        };
         self.swap_view(&mut slot);
         self.resize_postprocess(device, size.0, size.1);
         self.swap_view(&mut slot);
@@ -401,6 +408,12 @@ impl SceneRenderer {
         swap(&mut self.surface_size, &mut slot.surface_size);
         self.style_mask.swap_passes(&mut slot.style_passes);
         swap(&mut self.selection_outline, &mut slot.selection_outline);
+        // Each feature trades its own (ADR 0141 section 13)
+        for (feature, view) in self.features.list.iter_mut().zip(&mut slot.features) {
+            if let Some(view) = view {
+                feature.swap_view(view);
+            }
+        }
     }
 }
 

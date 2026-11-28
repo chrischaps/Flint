@@ -343,6 +343,12 @@ jobs:
       - name: cargo test -p flint-render --test stylize
         run: cargo test -p flint-render --test stylize
 
+      # The render-feature seam's toy (ADR 0141, #1736): every point of the
+      # seam a package's render half joins, on WARP, as every move lands on it
+      - name: cargo test -p flint-render --test feature_seam
+        if: success() || failure()
+        run: cargo test -p flint-render --test feature_seam
+
       # Even when the GPU tests failed: one regression should show in both,
       # and the goldens' numbers are the cross-adapter record
       - name: cargo test -p flint-cli --test render_goldens

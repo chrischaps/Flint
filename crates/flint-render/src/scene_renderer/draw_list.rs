@@ -37,6 +37,9 @@ pub(super) enum Draw {
     Terrain(u32),
     /// Draw `n` of the frame's particle upload (`particle_draws`).
     Particles(u32),
+    /// A render feature's draw (ADR 0141, #1736): what every pass does
+    /// with it is its kind's answers (`FeatureDraw::answers`).
+    Feature(crate::feature::FeatureDraw),
 }
 
 impl Draw {
@@ -50,13 +53,14 @@ impl Draw {
             Draw::Billboard(_) => "Billboard",
             Draw::Terrain(_) => "Terrain chunk",
             Draw::Particles(_) => "Particles",
+            Draw::Feature(d) => d.answers.name,
         }
     }
 }
 
 /// How an item's colour goes onto what's behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Blend {
+pub enum Blend {
     /// Replaces it, and writes depth. Billboards are opaque: their alpha
     /// only cuts them out.
     Opaque,
@@ -165,10 +169,11 @@ impl DrawItem {
         }
     }
 
-    /// The layer it is kept and drawn in.
-    pub fn layer(&self) -> Layer {
+    /// The slot it is kept and drawn in: a core layer, or its feature
+    /// kind's.
+    pub fn slot(&self) -> Slot {
         let opaque = self.blend == Blend::Opaque;
-        match &self.draw {
+        Slot::Layer(match &self.draw {
             Draw::Terrain(_) => Layer::Terrain,
             Draw::Static(_) if opaque => Layer::OpaqueStatic,
             Draw::Static(_) => Layer::BlendedStatic,
@@ -177,6 +182,17 @@ impl DrawItem {
             Draw::Billboard(_) => Layer::Billboard,
             Draw::Echo(_) => Layer::Echo,
             Draw::Particles(_) => Layer::Particles,
+            Draw::Feature(d) => return Slot::Kind(d.slot),
+        })
+    }
+
+    /// Its slot's name as a debug group (#1083) and in the description:
+    /// its layer's, or its feature kind's.
+    pub fn slot_label(&self) -> &'static str {
+        match (&self.draw, self.slot()) {
+            (Draw::Feature(d), _) => d.answers.name,
+            (_, Slot::Layer(layer)) => layer.label(),
+            (_, _) => "",
         }
     }
 
@@ -274,7 +290,7 @@ impl Layer {
         Layer::Particles,
     ];
 
-    fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         self as usize
     }
 
@@ -294,10 +310,67 @@ impl Layer {
     }
 }
 
-/// The frame's draws, a vector a layer, each kept across frames.
-#[derive(Default)]
+/// One place in the scene pass's order (ADR 0141 section 2): a core
+/// layer, a feature kind's items, or a draw of the core's or a feature's
+/// that is no item. The list keeps the pass's whole order as these, so the
+/// main pass, the draw limit and the frame's description walk one order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slot {
+    Layer(Layer),
+    /// A feature kind's items (every feature's kinds, numbered in order).
+    Kind(u16),
+    /// The grass, after the terrain (Ground 20).
+    Grass,
+    /// The ocean and water bodies (Water 10).
+    Water,
+    /// The 2D sprite batches (Sprites 10).
+    Sprites,
+    /// A feature's draw at a scene band that is no item (ADR 0141's
+    /// grass and ocean, once they move).
+    Placed {
+        feature: u16,
+        band: crate::feature::Band,
+    },
+}
+
+/// Which of the scene pass's bands a slot draws in: what decides the
+/// phase (`RenderPhase`) it draws in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Ground,
+    Water,
+    /// The opaque meshes and the billboards; the grid goes after them.
+    Opaque,
+    Sprites,
+    Blended,
+}
+
+/// The order with no feature: the core's own.
+pub(super) const CORE_ORDER: [(Stage, Slot); 11] = [
+    (Stage::Ground, Slot::Layer(Layer::Terrain)),
+    (Stage::Ground, Slot::Grass),
+    (Stage::Water, Slot::Water),
+    (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
+    (Stage::Opaque, Slot::Layer(Layer::OpaqueSkinned)),
+    (Stage::Opaque, Slot::Layer(Layer::Billboard)),
+    (Stage::Sprites, Slot::Sprites),
+    (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
+    (Stage::Blended, Slot::Layer(Layer::BlendedSkinned)),
+    (Stage::Blended, Slot::Layer(Layer::Echo)),
+    (Stage::Blended, Slot::Layer(Layer::Particles)),
+];
+
+/// The frame's draws, a vector a layer and one a feature kind, each kept
+/// across frames, walked in the scene pass's order.
 pub(super) struct DrawList {
     layers: [Vec<DrawItem>; Layer::COUNT],
+    /// Each feature kind's items (ADR 0141), by kind slot.
+    kinds: Vec<Vec<DrawItem>>,
+    /// Which kinds sort back to front for each camera.
+    kind_sorts: Vec<bool>,
+    /// The scene pass's order: every layer once, every kind once, and the
+    /// draws between them that are no item.
+    order: Vec<(Stage, Slot)>,
     /// Each drawn entity's name, for the draw markers GPU debuggers show
     /// (#1083). Filled only while they are on, and kept, so a frame copies
     /// only a name that is new or changed (ids are never reused).
@@ -319,7 +392,57 @@ struct Controls {
     sprites: usize,
 }
 
+impl Default for DrawList {
+    fn default() -> Self {
+        Self {
+            layers: Default::default(),
+            kinds: Vec::new(),
+            kind_sorts: Vec::new(),
+            order: CORE_ORDER.to_vec(),
+            names: HashMap::new(),
+            controls: None,
+        }
+    }
+}
+
 impl DrawList {
+    /// The features' kinds and the order with them in it, from the
+    /// renderer's features at its build. `sorts[k]`: kind `k` sorts back to
+    /// front.
+    pub fn set_kinds(&mut self, order: Vec<(Stage, Slot)>, sorts: Vec<bool>) {
+        self.kinds = sorts.iter().map(|_| Vec::new()).collect();
+        self.kind_sorts = sorts;
+        self.order = order;
+    }
+
+    /// The scene pass's order.
+    pub fn order(&self) -> &[(Stage, Slot)] {
+        &self.order
+    }
+
+    /// The items a slot holds (none for a draw that is no item).
+    pub fn slot(&self, slot: Slot) -> &[DrawItem] {
+        match slot {
+            Slot::Layer(layer) => &self.layers[layer.index()],
+            Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
+            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => &[],
+        }
+    }
+
+    fn slot_mut(&mut self, slot: Slot) -> Option<&mut Vec<DrawItem>> {
+        match slot {
+            Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
+            Slot::Kind(k) => self.kinds.get_mut(k as usize),
+            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => None,
+        }
+    }
+
+    /// The kinds `range` (one feature's), to empty and push its frame's
+    /// items into: a feature's items last a frame.
+    pub fn kinds_mut(&mut self, range: std::ops::Range<usize>) -> &mut [Vec<DrawItem>] {
+        &mut self.kinds[range]
+    }
+
     /// Take the frame's controls (`FrameInputs::draw_controls`). `None`,
     /// every frame but a replay's, keeps nothing.
     pub fn set_controls(&mut self, controls: Option<&super::DrawControls>) {
@@ -338,7 +461,7 @@ impl DrawList {
         if c.hidden.is_empty() {
             return;
         }
-        for layer in &mut self.layers {
+        for layer in self.layers.iter_mut().chain(self.kinds.iter_mut()) {
             for item in layer.iter_mut() {
                 item.cull.hidden = item.entity.is_some_and(|e| c.hidden.contains(&e));
             }
@@ -362,29 +485,27 @@ impl DrawList {
         };
         let mut n = 0usize;
         let (mut grass_cut, mut sprites_in) = (false, sprites);
-        for layer in Layer::ALL {
-            for item in self.layers[layer.index()].iter_mut() {
-                if item.drawn() && counts(item) {
-                    n += 1;
-                    item.cull.past_limit = n > limit;
-                }
-            }
-            match layer {
-                Layer::Terrain if grass => {
+        for i in 0..self.order.len() {
+            let slot = self.order[i].1;
+            match slot {
+                Slot::Grass if grass => {
                     n += 1;
                     grass_cut = n > limit;
                 }
-                Layer::Billboard => {
+                Slot::Sprites => {
                     sprites_in = limit.saturating_sub(n).min(sprites);
                     n += sprites;
                 }
-                Layer::Terrain
-                | Layer::OpaqueStatic
-                | Layer::OpaqueSkinned
-                | Layer::BlendedStatic
-                | Layer::BlendedSkinned
-                | Layer::Echo
-                | Layer::Particles => {}
+                // Not counted: the description lists them as the pass's `also`
+                Slot::Grass | Slot::Water | Slot::Placed { .. } => {}
+                Slot::Layer(_) | Slot::Kind(_) => {
+                    for item in self.slot_mut(slot).into_iter().flatten() {
+                        if item.drawn() && counts(item) {
+                            n += 1;
+                            item.cull.past_limit = n > limit;
+                        }
+                    }
+                }
             }
         }
         if let Some(c) = &mut self.controls {
@@ -409,10 +530,13 @@ impl DrawList {
             return;
         };
         let mut n = 0usize;
-        for item in self.iter_mut() {
-            if counts(item) {
-                n += 1;
-                item.cull.past_pass_limit = n > limit;
+        for i in 0..self.order.len() {
+            let slot = self.order[i].1;
+            for item in self.slot_mut(slot).into_iter().flatten() {
+                if counts(item) {
+                    n += 1;
+                    item.cull.past_pass_limit = n > limit;
+                }
             }
         }
     }
@@ -436,7 +560,13 @@ impl DrawList {
     /// Learn the names of the entities the items draw, for
     /// [`mark`](Self::mark). Only while draw markers are on.
     pub fn name_entities<'w>(&mut self, name_of: impl Fn(EntityId) -> Option<&'w str>) {
-        for id in self.layers.iter().flatten().filter_map(|i| i.entity) {
+        for id in self
+            .layers
+            .iter()
+            .chain(self.kinds.iter())
+            .flatten()
+            .filter_map(|i| i.entity)
+        {
             let Some(name) = name_of(id) else { continue };
             if self.names.get(&id).is_none_or(|n| n != name) {
                 self.names.insert(id, name.to_owned());
@@ -462,9 +592,11 @@ impl DrawList {
         match item.draw {
             Draw::Terrain(n) => label.mark(pass, format_args!("{who} · Terrain chunk {n}")),
             Draw::Particles(n) => label.mark(pass, format_args!("Particles · draw {n}")),
-            Draw::Static(_) | Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) => {
-                label.mark(pass, format_args!("{who} · {}", item.draw.kind()))
-            }
+            Draw::Static(_)
+            | Draw::Skinned(_)
+            | Draw::Echo(_)
+            | Draw::Billboard(_)
+            | Draw::Feature(_) => label.mark(pass, format_args!("{who} · {}", item.draw.kind())),
         }
     }
 
@@ -476,7 +608,9 @@ impl DrawList {
     }
 
     pub fn push(&mut self, item: DrawItem) {
-        self.layers[item.layer().index()].push(item);
+        if let Some(slot) = self.slot_mut(item.slot()) {
+            slot.push(item);
+        }
     }
 
     pub fn layer(&self, layer: Layer) -> &[DrawItem] {
@@ -487,18 +621,30 @@ impl DrawList {
         &mut self.layers[layer.index()]
     }
 
-    /// How many items there are, in every layer.
+    /// How many items there are, in every layer and kind.
     pub fn len(&self) -> usize {
-        self.layers.iter().map(Vec::len).sum()
+        self.layers
+            .iter()
+            .chain(self.kinds.iter())
+            .map(Vec::len)
+            .sum()
     }
 
-    /// Every item, in layer order.
+    /// Every item, in the scene pass's order.
     pub fn iter(&self) -> impl Iterator<Item = &DrawItem> + Clone {
-        self.layers.iter().flatten()
+        self.order
+            .iter()
+            .flat_map(move |(_, slot)| self.slot(*slot))
     }
 
+    /// Every item, the core's layers in order and then the features' kinds:
+    /// for what doesn't depend on the order (the culls). A walk that counts
+    /// in the pass's order goes by [`order`](Self::order).
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut DrawItem> {
-        self.layers.iter_mut().flatten()
+        self.layers
+            .iter_mut()
+            .flatten()
+            .chain(self.kinds.iter_mut().flatten())
     }
 
     /// Every item this camera draws, in layer order.
@@ -562,13 +708,35 @@ impl DrawList {
                     Draw::Static(d) => d.sort_depth = distance(origin(&d.model)),
                     Draw::Skinned(d) => d.sort_depth = distance(origin(&d.model)),
                     Draw::Echo(d) => d.sort_depth = distance(d.origin),
-                    Draw::Billboard(_) | Draw::Terrain(_) | Draw::Particles(_) => {}
+                    Draw::Billboard(_)
+                    | Draw::Terrain(_)
+                    | Draw::Particles(_)
+                    | Draw::Feature(_) => {}
                 }
             }
             // A permutation of the items by their keys, then each item moved
             // once: an item is several hundred bytes, and a grove's 600 echoes
             // cost a merge sort's many moves 0.07 ms a frame. Equal keys keep
             // their order, as a stable sort's do.
+            items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
+        }
+        // A feature's kinds that answered `Sort::BackToFront`, by their
+        // bounds' centres (ADR 0141)
+        for (items, sorts) in self.kinds.iter_mut().zip(&self.kind_sorts) {
+            if !*sorts {
+                continue;
+            }
+            for item in items.iter_mut() {
+                if let Draw::Feature(d) = &mut item.draw {
+                    d.sort_depth = d.bounds.map_or(0.0, |(min, max)| {
+                        distance([
+                            (min[0] + max[0]) * 0.5,
+                            (min[1] + max[1]) * 0.5,
+                            (min[2] + max[2]) * 0.5,
+                        ])
+                    });
+                }
+            }
             items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
         }
     }
@@ -582,7 +750,8 @@ pub(super) fn echo_order(item: &DrawItem) -> usize {
         | Draw::Skinned(_)
         | Draw::Billboard(_)
         | Draw::Terrain(_)
-        | Draw::Particles(_) => 0,
+        | Draw::Particles(_)
+        | Draw::Feature(_) => 0,
     }
 }
 
@@ -607,6 +776,7 @@ fn sort_depth(item: &DrawItem) -> f32 {
         Draw::Static(d) => d.sort_depth,
         Draw::Skinned(d) => d.sort_depth,
         Draw::Echo(d) => d.sort_depth,
+        Draw::Feature(d) => d.sort_depth,
         Draw::Billboard(_) | Draw::Terrain(_) | Draw::Particles(_) => 0.0,
     }
 }
@@ -620,6 +790,15 @@ mod tests {
         for (n, layer) in Layer::ALL.into_iter().enumerate() {
             assert_eq!(layer.index(), n, "{layer:?}");
         }
+        // and the core's order holds every layer once, in that order
+        let layers: Vec<Layer> = CORE_ORDER
+            .iter()
+            .filter_map(|(_, s)| match s {
+                Slot::Layer(l) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(layers, Layer::ALL);
     }
 
     #[test]
