@@ -129,6 +129,9 @@ pub struct EmitterConfig {
     pub autoplay: bool,
     pub playing: bool,
     pub bursts: Vec<Burst>,
+    /// As written (#1728): the instance turns it into seconds, with the
+    /// effect's and the component's `prewarm` (`sync::prewarm_plan`).
+    pub prewarm: Option<crate::effect::PrewarmDef>,
 
     // Shape
     pub shape: EmissionShape,
@@ -213,6 +216,7 @@ impl Default for EmitterConfig {
             autoplay: true,
             playing: false,
             bursts: Vec::new(),
+            prewarm: None,
             shape: EmissionShape::Point,
             shape_offset: [0.0; 3],
             shape_axis_u: [0.0; 3],

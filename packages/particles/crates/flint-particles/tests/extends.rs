@@ -12,11 +12,8 @@ const EXTENDS_FILE: &str = include_str!("fixtures/curves_extends.particles.toml"
 /// The extends file with LF line ends, whatever the checkout gave it, so
 /// the edits below find their lines.
 fn extends_text() -> String {
-    EXTENDS_FILE.replace(
-        "
-", "
-",
-    )
+    // A Windows checkout gives the fixture CRLF line ends
+    EXTENDS_FILE.replace("\r\n", "\n")
 }
 
 fn load(text: &str) -> ParticleEffect {
