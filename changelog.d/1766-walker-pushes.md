@@ -1,4 +1,0 @@
-### The first-person walker pushes dynamic bodies, up to `character_controller.push_force` (#1766)
-**Package.** first-person
-**What changed.** A dynamic body the walker walks into now gives way instead of stopping it dead: each fixed step the body is brought up to the walker's speed along the contact, with at most `push_force` newtons behind it (new field, default 400; 0 pushes nothing, the old behaviour). A 2 kg crate slides ahead at walking pace and the player follows it; a heavy one is pushed less, and one whose friction on the floor is more than `push_force` (81 kg and up on a default floor) holds like a wall. Static and kinematic bodies are walls as before. Each body the walker touches is pushed, so a row of dominoes or two crates side by side all move.
-**What to do.** Nothing, unless a scene relied on dynamic bodies being walls to the player: give its `character_controller` `push_force = 0`, or make those bodies heavier.
