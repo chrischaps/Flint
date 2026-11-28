@@ -1,4 +1,0 @@
-### A package can draw in the renderer's frame: `Registry::render_feature` and `flint_render::feature::RenderFeature` (#1736)
-**Package.** engine
-**What changed.** The render-feature seam (ADR 0141) is in: a package's render half implements `RenderFeature` (its draw kinds as `KindAnswers` tables, its places in the frame, its pipelines, input, WGSL from the public `flint_render::wgsl` prelude, F4 knobs and capture section) and registers a maker with `Registry::render_feature`. The player, `flint edit` and `flint render` (and so `flint capture`) build their renderers with every registered feature; a frame lends a feature its input with `FrameInputs::features.give(&input)`. No engine feature has moved onto it yet, so nothing a game draws changes: every golden is byte-identical.
-**What to do.** Nothing. A game's own Rust that writes `RendererConfig { .. }` or `FrameInputs { .. }` in full adds `..Default::default()`.
