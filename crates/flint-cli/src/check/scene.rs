@@ -114,6 +114,8 @@ pub struct Memo {
     /// Procgen specs whose params have been checked: each is reported
     /// once a run, however many scenes name it.
     specs_checked: BTreeSet<PathBuf>,
+    /// The particle effect files loaded, each once a run (#1724).
+    pub(super) effects: super::effects::Effects,
 }
 
 impl Memo {
@@ -288,6 +290,16 @@ fn check_all(
         if let Some(world) = &world {
             particle_emitters(scene, world, &mut out.diagnostics);
         }
+        // The effect files it sees load, as the player loads them (#1724)
+        super::effects::scene(
+            scene,
+            scene_dir,
+            &file,
+            world.as_ref(),
+            project,
+            &mut memo.effects,
+            &mut out.diagnostics,
+        );
         spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics);
         // The components packages read beyond their schemas (#1697: a
         // terrain against its recipe), each package's if the project lets

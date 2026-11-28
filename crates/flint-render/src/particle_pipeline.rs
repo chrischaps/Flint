@@ -153,7 +153,7 @@ impl ParticlePipeline {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_particle"),
+                    entry_point: Some(fragment_entry(mode)),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(blend_state(mode)),
@@ -326,6 +326,19 @@ impl ParticleBuffers {
         }
         debug_assert!(instances.len() as u32 <= self.instance_capacity);
         queue.write_buffer_counted(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+    }
+}
+
+/// The fragment stage each blend mode draws with, handing its blend state
+/// the colour it adds up (#1722). Alpha and additive take straight colour;
+/// premultiplied takes a premultiplied image and premultiplies the colour;
+/// multiply takes straight colour and premultiplies it, so it fades toward
+/// what's behind and never brightens.
+pub fn fragment_entry(mode: ParticleBlendMode) -> &'static str {
+    match mode {
+        ParticleBlendMode::Alpha | ParticleBlendMode::Additive => "fs_particle",
+        ParticleBlendMode::Premultiplied => "fs_particle_premultiplied",
+        ParticleBlendMode::Multiply => "fs_particle_multiply",
     }
 }
 

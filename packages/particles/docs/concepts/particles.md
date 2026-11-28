@@ -100,7 +100,11 @@ position = [0, 0.15, 0]
 effect = "campfire"
 ```
 
-Unknown keys in an asset are a load error (typos fail loudly). A missing `name` falls back to the file stem.
+Unknown keys in an asset are a load error (typos fail loudly). A missing `name` falls back to the file stem. A load error names the file, the emitter (`emitters[3]` when it has no name) and the key, with the forms the value takes, one line for each problem in the file:
+
+```
+fireworks.particles.toml: emitter "rocket_gold" size: is not a form this key takes (expected a number, `[w, h]`, `{ start = .., end = .. }` or `{ keys = [{ t = .., v = .. }, ..] }`)
+```
 
 An inline `particle_emitter` is held to the same reader by `flint validate` and `flint check`: a key the emitter doesn't read (`emision_rate`) and a value it can't use (`color = "orange"`, a zero `lifetime`, `shape = "donut"`) are `bad-emitter` errors naming the entity and the key, with the nearest key or the forms the value takes as the hint. While the game runs, the same mistakes are a warning naming both, and the emitter is never replaced by a default one: a bad value set at run time leaves it as it was, and one that is bad when the scene loads makes no emitter until the table is fixed. A key it doesn't read is left out and the rest plays.
 
@@ -126,11 +130,11 @@ Asset fields that vary over a particle's life or per particle accept several spe
 |---|---|
 | `lifetime = 1.0` | Constant |
 | `lifetime = [0.5, 1.5]` | Random in the range at birth |
-| `size = 0.2` | Constant over life (per-axis values use `[w, h]`) |
-| `size = { start = [0.1, 0.1], end = [0, 0] }` | Linear ramp |
+| `size = 0.2` | Constant over life, `[0.2, 0.2]` (per-axis values use `[w, h]`) |
+| `size = { start = [0.1, 0.1], end = 0 }` | Linear ramp; either end, like any size, a number or `[w, h]` |
 | `size = { keys = [ { t = 0.0, v = ... }, { t = 0.3, v = ... } ], interp = "smooth" }` | Multi-key curve; `interp` is `linear`, `smooth` or `step` |
 
-Over-lifetime curves: `size` (`[w, h]`), `color` (RGBA), `alpha` (multiplies colour alpha), `speed_curve` (multiplies velocity). Per-particle random ranges: `size_scale`, `brightness`, `rotation` (degrees), `angular_velocity` (degrees per second). Legacy inline keys (`lifetime_min`/`max`, `speed_min`/`max`, scalar `size_start`/`size_end`, `color_start`/`color_end`, `burst_count`) still work and fold into these.
+Over-lifetime curves: `size` (`[w, h]`, or a number `v` for `[v, v]`, as the constant, a ramp's ends or a key's `v`), `color` (RGBA), `alpha` (multiplies colour alpha), `speed_curve` (multiplies velocity). Per-particle random ranges: `size_scale`, `brightness`, `rotation` (degrees), `angular_velocity` (degrees per second). Legacy inline keys (`lifetime_min`/`max`, `speed_min`/`max`, scalar `size_start`/`size_end`, `color_start`/`color_end`, `burst_count`) still work and fold into these.
 
 ## Emission Shapes
 
@@ -171,12 +175,23 @@ Asset emitters can add `[[emitters.forces]]`:
 
 | Field | Notes |
 |---|---|
-| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply` |
+| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply`; what each expects of its image is the table below |
 | `sort` | `none`, `back_to_front` (correct alpha), `youngest_first`, `oldest_first` — per emitter, using the camera position |
 | `texture` | Sprite image, by file name: `particles/<name>`, then `<name>` beside the scene, the same beside each directory above it up to the project root, then the engine's ([where the engine looks](assets.md#where-the-engine-looks-for-a-file)). Empty draws a procedural soft disc |
 | `frames_x`, `frames_y`, `animate_frames`, `frame_rate`, `random_start_frame` | Sprite sheets: frames follow lifetime, or run at `frame_rate` fps, optionally from a random start frame |
 | `stretch` | Velocity-aligned billboard stretch in seconds (rain streaks ~0.03) |
 | `soft_distance`, `fade_near`, `fade_far`, `lighting`, `fog` | Parsed and saved now; the soft-particle / fade pass is scheduled with the depth-grab work |
+
+Each blend mode multiplies the image by the particle's colour (its `color` and `alpha` over life) and lays the result over what's behind it. The colour is always straight: an alpha of 0.5 means half there, in every mode.
+
+| `blend_mode` | Image | Untextured | What's behind becomes |
+|---|---|---|---|
+| `alpha` | Straight: rgb is the colour, alpha the coverage | The soft disc | `behind * (1 - a) + rgb * a` |
+| `additive` | Straight | The soft disc | `behind + rgb * a` |
+| `premultiplied` | Premultiplied: rgb already times its own alpha, so a texel with colour and no alpha adds light (a flame's glow beside its smoke) | The soft disc, premultiplied, which draws as `alpha` does | `rgb + behind * (1 - a)`, the colour premultiplied by its alpha first |
+| `multiply` | Straight | The soft disc | `behind * (1 - a + rgb * a)`: toward `behind * rgb` by alpha, never brighter (rgb above 1 counts as 1) |
+
+A straight image under `premultiplied` adds light wherever its alpha is below its colour (a white-cornered sprite draws as a square), so premultiply it, or use `alpha`.
 
 Particles are unlit and draw after transparents, before the wireframe overlay. Emitters whose blend mode is order-dependent are drawn far-to-near by emitter distance; additive emitters last.
 
