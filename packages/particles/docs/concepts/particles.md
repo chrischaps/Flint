@@ -171,6 +171,35 @@ Asset emitters can add `[[emitters.forces]]`:
 
 `on_death = { emitter = "puff", count = 1, inherit_velocity = 0.2 }` spawns into a sibling emitter where each particle dies; `on_birth` does the same at spawn. Targets are resolved by name inside the effect, self-targeting is rejected, and chains are bounded to one hop per frame with the global budget applied, so an effect cannot run away.
 
+## Variations: `extends`
+
+An emitter can start from another emitter of the same effect and write only what it changes. Three columns that read one colour ramp three ways are one emitter and two short ones:
+
+```toml
+[[emitters]]
+name = "linear"
+emission_rate = 70.0
+lifetime = 4.0
+shape = { kind = "sphere", radius = 0.06 }
+shape_offset = [-1.3, 0.0, 0.0]
+color = { keys = [ { t = 0.0, v = [1.0, 0.82, 0.35, 1.0] }, { t = 1.0, v = [0.30, 0.78, 1.0, 1.0] } ], interp = "linear" }
+
+[[emitters]]
+name = "step"
+extends = "linear"
+shape_offset = [1.3, 0.0, 0.0]
+color = { interp = "step" }      # linear's keys, held instead of blended
+```
+
+The emitter's table starts as its base's, and each key it writes goes over it:
+
+- **A table merges key by key**, at every depth: `color = { interp = "step" }` keeps the base's keys, `shape = { radius = 0.2 }` keeps its `kind`, `on_death = { count = 4 }` keeps its target. A table of another form replaces instead: a different `kind` (a cone over a sphere), or a curve written as `keys` over one written as `start`/`end`.
+- **Everything else replaces**: numbers, strings and every array. `forces`, `bursts` and a curve's `keys` are never merged, so to change one force, write the whole list.
+
+A base can itself extend another and can come anywhere in the file; its `name` is never inherited. An emitter can't take away a key its base writes, only write another value. An `extends` that names no emitter in the effect, or a chain that comes back to itself, is a load error naming both: `fx.particles.toml: emitter "step" extends "liner", which is not an emitter in this effect (did you mean `linear`?)`, `emitter "a" extends "b", which extends "a": a cycle`. A mistake in a key the base writes is said once, at the base. `extends` names an emitter of its own file; an inline `particle_emitter` has nothing to extend, so writing it is a problem `flint check` reports.
+
+In the effect editor (`flint edit fx.particles.toml`) an emitter that extends shows `← base` in the list, and its section names its own keys: the rest are the base's and follow an edit of the base. Saving writes an extending emitter as what differs from its base, so `extends` and the short table survive the round trip.
+
 ## Rendering
 
 | Field | Notes |
@@ -216,6 +245,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | unset | The emitter's name |
+| `extends` | string | unset | In an effect file, the emitter this one starts from ([Variations](#variations-extends)); an inline emitter has none |
 | `lifetime`, `speed` | any | unset | A number or `[min, max]` ([Ranges and Curves](#ranges-and-curves)); each wins over its legacy `_min` / `_max` pair |
 | `size`, `color`, `alpha`, `speed_curve` | any | unset | Curves over life; `size` and `color` win over `size_start` / `size_end` and `color_start` / `color_end` |
 | `size_scale`, `brightness` | any | 1 | Per-particle multipliers: a number or `[min, max]` |
