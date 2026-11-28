@@ -1085,6 +1085,80 @@ fn on_update() {
     assert!(stderr(&o).contains("--particle-time"), "{}", stderr(&o));
 }
 
+/// A comet a script flies across the floor, laying a trail a metre at a
+/// time (`emission_per_meter`) and nothing standing still, whose sparks
+/// sink as they age.
+const COMET: &str = r#"
+[entities.comet.transform]
+position = [-1.5, 0.6, 0.0]
+[entities.comet.particle_emitter]
+emission_rate = 0.0
+emission_per_meter = 24.0
+max_particles = 400
+lifetime = 5.0
+speed = 0.0
+gravity = [0, -0.4, 0]
+blend_mode = "alpha"
+size = { start = [0.3, 0.3], end = [0.3, 0.3] }
+color = [0.1, 0.15, 0.8, 1.0]
+"#;
+
+#[test]
+fn particle_time_keeps_the_scripts_clock() {
+    // #1727: with --script-time, --particle-time used to take the particles
+    // off the scripts' clock and simulate them afterwards from where the
+    // scripts left the world, so a flown emitter drew no trail.
+    let dir = project("comet");
+    let scene = std::fs::read_to_string(dir.join("floor.scene.toml")).unwrap();
+    std::fs::write(dir.join("floor.scene.toml"), scene + COMET).unwrap();
+    std::fs::write(
+        dir.join("scripts/tint.rhai"),
+        r#"
+let frames = 0;
+fn on_update() {
+    frames += 1;
+    let x = -1.5 + 3.0 * (frames / 120.0);
+    set_position(get_entity("comet"), x, 0.6, 0.0);
+}
+"#,
+    )
+    .unwrap();
+    let at = |out: &str, args: &[&str]| {
+        let o = render(&dir, out, args);
+        if !no_gpu(&o) {
+            ok(&o);
+        }
+        o
+    };
+    if no_gpu(&at("scripts.png", &["--script-time", "2"])) {
+        return;
+    }
+    at("both.png", &["--script-time", "2", "--particle-time", "2"]);
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    assert!(
+        read("both.png") == read("scripts.png"),
+        "--particle-time took the particles off the scripts' clock"
+    );
+    // Stopped at --particle-time 1, the trail is half laid: the one the run
+    // that ended at 1 s drew, as nothing else here is the scripts'.
+    at("half.png", &["--script-time", "2", "--particle-time", "1"]);
+    at("one.png", &["--script-time", "1"]);
+    assert!(
+        read("half.png") != read("scripts.png"),
+        "the trail didn't stop"
+    );
+    assert!(
+        read("half.png") == read("one.png"),
+        "the trail stopped elsewhere"
+    );
+    // Past the scripts' clock they run on from the world the scripts left
+    at("on.png", &["--script-time", "1", "--particle-time", "2"]);
+    assert!(
+        read("on.png") != read("one.png"),
+        "the particles didn't run on"
+    );
+}
+
 #[test]
 fn a_script_loads_a_living_preset() {
     let dir = grove("preset", r#"fn on_init() { load_living_preset("quick"); }"#);

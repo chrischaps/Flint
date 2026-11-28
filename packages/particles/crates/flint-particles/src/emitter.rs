@@ -127,9 +127,10 @@ pub struct EmitterConfig {
     /// axis-aligned box (ADR 0061).
     pub shape_axis_u: [f32; 3],
     pub shape_axis_v: [f32; 3],
-    /// Rotate `direction`, `shape_offset` and shape axes by the emitter's
-    /// world rotation (and scale distances by its scale). Inline components
-    /// default to `false` for ADR 0061 compatibility; assets default to `true`.
+    /// Rotate `direction`, `shape_offset`, shape axes and forces (#1725) by
+    /// the emitter's world rotation (and scale distances by its scale).
+    /// Inline components default to `false` for ADR 0061 compatibility;
+    /// assets default to `true`.
     pub local_axes: bool,
 
     // Motion

@@ -60,7 +60,7 @@ duration = { type = "f32", default = 0.0, min = 0.0, max = 3600.0, description =
 looping = { type = "bool", default = true, description = "Loop emitter when duration expires" }
 playing = { type = "bool", default = false, description = "Current playback state" }
 autoplay = { type = "bool", default = true, description = "Start emitting on scene load" }
-local_axes = { type = "bool", default = false, description = "Rotate direction, shape_offset and shape axes with the entity's world rotation and scale distances by its scale (default off keeps world-space axes, ADR 0061)" }
+local_axes = { type = "bool", default = false, description = "Rotate direction, shape_offset, shape axes and forces' centres, axes and wind with the entity's world rotation and scale distances by its scale (default off keeps world-space axes, ADR 0061)" }
 sort = { type = "enum", values = ["none", "back_to_front", "youngest_first", "oldest_first"], default = "none", description = "Draw order within the emitter: none, back_to_front, youngest_first, oldest_first" }
 frame_rate = { type = "f32", default = 0.0, min = 0.0, max = 240.0, description = "Sprite-sheet frames per second (0 = follow animate_frames)" }
 random_start_frame = { type = "bool", default = false, description = "Each particle starts on a random sprite-sheet frame" }

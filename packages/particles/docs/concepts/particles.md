@@ -147,7 +147,7 @@ Over-lifetime curves: `size` (`[w, h]`, or a number `v` for `[v, v]`, as the con
 
 `shape_offset` translates the spawn region relative to the emitter. `shape_axis_u` / `shape_axis_v` orient a box ([ADR 0061](https://github.com/chrischaps/Flint/blob/main/docs/adr/0061-flight-trails-from-script-driven-emitters.md)): `extents.x` runs along `u`, `extents.y` along `v`, `extents.z` along their cross product; zero or parallel axes fall back to axis-aligned.
 
-`local_axes` decides whether `direction`, `shape_offset` and the shape axes rotate with the entity's world rotation (and scale with its scale). Assets default to `true`; inline components default to `false` so existing scripts that drive `shape_axis_u` in world space (the prologue flight trails) keep working.
+`local_axes` decides whether `direction`, `shape_offset`, the shape axes and the [forces](#motion-and-forces) rotate with the entity's world rotation (and scale with its scale). Assets default to `true`; inline components default to `false` so existing scripts that drive `shape_axis_u` in world space (the prologue flight trails) keep working.
 
 ## Motion and Forces
 
@@ -155,13 +155,15 @@ Every particle feels `gravity` and exponential `damping` (frame-rate independent
 
 Asset emitters can add `[[emitters.forces]]`:
 
-| `kind` | Fields | Effect |
-|---|---|---|
-| `wind` | `velocity`, `strength` | Pulls velocity toward `velocity` at `strength` per second |
-| `drag` | `coefficient` | Quadratic drag |
-| `noise` | `strength`, `frequency`, `speed`, `octaves` | Deterministic turbulence field |
-| `vortex` | `center`, `axis`, `strength`, `falloff` | Swirl around an axis through `center` (relative to the emitter) |
-| `attractor` | `position`, `strength`, `radius` | Accelerate toward (or, with negative strength, away from) a point |
+| `kind` | Fields | Effect | Axes |
+|---|---|---|---|
+| `wind` | `velocity`, `strength` | Pulls velocity toward `velocity` at `strength` per second | `velocity`: the emitter's (it turns, never scales) |
+| `drag` | `coefficient` | Quadratic drag | none |
+| `noise` | `strength`, `frequency`, `speed`, `octaves` | Deterministic turbulence field | sampled at each particle's position, in the space its particles simulate in |
+| `vortex` | `center`, `axis`, `strength`, `falloff` | Swirl around an axis through `center` | `center`: a point relative to the emitter, in its axes and scaled with it, like `shape_offset`; `axis`: the emitter's |
+| `attractor` | `position`, `strength`, `radius` | Accelerate toward (or, with negative strength, away from) a point | `position`: a point relative to the emitter, like `shape_offset`; `radius` scales with it |
+
+"The emitter's axes" are the ones `direction` and `shape_offset` use. Under `local_axes` they are the entity's, so a force turns with its emitter: give side-by-side emitters (`shape_offset = [-3, 0, 0]`, `[3, 0, 0]`) a vortex each at the same offset, and the swirls stay on their fountains however the entity faces. Without `local_axes` they are the world's. Distances (`center`, `position`, `radius`) scale with the effect's `scale` either way, and with the entity's scale under `local_axes`, as the shape does; `strength`, `falloff` and the wind's speed are as written. `gravity` is the world's and never turns. A `world_space = false` emitter's particles ride the entity, turned with it under `local_axes`, so its forces turn along with them.
 
 ## Bursts
 
@@ -252,7 +254,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | `shape_extents` | vec3 | [0.5,0.5,0.5] | Box half-extents |
 | `shape_offset` | vec3 | [0,0,0] | Spawn-region translation relative to the emitter |
 | `shape_axis_u` / `shape_axis_v` | vec3 | [0,0,0] | Box orientation (zero = axis-aligned) |
-| `local_axes` | bool | false | Rotate direction and shape axes with the entity |
+| `local_axes` | bool | false | Rotate direction, shape axes and forces with the entity |
 | `world_space` | bool | true | `true`: particles stay where born. `false`: they ride with the emitter |
 | `duration` | f32 | 0.0 | Emitter duration (0 = infinite) |
 | `looping` | bool | true | Loop when duration expires |

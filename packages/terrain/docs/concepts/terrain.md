@@ -4,6 +4,10 @@
 
 Flint's terrain system provides heightmap-based outdoor environments via the `flint-terrain` crate. Rolling hills, mountains, valleys, and open landscapes are defined by a grayscale heightmap image and textured with up to four blended surface layers controlled by an RGBA splat map.
 
+![Relief: an island grown from one terrain recipe, under a sea and a sky](../images/terrain-relief-island.jpg)
+
+*[Relief](https://github.com/chrischaps/flint-demos/tree/main/demos/relief), the terrain package's showcase in flint-demos. Its island is one `.terrain.toml` and four texture specs, and nothing in it is painted. The stills on this page are Relief's.*
+
 ## How It Works
 
 A single `terrain` component on an entity defines the entire terrain surface:
@@ -116,6 +120,12 @@ flint gen --describe terrain_v1                                              # e
 
 A terrain spec is a procgen spec for the `terrain_v1` generator (Flint#1168). `flint gen` reads a `.terrain.toml` as one: `[meta]` and `[seed]` stay where they are, and the other tables are its `[params]`, so `--print-spec` writes the same recipe as a `*.procgen.toml` (`generator = "terrain_v1"`, `[params.geometry]`, `[[params.height_layers]]`), which bakes the same maps. Everything a procgen spec has, a terrain spec has: `--register` keeps both maps in the project's store and hands them back while the spec, seed and generator are unchanged; `--batch` makes variants by seed; `--validate` reads the written maps back; and the AI steps write and refine recipes (`flint gen --ai-create "rolling hills with a river valley" --ai-generator terrain_v1 -o terrain/`, where a word such as hills, mountains or valley picks `terrain_v1` without the flag).
 
+The height layers run in order, and each one works on the heights so far. Here is Relief's recipe cut after each of its seven layers:
+
+![Relief's recipe after each height layer: perlin hills, a ridged spine kept with max, a slow swell multiplied in, an island falloff, the sea floor flattened, hydraulic erosion, thermal erosion](../images/terrain-relief-strata.jpg)
+
+In order: perlin hills; ridged noise kept with `max` where it rises above them, the spine; a slow perlin swell `multiply`ed in (with a `range`, see [Noise has a sign](#noise-has-a-sign)); an island `falloff` that sinks the border to the sea floor ([Saying where the land is](#saying-where-the-land-is)); the sea floor `flatten`ed; then rain and scree ([Erosion](#erosion)). Relief's `strata/` folder has the seven recipes as scenes, so the steps can be walked through in the player.
+
 ### Erosion
 
 An `op = "erosion"` layer wears the heights so far, in one of two ways:
@@ -159,6 +169,10 @@ fallback = "none"
 - **Slope** is rise over run: 0 is flat, 1 is 45 degrees, 2 is about 63. `slope_max` is a ceiling, the weight fading out as `1 - slope / slope_max`; `slope_min` is a floor, the weight fading in as `1 - slope_min / slope`. Leave either out and the rule has no limit that way. Two rules that meet at one slope (grass's `slope_max = 1.0`, rock's `slope_min = 1.0`) split the ground there sharply; overlap them (rock from 0.8, grass to 1.3) and they blend. Until Flint#1696 the bake measured the sine of the angle, so a slope never passed 1 and `slope_max = 1.0` was no limit at all; a recipe written before then paints steep ground differently now.
 - **Noise** (`noise_amount`, `noise_scale`) breaks up a rule's edges.
 - **`[splat] fallback`** is what a texel no rule covers gets: a layer at full weight (`fallback = 2`; layer 0 when the table is left out), or `"none"`, weights of 0. Grass reads no weight as no grass, and the terrain draws it black, so keep `"none"` for ground nobody sees, such as a sea bed. `flint gen` says how much of the map no rule covered and what it got: `coverage: layer 0 5.5%, layer 2 4.5%, ...; no rule covers 83.8%, left unpainted ([splat] fallback = "none")`.
+
+![Relief's four layers meeting round a bay: sand on the shore, grass in the bowl, earth on the gully walls, rock on the crest](../images/terrain-relief-layers.jpg)
+
+*Relief's five rules on its island. Grass covers the gentle ground and thins out past 45 degrees (`slope_max = 1.6`). Earth takes the gully walls (`slope_min = 0.7`), and rock takes every cliff steeper than about 60 degrees (`slope_min = 1.8`) and the summit. Sand covers the shore, and `[splat] fallback = 3` makes it the sea bed's too.*
 
 The heightmap is a 16-bit greyscale PNG and the splat map an RGBA8 PNG at the same resolution, written as `<stem>_height.png` and `<stem>_splat.png`; point the `terrain` component's `heightmap` and `splat_map` at them, or skip the step and name the spec itself ([A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe)). Both are the bytes the editor's Ctrl+E export writes (the one bake, `flint_terrain::bake`, makes both), and the same spec and seed bake the same bytes every run. The summary says how much of the ground each layer covers.
 
@@ -248,7 +262,7 @@ density = 45.0
 
 **A key written on the component wins.** `height_scale = 60.0` beside `spec` draws the recipe 60 m tall; a key left out is the recipe's, and a key the recipe leaves out is the default the [schema](#component-schema) names. `seed` bakes the recipe at another seed than its `[seed] value`, so one recipe makes a row of islands. A `heightmap` or `splat_map` written beside `spec` is used in place of the bake's (a painted splat map over a baked shape).
 
-**The bake is cached.** It is keyed by what the bake reads (the geometry, the height layers, the splat rules and the seed), so a change to a comment, a texture or the grass bakes nothing, and the same recipe is a cache hit with the same bytes: in memory for the run, and on disk in the procgen cache's folder (`.flint/procgen-cache/` at the project root, or `FLINT_PROCGEN_CACHE`; `0` keeps no disk copy). Relief's 513 x 513 recipe with 120,000 raindrops of erosion bakes in about a second in a debug build.
+**The bake is cached.** It is keyed by what the bake reads (the geometry, the height layers, the splat rules and the seed), so a change to a comment, a texture or the grass bakes nothing, and the same recipe is a cache hit with the same bytes: in memory for the run, and on disk in the procgen cache's folder (`.flint/procgen-cache/` at the project root, or `FLINT_PROCGEN_CACHE`; `0` keeps no disk copy). Relief's 513 x 513 recipe, with its droplet erosion at `rainfall = 1.0`, bakes in about 0.9 s in a release build, and saving it while Relief plays rebuilds the island in under a second.
 
 **The pixels are the baked PNGs'.** The heights are quantized to the 16 bits the PNG holds before the mesh is built, so a terrain made from its recipe and one made from the PNGs `flint gen` wrote from it draw the same pixels; `crates/flint-cli/tests/terrain_spec_cli.rs` holds the two byte for byte.
 
@@ -346,6 +360,10 @@ depth = 384.0
 | `grass.wooze_amplitude` | f32 | 0.12 | Metres a woozy blade's tip leans at full swing, times the field's amplitude. 0 keeps only the clock |
 | `grass.wooze_wavelength` | f32 | 2.5 | Metres from one combed patch to the next |
 
+![Grass density 5, 15, 45 and 90 blades a square metre on the same slope](../images/terrain-grass-density.jpg)
+
+*`grass.density` at 5, 15, 45 and 90 blades a square metre, on Relief's grass slope: `flint render relief.scene.toml --set island.terrain.grass.density=<n>` for each, or `--sweep island.terrain.grass.density=5,15,45,90` for one sheet ([Sweeping an Entity's Field](../guides/headless-rendering.md#sweeping-an-entitys-field)).*
+
 How it works, per frame:
 
 1. A **compute pass** walks the cells within `max_distance` of the camera on a grid whose spacing is `1 / sqrt(density)`, samples the splat map's `density_layer` at each cell, skips cells under `density_threshold`, applies a probabilistic falloff between `fade_start` and `max_distance`, and writes a 32-byte instance (position on the heightmap, rotation, height scale, packed tint) into a storage buffer, in grid order, so the buffer is the same every run (a count, a scan and a write; see [Grass on Any Ground](grass-ground.md)). A blade's root takes the heightmap's bilinear blend at its spot, the same blend `sample_height` makes, so the blades stand on the terrain's surface ([ADR 0098](https://github.com/chrischaps/Flint/blob/main/docs/adr/0098-grass-stands-on-blended-heights.md)).
@@ -433,6 +451,10 @@ flint render levels/island.scene.toml --debug-mode wireframe --output chunks.png
 flint render levels/island.scene.toml --debug-mode normals --output normals.png --no-grid
 ```
 
+![Relief's island in --debug-mode wireframe-overlay: every triangle, and the 8 x 8 chunks' borders in amber](../images/terrain-relief-chunks.jpg)
+
+*Relief's island with `--debug-mode wireframe-overlay`: 513 x 513 heights in 8 x 8 chunks of 64 quads, with the chunk borders in amber.*
+
 Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
 
 ## Scene Transitions
@@ -474,3 +496,4 @@ See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TER
 - [Physics and Runtime](physics-and-runtime.md) --- the collision system terrain integrates with
 - [Scripting](scripting.md) --- `terrain_height()` and other script APIs
 - [Schemas](schemas.md) --- component and archetype definitions
+- [Relief](https://github.com/chrischaps/flint-demos/tree/main/demos/relief) --- the terrain package's showcase in flint-demos: a nine-station tour of one island, its recipe built a layer at a time, and the shot list and still scripts that made the pictures on this page

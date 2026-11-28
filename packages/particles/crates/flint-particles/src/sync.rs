@@ -839,6 +839,13 @@ impl ParticleSync {
                         instance.pos_size[0] = w[0];
                         instance.pos_size[1] = w[1];
                         instance.pos_size[2] = w[2];
+                        if cfg.local_axes {
+                            // Simulated in the entity's axes (#1725): the
+                            // stretch turns with the position.
+                            let v = &mut instance.vel_stretch;
+                            let t = mul3(&inst.basis, [v[0], v[1], v[2]]);
+                            v[..3].copy_from_slice(&t);
+                        }
                     }
                     self.instance_buffer.push(instance);
                 }
@@ -1597,6 +1604,90 @@ mod tests {
             .position = [20.0, 0.0, 0.0];
         sync.pack_instances(None);
         assert!((sync.instance_data()[0].pos_size[0] - 20.0).abs() < 1e-4);
+    }
+
+    /// #1725: an effect whose emitter sits off to one side, with a vortex,
+    /// an attractor and a wind of its own, draws the same swirl however
+    /// the entity is turned: each particle of the turned effect is where
+    /// the unturned one's is, turned about the entity. In world space the
+    /// forces turn with the shape; in local space the draw turns them both.
+    #[test]
+    fn a_turned_effect_keeps_its_forces_on_its_offset_emitter() {
+        // A quarter turn about +Y: x -> -z, z -> x (columns: world = basis · local).
+        let quarter = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let at = [5.0, 1.0, -2.0];
+        for world_space in [true, false] {
+            let text = format!(
+                r#"
+                name = "fountains"
+                [[emitters]]
+                name = "left"
+                world_space = {world_space}
+                lifetime = 100.0
+                speed = 0.0
+                gravity = [0, 0, 0]
+                emission_rate = 0.0
+                shape = {{ kind = "sphere", radius = 0.6 }}
+                shape_offset = [-3, 0, 0]
+                bursts = [{{ time = 0.0, count = 24 }}]
+                [[emitters.forces]]
+                kind = "vortex"
+                center = [-3, 0, 0]
+                axis = [0, 0, 1]
+                strength = 2.0
+                [[emitters.forces]]
+                kind = "attractor"
+                position = [-3, 0, 0]
+                strength = 0.5
+                radius = 2.0
+                [[emitters.forces]]
+                kind = "wind"
+                velocity = [0, 0.4, 0]
+                strength = 0.2
+                "#
+            );
+            let fx = ParticleEffect::from_toml_str(&text, "fountains").unwrap();
+            let configs = fx.resolve_all().unwrap();
+            assert!(configs[0].local_axes, "assets default to local axes");
+            let drawn = |basis: [[f32; 3]; 3]| -> Vec<[f32; 3]> {
+                let mut inst =
+                    EffectInstance::new(EffectSource::Inline, "f".into(), configs.clone(), 7);
+                inst.set_transform(at, basis, 1.0);
+                let mut sync = ParticleSync::new();
+                sync.insert_instance(EntityId(1), inst);
+                for _ in 0..90 {
+                    sync.update(1.0 / 60.0);
+                }
+                sync.pack_instances(None);
+                sync.instance_data()
+                    .iter()
+                    .map(|i| [i.pos_size[0], i.pos_size[1], i.pos_size[2]])
+                    .collect()
+            };
+            let still = drawn(IDENTITY);
+            let turned = drawn(quarter);
+            assert_eq!(still.len(), 24);
+            assert_eq!(turned.len(), 24);
+            // The forces did something: the cloud left its birth sphere.
+            let centre = [at[0] - 3.0, at[1], at[2]];
+            let swirled = still.iter().any(|p| {
+                let r = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt() > 0.6
+            });
+            assert!(
+                swirled,
+                "world_space = {world_space}: nothing moved: {still:?}"
+            );
+            for (i, (a, b)) in still.iter().zip(&turned).enumerate() {
+                let rel = [a[0] - at[0], a[1] - at[1], a[2] - at[2]];
+                let want = mul3(&quarter, rel);
+                let want = [want[0] + at[0], want[1] + at[1], want[2] + at[2]];
+                assert!(
+                    (0..3).all(|k| (want[k] - b[k]).abs() < 1e-3),
+                    "world_space = {world_space}, particle {i}: turned {b:?}, want {want:?}"
+                );
+            }
+        }
     }
 
     #[test]
