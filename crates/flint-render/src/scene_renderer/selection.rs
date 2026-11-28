@@ -201,6 +201,18 @@ impl SceneRenderer {
                         );
                         pass.draw_indexed(0..6, 0, 0..1);
                     }
+                    // A feature's item, as a mesh (ADR 0141: its kind's
+                    // `geometry` answer; selection_draws kept it only so)
+                    Draw::Feature(d) => {
+                        let Some(m) = &d.mesh else {
+                            continue;
+                        };
+                        pass.set_bind_group(0, &*m.transform, &[]);
+                        pass.set_bind_group(1, &depth_bind, &[]);
+                        pass.set_vertex_buffer(0, m.vertex.slice(..));
+                        pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, 0..1);
+                    }
                     // selection_draws keeps neither
                     Draw::Echo(_) | Draw::Particles(_) => continue,
                 }
@@ -254,7 +266,15 @@ impl SceneRenderer {
                         self.pipelines.billboard.as_ref()?;
                         SelectionPipe::Billboard
                     }
-                    Draw::Echo(_) | Draw::Particles(_) => return None,
+                    // Its kind's answers (ADR 0141): a selectable mesh
+                    Draw::Feature(d)
+                        if d.answers.selectable
+                            && d.answers.geometry == crate::feature::Redraw::AsMesh
+                            && d.mesh.is_some() =>
+                    {
+                        SelectionPipe::Tris
+                    }
+                    Draw::Feature(_) | Draw::Echo(_) | Draw::Particles(_) => return None,
                 };
                 Some((item, pipe, pipe.pipeline(mask)?))
             })

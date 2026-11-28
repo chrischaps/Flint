@@ -45,6 +45,8 @@ tracing = { workspace = true }
 image = { workspace = true }
 
 [dev-dependencies]
+# The test swatch the binding tests register as a package would (#1736)
+flint-render = { workspace = true, features = ["test-support"] }
 # The terrain package's scene binder, which the binding tests hand
 # `stage_scene` as the CLI hands the viewer its packages' (#1623)
 flint-terrain = { workspace = true, features = ["player"] }

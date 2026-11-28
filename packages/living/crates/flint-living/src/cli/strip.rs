@@ -453,6 +453,7 @@ impl StripStage {
             RendererConfig {
                 show_grid: false,
                 sample_count: SAMPLE_COUNT,
+                ..Default::default()
             },
         );
         renderer.set_clear_color(BACKDROP);

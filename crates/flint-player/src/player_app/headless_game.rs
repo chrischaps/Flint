@@ -108,6 +108,12 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     noted("unload_chunk", "a capture draws the scene as it loaded"),
     noted("quit_game", "a capture ends at its last frame"),
     noted("set_velocity_2d", "physics doesn't step in a capture"),
+    noted("set_velocity", "physics doesn't step in a capture"),
+    noted("set_angular_velocity", "physics doesn't step in a capture"),
+    noted("apply_impulse", "physics doesn't step in a capture"),
+    noted("apply_force", "physics doesn't step in a capture"),
+    noted("apply_torque_impulse", "physics doesn't step in a capture"),
+    noted("apply_torque", "physics doesn't step in a capture"),
 ];
 
 /// What a capture asks of its scene's subsystems (#1252), handed to each

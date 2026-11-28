@@ -9,6 +9,7 @@ mod draw_list;
 mod draw_times;
 mod draws;
 mod extract;
+mod features;
 mod fog_veil;
 mod frame;
 mod grass;
@@ -34,9 +35,11 @@ mod water;
 pub use binding::{BoundGrass, BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
 pub use describe::FrameHost;
-use draw_list::{Blend, Draw, DrawItem, DrawList, Layer, VertexStage};
+pub use draw_list::Blend;
+use draw_list::{Draw, DrawItem, DrawList, Layer, Slot, Stage, VertexStage};
 pub use draw_times::DrawTimesRead;
-pub(crate) use fog_veil::FOG_VEIL_FORMAT;
+pub(crate) use features::ItemSink;
+pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
 pub use particles::load_scene_particle_textures;
@@ -501,6 +504,10 @@ pub struct RendererConfig {
     /// shadow/blit passes stay single-sample; depth consumers read a
     /// sample-0 resolve.
     pub sample_count: u32,
+    /// The render features it draws (ADR 0141, #1736), in the launcher's
+    /// package order: what the packages' makers made for this renderer
+    /// (`flint_package::render::RenderFeatures`). None: the kernel's frame.
+    pub features: Vec<Box<dyn crate::feature::RenderFeature>>,
 }
 
 impl Default for RendererConfig {
@@ -508,6 +515,7 @@ impl Default for RendererConfig {
         Self {
             show_grid: false,
             sample_count: 1,
+            features: Vec::new(),
         }
     }
 }
@@ -519,6 +527,9 @@ pub struct SceneRenderer {
     /// Every pipeline that bakes in the MSAA sample count, and that count,
     /// replaced whole by `set_msaa` (ADR 0118, #735).
     pipelines: ScenePipelines,
+    /// The render features it draws (ADR 0141, #1736), each with its
+    /// kinds as draw-list slots.
+    features: features::FeatureSet,
     /// Shallow wooze (#215): each entity's drift this frame, from the caller.
     /// Its pipelines are in `pipelines`, built when the first draw needs them.
     shallow_wooze: HashMap<flint_core::EntityId, ShallowWoozeDraw>,
@@ -764,8 +775,21 @@ impl SceneRenderer {
         let sample_count = Self::resolve_sample_count(config.sample_count);
 
         let layouts = SceneLayouts::new(device);
-        let pipelines =
-            ScenePipelines::build(device, scene_format, sample_count, &layouts, Present::NEW);
+        // The features before the first pipeline: `ScenePipelines::build`
+        // builds theirs too (ADR 0141 section 5)
+        let mut features = features::FeatureSet::new(config.features);
+        let pipelines = ScenePipelines::build(
+            device,
+            scene_format,
+            sample_count,
+            &layouts,
+            Present::NEW,
+            &mut features,
+        );
+        let mut draws = DrawList::default();
+        if !features.is_empty() {
+            draws.set_kinds(features.order.clone(), features.sorts());
+        }
         let archetype_visuals = HashMap::new();
         let texture_cache = TextureCache::new(device, queue);
 
@@ -808,6 +832,7 @@ impl SceneRenderer {
         Self {
             layouts,
             pipelines,
+            features,
             shallow_wooze: HashMap::new(),
             archetype_visuals,
             mesh_cache: MeshCache::new(),
@@ -819,7 +844,7 @@ impl SceneRenderer {
             ray_scene: Arc::default(),
             skinning: Default::default(),
             grid_draw,
-            draws: DrawList::default(),
+            draws,
             debug_state: DebugState::default(),
             wireframe_overlay_draws: Vec::new(),
             normal_arrow_draws: Vec::new(),

@@ -100,6 +100,11 @@ pub struct GameCore {
     /// check` calls its parts unlisted (#1528). `None`: every package this
     /// build has is in.
     pub(crate) packages: Option<flint_core::package::InUse>,
+    /// Game seconds the scenes of this run were prewarmed before their
+    /// first frames (#1760, `scene_prewarm.rs`): the game's clock has run
+    /// them, the run's own schedules (`--exit-after`, screenshots, an input
+    /// script, `hold_at`) count from the first frame drawn: [`Self::run_time`].
+    pub(crate) prewarmed: f64,
 }
 
 impl GameCore {
@@ -135,6 +140,7 @@ impl GameCore {
             extension_modules: Vec::new(),
             event_log: None,
             packages: None,
+            prewarmed: 0.0,
         }
     }
 }
@@ -149,6 +155,15 @@ impl GameCore {
     /// A module of a package the project's `[packages]` leaves out is never
     /// enabled (#1528): its subsystem isn't built, and this holds for an
     /// extension that declares one too.
+    /// The run's time: game time less what a scene's prewarm ran before its
+    /// first frame (#1760). What a launch's schedules are measured by, so a
+    /// take's `--exit-after` and `--screenshot-every` count from frame 1
+    /// whether or not its scene opens already running. Game time itself
+    /// (`total_time()`, the particles' and animation's clocks) includes it.
+    pub fn run_time(&self) -> f64 {
+        self.clock.total_time - self.prewarmed
+    }
+
     pub(crate) fn enable_script_modules(&mut self) {
         let mut modules = self.subsystems.script_modules();
         let registry = crate::packages::registry();
@@ -292,6 +307,13 @@ pub(crate) trait FrameHost {
     /// After the procgen stage: the renderer's sync with the world, the
     /// scripts' post-processing for the frame and their quality settings.
     fn sync(&mut self) {}
+
+    /// Whether the frame is heard: false while a scene prewarms (#1760),
+    /// whose frames run no `Stage::Sound` (no trigger plays, no source
+    /// starts) so the scene's sound begins with its first frame drawn.
+    fn audible(&self) -> bool {
+        true
+    }
 }
 
 /// One frame of the game, in the order of ADR 0117's stages, with `host`'s
@@ -344,6 +366,10 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     }
     host.phase_done(Phase::Scripts);
     run_stage(host, Stage::Scripts, Some(config));
+    // The module calls marked for this frame's steps (#1648: a body's push,
+    // a vehicle's hop), to their packages before the step loop; the rest
+    // wait for the drain after it
+    dispatch_before_steps(host);
 
     // Fixed-timestep physics and the first-person eye, against the poses
     // and joint targets the scripts just wrote
@@ -430,7 +456,9 @@ pub(crate) fn step<H: FrameHost + ?Sized>(host: &mut H) {
     // capture keeps its own animation, on a fixed step, in `bones_posed`,
     // and runs neither of the animation stages
     let capture = host.capture();
-    run_stage_on(host, Stage::Sound, config, &game_events);
+    if host.audible() {
+        run_stage_on(host, Stage::Sound, config, &game_events);
+    }
     if !capture {
         run_stage(host, Stage::Animate, Some(config));
     }
@@ -562,10 +590,12 @@ impl GameCore {
     fn collect_game_events(&mut self, input: &InputState) -> Vec<GameEvent> {
         flint_core::scope!("collect_game_events");
         let mut game_events = self.events.drain();
+        // On the run's clock, as an input script's checks read it (#1760)
+        let now = self.run_time();
         if let Some(log) = &mut self.event_log {
             for event in &game_events {
                 if let GameEvent::Custom { name, .. } = event {
-                    log.push((self.clock.total_time, name.clone()));
+                    log.push((now, name.clone()));
                 }
             }
         }
@@ -904,6 +934,18 @@ impl GameCore {
 /// `on_draw_ui`, for what it asked.
 pub(crate) fn dispatch<H: FrameHost + ?Sized>(host: &mut H) {
     let commands = host.core().script.drain_commands();
+    if !commands.is_empty() {
+        dispatch_commands(host, commands);
+    }
+}
+
+/// [`dispatch`] of only the module commands marked
+/// [`flint_script::ModuleCommand::before_steps`] (#1648), between
+/// `Stage::Scripts` and the fixed steps, so a package's subsystem takes
+/// them before its `fixed_update` this frame. A capture refuses them by
+/// name, as at the other drains.
+pub(crate) fn dispatch_before_steps<H: FrameHost + ?Sized>(host: &mut H) {
+    let commands = host.core().script.drain_before_steps();
     if !commands.is_empty() {
         dispatch_commands(host, commands);
     }
