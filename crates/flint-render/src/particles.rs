@@ -37,9 +37,13 @@ pub enum ParticleBlendMode {
     #[default]
     Alpha,
     Additive,
-    /// Texture colour is already multiplied by alpha (`One, OneMinusSrcAlpha`).
+    /// The image is premultiplied (its rgb already times its alpha) and the
+    /// colour straight, premultiplied in the shader (`One, OneMinusSrcAlpha`).
+    /// Untextured, it draws the soft disc premultiplied (#1722).
     Premultiplied,
-    /// Darkens what is behind it (`Dst, OneMinusSrcAlpha`).
+    /// Darkens what is behind it toward itself times the colour, by alpha:
+    /// `dst * mix(1, rgb, a)`, straight image and colour, never brighter
+    /// (`Dst, OneMinusSrcAlpha` over `rgb * a`, #1722).
     Multiply,
 }
 
