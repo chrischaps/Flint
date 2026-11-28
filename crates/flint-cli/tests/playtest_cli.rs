@@ -116,6 +116,46 @@ fn two_runs_write_the_same_bytes() {
     );
 }
 
+/// #1766's repro: a player at the origin and a free 1 m crate 3 m ahead on
+/// a flat floor, W held for 4 s. The player stopped at z = 2.19 against
+/// the crate's face, the crate at 3.0; now it pushes the crate ahead.
+#[test]
+fn the_walker_pushes_a_crate_ahead_of_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("push");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Push\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [200.0, 1.0, 200.0]\n\n\
+         [entities.player]\narchetype = \"player\"\n\
+         [entities.player.transform]\nposition = [0.0, 1.0, 0.0]\n\n\
+         [entities.crate]\n[entities.crate.transform]\nposition = [0.0, 0.5, 3.0]\n\
+         [entities.crate.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.crate.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect crate transform.position.z < 3.01\n\
+         0.2 down KeyW\n\
+         1.2 expect crate transform.position.z > 4\n\
+         4.2 expect crate transform.position.z > 15\n\
+         4.2 expect player transform.position.z > 15\n\
+         4.2 up KeyW\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.3", "--strict"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}
+
 // A scene with one scripted entity, its script and an input script, in a
 /// folder of its own.
 fn project(name: &str, script: &str, input: &str) -> PathBuf {

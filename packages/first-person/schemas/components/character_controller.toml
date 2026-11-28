@@ -20,6 +20,7 @@ pitch_limit = { type = "f32", default = 80.0, min = 0.0, max = 90.0, description
 gravity_scale = { type = "f32", default = 1.0, description = "The physics world's gravity times this pulls the character down" }
 step_height = { type = "f32", default = 0.5, min = 0.0, description = "Tallest ledge walked up without a jump, in units; 0 turns stepping off" }
 snap_to_ground = { type = "f32", default = 0.2, min = 0.0, description = "Furthest the character is held down onto the ground going down a slope or step, in units; 0 turns it off" }
+push_force = { type = "f32", default = 400.0, min = 0.0, description = "Most force the character leans on a dynamic body it walks into, in newtons: a light one takes its walking speed at once, a heavy one gives way slowly or not at all; static and kinematic bodies stay walls. 0 pushes nothing" }
 height = { type = "f32", min = 0.1, description = "Character height; the eye sits at 0.85 x height (1.5 above the entity when unset)" }
 
 # Taken out in #1212: nothing ever read them. A scene still writing one is
