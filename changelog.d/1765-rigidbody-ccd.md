@@ -1,4 +1,0 @@
-### `rigidbody.ccd` and `soft_ccd` keep fast bodies out of thin walls (#1765)
-**Package.** physics
-**What changed.** A body that moves further in one 1/60 s step than a collider is thick went through it, and nothing could stop that: a ball dropped from 60 m went through a 5 cm plate and rested on the floor below. `rigidbody.ccd = true` turns on continuous collision detection for that body (its path is swept each step, so nothing is too thin), and `rigidbody.soft_ccd = <metres>` is the cheaper predictive kind, which holds when the distance is at least a step's travel. Both are off by default. Measured on 400 balls dropped onto a 2 cm pane: 90 stayed on it without either, all 400 with either; `soft_ccd` cost about nothing a step, `ccd` 20 to 30% more.
-**What to do.** Nothing: a scene that says neither behaves as it did. Add `ccd = true` to a bullet, a coin or a marble that has been falling through the floor.
