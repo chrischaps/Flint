@@ -259,6 +259,24 @@ The particle system fingerprints each component and re-resolves it only when the
 | `play_effect(name, x, y, z)` | Spawn a detached one-shot instance of a registered effect; returns a handle |
 | `stop_effect(handle)` | Stop emission; particles in flight finish and the instance is removed when empty |
 | `set_effect_param(handle, param, value)` | `emission_scale`, `scale`, `playing` (> 0.5), or `x` / `y` / `z` to move it |
+| `particle_count(entity_id)` | Particles alive across all emitters of the entity's emitter or effect; 0 for none |
+| `effect_count(handle)` | Particles alive across all emitters of a detached effect; 0 once it's gone |
+| `effect_alive(handle)` | `true` from its `play_effect` while it emits or has particles in flight; `false` once it's stopped and empty (and removed), or when its effect was never found |
+
+The counts are the ones the F3 Particles panel shows, read from the same instances. A count read in `on_update` is the world after the last step, so a burst queued this frame shows up next frame. A handle played earlier in the same frame is already alive. A readout can then say what's really there, and a script can drop a handle once it's spent rather than guess how long it lasts:
+
+```rust
+// Rhai: how many lanterns still burn, and how many embers fly
+let lanterns = [];
+fn on_update() {
+    lanterns.retain(|h| effect_alive(h));
+    let embers = 0;
+    for h in lanterns { embers += effect_count(h); }
+    let flock = particle_count(get_entity("flock"));
+    draw_text(20.0, 20.0, `${flock} motes in the flock`, 16.0, 1.0, 1.0, 1.0, 1.0);
+    draw_text(20.0, 44.0, `${lanterns.len()} lanterns burning ${embers} embers`, 16.0, 1.0, 1.0, 1.0, 1.0);
+}
+```
 
 ```rust
 // Rhai: sparks where the hammer lands, a puff of dust that follows the cart
