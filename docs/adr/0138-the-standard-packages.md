@@ -566,6 +566,8 @@ Each one is Chris's. The recommendation is written first.
    procgen and debug-hud, while the gate's job drops those three too. Or it
    writes all eight `= false` lines, as the epic's gate reads.
    Recommended: five, restating the gate as ADR 0137 decision 5 did.
+   **Accepted by Chris, 2026-11-28** (#1611's close-out): five lines, and
+   the epic's first gate box reads as restated.
 9. **Sizes reported as context, gated nowhere.** Already Chris's
    (2026-11-27); recorded here.
 
