@@ -95,7 +95,27 @@ pub fn patch_document(
     if emitters.len() != n {
         return Ok(None);
     }
+    // The file as written, for the emitters that extend another (#1729)
+    let raw: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let raw_emitters = raw.get("emitters").and_then(|v| v.as_array());
     for (i, (old, new)) in saved.emitters.iter().zip(live.emitters.iter()).enumerate() {
+        if new.extends.is_some() {
+            let base_moved = live
+                .base_of(i)
+                .is_some_and(|b| saved.emitters.get(b) != live.emitters.get(b));
+            if old == new && !base_moved {
+                continue;
+            }
+            let own = raw_emitters
+                .and_then(|a| a.get(i))
+                .and_then(|v| v.as_table())
+                .ok_or("emitter table missing")?;
+            let table = emitters.get_mut(i).ok_or("emitter table missing")?;
+            if !patch_extending(table, own, live, i)? {
+                return Ok(None);
+            }
+            continue;
+        }
         if old == new {
             continue;
         }
@@ -119,27 +139,72 @@ pub fn patch_document(
                 None => {
                     table.remove(&key);
                 }
-                Some(v) => {
-                    // Replace a plain value in place so its decor (trailing
-                    // comment, spacing) survives.
-                    if let Some(existing) = table.get_mut(&key).and_then(Item::as_value_mut) {
-                        if !matches!(v, toml::Value::Table(_)) {
-                            let decor = existing.decor().clone();
-                            *existing = to_value(v);
-                            *existing.decor_mut() = decor;
-                            continue;
-                        }
-                    }
-                    let prefer_table = table
-                        .get(&key)
-                        .map(|existing| existing.is_table() || existing.is_array_of_tables())
-                        .unwrap_or(false);
-                    table.insert(&key, to_item(v, prefer_table));
-                }
+                Some(v) => set_key(table, &key, v),
             }
         }
     }
     Ok(Some(doc.to_string()))
+}
+
+/// Write `v` at `key`: over a value the file wrote on one line (an inline
+/// table too) in place, so its decor (trailing comment, spacing) survives;
+/// else a table in the style the file used.
+fn set_key(table: &mut toml_edit::Table, key: &str, v: &toml::Value) {
+    if let Some(existing) = table.get_mut(key).and_then(Item::as_value_mut) {
+        let decor = existing.decor().clone();
+        *existing = to_value(v);
+        *existing.decor_mut() = decor;
+        return;
+    }
+    let prefer_table = table
+        .get(key)
+        .map(|existing| existing.is_table() || existing.is_array_of_tables())
+        .unwrap_or(false);
+    table.insert(key, to_item(v, prefer_table));
+}
+
+/// Patch emitter `i`, which extends another, so the file reads back as
+/// `live` has it: for each key, what the file's table (`own`) gives over
+/// the live base is compared with the live emitter, and where they differ
+/// the key is written as its difference from the base, or taken out when
+/// the base already has it. A key the emitter left alone keeps its text,
+/// `color = { interp = "step" }` included. `false` when the file can't be
+/// read that way (a full rewrite then).
+fn patch_extending(
+    table: &mut toml_edit::Table,
+    own: &toml::Table,
+    live: &ParticleEffect,
+    i: usize,
+) -> Result<bool, String> {
+    use crate::extends::{diff_value, merge_emitter, KEY};
+    let Some(b) = live.base_of(i) else {
+        return Ok(false);
+    };
+    let base = live.emitter_table(b)?;
+    let Ok(have) = toml::Value::Table(merge_emitter(&base, own)).try_into::<EmitterDef>() else {
+        return Ok(false);
+    };
+    let have = emitter_table(&have)?;
+    let want = live.emitter_table(i)?;
+    let keys: std::collections::BTreeSet<&String> = have.keys().chain(want.keys()).collect();
+    for key in keys {
+        if matches!(key.as_str(), "name" | KEY) || have.get(key) == want.get(key) {
+            continue;
+        }
+        let write = match (want.get(key), base.get(key)) {
+            // A key the base writes can't be taken away; the base's stands
+            (None, _) => None,
+            (Some(w), Some(bv)) => diff_value(bv, w),
+            (Some(w), None) => Some(w.clone()),
+        };
+        match write {
+            None => {
+                table.remove(key);
+            }
+            Some(v) => set_key(table, key, &v),
+        }
+    }
+    Ok(true)
 }
 
 fn same_structure(a: &ParticleEffect, b: &ParticleEffect) -> bool {
@@ -147,7 +212,7 @@ fn same_structure(a: &ParticleEffect, b: &ParticleEffect) -> bool {
         && a.emitters
             .iter()
             .zip(b.emitters.iter())
-            .all(|(x, y)| x.name == y.name)
+            .all(|(x, y)| x.name == y.name && x.extends == y.extends)
 }
 
 fn emitter_table(def: &EmitterDef) -> Result<toml::value::Table, String> {
@@ -215,6 +280,7 @@ fn to_value(v: &toml::Value) -> toml_edit::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CurveDef;
 
     const SRC: &str = r#"# header comment stays
 name = "fx"
@@ -295,6 +361,85 @@ emission_rate = 2.0
         let mut live2 = saved.clone();
         live2.emitters[0].name = "renamed".into();
         assert!(patch_document(SRC, &saved, &live2).unwrap().is_none());
+    }
+
+    const EXTENDING: &str = r#"name = "fx"
+
+[[emitters]]
+name = "a"
+emission_rate = 10.0
+color = { keys = [ { t = 0.0, v = [1.0, 1.0, 1.0, 1.0] }, { t = 1.0, v = [0.0, 0.0, 0.0, 1.0] } ], interp = "linear" }
+
+[[emitters]]
+name = "b"
+extends = "a"   # the base
+color = { interp = "smooth" }   # its own reading
+spread = 3.0
+"#;
+
+    /// An edit as the editor makes it: the base's edit reaches `b` first.
+    fn edited(saved: &ParticleEffect, edit: impl Fn(&mut ParticleEffect)) -> ParticleEffect {
+        let mut live = saved.clone();
+        edit(&mut live);
+        live.follow_bases(saved);
+        live
+    }
+
+    fn b_table(out: &str) -> &str {
+        out.split("[[emitters]]").nth(2).unwrap()
+    }
+
+    #[test]
+    fn an_edited_base_leaves_its_child_as_written() {
+        let saved = load(EXTENDING);
+        let live = edited(&saved, |fx| fx.emitters[0].emission_rate = 30.0);
+        assert_eq!(live.emitters[1].emission_rate, 30.0, "b inherits it");
+        let out = patch_document(EXTENDING, &saved, &live).unwrap().unwrap();
+        assert!(out.contains("emission_rate = 30.0"), "{out}");
+        assert_eq!(
+            b_table(&out),
+            b_table(EXTENDING),
+            "b's table is untouched: {out}"
+        );
+        assert_eq!(load(&out), live);
+    }
+
+    #[test]
+    fn a_childs_own_edit_is_written_as_its_difference() {
+        let saved = load(EXTENDING);
+        let live = edited(&saved, |fx| {
+            if let Some(CurveDef::Keys { interp, .. }) = &mut fx.emitters[1].color {
+                *interp = crate::Interp::Step;
+            }
+            fx.emitters[1].emission_rate = 4.0;
+        });
+        let out = patch_document(EXTENDING, &saved, &live).unwrap().unwrap();
+        let b = b_table(&out);
+        assert!(b.contains("color = { interp = \"step\" }"), "{out}");
+        assert!(b.contains("# its own reading"), "{out}");
+        assert!(b.contains("emission_rate = 4.0"), "{out}");
+        assert!(!b.contains("keys"), "{out}");
+        assert_eq!(load(&out), live);
+
+        // Made the base's again, a key is taken out: it is inherited
+        let live = edited(&saved, |fx| fx.emitters[1].spread = fx.emitters[0].spread);
+        let out = patch_document(EXTENDING, &saved, &live).unwrap().unwrap();
+        assert!(!b_table(&out).contains("spread"), "{out}");
+        assert!(b_table(&out).contains("# the base"), "{out}");
+        assert_eq!(load(&out), live);
+    }
+
+    #[test]
+    fn a_new_base_is_a_rewrite_that_keeps_the_link() {
+        let saved = load(EXTENDING);
+        let mut live = saved.clone();
+        live.emitters[1].extends = None;
+        assert!(patch_document(EXTENDING, &saved, &live).unwrap().is_none());
+        // Rewritten, an emitter that extends is still sparse
+        let out = saved.to_toml_string().unwrap();
+        assert!(b_table(&out).contains("extends = \"a\""), "{out}");
+        assert!(!b_table(&out).contains("emission_rate"), "{out}");
+        assert_eq!(load(&out), saved);
     }
 
     #[test]

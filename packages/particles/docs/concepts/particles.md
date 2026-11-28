@@ -147,7 +147,7 @@ Over-lifetime curves: `size` (`[w, h]`, or a number `v` for `[v, v]`, as the con
 
 `shape_offset` translates the spawn region relative to the emitter. `shape_axis_u` / `shape_axis_v` orient a box ([ADR 0061](https://github.com/chrischaps/Flint/blob/main/docs/adr/0061-flight-trails-from-script-driven-emitters.md)): `extents.x` runs along `u`, `extents.y` along `v`, `extents.z` along their cross product; zero or parallel axes fall back to axis-aligned.
 
-`local_axes` decides whether `direction`, `shape_offset` and the shape axes rotate with the entity's world rotation (and scale with its scale). Assets default to `true`; inline components default to `false` so existing scripts that drive `shape_axis_u` in world space (the prologue flight trails) keep working.
+`local_axes` decides whether `direction`, `shape_offset`, the shape axes and the [forces](#motion-and-forces) rotate with the entity's world rotation (and scale with its scale). Assets default to `true`; inline components default to `false` so existing scripts that drive `shape_axis_u` in world space (the prologue flight trails) keep working.
 
 ## Motion and Forces
 
@@ -155,13 +155,15 @@ Every particle feels `gravity` and exponential `damping` (frame-rate independent
 
 Asset emitters can add `[[emitters.forces]]`:
 
-| `kind` | Fields | Effect |
-|---|---|---|
-| `wind` | `velocity`, `strength` | Pulls velocity toward `velocity` at `strength` per second |
-| `drag` | `coefficient` | Quadratic drag |
-| `noise` | `strength`, `frequency`, `speed`, `octaves` | Deterministic turbulence field |
-| `vortex` | `center`, `axis`, `strength`, `falloff` | Swirl around an axis through `center` (relative to the emitter) |
-| `attractor` | `position`, `strength`, `radius` | Accelerate toward (or, with negative strength, away from) a point |
+| `kind` | Fields | Effect | Axes |
+|---|---|---|---|
+| `wind` | `velocity`, `strength` | Pulls velocity toward `velocity` at `strength` per second | `velocity`: the emitter's (it turns, never scales) |
+| `drag` | `coefficient` | Quadratic drag | none |
+| `noise` | `strength`, `frequency`, `speed`, `octaves` | Deterministic turbulence field | sampled at each particle's position, in the space its particles simulate in |
+| `vortex` | `center`, `axis`, `strength`, `falloff` | Swirl around an axis through `center` | `center`: a point relative to the emitter, in its axes and scaled with it, like `shape_offset`; `axis`: the emitter's |
+| `attractor` | `position`, `strength`, `radius` | Accelerate toward (or, with negative strength, away from) a point | `position`: a point relative to the emitter, like `shape_offset`; `radius` scales with it |
+
+"The emitter's axes" are the ones `direction` and `shape_offset` use. Under `local_axes` they are the entity's, so a force turns with its emitter: give side-by-side emitters (`shape_offset = [-3, 0, 0]`, `[3, 0, 0]`) a vortex each at the same offset, and the swirls stay on their fountains however the entity faces. Without `local_axes` they are the world's. Distances (`center`, `position`, `radius`) scale with the effect's `scale` either way, and with the entity's scale under `local_axes`, as the shape does; `strength`, `falloff` and the wind's speed are as written. `gravity` is the world's and never turns. A `world_space = false` emitter's particles ride the entity, turned with it under `local_axes`, so its forces turn along with them.
 
 ## Bursts
 
@@ -196,16 +198,56 @@ The seconds run at the fixed 1/60 s step through the same step as play, with the
 
 `on_death = { emitter = "puff", count = 1, inherit_velocity = 0.2 }` spawns into a sibling emitter where each particle dies; `on_birth` does the same at spawn. Targets are resolved by name inside the effect, self-targeting is rejected, and chains are bounded to one hop per frame with the global budget applied, so an effect cannot run away.
 
+## Variations: `extends`
+
+An emitter can start from another emitter of the same effect and write only what it changes. Three columns that read one colour ramp three ways are one emitter and two short ones:
+
+```toml
+[[emitters]]
+name = "linear"
+emission_rate = 70.0
+lifetime = 4.0
+shape = { kind = "sphere", radius = 0.06 }
+shape_offset = [-1.3, 0.0, 0.0]
+color = { keys = [ { t = 0.0, v = [1.0, 0.82, 0.35, 1.0] }, { t = 1.0, v = [0.30, 0.78, 1.0, 1.0] } ], interp = "linear" }
+
+[[emitters]]
+name = "step"
+extends = "linear"
+shape_offset = [1.3, 0.0, 0.0]
+color = { interp = "step" }      # linear's keys, held instead of blended
+```
+
+The emitter's table starts as its base's, and each key it writes goes over it:
+
+- **A table merges key by key**, at every depth: `color = { interp = "step" }` keeps the base's keys, `shape = { radius = 0.2 }` keeps its `kind`, `on_death = { count = 4 }` keeps its target. A table of another form replaces instead: a different `kind` (a cone over a sphere), or a curve written as `keys` over one written as `start`/`end`.
+- **Everything else replaces**: numbers, strings and every array. `forces`, `bursts` and a curve's `keys` are never merged, so to change one force, write the whole list.
+
+A base can itself extend another and can come anywhere in the file; its `name` is never inherited. An emitter can't take away a key its base writes, only write another value. An `extends` that names no emitter in the effect, or a chain that comes back to itself, is a load error naming both: `fx.particles.toml: emitter "step" extends "liner", which is not an emitter in this effect (did you mean `linear`?)`, `emitter "a" extends "b", which extends "a": a cycle`. A mistake in a key the base writes is said once, at the base. `extends` names an emitter of its own file; an inline `particle_emitter` has nothing to extend, so writing it is a problem `flint check` reports.
+
+In the effect editor (`flint edit fx.particles.toml`) an emitter that extends shows `← base` in the list, and its section names its own keys: the rest are the base's and follow an edit of the base. Saving writes an extending emitter as what differs from its base, so `extends` and the short table survive the round trip.
+
 ## Rendering
 
 | Field | Notes |
 |---|---|
-| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply` |
+| `blend_mode` | `alpha`, `additive`, `premultiplied`, `multiply`; what each expects of its image is the table below |
 | `sort` | `none`, `back_to_front` (correct alpha), `youngest_first`, `oldest_first` — per emitter, using the camera position |
 | `texture` | Sprite image, by file name: `particles/<name>`, then `<name>` beside the scene, the same beside each directory above it up to the project root, then the engine's ([where the engine looks](assets.md#where-the-engine-looks-for-a-file)). Empty draws a procedural soft disc |
 | `frames_x`, `frames_y`, `animate_frames`, `frame_rate`, `random_start_frame` | Sprite sheets: frames follow lifetime, or run at `frame_rate` fps, optionally from a random start frame |
 | `stretch` | Velocity-aligned billboard stretch in seconds (rain streaks ~0.03) |
 | `soft_distance`, `fade_near`, `fade_far`, `lighting`, `fog` | Parsed and saved now; the soft-particle / fade pass is scheduled with the depth-grab work |
+
+Each blend mode multiplies the image by the particle's colour (its `color` and `alpha` over life) and lays the result over what's behind it. The colour is always straight: an alpha of 0.5 means half there, in every mode.
+
+| `blend_mode` | Image | Untextured | What's behind becomes |
+|---|---|---|---|
+| `alpha` | Straight: rgb is the colour, alpha the coverage | The soft disc | `behind * (1 - a) + rgb * a` |
+| `additive` | Straight | The soft disc | `behind + rgb * a` |
+| `premultiplied` | Premultiplied: rgb already times its own alpha, so a texel with colour and no alpha adds light (a flame's glow beside its smoke) | The soft disc, premultiplied, which draws as `alpha` does | `rgb + behind * (1 - a)`, the colour premultiplied by its alpha first |
+| `multiply` | Straight | The soft disc | `behind * (1 - a + rgb * a)`: toward `behind * rgb` by alpha, never brighter (rgb above 1 counts as 1) |
+
+A straight image under `premultiplied` adds light wherever its alpha is below its colour (a white-cornered sprite draws as a square), so premultiply it, or use `alpha`.
 
 Particles are unlit and draw after transparents, before the wireframe overlay. Emitters whose blend mode is order-dependent are drawn far-to-near by emitter distance; additive emitters last.
 
@@ -231,6 +273,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `name` | string | unset | The emitter's name |
+| `extends` | string | unset | In an effect file, the emitter this one starts from ([Variations](#variations-extends)); an inline emitter has none |
 | `lifetime`, `speed` | any | unset | A number or `[min, max]` ([Ranges and Curves](#ranges-and-curves)); each wins over its legacy `_min` / `_max` pair |
 | `size`, `color`, `alpha`, `speed_curve` | any | unset | Curves over life; `size` and `color` win over `size_start` / `size_end` and `color_start` / `color_end` |
 | `size_scale`, `brightness` | any | 1 | Per-particle multipliers: a number or `[min, max]` |
@@ -267,7 +310,7 @@ The system keeps a global alive cap (default 100 000; the F3 Particles panel exp
 | `shape_extents` | vec3 | [0.5,0.5,0.5] | Box half-extents |
 | `shape_offset` | vec3 | [0,0,0] | Spawn-region translation relative to the emitter |
 | `shape_axis_u` / `shape_axis_v` | vec3 | [0,0,0] | Box orientation (zero = axis-aligned) |
-| `local_axes` | bool | false | Rotate direction and shape axes with the entity |
+| `local_axes` | bool | false | Rotate direction, shape axes and forces with the entity |
 | `world_space` | bool | true | `true`: particles stay where born. `false`: they ride with the emitter |
 | `duration` | f32 | 0.0 | Emitter duration (0 = infinite) |
 | `looping` | bool | true | Loop when duration expires |
@@ -291,6 +334,24 @@ The particle system fingerprints each component and re-resolves it only when the
 | `play_effect(name, x, y, z, prewarm)` | The same, already `prewarm` seconds old (0 for none), in place of the effect's own [prewarm](#prewarm) |
 | `stop_effect(handle)` | Stop emission; particles in flight finish and the instance is removed when empty |
 | `set_effect_param(handle, param, value)` | `emission_scale`, `scale`, `playing` (> 0.5), or `x` / `y` / `z` to move it |
+| `particle_count(entity_id)` | Particles alive across all emitters of the entity's emitter or effect; 0 for none |
+| `effect_count(handle)` | Particles alive across all emitters of a detached effect; 0 once it's gone |
+| `effect_alive(handle)` | `true` from its `play_effect` while it emits or has particles in flight; `false` once it's stopped and empty (and removed), or when its effect was never found |
+
+The counts are the ones the F3 Particles panel shows, read from the same instances. A count read in `on_update` is the world after the last step, so a burst queued this frame shows up next frame. A handle played earlier in the same frame is already alive. A readout can then say what's really there, and a script can drop a handle once it's spent rather than guess how long it lasts:
+
+```rust
+// Rhai: how many lanterns still burn, and how many embers fly
+let lanterns = [];
+fn on_update() {
+    lanterns.retain(|h| effect_alive(h));
+    let embers = 0;
+    for h in lanterns { embers += effect_count(h); }
+    let flock = particle_count(get_entity("flock"));
+    draw_text(20.0, 20.0, `${flock} motes in the flock`, 16.0, 1.0, 1.0, 1.0, 1.0);
+    draw_text(20.0, 44.0, `${lanterns.len()} lanterns burning ${embers} embers`, 16.0, 1.0, 1.0, 1.0, 1.0);
+}
+```
 
 ```rust
 // Rhai: sparks where the hammer lands, a puff of dust that follows the cart

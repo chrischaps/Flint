@@ -68,7 +68,7 @@ pub struct Particles {
 impl Particles {
     /// Carry out one `particle` call on the run's system, as the player's
     /// core did (#1622 moved it here, word for word).
-    fn apply(particles: &mut ParticleSystem, what: &Particle) {
+    pub(super) fn apply(particles: &mut ParticleSystem, what: &Particle) {
         match what {
             Particle::Burst { entity, count } => {
                 particles.sync.queue_burst(*entity, (*count).max(0) as u32);

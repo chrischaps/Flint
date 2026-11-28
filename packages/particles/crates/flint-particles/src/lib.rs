@@ -17,6 +17,7 @@
 pub mod curves;
 pub mod effect;
 pub mod emitter;
+pub mod extends;
 pub mod loader;
 pub mod noise;
 pub mod particle;
@@ -271,6 +272,7 @@ pub fn point() -> flint_package::particles::Particles {
         of_mut: of_mut_dyn,
         set_drawn,
         emitter_problems,
+        effect_load: loader::effect_load,
     }
 }
 

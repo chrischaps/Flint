@@ -43,6 +43,20 @@ pub fn load_effect_from_file(path: &Path) -> Result<ParticleEffect, String> {
     Ok(effect)
 }
 
+/// One effect file as [`load_particle_effects_from_world`] loads it: the
+/// name it registers under, or why it doesn't load with the file's path
+/// left off the front (the kernel's `Particles::effect_load`, which
+/// `flint check` places on the file itself, #1724).
+pub fn effect_load(path: &Path) -> Result<String, String> {
+    let origin = format!("{}: ", path.display());
+    load_effect_from_file(path)
+        .map(|effect| effect.name)
+        .map_err(|e| match e.strip_prefix(&origin) {
+            Some(said) => said.to_string(),
+            None => e,
+        })
+}
+
 /// `fire.particles.toml` → `Some("fire")`.
 pub fn effect_stem(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;

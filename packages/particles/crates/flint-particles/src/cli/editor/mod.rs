@@ -186,6 +186,9 @@ pub struct ParticleEditApp {
     // Document
     pub effect: ParticleEffect,
     pub saved: ParticleEffect,
+    /// The effect as the last actions left it: what an edit of a base is
+    /// measured from, for the emitters that extend it to follow (#1729).
+    seen: ParticleEffect,
     pub selected: Option<usize>,
     pub views: Vec<EmitterView>,
     pub solo: Option<usize>,
@@ -239,6 +242,7 @@ fn editor_for(args: ParticleEditArgs, path: PathBuf, effect: ParticleEffect) -> 
         args,
         path,
         saved: effect.clone(),
+        seen: effect.clone(),
         effect,
         selected: Some(0),
         views,
@@ -356,6 +360,7 @@ impl ParticleEditApp {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(self.effect.clone());
             self.effect = prev;
+            self.seen = self.effect.clone();
             self.after_structural();
             self.set_status("Undo");
         }
@@ -365,6 +370,7 @@ impl ParticleEditApp {
         if let Some(next) = self.redo.pop() {
             self.undo.push(self.effect.clone());
             self.effect = next;
+            self.seen = self.effect.clone();
             self.after_structural();
             self.set_status("Redo");
         }
@@ -416,6 +422,7 @@ impl ParticleEditApp {
         match load_effect_from_file(&self.path) {
             Ok(fx) => {
                 self.effect = fx.clone();
+                self.seen = fx.clone();
                 self.saved = fx;
                 self.undo.clear();
                 self.redo.clear();
@@ -648,6 +655,14 @@ impl ParticleEditApp {
         }
         if a.redo {
             self.redo();
+        }
+        // An edited base carries the emitters that extend it; undo, redo
+        // and a reload replace the whole effect, so nothing follows those
+        if a.undo || a.redo || a.reload {
+            self.seen = self.effect.clone();
+        } else if self.effect != self.seen {
+            self.effect.follow_bases(&self.seen);
+            self.seen = self.effect.clone();
         }
     }
 

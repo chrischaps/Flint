@@ -532,7 +532,11 @@ fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_name
         ("schemas/components/rigidbody.toml", "[component.rigidbody]\n"),
         ("assets/oak_table.asset.toml", sidecar.as_str()),
         (stored.as_str(), "glTF"),
-        ("particles/fire.particles.toml", "name = \"campfire\"\n"),
+        // An effect that loads (#1724 checks that it does): one emitter
+        (
+            "particles/fire.particles.toml",
+            "name = \"campfire\"\n\n[[emitters]]\nname = \"flames\"\n",
+        ),
         ("animations/greet.sequence.toml", "name = \"wave\"\n"),
         (
             "scenes/props.scene.toml",
