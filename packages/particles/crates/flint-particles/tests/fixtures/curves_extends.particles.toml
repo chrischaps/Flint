@@ -1,0 +1,41 @@
+# Over a life: one column of light three times, the same five colour keys
+# read three ways. `interp = "linear"` slides between them, "smooth" eases
+# into and out of each, "step" holds each colour until the next key, so the
+# step column is banded where the others blend. Size swells and shrinks on a
+# curve of its own; `speed_curve` brakes each mote near the top; `alpha`
+# fades it at both ends.
+#
+# Murmuration's `curves.particles.toml` (`curves_copies.particles.toml`
+# here) written with `extends` (#1729): one column, and two that differ
+# from it in where they stand and how they read the colour keys.
+
+name = "curves"
+seed = 31
+
+[[emitters]]
+name = "linear"
+emission_rate = 70.0
+max_particles = 400
+lifetime = 4.0
+speed = 1.1
+spread = 3.0
+gravity = [0.0, 0.0, 0.0]
+blend_mode = "additive"
+shape = { kind = "sphere", radius = 0.06 }
+shape_offset = [-1.3, 0.0, 0.0]
+color = { keys = [ { t = 0.0, v = [1.0, 0.82, 0.35, 1.0] }, { t = 0.25, v = [1.0, 0.42, 0.30, 1.0] }, { t = 0.5, v = [0.92, 0.32, 0.62, 1.0] }, { t = 0.75, v = [0.46, 0.38, 1.0, 1.0] }, { t = 1.0, v = [0.30, 0.78, 1.0, 1.0] } ], interp = "linear" }
+alpha = { keys = [ { t = 0.0, v = 0.0 }, { t = 0.06, v = 1.0 }, { t = 0.85, v = 1.0 }, { t = 1.0, v = 0.0 } ] }
+size = { keys = [ { t = 0.0, v = [0.08, 0.08] }, { t = 0.5, v = [0.2, 0.2] }, { t = 1.0, v = [0.06, 0.06] } ], interp = "smooth" }
+speed_curve = { keys = [ { t = 0.0, v = 1.0 }, { t = 0.7, v = 0.8 }, { t = 1.0, v = 0.1 } ], interp = "smooth" }
+
+[[emitters]]
+name = "smooth"
+extends = "linear"
+shape_offset = [0.0, 0.0, 0.0]
+color = { interp = "smooth" }
+
+[[emitters]]
+name = "step"
+extends = "linear"
+shape_offset = [1.3, 0.0, 0.0]
+color = { interp = "step" }

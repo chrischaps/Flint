@@ -1085,6 +1085,76 @@ fn on_update() {
     assert!(stderr(&o).contains("--particle-time"), "{}", stderr(&o));
 }
 
+/// #1726: a script reads what's alive after `--script-time`, a scene
+/// emitter's count and a played effect's, and sees the effect's handle die
+/// once it's stopped and its last spark is spent. The counts held to the F3
+/// panel's are `flint-particles`' `player::module_tests`.
+#[test]
+fn a_script_reads_particle_counts() {
+    let dir = project("particle-counts");
+    std::fs::create_dir_all(dir.join("particles")).unwrap();
+    std::fs::write(dir.join("particles/sparks.particles.toml"), SPARKS).unwrap();
+    let scene = format!(
+        "{SCENE}\n[entities.fountain.transform]\nposition = [1.0, 0.2, 0.0]\n\
+         [entities.fountain.particle_emitter]\nemission_rate = 60.0\n\
+         lifetime_min = 0.5\nlifetime_max = 0.8\n"
+    );
+    std::fs::write(dir.join("floor.scene.toml"), scene).unwrap();
+    std::fs::write(
+        dir.join("scripts/tint.rhai"),
+        r#"
+let fx = -1;
+let frames = 0;
+fn on_update() {
+    frames += 1;
+    if frames == 1 { fx = play_effect("sparks", 0.0, 0.5, 0.0); }
+    if frames == 60 { stop_effect(fx); }
+    if frames % 15 == 0 {
+        let fountain = particle_count(get_entity("fountain"));
+        print(`counts ${frames} ${fountain} ${effect_count(fx)} ${effect_alive(fx)}`);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let o = render(&dir, "counts.png", &["--script-time", "3"]);
+    if no_gpu(&o) {
+        return;
+    }
+    ok(&o);
+    let err = plain(&stderr(&o));
+    let at = |frame: u32| -> (u32, u32, bool) {
+        let key = format!("counts {frame} ");
+        let line = err
+            .lines()
+            .find(|l| l.contains(&key))
+            .unwrap_or_else(|| panic!("no {key:?} in the log: {err}"));
+        let tail = &line[line.find(&key).unwrap() + key.len()..];
+        let words: Vec<&str> = tail.split_whitespace().collect();
+        assert!(words.len() >= 3, "{line}");
+        (
+            words[0].parse().unwrap(),
+            words[1].parse().unwrap(),
+            words[2].parse().unwrap(),
+        )
+    };
+    let (fountain, sparks, alive) = at(45);
+    assert!(fountain > 0, "the fountain emitted nothing: {err}");
+    assert!(sparks > 0 && alive, "the effect at 45: {sparks} {alive}");
+    let (_, sparks, alive) = at(75);
+    assert!(
+        sparks > 0 && alive,
+        "stopped, its sparks still fly: {sparks} {alive}"
+    );
+    let (fountain, sparks, alive) = at(165);
+    assert!(fountain > 0, "the fountain still emits");
+    assert_eq!(
+        (sparks, alive),
+        (0, false),
+        "the effect outlived its sparks"
+    );
+}
+
 /// A comet a script flies across the floor, laying a trail a metre at a
 /// time (`emission_per_meter`) and nothing standing still, whose sparks
 /// sink as they age.
