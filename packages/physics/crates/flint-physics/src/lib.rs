@@ -17,6 +17,8 @@ pub mod world;
 #[cfg(test)]
 mod change_tests;
 #[cfg(test)]
+mod combine_tests;
+#[cfg(test)]
 mod heightfield_tests;
 #[cfg(test)]
 mod joint_tests;
