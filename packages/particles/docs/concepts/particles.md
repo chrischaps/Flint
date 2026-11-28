@@ -182,10 +182,10 @@ Each blend mode multiplies the image by the particle's colour (its `color` and `
 
 | `blend_mode` | Image | Untextured | What's behind becomes |
 |---|---|---|---|
-| `alpha` | Straight: rgb is the colour, alpha the coverage | The soft disc | `mix(behind, rgb, a)` |
+| `alpha` | Straight: rgb is the colour, alpha the coverage | The soft disc | `behind * (1 - a) + rgb * a` |
 | `additive` | Straight | The soft disc | `behind + rgb * a` |
 | `premultiplied` | Premultiplied: rgb already times its own alpha, so a texel with colour and no alpha adds light (a flame's glow beside its smoke) | The soft disc, premultiplied, which draws as `alpha` does | `rgb + behind * (1 - a)`, the colour premultiplied by its alpha first |
-| `multiply` | Straight | The soft disc | `behind * mix(1, rgb, a)`: toward `behind * rgb` by alpha, never brighter (rgb above 1 counts as 1) |
+| `multiply` | Straight | The soft disc | `behind * (1 - a + rgb * a)`: toward `behind * rgb` by alpha, never brighter (rgb above 1 counts as 1) |
 
 A straight image under `premultiplied` adds light wherever its alpha is below its colour (a white-cornered sprite draws as a square), so premultiply it, or use `alpha`.
 
