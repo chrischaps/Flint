@@ -1,3 +1,0 @@
-### A package's script call can reach this frame's physics steps: `ModuleCommand::before_steps()` (#1648)
-**What changed.** A script-module function can now mark its command `ModuleCommand::new(..).before_steps()`. The player hands marked commands to their package's `Subsystem::script_command` right after `Stage::Scripts`, before the fixed steps, so the package's `fixed_update` hears an `on_update` call in the same frame. Unmarked commands still wait for the drain after the steps. `ScriptSystem::drain_before_steps()` takes only the marked ones. Physics' pushes (#1761) are the first users.
-**What to do.** Nothing. A game's own package whose module drives a fixed step (a hop, a boost, a respawn) can mark its command to stop being a frame late.
