@@ -64,6 +64,9 @@ pub struct PlayOptions {
     pub seed: Option<u64>,
     /// Stop game time here (`?hold_at=`).
     pub hold_at: Option<f64>,
+    /// The first scene opens this many game seconds in (`--prewarm`,
+    /// `?prewarm=`, #1760), over its `[scene] prewarm`.
+    pub prewarm: Option<f64>,
     /// Which refreshes are drawn (`?fps=`). `None` keeps the player's.
     pub frame_rate: Option<FrameRateSetting>,
     /// The perf readout: `Some(gpu)` shows it, timing the GPU when true
@@ -94,6 +97,7 @@ impl Default for PlayOptions {
             frame_step: None,
             seed: None,
             hold_at: None,
+            prewarm: None,
             frame_rate: None,
             perf: None,
             old_mix: false,
@@ -124,6 +128,7 @@ impl PlayOptions {
         launch.save_dir = self.save_dir;
         launch.pass_knobs = self.pass_knobs;
         launch.hold_at = self.hold_at;
+        launch.prewarm = self.prewarm;
         if self.procgen_defer {
             launch.procgen_mode = ProcGenMode::Deferred;
         }
@@ -245,6 +250,12 @@ impl PlayOptions {
             match secs(v) {
                 Some(s) => options.hold_at = Some(s),
                 None => said("hold_at", v, "seconds, 0 or more".into()),
+            }
+        }
+        if let Some(v) = query.get("prewarm") {
+            match secs(v) {
+                Some(s) => options.prewarm = Some(s),
+                None => said("prewarm", v, "seconds, 0 or more".into()),
             }
         }
         if let Some(v) = query.get("fps") {

@@ -649,6 +649,12 @@ pub fn scene_json_schema(registry: &SchemaRegistry, dirs: &[String]) -> Value {
                         "description": "An input config file for this scene.",
                     },
                     "preload_audio": { "type": "boolean" },
+                    "prewarm": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Game seconds the scene has already run when its first \
+                                        frame is drawn: the player steps the game through them first.",
+                    },
                 },
             },
             "prefabs": {

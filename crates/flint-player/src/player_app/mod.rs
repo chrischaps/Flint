@@ -107,6 +107,9 @@ mod scene_entry;
 #[cfg(test)]
 mod scene_entry_tests;
 pub(crate) mod scene_loading;
+mod scene_prewarm;
+#[cfg(test)]
+mod scene_prewarm_tests;
 mod schemas;
 #[cfg(test)]
 mod scope_coverage_tests;
@@ -156,6 +159,7 @@ use flint_render::{Camera, RenderContext, SceneRenderer};
 use flint_runtime::pad::Gilrs;
 use flint_runtime::InputState;
 pub use game_core::GameCore;
+pub use scene_prewarm::MAX_PREWARM;
 pub use state::{LaunchOptions, ProcGenMode, SceneSettings};
 pub use stats_view::StatsView;
 use std::collections::HashMap;

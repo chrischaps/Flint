@@ -103,6 +103,9 @@ impl PlayerApp {
         // warnings included), and one for the controls this scene binds (#716)
         self.say_loaded();
         self.say_controls();
+        // A scene that opens already running (#1760): its prewarm's frames,
+        // inside the bring-up, so a load report counts them as the load's
+        self.prewarm_scene(entry);
         // The load report's bring-up ends here; the first frame is next (#1092)
         self.load_brought_up();
 

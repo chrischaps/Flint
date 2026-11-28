@@ -234,7 +234,7 @@ impl PlayerApp {
             renderer.frame_submitted();
         }
 
-        self.capture.last_frame_time = Some(self.core.clock.total_time);
+        self.capture.last_frame_time = Some(self.core.run_time());
         let flagged = self.capture_path_due();
         let scripted = self.capture.take_scripted();
         if flagged.is_none() && scripted.is_empty() {

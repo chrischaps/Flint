@@ -54,6 +54,7 @@ pub fn world_to_scene_file(world: &FlintWorld, name: impl Into<String>) -> Scene
             description: None,
             input_config: None,
             preload_audio: true,
+            prewarm: None,
         },
         camera: None,
         environment: None,

@@ -173,6 +173,14 @@ pub struct PlayerArgs {
     #[arg(long, value_name = "SECS")]
     pub frame_step: Option<f64>,
 
+    /// Open the first scene already this many game seconds in: scripts,
+    /// physics and particles run them, silently, before the first frame,
+    /// over the scene's `[scene] prewarm` (0 turns it off). The run's own
+    /// times (--exit-after, --screenshot-at, an input script) count from
+    /// the first frame
+    #[arg(long, value_name = "SECS", value_parser = parse_prewarm)]
+    pub prewarm: Option<f64>,
+
     /// Seed scripts' `random()` and `random_range()`: one sequence, the same
     /// every run (#635). `--frame-step` seeds them too, with the seed
     /// `flint render --scripts` uses, unless this names another; without
@@ -498,6 +506,7 @@ impl PlayerArgs {
             pass_knobs: self.pass_knobs.knobs()?,
             frame_step: self.frame_step,
             seed: self.seed,
+            prewarm: self.prewarm,
             perf: self.perf.then_some(true),
             ..Default::default()
         };
@@ -800,4 +809,13 @@ fn add_late_bundles_soon(mut source: vfs::MemorySource, paths: Vec<PathBuf>) {
         }
         vfs::install(Arc::new(source));
     });
+}
+
+/// `--prewarm`'s seconds: 0 or more, at most a scene's longest prewarm.
+fn parse_prewarm(s: &str) -> Result<f64, String> {
+    let max = crate::player_app::MAX_PREWARM;
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && (0.0..=max).contains(&v) => Ok(v),
+        _ => Err(format!("`{s}`: seconds from 0 to {max}")),
+    }
 }

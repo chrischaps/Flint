@@ -91,6 +91,17 @@ impl GameClock {
         self.pace_debt = 0.0;
     }
 
+    /// The wall clock starts again from now, without stepping the next
+    /// tick nothing: for a host that ran frames of its own on
+    /// [`advance_by`](Self::advance_by) before its first wall-clock frame
+    /// (a scene's prewarm, #1760). The next tick steps the wall time since
+    /// this call, or `frame_step` when one is set.
+    pub fn restart_wall(&mut self) {
+        self.first_tick = false;
+        self.last_instant = Instant::now();
+        self.pace_debt = 0.0;
+    }
+
     /// Advance the clock. Call once per frame.
     pub fn tick(&mut self) {
         let now = Instant::now();
