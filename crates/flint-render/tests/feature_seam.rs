@@ -486,9 +486,24 @@ impl RenderFeature for Toy {
                     bounds: Some(m.bounds),
                     triangles: 0,
                     soft_edge: false,
+                    lod: None,
                 },
             );
         }
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
@@ -515,6 +530,10 @@ impl RenderFeature for Toy {
     fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>) {
         let layer = cx.shadow_layer.map_or(String::new(), |l| format!(" {l}"));
         self.log().places.push(format!("{place:?}{layer}"));
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
     }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {

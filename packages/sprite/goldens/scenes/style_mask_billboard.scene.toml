@@ -83,7 +83,7 @@ roughness = 0.9
 [entities.wisp_glyph.transform]
 position = [-0.25, 0.3, 0.0]
 [entities.wisp_glyph.sprite]
-texture = "./textures/wisp_sprite.png"
+texture = "../../../../tests/fixtures/scenes/textures/wisp_sprite.png"
 width = 1.1
 height = 1.65
 [entities.wisp_glyph.ascii_style]
@@ -97,6 +97,6 @@ ramp = "classic"
 [entities.wisp_plain.transform]
 position = [0.12, 0.2, 0.7]
 [entities.wisp_plain.sprite]
-texture = "./textures/wisp_sprite.png"
+texture = "../../../../tests/fixtures/scenes/textures/wisp_sprite.png"
 width = 0.7
 height = 1.05

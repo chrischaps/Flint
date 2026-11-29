@@ -2559,6 +2559,7 @@ fn a_sculpted_terrain_reloads_its_chunks() {
         metallic: 0.0,
         roughness: 0.8,
         grass: None,
+        lod_distance: 0.0,
     };
     let chunks = |heights: &[f32]| {
         Terrain::generate(&Heightmap::from_raw(heights.to_vec(), RES, RES), &config).chunks

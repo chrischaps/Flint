@@ -483,6 +483,7 @@ impl RigFeature {
                     bounds: None,
                     triangles: 0,
                     soft_edge: false,
+                    lod: None,
                 };
                 echo_items.push((echo, draw, item));
             }
@@ -579,6 +580,7 @@ impl RigFeature {
                     bounds: Some(world_aabb),
                     triangles: 0,
                     soft_edge: soft_edge_only,
+                    lod: None,
                 },
             );
             *any_woozy |= woozy;
@@ -691,6 +693,24 @@ impl RenderFeature for RigFeature {
     }
 
     fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
 
     fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {
         // Nothing of the last scene: its entities' ids never come back

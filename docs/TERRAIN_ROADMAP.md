@@ -70,7 +70,7 @@ texture_tile = 16.0
 ### Known Limitations
 
 - **One terrain per scene** — only the first terrain entity is loaded; additional terrain entities are ignored
-- **No LOD** — all chunks render at full resolution regardless of camera distance
+- **LOD pops** — a chunk switches level at once (`lod_distance`, #1822); there is no geomorph between levels
 - **One metallic** — each layer has its own roughness (#1823), but metallic is the terrain's
 - **No runtime deformation** — terrain is static after loading (editor brushes work, but not in gameplay)
 
@@ -80,11 +80,9 @@ texture_tile = 16.0
 
 Chunks are tested against the camera frustum by AABB before submission (`flint-render/src/frustum.rs`); off-screen chunks cost nothing.
 
-### Priority 2: Distance-Based LOD
+### ~~Priority 2: Distance-Based LOD~~ Done (#1822)
 
-**Impact: High | Effort: Medium**
-
-Generate 2-3 index buffers per chunk at different resolutions (full, half, quarter). Select LOD level based on camera distance. The chunk grid structure already supports this — each chunk just needs multiple index buffers. T-junction stitching (skirt vertices or degenerate triangles) is needed to prevent cracks between adjacent chunks at different LOD levels.
+`terrain.lod_distance`: three index lists per chunk (full, half, quarter) into one vertex buffer, picked per camera by the core's LOD cull before the shadow pass, with skirts under shared edges so no crack opens between levels. Left for later: geomorphing between levels, and a pick that remembers the last level so a camera on a boundary can't flicker between two.
 
 ### ~~Priority 3: Per-Layer Normal Maps~~ Done
 

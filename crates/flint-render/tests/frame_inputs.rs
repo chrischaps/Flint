@@ -81,6 +81,22 @@ impl Gpu {
         )
     }
 
+    /// A renderer with the sprite package's feature, which reads a scene's
+    /// sprites and their 2D UI (#1665), as a host gives it one.
+    fn renderer_with_sprites(&self) -> SceneRenderer {
+        SceneRenderer::new_headless(
+            self.device,
+            self.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(flint_sprite::SpriteFeature::new())],
+                ..Default::default()
+            },
+        )
+    }
+
     /// One frame of `world` with `inputs`, as every host draws it:
     /// `prepare`, then the frame, read back.
     fn frame(
@@ -257,8 +273,9 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     );
 }
 
-/// #802: the renderer reads sprites, their 2D UI and materials, and the
-/// terrain package the terrain (#1615), through the typed view, so a wrong
+/// #802: the renderer reads materials, the sprite package's feature sprites
+/// and their 2D UI (#1665), and the terrain package the terrain (#1615),
+/// through the typed view, so a wrong
 /// type or an unknown choice is reported once by entity, component and field,
 /// however many frames read it.
 #[test]
@@ -298,7 +315,7 @@ fn a_mistake_in_a_sprite_its_ui_a_material_or_the_terrain_is_said_once() {
     );
 
     let binding = SceneBinding::for_scene(&fixture_scene());
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.renderer_with_sprites();
     let mut bound = renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
     flint_terrain::scene::bind_terrain(
         &mut renderer,

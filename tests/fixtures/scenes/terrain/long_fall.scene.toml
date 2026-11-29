@@ -1,0 +1,48 @@
+# Long Fall (#1822): the 2 km mountainside of `mountain.terrain.toml` seen as
+# a skier sees it, from high on the slope looking down the fall line. The
+# bench the terrain's distance LOD is measured on:
+#
+#   flint-player tests/fixtures/scenes/terrain/long_fall.scene.toml --exit-after 600 --perf-report out.json
+#   flint render tests/fixtures/scenes/terrain/long_fall.scene.toml --output fall.png --no-grid
+#
+# `lod_distance` is the terrain's: the full level within it, half out to
+# twice it, a quarter past that. 0 draws every chunk at full detail, as a
+# terrain did before #1822.
+
+[scene]
+name = "Long Fall"
+version = "1.0"
+description = "A 2 km mountainside at 1 m texels, for the terrain's distance LOD (#1822)"
+
+[camera]
+position = [0.0, 680.0, 980.0]
+target = [0.0, 260.0, -500.0]
+fov = 60.0
+far = 4000.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.66, 0.75, 0.86]
+fog_density = 0.0004
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.36, 0.70, 1.0]
+horizon_color = [0.62, 0.74, 0.88, 1.0]
+haze_color = [0.80, 0.86, 0.94, 0.3]
+cloud_coverage = 0.2
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "mountain.terrain.toml"
+lod_distance = 160.0

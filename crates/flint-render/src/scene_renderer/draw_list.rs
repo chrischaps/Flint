@@ -220,10 +220,10 @@ impl DrawItem {
 
 /// The groups the list is kept in, in the order the main pass draws them
 /// (the main pass draws other things between them: grass and the ocean
-/// first, the grid after the billboards, 2D sprites before the blended
-/// statics; a feature's kinds at their bands, such as the terrain package's
-/// chunks before the grass, #1740, and the rig package's skinned meshes
-/// after the opaque statics, #1744).
+/// first, the grid after the billboards; a feature's kinds and band places
+/// at their bands, such as the terrain package's chunks before the grass,
+/// #1740, the rig package's skinned meshes after the opaque statics, #1744,
+/// and the sprite package's 2D batches before the blended statics, #1665).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     OpaqueStatic,
@@ -264,10 +264,9 @@ pub(super) enum Slot {
     Grass,
     /// The ocean and water bodies (Water 10).
     Water,
-    /// The 2D sprite batches (Sprites 10).
-    Sprites,
-    /// A feature's draw at a scene band that is no item (ADR 0141's
-    /// grass and ocean, once they move).
+    /// A feature's draw at a scene band that is no item: the sprite
+    /// package's 2D batches (#1665), and ADR 0141's grass and ocean once
+    /// they move.
     Placed {
         feature: u16,
         band: crate::feature::Band,
@@ -282,17 +281,18 @@ pub(super) enum Stage {
     Water,
     /// The opaque meshes and the billboards; the grid goes after them.
     Opaque,
+    /// After the billboards and the grid, before the blended statics: the
+    /// 2D sprites' band (the sprite package's since #1665).
     Sprites,
     Blended,
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 6] = [
+pub(super) const CORE_ORDER: [(Stage, Slot); 5] = [
     (Stage::Ground, Slot::Grass),
     (Stage::Water, Slot::Water),
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
-    (Stage::Sprites, Slot::Sprites),
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
 ];
 
@@ -324,8 +324,9 @@ struct Controls {
     limit: Option<super::DrawLimit>,
     /// The grass is past the limit.
     grass_cut: bool,
-    /// How many 2D sprite batches are within it.
-    sprites: usize,
+    /// How many of each listed place's draws are within it (#1665), by
+    /// its slot; a place not here draws all of them.
+    placed: Vec<(Slot, usize)>,
 }
 
 impl Default for DrawList {
@@ -370,7 +371,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => &self.layers[layer.index()],
             Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
-            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => &[],
+            Slot::Grass | Slot::Water | Slot::Placed { .. } => &[],
         }
     }
 
@@ -378,7 +379,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
             Slot::Kind(k) => self.kinds.get_mut(k as usize),
-            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => None,
+            Slot::Grass | Slot::Water | Slot::Placed { .. } => None,
         }
     }
 
@@ -395,7 +396,7 @@ impl DrawList {
             hidden: c.hidden.iter().copied().collect(),
             limit: c.limit,
             grass_cut: false,
-            sprites: usize::MAX,
+            placed: Vec::new(),
         });
     }
 
@@ -415,21 +416,23 @@ impl DrawList {
 
     /// Cut the scene pass after the controls' draw limit, once the camera's
     /// culls are made: `counts(item)` is whether the scene pass draws it,
-    /// `grass` whether it draws grass (after the terrain), `sprites` how many
-    /// 2D batches (after the billboards), as the frame's description counts
-    /// them. Returns nothing; the cut is kept for [`grass_cut`](Self::grass_cut)
-    /// and [`sprites_drawn`](Self::sprites_drawn).
+    /// `grass` whether it draws grass (after the terrain), `listed(slot)`
+    /// how many draws a feature's band place lists (#1665: the sprite
+    /// package's 2D batches, after the billboards), as the frame's
+    /// description counts them. Returns nothing; the cut is kept for
+    /// [`grass_cut`](Self::grass_cut) and [`placed_drawn`](Self::placed_drawn).
     pub fn cut_to_limit(
         &mut self,
         counts: impl Fn(&DrawItem) -> bool,
         grass: bool,
-        sprites: usize,
+        listed: impl Fn(Slot) -> usize,
     ) {
         let Some(limit) = self.limit_of(super::SteppedPass::Scene) else {
             return;
         };
         let mut n = 0usize;
-        let (mut grass_cut, mut sprites_in) = (false, sprites);
+        let mut grass_cut = false;
+        let mut placed = Vec::new();
         for i in 0..self.order.len() {
             let slot = self.order[i].1;
             match slot {
@@ -437,12 +440,13 @@ impl DrawList {
                     n += 1;
                     grass_cut = n > limit;
                 }
-                Slot::Sprites => {
-                    sprites_in = limit.saturating_sub(n).min(sprites);
-                    n += sprites;
+                Slot::Placed { .. } => {
+                    let draws = listed(slot);
+                    placed.push((slot, limit.saturating_sub(n).min(draws)));
+                    n += draws;
                 }
                 // Not counted: the description lists them as the pass's `also`
-                Slot::Grass | Slot::Water | Slot::Placed { .. } => {}
+                Slot::Grass | Slot::Water => {}
                 Slot::Layer(_) | Slot::Kind(_) => {
                     for item in self.slot_mut(slot).into_iter().flatten() {
                         if item.drawn() && counts(item) {
@@ -455,7 +459,7 @@ impl DrawList {
         }
         if let Some(c) = &mut self.controls {
             c.grass_cut = grass_cut;
-            c.sprites = sprites_in;
+            c.placed = placed;
         }
     }
 
@@ -502,9 +506,13 @@ impl DrawList {
         self.controls.as_ref().is_some_and(|c| c.grass_cut)
     }
 
-    /// How many 2D sprite batches the scene pass draws (all, without a limit).
-    pub fn sprites_drawn(&self) -> usize {
-        self.controls.as_ref().map_or(usize::MAX, |c| c.sprites)
+    /// How many of a feature's band place's listed draws the scene pass
+    /// draws (all, without a limit).
+    pub fn placed_drawn(&self, slot: Slot) -> usize {
+        self.controls
+            .as_ref()
+            .and_then(|c| c.placed.iter().find(|(s, _)| *s == slot))
+            .map_or(usize::MAX, |(_, n)| *n)
     }
 
     /// Learn the names of the entities the items draw, for
@@ -757,6 +765,7 @@ mod tests {
                 sort_depth: 0.0,
                 woozy: false,
                 soft_edge: false,
+                lod: None,
             }),
         )
     }

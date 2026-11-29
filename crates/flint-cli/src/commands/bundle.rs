@@ -1857,6 +1857,8 @@ mod tests {
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
     const PANELS: &str = "engine/packages/panels/schemas";
     const RIG: &str = "engine/packages/rig/schemas";
+    // A standard package (#1665): in unless a list says `sprite = false`
+    const SPRITE: &str = "engine/packages/sprite/schemas";
     const LIVING: &str = "engine/packages/living/schemas";
     const MUSIC: &str = "engine/packages/music/schemas";
     const TERRAIN: &str = "engine/packages/terrain/schemas";
@@ -1882,8 +1884,8 @@ mod tests {
         let listed = package_game("listed", Some("living = \"*\"\n"), "");
         let gathered = gather_game(&args(&listed)).unwrap();
         // Animation, flipbook (#1620), particles (#1622), physics (#1617), rig
-        // (#1621), terrain (#1623), first person (#1618) and panels (#1739)
-        // are standard: in unless set false
+        // (#1621), terrain (#1623), first person (#1618), panels (#1739) and
+        // sprite (#1665) are standard: in unless set false
         assert_eq!(
             gathered.schemas,
             [
@@ -1897,6 +1899,7 @@ mod tests {
                 PARTICLES,
                 PHYSICS,
                 RIG,
+                SPRITE,
                 TERRAIN
             ]
         );
@@ -1906,7 +1909,7 @@ mod tests {
 
         // An empty table: the feature packages are all out, the standard
         // ones with schemas (animation, first person, flipbook, panels,
-        // particles, physics, rig, terrain) in
+        // particles, physics, rig, sprite, terrain) in
         let game = package_game("none_listed", Some(""), "");
         let gathered = gather_game(&args(&game)).unwrap();
         assert_eq!(
@@ -1921,6 +1924,7 @@ mod tests {
                 PARTICLES,
                 PHYSICS,
                 RIG,
+                SPRITE,
                 TERRAIN
             ]
         );
@@ -1932,6 +1936,7 @@ mod tests {
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
                 && !k.starts_with(&format!("{PANELS}/"))
                 && !k.starts_with(&format!("{RIG}/"))
+                && !k.starts_with(&format!("{SPRITE}/"))
                 && !k.starts_with(&format!("{PARTICLES}/"))
                 && !k.starts_with(&format!("{PHYSICS}/"))
                 && !k.starts_with(&format!("{TERRAIN}/"))
@@ -1949,6 +1954,7 @@ mod tests {
                 && !k.contains("packages/flipbook/")
                 && !k.contains("packages/panels/")
                 && !k.contains("packages/rig/")
+                && !k.contains("packages/sprite/")
                 && !k.contains("packages/particles/")
                 && !k.contains("packages/physics/")
                 && !k.contains("packages/terrain/")
@@ -2028,6 +2034,7 @@ mod tests {
                 PARTICLES,
                 PHYSICS,
                 RIG,
+                SPRITE,
                 TERRAIN,
                 VEHICLE
             ]

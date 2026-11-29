@@ -2498,8 +2498,14 @@ mod tests {
     fn the_asset_fields_name_the_built_ins_their_loaders_take() {
         use flint_core::project::AssetKind;
         use flint_schema::FieldType;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-        let registry = flint_schema::SchemaRegistry::load_from_directory(&dir).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut registry =
+            flint_schema::SchemaRegistry::load_from_directory(&root.join("schemas")).unwrap();
+        // `ui_text` is the sprite package's (#1665); its fonts are this
+        // crate's to load
+        registry
+            .load_directory(&root.join("packages/sprite/schemas"))
+            .unwrap();
         let none = [crate::stylize::images::NO_IMAGE];
         let glyphs = [crate::glyph_atlas::BUILTIN_SET];
         let fields: [(&str, &str, &[AssetKind], &[&str]); 6] = [

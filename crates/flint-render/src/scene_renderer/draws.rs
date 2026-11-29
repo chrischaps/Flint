@@ -202,8 +202,9 @@ impl SceneRenderer {
 
     /// Cull the draws whose level of detail isn't the one for a camera at
     /// `eye`, or which are past their draw distance, before the shadow pass:
-    /// a far chunk's shadow comes from its simple level too. Only static
-    /// draws have a level of detail.
+    /// a far chunk's shadow comes from its simple level too. Static draws
+    /// and a feature's items that carry a `FeatureLod` (#1822: terrain
+    /// chunks) have a level of detail.
     pub(super) fn cull_draws_to_lod(&mut self, eye: [f32; 3]) {
         flint_core::scope!("cull_lod", self.draws.len());
         let LodSettings {
@@ -212,11 +213,15 @@ impl SceneRenderer {
         } = self.lod_settings();
         let mut culled = 0u32;
         for item in self.draws.iter_mut() {
-            let lod = match &item.draw {
-                Draw::Static(d) => d.lod,
-                Draw::Billboard(_) | Draw::Feature(_) => None,
+            let out = match &item.draw {
+                Draw::Static(d) => d
+                    .lod
+                    .is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale)),
+                // A feature's level (#1822): the same rule, the switch
+                // distances times `lod_scale`
+                Draw::Feature(d) => d.lod.is_some_and(|l| !l.drawn_from(eye, lod_scale)),
+                Draw::Billboard(_) => false,
             };
-            let out = lod.is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale));
             item.set_lod_culled(out);
             culled += out as u32;
         }

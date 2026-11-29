@@ -24,6 +24,7 @@ fn config(width: f32, depth: f32, height_scale: f32, res: u32) -> TerrainConfig 
         metallic: 0.0,
         roughness: 1.0,
         grass: None,
+        lod_distance: 0.0,
     }
 }
 

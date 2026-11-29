@@ -18,7 +18,6 @@ use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::{shared, shared_some};
 use crate::sky_pipeline::SkyPipeline;
 use crate::skybox_pipeline::SkyboxPipeline;
-use crate::sprite2d_pipeline::Sprite2dPipeline;
 use crate::wooze_pipeline::WoozePipelineSet;
 use std::sync::Arc;
 
@@ -54,9 +53,8 @@ impl Present {
 /// own, so those two are all a set depends on, and with the cache on the
 /// next renderer on the device takes the same set (#911). What they hold
 /// besides pipelines and layouts is constant (the billboard quad, grass
-/// blade and ocean grid meshes). The 2D sprites' pipeline is the
-/// exception, built for each renderer: it holds a uniform buffer the frame
-/// writes.
+/// blade and ocean grid meshes). The 2D sprites' pipeline, which held a
+/// uniform buffer the frame writes, is the sprite package's since #1665.
 pub(crate) struct ScenePipelines {
     samples: u32,
     format: wgpu::TextureFormat,
@@ -70,7 +68,6 @@ pub(crate) struct ScenePipelines {
     pub grass: Option<Arc<GrassPipeline>>,
     pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
-    pub sprite2d: Option<Sprite2dPipeline>,
     pub skybox: Option<Arc<SkyboxPipeline>>,
 }
 
@@ -177,7 +174,6 @@ impl ScenePipelines {
             billboard: Some(shared(device, "scene: billboard", key, || {
                 BillboardPipeline::new(device, format, samples)
             })),
-            sprite2d: Some(Sprite2dPipeline::new(device, format, samples)),
             skybox: Some(shared(device, "scene: skybox", key, || {
                 SkyboxPipeline::new(device, format, samples)
             })),
@@ -227,7 +223,6 @@ impl ScenePipelines {
             grass,
             ocean,
             sky,
-            sprite2d: _,
             skybox: _,
         } = self;
         Present {

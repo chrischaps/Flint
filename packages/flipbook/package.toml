@@ -9,8 +9,9 @@
 # registers the flipbook clip kind on animation's `ClipKinds` point, loads
 # the scene's `.sprite.toml` clips, and declares the `flipbook` script
 # module (`play_sprite`, `stop_sprite`, `set_sprite_speed`,
-# `is_sprite_playing` and their deprecated spellings). Drawing a sprite stays
-# the kernel's until Phase 4 (#1665), when `sprite` joins `[requires]`.
+# `is_sprite_playing` and their deprecated spellings). Drawing a sprite is
+# the sprite package's (#1665), which it requires: `sprite = false` takes
+# flipbook too.
 
 [package]
 name = "flipbook"
@@ -21,6 +22,7 @@ engine = "^0.1"
 
 [requires]
 animation = "*"
+sprite = "*"
 
 [build]
 features = ["flipbook"]

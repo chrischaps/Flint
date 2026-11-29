@@ -697,17 +697,16 @@ mod tests {
         // The order the stock list had by hand before the build script
         // wrote it (#1555): a moved package registers where it always did,
         // so its subsystem runs and tears down in the same place
-        // Animation and flipbook (#1620) are standard packages whose names
-        // sort them in before and after debug-hud; flipbook requires
-        // animation, which comes first; first-person requires physics and
-        // comes straight after it (#1618)
+        // Animation and flipbook (#1620) are standard packages; flipbook
+        // requires animation and sprite (#1665), so it comes straight after
+        // sprite; first-person requires physics and comes straight after it
+        // (#1618)
         let before = [
             "engine",
             "animation",
             // Its own package since #1619
             "audio",
             "debug-hud",
-            "flipbook",
             // Its own package since #1739
             "panels",
             "particles",
@@ -715,6 +714,9 @@ mod tests {
             "first-person",
             "procgen",
             "rig",
+            // Its own package since #1665
+            "sprite",
+            "flipbook",
             "terrain",
             "living",
             "music",
@@ -740,13 +742,14 @@ mod tests {
             "animation",
             "audio",
             "debug-hud",
-            "flipbook",
             "panels",
             "particles",
             "physics",
             "first-person",
             "procgen",
             "rig",
+            "sprite",
+            "flipbook",
             "terrain",
             "living",
             "music",
@@ -761,13 +764,14 @@ mod tests {
             "animation",
             "audio",
             "debug-hud",
-            "flipbook",
             "panels",
             "particles",
             "physics",
             "first-person",
             "procgen",
             "rig",
+            "sprite",
+            "flipbook",
             "terrain",
             "living",
             "music",

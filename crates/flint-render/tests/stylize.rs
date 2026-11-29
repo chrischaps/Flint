@@ -3972,7 +3972,11 @@ fn a_styled_billboard_is_masked_where_it_draws() {
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        // The billboard is the sprite package's to read (#1665)
+        RendererConfig {
+            features: vec![Box::new(flint_sprite::SpriteFeature::new())],
+            ..Default::default()
+        },
     );
     renderer.set_debug_mode(flint_render::DebugMode::StyleMask);
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());
