@@ -78,7 +78,9 @@ impl AudioTrigger {
 
         for event in events {
             match event {
-                GameEvent::CollisionStarted { entity_a, entity_b } => {
+                GameEvent::CollisionStarted {
+                    entity_a, entity_b, ..
+                } => {
                     // Check both entities for on_collision triggers
                     if let Some(cmd) = self.check_collision(*entity_a, world) {
                         commands.push(cmd);
@@ -214,6 +216,7 @@ mod tests {
         let events = vec![GameEvent::CollisionStarted {
             entity_a: player_id,
             entity_b: door_id,
+            contact: None,
         }];
 
         let commands = trigger.process_events(&events, &world);
@@ -243,6 +246,7 @@ mod tests {
         let events = vec![GameEvent::CollisionStarted {
             entity_a: player_id,
             entity_b: wall_id,
+            contact: None,
         }];
 
         let commands = trigger.process_events(&events, &world);

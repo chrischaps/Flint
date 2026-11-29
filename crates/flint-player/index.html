@@ -626,10 +626,13 @@
          window.flintDoorway before it fetches the wasm. It opens when there is
          a game to play and WebGPU to play it on. Otherwise it stays shut and
          the page shows the games there are (no ?game=), or the game's film
-         with the reason it can't play here. games.json is written by the
-         play.chaps.dev deploy (tools/play-site); without it, as under `trunk
-         serve`, the page plays what the query names, as it always has.
-         ?webgpu=0 shows the film in any browser, to check it. -->
+         with the reason it can't play here. games.json is written by
+         `flint export web` (play.chaps.dev's deploy runs it); without it, as
+         under `trunk serve`, the page plays what the query names, as it
+         always has. A games.json `home` (`--home`, #1813) is a site's own
+         front page: the bare address goes there instead of listing, and
+         quit_game() goes back to it. ?webgpu=0 shows the film in any
+         browser, to check it. -->
     <script>
       (() => {
         const query = new URLSearchParams(location.search);
@@ -678,7 +681,16 @@
         async function decide() {
           let game = query.get("game");
           let named = game || query.has("bundle") || query.has("scene");
-          const games = await listing();
+          const { games, site } = await listing();
+          // The site's front page lists the games (#1813), except in an
+          // iframe, where the player's own list stays.
+          if (site && !embed) {
+            home = site.href;
+            if (!named && games && games.length > 1) {
+              location.replace(site.href);
+              return;
+            }
+          }
           // A folder holding one game (`flint export web`, #106) plays it at
           // its bare address, and ?scene= picks a scene inside its bundle. The
           // player reads ?game= once the doorway opens, so naming it in the
@@ -689,7 +701,7 @@
             query.set("game", game);
             history.replaceState(null, "", `?${query}${location.hash}`);
           }
-          if (games && games.length > 1) home = `${location.pathname}${embed ? "?embed=1" : ""}`;
+          if (games && games.length > 1 && !home) home = `${location.pathname}${embed ? "?embed=1" : ""}`;
           const entry = games && games.find((g) => g.id === game);
           if (games && games.length && !named) return list(games);
           if (games && game && !entry) return list(games, game);
@@ -713,12 +725,21 @@
           open();
         }
 
+        // games.json's games, and its `home` resolved against this page
+        // (a path or an http(s) URL; export refuses any other scheme).
         async function listing() {
           try {
             const r = await fetch("games.json", { cache: "no-cache" });
-            return r.ok ? (await r.json()).games : null;
+            if (!r.ok) return { games: null, site: null };
+            const json = await r.json();
+            let site = null;
+            if (typeof json.home === "string" && json.home.trim()) {
+              const url = new URL(json.home.trim(), location.href);
+              if (url.protocol === "https:" || url.protocol === "http:") site = url;
+            }
+            return { games: json.games, site };
           } catch {
-            return null;
+            return { games: null, site: null };
           }
         }
 

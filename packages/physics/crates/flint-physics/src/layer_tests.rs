@@ -74,7 +74,7 @@ fn bodies_on_layers_that_do_not_meet_pass_through_each_other() {
         y_of(&world, ghost)
     );
     let ghost_touched = events.iter().any(|e| {
-        matches!(e, GameEvent::CollisionStarted { entity_a, entity_b }
+        matches!(e, GameEvent::CollisionStarted { entity_a, entity_b, .. }
             if *entity_a == ghost || *entity_b == ghost)
     });
     assert!(!ghost_touched, "no contact is reported for the ghost");

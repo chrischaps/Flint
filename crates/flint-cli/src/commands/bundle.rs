@@ -187,7 +187,8 @@ pub struct BundleConfig {
 
 /// `bundle.toml`'s `[web]`: one game's entry in the page's `games.json`
 /// (the chooser's card, the gate's words, the film for a browser without
-/// WebGPU). `tools/play-site/games.toml` documents each key.
+/// WebGPU). `flint export web --meta` sets the same keys; play.chaps.dev's
+/// `games.toml` (chrischaps/play.chaps.dev) documents each one.
 #[derive(Debug, Default, Clone, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WebMeta {

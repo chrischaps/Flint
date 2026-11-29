@@ -856,6 +856,32 @@ impl GameCore {
         self.resources.insert(made);
     }
 
+    /// The ground a scene's bind made (#1623), or with no renderer the
+    /// packages' ground readers (#1343), kept for the run: its surface (a
+    /// heightfield collider, #1219, for the physics package, #1617), and
+    /// the resource the terrain package's subsystem hands its scripts
+    /// (`terrain_height`). Every host that binds a scene calls it, the
+    /// player and `flint render`'s capture alike (#1731), before the
+    /// scene's subsystems are built. None: the last scene's goes.
+    pub(crate) fn keep_scene_ground(
+        &mut self,
+        ground: Option<flint_geometry::ground::SceneGround>,
+    ) {
+        match ground {
+            Some(ground) => {
+                self.resources
+                    .get_or_insert_with(flint_package::surfaces::Surfaces::default)
+                    .grids
+                    .push(super::scene_loading::terrain_surface(&ground));
+                self.resources.insert(ground);
+            }
+            None => {
+                self.resources
+                    .remove::<flint_geometry::ground::SceneGround>();
+            }
+        }
+    }
+
     /// The made meshes' triangles where no renderer binds the scene
     /// (#1769, `flint playtest` without `--render`): each asset maker makes
     /// what the `mesh` and `convex` colliders of `ids` name (`None`: the

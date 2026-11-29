@@ -9,6 +9,11 @@ pub enum GameEvent {
     CollisionStarted {
         entity_a: EntityId,
         entity_b: EntityId,
+        /// Where and how hard they met, as the physics step that began the
+        /// contact saw it, the normal from `entity_a` towards `entity_b`
+        /// (#1772). `None` for a contact nothing measured (an extension's
+        /// own event).
+        contact: Option<Contact>,
     },
     /// Two entities stopped colliding
     CollisionEnded {
@@ -25,6 +30,33 @@ pub enum GameEvent {
     ActionReleased(String),
     /// Custom event for scripting/gameplay
     Custom { name: String, data: toml::Value },
+}
+
+/// Where and how hard a contact began (#1772): what a script's
+/// `on_collision(other, contact)` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Contact {
+    /// The contact point in world space, metres: the solver's points
+    /// weighted by the impulse each took.
+    pub point: [f32; 3],
+    /// The unit contact normal in world space, from the event's `entity_a`
+    /// towards `entity_b`.
+    pub normal: [f32; 3],
+    /// The impulse the solver applied along the normal in the step the
+    /// contact began, N s (kg m/s): about the mass times the speed it took
+    /// away, so a harder hit is a larger number.
+    pub impulse: f32,
+}
+
+impl Contact {
+    /// The same contact seen from the other entity: the normal reversed.
+    pub fn flipped(self) -> Self {
+        let [x, y, z] = self.normal;
+        Self {
+            normal: [-x, -y, -z],
+            ..self
+        }
+    }
 }
 
 impl GameEvent {

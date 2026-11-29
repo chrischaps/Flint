@@ -14,7 +14,7 @@
 //! makes the heightfield of. A spec that no longer reads keeps the terrain
 //! as it was, with a warning.
 
-use crate::player::TerrainHeight;
+use crate::player::TerrainGround;
 use crate::scene::build_terrain;
 use crate::source::{self, made_from, Recipe, SpecSource};
 use flint_core::components as comp;
@@ -143,7 +143,7 @@ impl SpecWatch {
         );
         let ground = loaded.ground();
         ctx.script
-            .set_module_state(TerrainHeight::of(Some(&ground)));
+            .set_module_state(TerrainGround::of(Some(&ground)));
         ctx.resources.insert(Surfaces {
             meshes: Vec::new(),
             grids: vec![SurfaceGrid::of_ground(&ground)],
