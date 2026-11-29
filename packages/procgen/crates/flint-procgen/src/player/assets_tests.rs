@@ -429,3 +429,60 @@ fn image_sets_name_their_maps() {
         "brick_roughness"
     );
 }
+
+/// An entity whose `collider` of `shape` names `model`, drawing nothing.
+fn collider_world(shape: &str, model: &str) -> FlintWorld {
+    let mut world = FlintWorld::new();
+    let id = world.spawn("ledge").unwrap();
+    let mut collider = toml::map::Map::new();
+    collider.insert("shape".into(), toml::Value::String(shape.into()));
+    collider.insert("model".into(), toml::Value::String(model.into()));
+    world
+        .set_component(id, comp::COLLIDER, collider.into())
+        .unwrap();
+    world
+}
+
+#[test]
+fn a_spec_only_a_mesh_collider_names_is_made_for_its_triangles() {
+    // #1768: nothing draws `ledge_collider`, but a `mesh` or `convex`
+    // collider takes its triangles; made, they reach the colliders
+    let src = source(&[("ledge_collider", "mock")]);
+    for shape in ["mesh", "convex"] {
+        let mut resolver = resolver_for(&src);
+        let world = collider_world(shape, "ledge_collider");
+        let mut sink = Recorder::default();
+        let requests = collect_requests(&world, &config(), &resolver, &sink);
+        assert_eq!(
+            requests.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["ledge_collider"],
+            "{shape}"
+        );
+        let mut made = flint_package::surfaces::MadeTriangles::default();
+        let mut recording = Recording {
+            sink: &mut sink,
+            colliders: &mut made,
+        };
+        let results = resolve(
+            &requests,
+            &mut resolver,
+            &mut recording,
+            ProcGenMode::Immediate,
+        );
+        assert_eq!(
+            outcomes(&results),
+            vec![("ledge_collider", &Outcome::Generated)]
+        );
+        let kept = made.get("ledge_collider").expect("its triangles are kept");
+        assert_eq!(kept.triangles.len(), 12, "the mock's cube");
+    }
+}
+
+#[test]
+fn a_box_colliders_model_is_not_made() {
+    // Only a `mesh` or `convex` collider reads its `model`
+    let src = source(&[("ledge_collider", "mock")]);
+    let resolver = resolver_for(&src);
+    let world = collider_world("box", "ledge_collider");
+    assert!(collect_requests(&world, &config(), &resolver, &Recorder::default()).is_empty());
+}
