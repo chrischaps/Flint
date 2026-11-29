@@ -44,7 +44,10 @@ pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGras
 pub(crate) use helpers::mat4_inv_transpose;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
-pub use splines::{load_scene_splines, LoadedSplines, SplineCollider};
+pub use splines::{
+    load_scene_splines, load_scene_splines_holding, sweep_held_spline, HeldSpline, LoadedSplines,
+    SplineCollider,
+};
 
 pub use lights::LightingLevers;
 

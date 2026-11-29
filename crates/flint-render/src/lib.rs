@@ -121,10 +121,11 @@ pub use quality::{gpu_info, GpuInfo, QualitySettings, QualityValue};
 pub use render_scale::{clamp_render_scale, scaled_size, MIN_RENDER_SCALE};
 pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
-    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, BoundGrass, BoundScene,
-    DrawControls, DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture,
-    LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
-    SceneRenderer, SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, load_scene_splines_holding,
+    sweep_held_spline, BoundGrass, BoundScene, DrawControls, DrawLimit, DrawTimesRead, FrameHost,
+    FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers, LoadedGrassGround, LoadedSplines,
+    LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider, SteppedPass, View2d,
+    DEFAULT_CLEAR_COLOR,
 };
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;

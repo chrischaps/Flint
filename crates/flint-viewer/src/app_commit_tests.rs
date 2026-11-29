@@ -71,6 +71,7 @@ fn viewer(path: &Path, device: &wgpu::Device, queue: &wgpu::Queue) -> ViewerApp 
         binding,
         &config,
         &Default::default(),
+        None,
     );
     let authored =
         post_process_config_from_def(state.scene_post.as_ref().unwrap(), renderer.styles());

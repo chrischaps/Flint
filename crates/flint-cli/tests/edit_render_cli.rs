@@ -248,6 +248,36 @@ fn the_track_still_shows_the_spline_and_its_points() {
     );
 }
 
+/// #1441: `flint edit <scene> --render` sweeps the scene's `spline_mesh`es
+/// as `flint render` does, so a still of the Sweep Garden from the scene
+/// viewer is `flint render`'s of it byte for byte, all six shapes there.
+/// Before, the viewer drew the lawn alone.
+#[test]
+fn the_scene_viewer_draws_what_flint_render_draws_of_a_swept_track() {
+    let tmp = dir("swept");
+    let scene = repo().join("tests/fixtures/scenes/editors/sweep_garden.scene.toml");
+    let viewer = tmp.join("viewer.png");
+    let o = edit(&scene, &viewer, &["--no-grid"]);
+    if no_gpu(&o) {
+        return;
+    }
+    assert!(o.status.success(), "{}", stderr(&o));
+    let render = tmp.join("render.png");
+    let o = std::process::Command::new(FLINT)
+        .current_dir(repo())
+        .arg("render")
+        .arg(&scene)
+        .args(["--width", "160", "--height", "96", "--no-grid", "-o"])
+        .arg(&render)
+        .output()
+        .expect("run flint");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        std::fs::read(&viewer).unwrap() == std::fs::read(&render).unwrap(),
+        "the viewer's still and flint render's differ"
+    );
+}
+
 /// The camera flags mean the same in every editor with a view: a yaw
 /// turns the procgen mesh as it turns the model.
 #[test]
