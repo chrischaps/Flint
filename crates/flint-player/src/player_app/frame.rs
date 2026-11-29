@@ -220,9 +220,11 @@ impl PlayerApp {
                 encoder: &mut encoder,
                 device: &context.device,
                 queue: &context.queue,
-                output: &output.texture,
+                // The frame as drawn so far: the swapchain's, or the HDR
+                // stage (#1356)
+                output: context.frame_texture(&output.texture),
                 depth_view: &context.depth_view,
-                formats: (context.view_format, context.hud_format),
+                formats: (context.view_format, context.frame_copy_format()),
                 renderer: &mut *renderer,
                 world: &self.core.world,
                 camera: &self.camera,
@@ -238,6 +240,11 @@ impl PlayerApp {
         // RenderContext::hud_view) so egui blends in display space.
         let hud_view = context.hud_view(&output.texture);
         self.render_hud(&hud_view, &mut encoder);
+        // Presenting HDR, the HUD and the stage become the swapchain image
+        // here (#1356); nothing on the sRGB swapchain
+        if let Some(context) = &self.render_context {
+            context.finish_frame(&mut encoder, &output.texture);
+        }
         if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
             // A captured frame's HUD and bone palettes, in its encoder (#1086)
             #[cfg(not(target_arch = "wasm32"))]

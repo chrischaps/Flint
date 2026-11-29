@@ -476,6 +476,9 @@ pub(crate) struct PerfContext {
     /// The swapchain's present mode, as wgpu resolved it (#380); `None`
     /// where the player has no surface to ask.
     pub present: Option<wgpu::PresentMode>,
+    /// The swapchain's color space and why (#1356:
+    /// `OutputChoice::summary`); `None` where there is no surface.
+    pub output: Option<String>,
     /// The frame-rate pacing (#140), when the web player paces.
     pub pacing: Option<String>,
     /// The WebGPU calls a frame made, on the web (#139).
@@ -869,6 +872,9 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
     if let Some(mode) = c.present {
         line(format!("present {}", present_line(mode)));
     }
+    if let Some(output) = &c.output {
+        line(format!("output {output}"));
+    }
     line(format!(
         "worst  {:.1} ms, {:.1} of it the player's",
         s.worst_frame, s.worst_frame_cpu
@@ -1078,6 +1084,10 @@ pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
     if let Some(mode) = c.present {
         parts.push(format!("present {}", present_name(mode)));
     }
+    // Which color space the window presents in, and why (#1356)
+    if let Some(output) = &c.output {
+        parts.push(format!("output {output}"));
+    }
     if !s.scripts.is_empty() {
         parts.push(format!(
             "worst scripts: {}",
@@ -1252,6 +1262,7 @@ impl super::PlayerApp {
                 mix: meter.mix,
                 gpu,
                 present: Some(context.present_mode_in_use()),
+                output: Some(context.output.summary()),
                 pacing: self.frame_rate_line(),
                 webgpu: None,
                 // The window's calls are the caller's, which keeps the
@@ -1518,6 +1529,7 @@ mod tests {
                 frame_ms: 3.9,
             },
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             pacing: Some("30 fps, 1 in 4 of 120 Hz (auto)".into()),
             webgpu: Some(WebGpuCalls {
                 submits: 1.0,
@@ -1580,6 +1592,7 @@ mod tests {
     fn phone() -> PerfContext {
         PerfContext {
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             refresh_ms: Some(1000.0 / 120.0),
             ..PerfContext::default()
         }
@@ -1619,6 +1632,7 @@ mod tests {
         let s = window_of(12.0, 1.0, 9.0);
         let c = PerfContext {
             present: Some(wgpu::PresentMode::Immediate),
+            output: None,
             ..PerfContext::default()
         };
         let line = summary_line(&s, &c);

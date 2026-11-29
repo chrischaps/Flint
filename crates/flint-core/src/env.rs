@@ -363,6 +363,10 @@ macro_rules! alias {
 /// The words `FLINT_VSYNC` and `--vsync` take (`flint_render::Vsync`).
 pub const VSYNC_WORDS: [&str; 7] = ["1", "on", "fifo", "0", "off", "immediate", "mailbox"];
 
+/// The words `FLINT_HDR_OUTPUT` and `--hdr-output` take
+/// (`flint_render::HdrWish`, #1356).
+pub const HDR_OUTPUT_WORDS: [&str; 5] = ["0", "off", "1", "on", "force"];
+
 macro_rules! vars {
     ($($id:ident = $name:literal, $group:ident, $kind:expr, $(alias $alias:literal,)? default $default:literal, $help:literal;)+) => {
         $(
@@ -392,6 +396,11 @@ vars! {
         alias "--frame-latency",
         default "2",
         "Frames the CPU may queue ahead of the display";
+    HDR_OUTPUT = "FLINT_HDR_OUTPUT", Window,
+        Kind::Choice(&HDR_OUTPUT_WORDS),
+        alias "--hdr-output",
+        default "off",
+        "Present HDR to an HDR display (#1356): on when the surface offers an HDR color space and the display says HDR is on, force whatever the display says, off the sRGB swapchain";
     PACING = "FLINT_PACING", Window,
         Kind::Flag,
         alias "--no-pacing",
@@ -711,6 +720,7 @@ mod tests {
             [
                 ("FLINT_VSYNC", "--vsync"),
                 ("FLINT_FRAME_LATENCY", "--frame-latency"),
+                ("FLINT_HDR_OUTPUT", "--hdr-output"),
                 ("FLINT_PACING", "--no-pacing"),
                 ("FLINT_LOD_SCALE", "--quality lod_scale="),
                 (
