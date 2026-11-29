@@ -1711,6 +1711,46 @@ fn a_double_sided_glb_card_draws_from_behind() {
     );
 }
 
+/// A GLB whose primitive has no index buffer (#1342) draws as a triangle
+/// list in vertex order, through the shadow pass that used to panic on it
+/// ("buffer slice can not be empty"). And a mesh that reaches the renderer
+/// with no indices anyway (an import made some other way) is not uploaded,
+/// so it can't panic a pass either. The fixture is
+/// `tools/test-models/unindexed.py`'s: a warm 2 m card facing up.
+#[test]
+fn a_glb_with_no_index_buffer_draws_in_vertex_order() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/models/Unindexed.glb"
+    );
+    let mut model = flint_import::import_gltf(path).unwrap();
+    // A second mesh with vertices and no indices, as a hand-built import
+    // could carry: before the fix, an empty index buffer
+    let mut bare = model.meshes[0].clone();
+    bare.indices.clear();
+    model.meshes.push(bare);
+    model.nodes[0].mesh_primitive_indices.push(1);
+    renderer.load_model(gpu.device, gpu.queue, "card", &model);
+    assert_eq!(
+        renderer.mesh_cache().get("card").map(Vec::len),
+        Some(1),
+        "the mesh with no indices isn't uploaded"
+    );
+
+    let mut world = FlintWorld::new();
+    set_sun(&mut world, [0.3, 1.0, 0.2], 2.0);
+    spawn(&mut world, "card", "card", [0.0; 3]);
+    gpu.frame(&mut renderer, &world, &looking_at([0.0; 3], true));
+    let [r, g, b, _] = gpu.centre_pixel();
+    assert!(
+        r > b + 50 && g > b,
+        "the warm card at the centre: {:?}",
+        [r, g, b]
+    );
+}
+
 /// A double-sided card's back face is lit with its normal turned toward the
 /// viewer (#623): seen from below under a sun below, it reads as its front
 /// does from above under a sun above, and from below under a sun above it

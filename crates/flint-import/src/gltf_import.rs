@@ -116,7 +116,9 @@ fn decode_gltf(path: &Path, images: Images) -> Result<ImportResult> {
         document.scenes().flat_map(|scene| scene.nodes()).collect();
 
     // Recursive helper: extract a node and all its children
+    #[allow(clippy::too_many_arguments)]
     fn walk_node(
+        source: &Path,
         node: &gltf::Node,
         buffers: &[gltf::buffer::Data],
         node_skin_map: &HashMap<usize, usize>,
@@ -179,10 +181,29 @@ fn decode_gltf(path: &Path, images: Images) -> Result<ImportResult> {
                     .map(|iter| iter.into_f32().collect())
                     .unwrap_or_default();
 
-                let indices: Vec<u32> = reader
-                    .read_indices()
-                    .map(|iter| iter.into_u32().collect())
-                    .unwrap_or_default();
+                // glTF 2.0 lets a primitive leave out `indices`: it is then
+                // drawn from its vertices in order. Give it that list, so
+                // every draw path gets real indices (#1342).
+                let indices: Vec<u32> = match reader.read_indices() {
+                    Some(iter) => iter.into_u32().collect(),
+                    None => (0..positions.len() as u32).collect(),
+                };
+
+                // Nothing to draw: no vertices, or fewer than three indices.
+                // Said here, with the file's name, rather than left to panic
+                // in the first pass that binds an empty index buffer.
+                // (The rule is `ImportedMesh::has_triangles`.)
+                if positions.is_empty() || indices.len() < 3 {
+                    tracing::warn!(
+                        "{}: mesh '{}' primitive {} has no triangle ({} vertices, {} indices); skipped",
+                        source.display(),
+                        mesh_name,
+                        primitive.index(),
+                        positions.len(),
+                        indices.len()
+                    );
+                    continue;
+                }
 
                 let material_index = primitive.material().index();
 
@@ -229,6 +250,7 @@ fn decode_gltf(path: &Path, images: Images) -> Result<ImportResult> {
             .children()
             .map(|child| {
                 walk_node(
+                    source,
                     &child,
                     buffers,
                     node_skin_map,
@@ -247,6 +269,7 @@ fn decode_gltf(path: &Path, images: Images) -> Result<ImportResult> {
 
     for root_node in &scene_root_nodes {
         let idx = walk_node(
+            path,
             root_node,
             &buffers,
             &node_skin_map,
@@ -1170,5 +1193,32 @@ mod tests {
         for p in expect {
             assert!(placed.iter().any(|q| near(*q, p)), "{p:?} in {placed:?}");
         }
+    }
+
+    /// A primitive with no `indices` (#1342): glTF draws it from its
+    /// vertices in order, so its index list is `0..n`, not empty, and a
+    /// primitive with no whole triangle is skipped rather than handed to
+    /// the renderer as an empty index buffer. The fixture is
+    /// `tools/test-models/unindexed.py`'s.
+    #[test]
+    fn a_primitive_with_no_indices_is_read_in_vertex_order() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/models/Unindexed.glb"
+        );
+        let result = import_gltf(path).unwrap();
+
+        // The card's six vertices, two triangles; the two-vertex primitive
+        // beside it is gone
+        assert_eq!(result.meshes.len(), 1, "{:?}", result.meshes);
+        let card = &result.meshes[0];
+        assert_eq!(card.positions.len(), 6);
+        assert_eq!(card.indices, (0..6).collect::<Vec<u32>>());
+        assert!(card.has_triangles());
+        assert_eq!(result.nodes[0].mesh_primitive_indices, [0]);
+
+        // And a collider reads the same two triangles
+        let (_, triangles) = result.triangles();
+        assert_eq!(triangles, [[0, 1, 2], [3, 4, 5]]);
     }
 }
