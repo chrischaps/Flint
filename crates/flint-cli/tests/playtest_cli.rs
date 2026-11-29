@@ -1406,3 +1406,80 @@ fn a_crate_frozen_lifted_and_let_go_falls_from_where_it_was_left() {
     assert!(v0 < -4.0, "falling when switched: {d:#}");
     assert!((v1 - v0).abs() < 0.2, "{v0} m/s then {v1} m/s: {d:#}");
 }
+
+/// #1820's third box: a playtest that sweeps a stick through an `axis2d`
+/// action, and pulls a curved trigger, writes the same bytes twice. Every
+/// frame's push is kept in the store, so the two reports differ if any
+/// frame read the stick differently.
+#[test]
+fn a_stick_sweep_replays_byte_identical() {
+    let dir = project(
+        "stick-sweep",
+        "fn on_update() {\n\
+         \x20   let v = action_vec2(\"lean\");\n\
+         \x20   let sweep = persist_get(\"sweep\");\n\
+         \x20   if sweep == () { sweep = []; }\n\
+         \x20   if v.x != 0.0 || v.y != 0.0 { sweep.push([v.x, v.y]); }\n\
+         \x20   persist_set(\"sweep\", sweep);\n\
+         \x20   test_log(\"edge\", action_value(\"edge\"));\n\
+         }\n",
+        "0.5 stick LeftStick 0.95 0\n\
+         0.5 stick LeftStick 0 0.95 1\n\
+         1.5 stick LeftStick -0.95 0 1\n\
+         2.5 pull RightTrigger2 0.5\n\
+         2.6 expect log edge == 0.25\n",
+    );
+    std::fs::write(
+        dir.join("stick.input.toml"),
+        "version = 1\n\
+         [actions.lean]\nkind = \"axis2d\"\n\
+         bindings = [{ type = \"gamepad_stick\", stick = \"LeftStick\" }]\n\
+         [actions.edge]\nkind = \"axis1d\"\n\
+         bindings = [{ type = \"gamepad_button\", button = \"RightTrigger2\", curve = 2.0 }]\n",
+    )
+    .unwrap();
+    let scene = std::fs::read_to_string(dir.join("game.scene.toml")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        scene.replace(
+            "name = \"Game\"\n",
+            "name = \"Game\"\ninput_config = \"stick.input.toml\"\n",
+        ),
+    )
+    .unwrap();
+
+    let mut reports = Vec::new();
+    for n in 0..2 {
+        let report = dir.join(format!("run{n}.json"));
+        let report_arg = report.to_string_lossy().into_owned();
+        let (out, d) = playtest(&dir, &["--exit-after", "3", "--report", &report_arg]);
+        assert!(out.status.success(), "{d:#}");
+        if n == 0 {
+            let sweep = d["persist"]["sweep"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the sweep is kept: {d:#}"));
+            // From 0.5 s to 2.5 s at 60 frames a second, every frame pushed
+            assert!(sweep.len() >= 115, "{} frames pushed", sweep.len());
+            let at = |i: usize| {
+                let p = sweep[i].as_array().unwrap();
+                (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())
+            };
+            // The sweep starts along +x (its first frame already a step
+            // into the glide) and ends past the outer edge along -x, full
+            let (x, y) = at(0);
+            assert!(x > 0.95 && (0.0..0.05).contains(&y), "({x}, {y})");
+            let (x, y) = at(sweep.len() - 1);
+            assert!((x + 1.0).abs() < 1e-5 && y.abs() < 1e-5, "({x}, {y})");
+            // And the angle only ever turns one way through the sweep
+            let angles: Vec<f64> = (0..sweep.len()).map(|i| at(i).1.atan2(at(i).0)).collect();
+            assert!(angles.windows(2).all(|w| w[1] >= w[0] - 1e-9), "{angles:?}");
+        }
+        reports.push(std::fs::read(&report).unwrap());
+    }
+    assert!(
+        reports[0] == reports[1],
+        "two runs differ:\n{}\n---\n{}",
+        String::from_utf8_lossy(&reports[0]),
+        String::from_utf8_lossy(&reports[1])
+    );
+}

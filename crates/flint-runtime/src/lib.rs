@@ -9,6 +9,7 @@
 //! - `rumble` — a general pad rumble, `PadRumble` (#748)
 //! - `debug_keys` — the debug keys as a table, `[debug_keys]` in an input config (#717)
 //! - `debug_key_card` — the F1 card that paints it, with `egui` (#1170)
+//! - `response` — response curves and a stick's round dead zone (#1820)
 //! - `view` — who the game is played as and where it is seen from, `PlayerView` (ADR 0138, #1614)
 #![cfg_attr(test, allow(clippy::disallowed_methods))] // unit tests read their files off the disk and assert on TOML as written; the lib build still holds the rules (#761)
 
@@ -22,6 +23,7 @@ mod event_bus;
 mod input;
 pub mod pad;
 pub mod persist;
+pub mod response;
 pub mod rumble;
 pub mod state;
 mod system;
@@ -44,6 +46,7 @@ pub use persist::{
     check_slot_name, CorruptSave, Loaded, PersistentStore, SaveBackend, SaveDebounce, SaveText,
     DEFAULT_SLOT,
 };
+pub use response::{radial_deadzone, ResponseCurve};
 pub use rumble::{PadRumble, PadTarget, RumbleError, RumbleRequest, MAX_RUMBLE_SECONDS};
 pub use state::{GameState, GameStateMachine, StateConfig, StateError, SystemPolicy};
 pub use system::RuntimeSystem;
