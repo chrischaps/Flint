@@ -30,8 +30,10 @@ args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
 # foam 0.67% of theirs. Each fails this by three times or more; the kernel's
 # tolerance passed all but the shoreline, and that only on its mean. WARP
 # draws the water a little differently from a GPU (0.25% of the shoreline
-# past 24, a texel's noise across the waves), so each case has a
-# `.warp.png` blessed from CI's stylize-goldens-warp artifact
+# past 24, a texel's noise across the waves), so the shoreline has a
+# `.warp.png` blessed from CI's stylize-goldens-warp artifact. The water
+# bodies (0.16% past 24, mean 0.43) and contact foam (0.01%, 0.45) pass
+# WARP on this one golden, and WARP draws the same pixels every run
 [tolerance]
 level = 24
 share = 0.002
