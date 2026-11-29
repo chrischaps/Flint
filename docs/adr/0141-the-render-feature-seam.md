@@ -340,6 +340,75 @@ geometry pass. So:
   shadow and echo palettes, part tints, `asset_bone_owner`), the skinned
   extraction and the host's bone writers go to rig (#1744).
 
+**As built (#1744): GPU skinning, rig's three kinds.**
+`flint_rig::render::RigFeature` (the crate's `render` feature, which
+`player` and `cli` turn on) is three kinds at the ranks the core's skinned
+layers had: `Opaque skinned` at `Opaque(10)`, `Blended skinned` at
+`Blended(10)` and `Echoes` at `Blended(20)`, all three now free in
+`RESERVED_RANKS`. The core keeps `skinned_vertex.wgsl` (`vs_skinned`, the
+bone binding, `wgsl::SKINNED_VERTEX`), `skinning.wgsl`, the bone layout
+(`SceneLayouts::bone_bind_group_layout`, `FeatureLayouts::bones`),
+`MAX_BONES`, every pass's skinned variant and `GpuSkinnedMesh` in its mesh
+cache. Rig composes the core's pieces in the order `wgsl_sources::SKINNED`
+had them, with its `fs_skinned` / `fs_skinned_lighten` after, so its
+pipelines are the ones the core built. What the seam gained, each the least
+the move needed:
+
+1. **`Redraw::AsSkinned`** (shadow, geometry, the albedo when `albedo`):
+   the pass draws the item's `MeshRef` through its own skinned pipeline,
+   binding `MeshRef::bones` at group 3 (`shadow_bones` in the shadow pass
+   when set). A skinned caster is never culled per cascade, as before.
+2. **`Coverage::AsSkinned`**: the core veils the item as a skinned mesh,
+   both faces, woozy when it drifts. A blended item that is translucent only
+   for its soft edge says so (`FeatureItem::soft_edge`): the fog veil leaves
+   it out unless it drifts. Echoes answer `Own` and draw both veils
+   themselves, front faces only, through the core's veil states.
+3. **`Sort::ByOrigin`**: back to front by `MeshRef::model`'s translation,
+   which is what the core's blended skinned and echo layers sorted by
+   (bounds' centres would have reordered them).
+4. **`KindAnswers::wooze`** and **`FeatureDraw::woozy`**: a kind whose items
+   take the core's vertex stage may drift; the core marks an item at its
+   push (`PrepareCx::push` returns it) from the frame's shallow wooze, writes
+   the drift into its kept transform slot, and redraws it woozy in every
+   pass. `WoozePipelineSet::skinned` is public so rig builds its woozy set
+   over the core's `vs_skinned_wooze`.
+5. **`Lines::Meshes`**, a third answer to #1740's `KindAnswers::wireframe`:
+   the wireframe views (overlay and wireframe-only) hand such a kind's items
+   to its feature for their posed edges through `PassKind::Wireframe`
+   (`depth_first` false), every item, drawn or not, where the core drew its
+   skinned edges: right after the meshes' lines in both views, so before an
+   `Own` kind's in the overlay and last in the wireframe-only view. `Own`
+   (terrain's) draws first there, so rig answering it would have reordered
+   the lines.
+6. **The model material and bind cache, lent** (`feature::mesh`,
+   `PrepareCx::model_material`, `mesh_binds`, `shared_material`,
+   `MeshRef::kept`): a feature that draws a model's meshes reads a
+   sub-mesh's material as the core's model draws do and shares their
+   transform arena and materials. The core writes a kept transform for
+   each camera and the material's flags, and keeps the entries while an
+   item carries them. Rig's tints and soft edges are its own, laid over.
+7. **The renderer state's files and a legacy restore**: `capture` takes a
+   `CaptureCx` (entity names, and `copy(file, buffer)` for GPU state read
+   back with the frame into `replay/<feature>/<file>`, listed in
+   `ReplayRenderer::feature_files`); `restore` takes a `RestoreCx` (device,
+   queue, world, the core's meshes), `RestoreSection::Written` or `Legacy(&ReplayRenderer)`,
+   and its files. Rig's section holds `skinning`, `asset_bones`,
+   `part_tints`, `part_softness` and `echo_lighten` under the names the
+   core's `ReplayRenderer` gave them, its palettes `replay/rig/skinning.bin`;
+   a capture from before restores from those fields and `replay/skinning.bin`.
+   A frame only described carries no rig section.
+8. **Bones reach rig by host calls, not a frame input**: `upload_skin`
+   (gated by `SceneRenderer::bones_due`, the motion hold's) and the writers
+   on the feature (`feature_mut::<RigFeature>()`). Animation names no
+   package: its `KindEntry::skins` is the writer rig's skeletal kind brings.
+   Living and procgen reach it through `[with.rig]` parts; without rig a
+   skinned model loads and draws nothing.
+
+`GpuSkinnedMesh` stayed in the core's mesh cache, against the ticket's
+scope: the skinned vertex format is the core's vertex stage, and the model
+loader, the frame description's mesh names and the memory count read the
+cache. Moving it is #1843.
+
 So **wooze's vertex stage stays as plain data**, and `wooze_pipeline.rs`
 stays in the core with it. Its `WoozePipelineSet`s are the core's own
 kinds' pipelines under the core's vertex stage. Moving them to living would

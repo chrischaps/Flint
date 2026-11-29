@@ -60,6 +60,8 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::None,
     styled: true,
     selectable: true,
+    // The core never drifted a chunk (#215 is a mesh's)
+    wooze: false,
     wireframe: Lines::Own,
 }];
 
@@ -438,9 +440,13 @@ impl RenderFeature for TerrainFeature {
                             transform: d.transform_bind_group.clone(),
                             material: None,
                             double_sided: false,
+                            bones: None,
+                            shadow_bones: None,
+                            kept: None,
                         }),
                         bounds: Some((d.aabb_min, d.aabb_max)),
                         triangles: 0,
+                        soft_edge: false,
                         lod,
                     },
                 );
@@ -596,11 +602,18 @@ impl RenderFeature for TerrainFeature {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     fn capture_input(
         &self,

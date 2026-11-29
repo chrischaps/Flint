@@ -30,6 +30,12 @@ cli = "flint-living"
 [with.debug-hud]
 features = ["flint-living/debug-hud"]
 
+# With the rig package listed too (#1744): the props are skinned meshes, and
+# their bones, echoes, tints and soft edges go to the rig's render half.
+# Without it the props stand still and draw nothing.
+[with.rig]
+features = ["flint-living/rig"]
+
 [provides]
 crates = ["flint-living", "flint-wooze"]
 components = ["living_prop", "shallow_wooze"]

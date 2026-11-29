@@ -63,7 +63,7 @@ flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-particles Emitters, effects
   ├── flint-animation Clips, sequences, tween
   ├── flint-flipbook Sprite-sheet clips
-  ├── flint-rig      Skeletons, node clips, IK, previewer
+  ├── flint-rig      Skeletons, clips, IK, skins, previewer
   ├── flint-audio    Kira spatial audio
   ├── flint-audio-worklet Kira in an AudioWorklet
   ├── flint-terrain  Heightmap ground, its editor

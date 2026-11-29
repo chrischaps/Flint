@@ -455,8 +455,10 @@ impl PlayerApp {
             .resources
             .remove::<flint_geometry::ground::SceneGround>();
         if let Some(renderer) = &mut self.scene_renderer {
-            // Entity ids are never reused, so the old scene's bones are garbage.
-            renderer.clear_entity_bone_buffers();
+            // Entity ids are never reused, so the old scene's held poses are
+            // garbage (the render features forget their bones, rig's, at the
+            // next scene's bind, #1744)
+            renderer.clear_motion_holds();
             renderer.unload_grass();
         }
 

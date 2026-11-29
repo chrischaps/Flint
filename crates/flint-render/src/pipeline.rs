@@ -7,7 +7,7 @@ use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 
 /// Additive blending: src*SrcAlpha + dst*One.
-pub(crate) const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
+pub const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::SrcAlpha,
         dst_factor: wgpu::BlendFactor::One,
@@ -23,7 +23,7 @@ pub(crate) const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 /// Lighten blending: the brighter of src and dst, channel by channel, for a
 /// fragment that has already multiplied its colour by its alpha. Nothing drawn
 /// with it can darken what's behind it.
-pub(crate) const LIGHTEN_BLEND: wgpu::BlendState = wgpu::BlendState {
+pub const LIGHTEN_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::One,
@@ -37,7 +37,7 @@ pub(crate) const LIGHTEN_BLEND: wgpu::BlendState = wgpu::BlendState {
 };
 
 /// Multiply blending: src*DstColor + dst*OneMinusSrcAlpha.
-pub(crate) const MULTIPLY_BLEND: wgpu::BlendState = wgpu::BlendState {
+pub const MULTIPLY_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::Dst,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -49,6 +49,10 @@ pub(crate) const MULTIPLY_BLEND: wgpu::BlendState = wgpu::BlendState {
         operation: wgpu::BlendOperation::Add,
     },
 };
+
+/// Maximum bone count per skeleton: the size of a bone buffer, in matrices
+/// (the core's bone layout, `SceneLayouts::bone_bind_group_layout`).
+pub const MAX_BONES: usize = 256;
 
 /// Blend mode for transparent materials
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +447,11 @@ pub struct SceneLayouts {
     pub transform_bind_group_layout: wgpu::BindGroupLayout,
     pub material_bind_group_layout: wgpu::BindGroupLayout,
     pub light_bind_group_layout: wgpu::BindGroupLayout,
+    /// Group 3 of a skinned mesh: its bones, a read-only storage buffer the
+    /// vertex stage reads (`skinning.wgsl`'s `bone_matrices`). Every pass's
+    /// skinned stage binds it, so it is the core's (ADR 0141 section 4); the
+    /// skinned pipelines themselves are the rig package's (#1744).
+    pub bone_bind_group_layout: wgpu::BindGroupLayout,
     /// The sampler every PBR material's textures share, bound in the light
     /// group (binding 4) rather than in each material's: linear, with linear
     /// mips, repeating, as `TextureCache` made every texture's own.
@@ -604,10 +613,26 @@ impl SceneLayouts {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        // Bind group 3: Bone matrices storage buffer (vertex shader only)
+        let bone_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+                label: Some("Bone Bind Group Layout"),
+            });
         Self {
             transform_bind_group_layout,
             material_bind_group_layout,
             light_bind_group_layout,
+            bone_bind_group_layout,
             material_sampler,
         }
     }

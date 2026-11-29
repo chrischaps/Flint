@@ -87,7 +87,7 @@ impl SceneRenderer {
         use crate::grass_pipeline::BLADE_TRIANGLES;
 
         // One walk over the list: what each kind counts as
-        let (mut entity_draws, mut skinned_draws, mut echo_draws) = (0u32, 0u32, 0u32);
+        let (mut entity_draws, mut skinned_draws) = (0u32, 0u32);
         let (mut blended_draws, mut billboard_draws, mut culled_draws) = (0u32, 0u32, 0u32);
         let mut triangles: u32 = 0;
         // What casts into the shadow cascades (ADR 0100), as an estimate:
@@ -111,23 +111,6 @@ impl SceneRenderer {
                         blended_draws += 1;
                     }
                 }
-                Draw::Skinned(d) => {
-                    triangles += d.index_count / 3;
-                    if opaque {
-                        skinned_draws += 1;
-                    } else {
-                        blended_draws += 1;
-                    }
-                    if item.casts_shadow && (opaque || d.soft_edge_only) {
-                        shadow_casters += 1;
-                        shadow_caster_triangles += d.index_count / 3;
-                    }
-                }
-                Draw::Echo(d) => {
-                    triangles += d.index_count / 3;
-                    echo_draws += 1;
-                    blended_draws += 1;
-                }
                 // Each a fixed quad (2 triangles)
                 Draw::Billboard(_) => {
                     billboard_draws += 1;
@@ -149,12 +132,19 @@ impl SceneRenderer {
                             triangles: t,
                         }),
                     }
-                    if opaque {
+                    // An opaque posed mesh is a skinned draw (rig's, #1744)
+                    let posed = d.mesh.as_ref().is_some_and(|m| m.bones.is_some());
+                    if opaque && posed {
+                        skinned_draws += 1;
+                    } else if opaque {
                         entity_draws += 1;
                     } else {
                         blended_draws += 1;
                     }
-                    if item.casts_shadow && d.answers.shadow == crate::feature::Redraw::AsMesh {
+                    use crate::feature::Redraw;
+                    if item.casts_shadow
+                        && matches!(d.answers.shadow, Redraw::AsMesh | Redraw::AsSkinned)
+                    {
                         shadow_casters += 1;
                         shadow_caster_triangles += t;
                     }
@@ -219,7 +209,7 @@ impl SceneRenderer {
         crate::render_stats::RenderStats {
             draw_calls,
             triangles,
-            echo_draws,
+            echo_draws: 0,
             entity_draws,
             culled_draws,
             lod_culled_draws: self.lod_culled,

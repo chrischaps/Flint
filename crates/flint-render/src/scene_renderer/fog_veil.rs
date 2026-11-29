@@ -86,9 +86,8 @@ struct FogVeilPipelines {
     /// Blended static meshes: both faces, as the main pass draws an alpha
     /// mesh's back faces and then its front ones.
     meshes: Pair,
+    /// A feature's skinned meshes (`Coverage::AsSkinned`, rig's, #1744).
     skinned: Pair,
-    /// Echoes: front faces only, as the main pass draws them.
-    echoes: Pair,
     /// Made the first frame a veiled draw drifts (#1241).
     woozy: Option<WoozyPairs>,
 }
@@ -201,7 +200,6 @@ impl FogVeilPipelines {
             VeilKind::Skinned => &self.skinned,
             VeilKind::WoozyMesh => &self.woozy.as_ref()?.meshes,
             VeilKind::WoozySkinned => &self.woozy.as_ref()?.skinned,
-            VeilKind::Echo => &self.echoes,
             // Its feature's own pipelines draw it (ADR 0141)
             VeilKind::Feature => return None,
         };
@@ -217,7 +215,6 @@ enum VeilKind {
     /// A blended mesh the main pass drifted on the wooze field (#1241).
     WoozyMesh,
     WoozySkinned,
-    Echo,
     /// A render feature's item whose kind draws its own coverage (ADR
     /// 0141): drawn by its feature, a run at a time.
     Feature,
@@ -227,7 +224,7 @@ impl VeilKind {
     fn woozy(self) -> bool {
         match self {
             VeilKind::WoozyMesh | VeilKind::WoozySkinned => true,
-            VeilKind::Mesh | VeilKind::Skinned | VeilKind::Echo | VeilKind::Feature => false,
+            VeilKind::Mesh | VeilKind::Skinned | VeilKind::Feature => false,
         }
     }
 }
@@ -252,8 +249,6 @@ impl VeilDraw {
             (VeilKind::WoozyMesh, true) => "fog veil wooze mesh (light)",
             (VeilKind::WoozySkinned, false) => "fog veil wooze skinned (covers)",
             (VeilKind::WoozySkinned, true) => "fog veil wooze skinned (light)",
-            (VeilKind::Echo, false) => "fog veil echo (covers)",
-            (VeilKind::Echo, true) => "fog veil echo (light)",
             (VeilKind::Feature, false) => "fog veil, its feature's own (covers)",
             (VeilKind::Feature, true) => "fog veil, its feature's own (light)",
         }
@@ -273,19 +268,21 @@ impl SceneRenderer {
         let woozy = pipe.is_some_and(super::render_passes::MainPipe::woozy);
         let kind = match &item.draw {
             Draw::Static(d) if d.is_wireframe => return None,
-            // A soft edge writes depth: the composite fogs it as opaque. A
-            // drifting one is blended whole (`main_pipe`), so it's veiled
-            Draw::Skinned(_) if pipe == Some(super::render_passes::MainPipe::SkinnedSoftEdge) => {
-                return None
-            }
             Draw::Static(_) if woozy => VeilKind::WoozyMesh,
             Draw::Static(_) => VeilKind::Mesh,
-            Draw::Skinned(_) if woozy => VeilKind::WoozySkinned,
-            Draw::Skinned(_) => VeilKind::Skinned,
-            Draw::Echo(_) => VeilKind::Echo,
             // Its kind's answer (ADR 0141)
             Draw::Feature(d) => match d.answers.coverage {
                 crate::feature::Coverage::Own => VeilKind::Feature,
+                // A soft edge writes depth: the composite fogs it as opaque.
+                // A drifting one is blended whole, so it's veiled (#1744)
+                crate::feature::Coverage::AsSkinned if d.soft_edge && !d.woozy => return None,
+                crate::feature::Coverage::AsSkinned
+                    if d.mesh.as_ref().is_none_or(|m| m.bones.is_none()) =>
+                {
+                    return None
+                }
+                crate::feature::Coverage::AsSkinned if d.woozy => VeilKind::WoozySkinned,
+                crate::feature::Coverage::AsSkinned => VeilKind::Skinned,
                 crate::feature::Coverage::None => return None,
             },
             // Billboards don't blend
@@ -327,7 +324,7 @@ impl SceneRenderer {
         };
         for (item, v, _) in self.veil_draws(pipelines) {
             let name = match &item.draw {
-                Draw::Feature(d) => d.answers.name,
+                Draw::Feature(d) if v.kind == VeilKind::Feature => d.answers.name,
                 _ => v.name(),
             };
             pass.draws.push(self.logged_draw(item, None, name));
@@ -355,9 +352,6 @@ impl SceneRenderer {
         depth_view: &wgpu::TextureView,
     ) -> bool {
         flint_core::scope!("encode_fog_veil");
-        let Some(skinned) = &self.pipelines.skinned else {
-            return false;
-        };
         if self.fog_veil.pipelines.is_none() {
             let pbr = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Fog Veil PBR Shader"),
@@ -378,7 +372,7 @@ impl SceneRenderer {
                 &l.transform_bind_group_layout,
                 &l.material_bind_group_layout,
                 &l.light_bind_group_layout,
-                &skinned.bone_bind_group_layout,
+                &l.bone_bind_group_layout,
             ];
             let skinned_vertex = [crate::primitives::SkinnedVertex::desc()];
             self.fog_veil.pipelines = Some(FogVeilPipelines {
@@ -399,15 +393,6 @@ impl SceneRenderer {
                     &skinned_layouts,
                     &skinned_vertex,
                     None,
-                ),
-                echoes: pair(
-                    device,
-                    "Echo",
-                    (&skinned_module, "vs_skinned"),
-                    &skinned_module,
-                    &skinned_layouts,
-                    &skinned_vertex,
-                    Some(wgpu::Face::Back),
                 ),
                 woozy: None,
             });
@@ -458,7 +443,7 @@ impl SceneRenderer {
                         &l.transform_bind_group_layout,
                         &l.material_bind_group_layout,
                         &l.light_bind_group_layout,
-                        &skinned.bone_bind_group_layout,
+                        &l.bone_bind_group_layout,
                     ],
                     &[crate::primitives::SkinnedVertex::desc()],
                     None,
@@ -500,14 +485,15 @@ impl SceneRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        // In the main pass's order: blended meshes, echoes, then the
-        // features' kinds (particles, #1738), each layer back to front, so
-        // the "over" weights stack as the colours did.
+        // In the main pass's order: blended meshes, then the features' kinds
+        // (rig's blended skinned meshes and echoes, #1744, particles,
+        // #1738), each back to front, so the "over" weights stack as the
+        // colours did.
         // A run of a feature's items, handed over when the next item isn't
         // of its kind (ADR 0141)
         let mut own: Vec<&super::DrawItem> = Vec::new();
         for (item, _, pipeline) in self.veil_draws(pipelines) {
-            let feature = matches!(item.draw, Draw::Feature(_));
+            let feature = pipeline.is_none();
             if !own.is_empty() && (!feature || own[0].slot() != item.slot()) {
                 self.features.draw_runs(
                     &mut pass,
@@ -531,25 +517,21 @@ impl SceneRenderer {
                     pass.set_index_buffer(d.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..d.index_count, 0, 0..1);
                 }
-                Draw::Skinned(d) => {
-                    pass.set_bind_group(0, &*d.transform_bind_group, &[]);
-                    pass.set_bind_group(1, &*d.material_bind_group, &[]);
+                // A feature's skinned mesh, posed (`Coverage::AsSkinned`)
+                Draw::Feature(d) => {
+                    let Some(m) = &d.mesh else { continue };
+                    let (Some(material), Some(bones)) = (&m.material, &m.bones) else {
+                        continue;
+                    };
+                    pass.set_bind_group(0, &*m.transform, &[]);
+                    pass.set_bind_group(1, &**material, &[]);
                     pass.set_bind_group(2, &self.lights.bind_group, &[]);
-                    pass.set_bind_group(3, &*d.bone_bind_group, &[]);
-                    pass.set_vertex_buffer(0, d.vertex_buffer.slice(..));
-                    pass.set_index_buffer(d.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..d.index_count, 0, 0..1);
+                    pass.set_bind_group(3, &**bones, &[]);
+                    pass.set_vertex_buffer(0, m.vertex.slice(..));
+                    pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.index_count, 0, 0..1);
                 }
-                Draw::Echo(d) => {
-                    pass.set_bind_group(0, &*d.transform_bind_group, &[]);
-                    pass.set_bind_group(1, &*d.material_bind_group, &[]);
-                    pass.set_bind_group(2, &self.lights.bind_group, &[]);
-                    pass.set_bind_group(3, &*d.bone_bind_group, &[]);
-                    pass.set_vertex_buffer(0, d.vertex_buffer.slice(..));
-                    pass.set_index_buffer(d.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..d.index_count, 0, 0..1);
-                }
-                Draw::Billboard(_) | Draw::Feature(_) => {}
+                Draw::Billboard(_) => {}
             }
         }
         self.features.draw_runs(

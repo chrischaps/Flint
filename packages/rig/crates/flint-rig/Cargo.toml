@@ -12,7 +12,14 @@ default = []
 # animation's `ClipKinds` point, a spawned model's skeleton, and the
 # `StillPose` point. flint-player's generated `rig` feature turns it on.
 player = [
-    "flint-animation/player", "dep:flint-package", "dep:flint-render", "dep:tracing",
+    "flint-animation/player", "dep:flint-package", "render", "dep:tracing",
+]
+# Its render half (ADR 0141, #1744): `render::RigFeature`, GPU skinning on
+# the render-feature seam (the skinned pipelines, the bone state and the
+# skinned extraction). `player` and `cli` turn it on; physics, scripts and
+# the headless CLI read skeletons without linking wgpu.
+render = [
+    "dep:flint-render", "dep:wgpu", "dep:bytemuck", "dep:serde_json",
 ]
 # Its CLI part (`cli::extensions()`): the model previewer, `flint edit
 # <model>.glb` and the hidden `preview`, through the viewer's
@@ -36,16 +43,20 @@ toml = { workspace = true }
 anyhow = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 flint-package = { workspace = true, optional = true }
 flint-render = { workspace = true, optional = true }
 flint-viewer = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
 
 [dev-dependencies]
 flint-animation = { workspace = true, features = ["player"] }
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+serde_json = { workspace = true }
 flint-script = { workspace = true }
 flint-scene = { workspace = true }
 flint-schema = { workspace = true }

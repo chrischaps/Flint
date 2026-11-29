@@ -1284,12 +1284,10 @@ pub(crate) struct VeilMesh<'a> {
     pub material_bind_group: &'a wgpu::BindGroup,
     /// The bone matrices, for a skinned draw.
     pub bones: Option<&'a wgpu::BindGroup>,
-    /// A living prop's echo (#737): skinned, front faces only, as the main
-    /// pass draws it, so a two-sided leaf card covers once.
-    pub echo: bool,
     /// Drawn through shallow wooze's vertex stage (#1241), as the main
     /// pass drew it, so it covers where it drifted to and not its rest
-    /// pose. An echo is never woozy.
+    /// pose. (A living prop's echoes draw their own coverage: rig's,
+    /// #1744.)
     pub woozy: bool,
 }
 
@@ -1415,8 +1413,6 @@ pub struct StyleMaskPass {
     billboard: Option<BillboardMask>,
     veil_static: wgpu::RenderPipeline,
     veil_skinned: wgpu::RenderPipeline,
-    /// `veil_skinned` on front faces only, for echoes (#737).
-    veil_echo: wgpu::RenderPipeline,
     /// Made the first frame a blended draw in front drifts (#1241).
     veil_woozy: Option<WoozyVeil>,
     draw_bgl: wgpu::BindGroupLayout,
@@ -1859,15 +1855,6 @@ impl StyleMaskPass {
             &[crate::primitives::SkinnedVertex::desc()],
             None,
         );
-        let veil_echo = veil_pipeline(
-            device,
-            "Style Veil Echo Pipeline",
-            &skinned,
-            ("vs_skinned", "fs_veil"),
-            &[transform_bgl, layouts.material, layouts.light, bone_bgl],
-            &[crate::primitives::SkinnedVertex::desc()],
-            Some(wgpu::Face::Back),
-        );
         let draw_buffer = mask_draw_buffer(device, INITIAL_MASK_SLOTS);
         // Zeroed at creation: no shapes
         let field_buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
@@ -1883,7 +1870,6 @@ impl StyleMaskPass {
             billboard: None,
             veil_static,
             veil_skinned,
-            veil_echo,
             veil_woozy: None,
             draw_bgl,
             msaa: None,
@@ -1999,19 +1985,18 @@ impl StyleMaskPass {
     }
 
     /// The veil pipeline a mesh draws through: the main pass's vertex
-    /// stage (#1241), and front faces only for an echo (#737).
-    fn veil_mesh_pipeline(&self, skinned: bool, echo: bool, woozy: bool) -> &wgpu::RenderPipeline {
+    /// stage (#1241).
+    fn veil_mesh_pipeline(&self, skinned: bool, woozy: bool) -> &wgpu::RenderPipeline {
         let woozy = if woozy {
             self.veil_woozy.as_ref()
         } else {
             None
         };
-        match (echo, skinned, woozy) {
-            (true, _, _) => &self.veil_echo,
-            (false, true, Some(w)) => &w.skinned_pipeline,
-            (false, false, Some(w)) => &w.static_pipeline,
-            (false, true, None) => &self.veil_skinned,
-            (false, false, None) => &self.veil_static,
+        match (skinned, woozy) {
+            (true, Some(w)) => &w.skinned_pipeline,
+            (false, Some(w)) => &w.static_pipeline,
+            (true, None) => &self.veil_skinned,
+            (false, None) => &self.veil_static,
         }
     }
 
@@ -2148,9 +2133,9 @@ impl StyleMaskPass {
         }
         let mut bound = None;
         for m in &veil.meshes {
-            let key = (m.bones.is_some(), m.echo, m.woozy);
+            let key = (m.bones.is_some(), m.woozy);
             if bound != Some(key) {
-                pass.set_pipeline(self.veil_mesh_pipeline(key.0, key.1, key.2));
+                pass.set_pipeline(self.veil_mesh_pipeline(key.0, key.1));
                 pass.set_bind_group(2, veil.light_bind_group, &[]);
                 bound = Some(key);
             }
