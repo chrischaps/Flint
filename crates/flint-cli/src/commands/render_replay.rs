@@ -400,12 +400,15 @@ impl ReplayHost {
         {
             stage.renderer.set_debug_mode(mode);
         }
-        let owned = inputs.frame.owned(world);
+        // The core's fields, and each render feature's input from its
+        // section (#1737); a section this build has no feature for is said
+        let owned = stage.renderer.replay_inputs(&inputs.frame, world);
         for name in &owned.unknown {
             notes.push(format!(
                 "the frame's inputs name {name:?}, which the replay's world has no entity of"
             ));
         }
+        notes.extend(owned.notes.iter().cloned());
 
         let mut quality = flint_render::QualitySettings::default();
         for e in quality.apply_str(&quality_text.join(",")) {

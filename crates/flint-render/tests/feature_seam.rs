@@ -2,8 +2,8 @@
 //! uses every point the seam has: two draw kinds (an opaque slab that casts
 //! a shadow, is styled and selectable, and a blended pane that draws its
 //! own coverage into both veils), its own WGSL composed from the core's
-//! prelude, an input lent by type, every place in the frame, a knob and a
-//! capture section. No feature of the engine is on the seam yet; this is
+//! prelude, an input lent by type, every place in the frame, a knob, a
+//! capture section, and its input as a section of a capture (#1737). No feature of the engine is on the seam yet; this is
 //! what the first move (#1738) lands on.
 //!
 //! These need a GPU adapter. Without one each test prints a note and passes.
@@ -535,6 +535,29 @@ impl RenderFeature for Toy {
         }
     }
 
+    fn capture_input(
+        &self,
+        inputs: &FeatureInputs<'_>,
+        _: &FlintWorld,
+    ) -> Option<serde_json::Value> {
+        let input = inputs.get::<ToyInput>()?;
+        Some(serde_json::json!({ "tint": input.tint }))
+    }
+
+    fn restore_input(&self, section: InputSection<'_>, _: &FlintWorld) -> Option<OwnedInput> {
+        let tint = match section {
+            InputSection::Written(v) => serde_json::from_value(v.get("tint")?.clone()).ok()?,
+            // The toy stands in for a feature that moved out of a core
+            // field, as the ocean will move out of `ocean_tint` (#1741): a
+            // capture from before sections holds its tint there
+            InputSection::Legacy(frame) => {
+                let t = frame.ocean_tint.as_ref()?;
+                [t.deep[0], t.deep[1], t.deep[2], t.amount]
+            }
+        };
+        Some(Box::new(ToyInput { tint }))
+    }
+
     fn knobs(&self) -> &'static [Knob] {
         &KNOBS
     }
@@ -672,13 +695,23 @@ impl Gpu {
         world: &FlintWorld,
         tint: Option<[f32; 4]>,
     ) -> Vec<u8> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input = tint.map(|tint| ToyInput { tint });
         let mut inputs = FrameInputs::default();
         if let Some(input) = &input {
             inputs.features.give(input);
         }
-        renderer.prepare(self.device, self.queue, world, &inputs);
+        self.frame_with(renderer, world, &inputs)
+    }
+
+    /// One frame of `inputs`, as [`frame`](Self::frame).
+    fn frame_with(
+        &self,
+        renderer: &mut SceneRenderer,
+        world: &FlintWorld,
+        inputs: &FrameInputs<'_>,
+    ) -> Vec<u8> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        renderer.prepare(self.device, self.queue, world, inputs);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         renderer.encode_to(
             self.device,
@@ -1012,6 +1045,99 @@ fn a_capture_holds_the_toys_section() {
     let none = kernel.capture_replay_state(gpu.device, &mut encoder, &world);
     gpu.queue.submit([encoder.finish()]);
     assert!(none.renderer.features.is_empty());
+}
+
+/// The toy's input is a section of its own (#1737): written into the
+/// frame's inputs and the description under its name, read back into an
+/// input a replay lends, and the replayed frame is the captured one byte
+/// for byte. A capture from before sections hands it the old fields.
+#[test]
+fn the_toys_input_section_round_trips_through_a_capture() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let input = ToyInput { tint: RED };
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&input);
+    // What a host keeps of a captured frame, then the frame described
+    let state = renderer.frame_inputs_state(&inputs, &world);
+    assert_eq!(
+        state.features["toy"],
+        serde_json::json!({ "tint": RED }),
+        "{:?}",
+        state.features
+    );
+    renderer.describe_next_frame();
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.encode_to(
+        gpu.device,
+        gpu.queue,
+        &mut encoder,
+        &gpu.depth_view,
+        &Camera::default(),
+        &gpu.color_view,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    renderer.frame_submitted();
+    let captured = gpu.pixels();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("validation error: {e}");
+    }
+    let described = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .expect("described");
+    let section = &described.features["toy"];
+    assert_eq!(section.input, Some(serde_json::json!({ "tint": RED })));
+    assert_eq!(section.state.as_ref().unwrap()["glow"], 1.0);
+
+    // Through the file and back: inputs.json's `frame` table
+    let json = serde_json::to_string(&state).unwrap();
+    let back: flint_render::frame_replay::FrameInputsState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, state);
+
+    // A replay: a fresh renderer lends what the section reads back as
+    let mut other = gpu.renderer(&world, &[toy]);
+    let owned = other.replay_inputs(&back, &world);
+    assert!(owned.notes.is_empty(), "{:?}", owned.notes);
+    let replayed = gpu.frame_with(&mut other, &world, &owned.inputs());
+    assert_eq!(other.feature::<Toy>().unwrap().tint, RED);
+    assert_eq!(
+        differing(&captured, &replayed),
+        0,
+        "the replay is the frame"
+    );
+
+    // A section for a feature this build lacks is said, and left out
+    let mut lacking = back.clone();
+    lacking
+        .features
+        .insert("ocean".into(), serde_json::json!({ "tint": 1 }));
+    let owned = other.replay_inputs(&lacking, &world);
+    assert_eq!(owned.notes, ["feature-missing: ocean"]);
+
+    // A capture from before sections: no `features`, the old fields read
+    let old: flint_render::frame_replay::FrameInputsState = serde_json::from_str(
+        r#"{ "time": 1.0, "ocean_tint": { "amount": 1.0, "deep": [4.0, 0.2, 0.1] } }"#,
+    )
+    .unwrap();
+    assert!(old.features.is_empty());
+    let owned = other.replay_inputs(&old, &world);
+    let legacy = gpu.frame_with(&mut other, &world, &owned.inputs());
+    assert_eq!(other.feature::<Toy>().unwrap().tint, RED);
+    assert_eq!(differing(&captured, &legacy), 0);
+
+    // A kernel frame keeps no section, and writes none
+    let mut kernel = gpu.renderer(&world, &[]);
+    let state = kernel.frame_inputs_state(&inputs, &world);
+    assert!(state.features.is_empty());
+    assert!(!serde_json::to_string(&state).unwrap().contains("features"));
+    let described = gpu.describe(&mut kernel, &world, None);
+    assert!(described.features.is_empty());
+    assert!(!serde_json::to_string(&described)
+        .unwrap()
+        .contains("\"features\""));
 }
 
 /// Two kinds at one band and rank would draw in an order nothing decides:

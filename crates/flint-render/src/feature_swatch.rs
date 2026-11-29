@@ -239,6 +239,15 @@ impl RenderFeature for Swatch {
 
     fn restore(&mut self, _: &serde_json::Value) {}
 
+    // It takes no input
+    fn capture_input(&self, _: &FeatureInputs<'_>, _: &FlintWorld) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn restore_input(&self, _: InputSection<'_>, _: &FlintWorld) -> Option<OwnedInput> {
+        None
+    }
+
     fn knobs(&self) -> &'static [Knob] {
         &KNOBS
     }
