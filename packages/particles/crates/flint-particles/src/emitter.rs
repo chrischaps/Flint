@@ -12,9 +12,9 @@ use crate::particle::ParticlePool;
 use crate::rand::ParticleRng;
 use serde::{Deserialize, Serialize};
 
-/// Blend mode for particle rendering: the renderer's since #1615, which keys
-/// its pipelines by it (ADR 0138 decision 5); an emitter names one.
-pub use flint_render::ParticleBlendMode;
+/// Blend mode for particle rendering (`crate::frame`), which keys the
+/// render half's pipelines; an emitter names one.
+pub use crate::frame::ParticleBlendMode;
 
 /// Per-emitter draw ordering of alive particles.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

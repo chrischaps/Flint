@@ -55,9 +55,6 @@ impl SceneRenderer {
         self.normal_arrow_draws.clear();
         self.skeleton_overlay_draws.clear();
         self.debug_overlay_draws.clear();
-        self.particle_draws.clear();
-        self.draws.set_particles(std::iter::empty());
-        self.particle_texture_bind_groups.clear();
         self.bitmap_font_cache.clear();
         self.bitmap_font_scope = None;
     }

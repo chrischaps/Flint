@@ -68,7 +68,6 @@ fn reserved(band: Band) -> Option<Slot> {
         Band::Sprites(10) => Slot::Sprites,
         Band::Blended(10) => Slot::Layer(Layer::BlendedSkinned),
         Band::Blended(20) => Slot::Layer(Layer::Echo),
-        Band::Blended(30) => Slot::Layer(Layer::Particles),
         _ => return None,
     })
 }
@@ -355,6 +354,7 @@ impl ItemSink<'_> {
             index,
             mesh,
             bounds,
+            triangles,
         } = item;
         items.push(DrawItem::new(
             entity,
@@ -365,6 +365,7 @@ impl ItemSink<'_> {
                 index,
                 mesh,
                 bounds,
+                triangles,
                 feature: self.feature,
                 slot: self.first_slot + kind.0,
                 answers,
@@ -448,7 +449,11 @@ impl super::SceneRenderer {
         let keep = std::mem::take(&mut self.features.keep_inputs)
             || self.describing_frame()
             || self.capturing_frame();
-        self.features.frame_inputs = keep.then(|| self.capture_feature_inputs(inputs, world));
+        self.features.frame_inputs = keep.then(|| {
+            // A described frame keeps the sections alone: the files are a
+            // capture's, taken by `frame_inputs_state`
+            self.capture_feature_inputs(inputs, world, &mut Default::default())
+        });
         let super::SceneRenderer {
             features,
             draws,
@@ -576,24 +581,34 @@ impl super::SceneRenderer {
     }
 
     /// Each feature's input this frame as data (ADR 0141 section 9, #1737),
-    /// by its name: what its `capture_input` wrote of `inputs`.
+    /// by its name: what its `capture_input` wrote of `inputs`, and the
+    /// files it put, into `files` by its name (#1738).
     fn capture_feature_inputs(
         &self,
         inputs: &crate::feature::FeatureInputs<'_>,
         world: &flint_ecs::FlintWorld,
+        files: &mut std::collections::BTreeMap<String, crate::feature::InputFiles>,
     ) -> std::collections::BTreeMap<String, serde_json::Value> {
-        self.features
-            .list
-            .iter()
-            .filter_map(|f| Some((f.name().to_string(), f.capture_input(inputs, world)?)))
-            .collect()
+        let mut out = std::collections::BTreeMap::new();
+        for f in &self.features.list {
+            let mut own = crate::feature::InputFiles::default();
+            if let Some(section) = f.capture_input(inputs, world, &mut own) {
+                out.insert(f.name().to_string(), section);
+                if !own.is_empty() {
+                    files.insert(f.name().to_string(), own);
+                }
+            }
+        }
+        out
     }
 
     /// The frame's inputs as data, for a capture's `replay/inputs.json`
     /// (#1086): the core's fields ([`FrameInputsState::of`]) and each
-    /// render feature's input as a section under its name (#1737). Call
-    /// with the inputs about to be handed to [`prepare`](Self::prepare),
-    /// before it: that frame's description then carries the sections too.
+    /// render feature's input as a section under its name (#1737), with
+    /// its files (`FrameInputsState::feature_files`, written under
+    /// `replay/<name>/`, #1738). Call with the inputs about to be handed to
+    /// [`prepare`](Self::prepare), before it: that frame's description then
+    /// carries the sections too.
     ///
     /// [`FrameInputsState::of`]: crate::frame_replay::FrameInputsState::of
     pub fn frame_inputs_state(
@@ -603,7 +618,8 @@ impl super::SceneRenderer {
     ) -> crate::frame_replay::FrameInputsState {
         let mut state = crate::frame_replay::FrameInputsState::of(inputs, world);
         if !self.features.is_empty() {
-            state.features = self.capture_feature_inputs(&inputs.features, world);
+            state.features =
+                self.capture_feature_inputs(&inputs.features, world, &mut state.feature_files);
             self.features.keep_inputs = true;
         }
         state
@@ -611,30 +627,37 @@ impl super::SceneRenderer {
 
     /// A captured frame's inputs made again for `world` (#1089, #1737):
     /// the core's fields ([`FrameInputsState::owned`]) and each render
-    /// feature's input, which the feature makes from its section, or from
-    /// the core's old fields when the capture has no sections
-    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)). A
-    /// section for a feature this build lacks is said in `notes`
+    /// feature's input, which the feature makes from its section and its
+    /// files (#1738, read in by
+    /// [`read_feature_files`](crate::frame_replay::read_feature_files)), or
+    /// from the core's old fields and the capture's other files when it has
+    /// no sections ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)).
+    /// A section for a feature this build lacks is said in `notes`
     /// (`feature-missing: <name>`) and drawn without.
     ///
     /// [`FrameInputsState::owned`]: crate::frame_replay::FrameInputsState::owned
     pub fn replay_inputs(
         &self,
-        state: &crate::frame_replay::FrameInputsState,
+        inputs: &crate::frame_replay::ReplayInputs,
         world: &flint_ecs::FlintWorld,
     ) -> crate::frame_replay::OwnedFrameInputs {
         use crate::feature::InputSection;
+        let state = &inputs.frame;
         let mut owned = state.owned(world);
+        let none = crate::feature::InputFiles::default();
         for feature in &self.features.list {
-            let section = if state.features.is_empty() {
-                Some(InputSection::Legacy(state))
+            let (section, files) = if state.features.is_empty() {
+                (Some(InputSection::Legacy(inputs)), &state.legacy_files)
             } else {
-                state
-                    .features
-                    .get(feature.name())
-                    .map(InputSection::Written)
+                (
+                    state
+                        .features
+                        .get(feature.name())
+                        .map(InputSection::Written),
+                    state.feature_files.get(feature.name()).unwrap_or(&none),
+                )
             };
-            if let Some(input) = section.and_then(|s| feature.restore_input(s, world)) {
+            if let Some(input) = section.and_then(|s| feature.restore_input(s, world, files)) {
                 owned.features.push(input);
             }
         }
@@ -739,6 +762,7 @@ mod tests {
             &self,
             _: &FeatureInputs<'_>,
             _: &flint_ecs::FlintWorld,
+            _: &mut InputFiles,
         ) -> Option<serde_json::Value> {
             None
         }
@@ -746,6 +770,7 @@ mod tests {
             &self,
             _: InputSection<'_>,
             _: &flint_ecs::FlintWorld,
+            _: &InputFiles,
         ) -> Option<OwnedInput> {
             None
         }
@@ -822,7 +847,6 @@ mod tests {
                 Slot::Kind(2),
                 Slot::Layer(L::BlendedSkinned),
                 Slot::Layer(L::Echo),
-                Slot::Layer(L::Particles),
                 Slot::Kind(1),
             ]
         );

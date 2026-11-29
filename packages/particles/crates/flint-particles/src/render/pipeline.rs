@@ -5,13 +5,28 @@
 //! sharing a single persistent storage buffer of [`ParticleInstance`]s that
 //! is grown on demand and written once per frame (ADR 0068). Instance data
 //! is the same `#[repr(C)]` type the simulation packs — no per-crate copy.
+//!
+//! flint-render's `particle_pipeline.rs` until #1738, moved whole: the same
+//! WGSL (the core's fog veil texel in front of `particle_shader.wgsl`,
+//! [`source`]), the same states, so the pixels are the same. Every object
+//! is made through the kernel's counted calls (#1091).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::TrustedShader;
 use std::sync::Arc;
 
-pub use crate::particles::{ParticleBlendMode, ParticleInstance};
+pub use crate::frame::{ParticleBlendMode, ParticleInstance};
+
+/// The particles' WGSL: the core's fog veil texel (`wgsl::FOG_VEIL`, ADR
+/// 0141 section 7) and the package's own stages, the bytes flint-render's
+/// `wgsl!("fog_veil.wgsl", "particle_shader.wgsl")` made.
+pub fn source() -> String {
+    flint_render::wgsl::compose(&[
+        flint_render::wgsl::FOG_VEIL,
+        include_str!("particle_shader.wgsl"),
+    ])
+}
 
 /// Camera uniforms shared across all particle draws in a frame
 #[repr(C)]
@@ -26,7 +41,7 @@ pub struct ParticleUniforms {
 
 /// A particle draw call (one per emitter with alive particles), indexing a
 /// range of the shared instance buffer.
-pub struct ParticleDrawCall {
+pub(crate) struct ParticleDrawCall {
     pub first_instance: u32,
     pub instance_count: u32,
     pub texture_bind_group: Arc<wgpu::BindGroup>,
@@ -36,9 +51,9 @@ pub struct ParticleDrawCall {
 
 /// The particle rendering pipeline (one variant per blend mode) and the
 /// layouts its bind groups are made against. The sample count is baked in,
-/// so `ScenePipelines` owns it and an MSAA change replaces it (#735); what
-/// the draws read stays in [`ParticleBuffers`].
-pub struct ParticlePipeline {
+/// so the feature's `build_pipelines` makes it, at every MSAA change too
+/// (#735); what the draws read stays in [`ParticleBuffers`].
+pub(crate) struct ParticlePipeline {
     pipelines: [wgpu::RenderPipeline; 4],
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     pub instance_bind_group_layout: wgpu::BindGroupLayout,
@@ -48,7 +63,7 @@ pub struct ParticlePipeline {
 /// What every particle draw reads: the quad, the camera uniforms and the one
 /// instance buffer all emitters are packed into (ADR 0068). It outlives an
 /// MSAA change, so instances uploaded before one still draw after it.
-pub struct ParticleBuffers {
+pub(crate) struct ParticleBuffers {
     pub quad_index_buffer: wgpu::Buffer,
     pub uniform_buffer: wgpu::Buffer,
     pub uniform_bind_group: wgpu::BindGroup,
@@ -63,7 +78,7 @@ impl ParticlePipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> Self {
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Particle Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::PARTICLE.into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
 
         // Group 0: ParticleUniforms (camera data)
@@ -329,6 +344,87 @@ impl ParticleBuffers {
     }
 }
 
+/// The veils' particle pipelines (#290, #513), built the first frame with
+/// particles, against the scene pipeline's layouts: the fog veil's pair
+/// (one that covers, one an additive particle draws, adding light only)
+/// and the style veil's (alpha-like modes, and additive). Single-sample,
+/// the scene's depth read and never written, both faces: the states the
+/// core's veils made them with before #1738 (`feature::targets`).
+pub(crate) struct VeilPipelines {
+    pub fog_covers: wgpu::RenderPipeline,
+    pub fog_light: wgpu::RenderPipeline,
+    pub style_alpha: wgpu::RenderPipeline,
+    pub style_additive: wgpu::RenderPipeline,
+}
+
+impl VeilPipelines {
+    pub fn new(device: &wgpu::Device, pp: &ParticlePipeline) -> Self {
+        use flint_render::feature::targets;
+        let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Particle Veils Shader"),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Particle Veils"),
+            bind_group_layouts: &[
+                Some(&pp.uniform_bind_group_layout),
+                Some(&pp.instance_bind_group_layout),
+                Some(&pp.texture_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+        let make = |label: &str, fs: &str, target: wgpu::ColorTargetState| {
+            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_particle"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    targets: &[Some(target)],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(targets::depth(false)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            fog_covers: make(
+                "Fog Veil Particle (covers)",
+                "fs_fog_veil",
+                targets::fog_veil(),
+            ),
+            fog_light: make(
+                "Fog Veil Particle (light)",
+                "fs_fog_veil_light",
+                targets::fog_veil(),
+            ),
+            style_alpha: make(
+                "Style Veil Particle Pipeline",
+                "fs_veil",
+                targets::style_veil(),
+            ),
+            style_additive: make(
+                "Style Veil Additive Particle Pipeline",
+                "fs_veil_additive",
+                targets::style_veil(),
+            ),
+        }
+    }
+}
+
 /// The fragment stage each blend mode draws with, handing its blend state
 /// the colour it adds up (#1722). Alpha and additive take straight colour;
 /// premultiplied takes a premultiplied image and premultiplies the colour;
@@ -384,7 +480,7 @@ pub fn blend_state(mode: ParticleBlendMode) -> wgpu::BlendState {
 /// has such a tie (`blaze` and the campfire's alpha emitters), and drew one
 /// of two images run to run while ids followed `HashMap` spawn order
 /// (#858; `crates/flint-cli/tests/particle_tie_order.rs`).
-pub fn sort_particle_draws(draws: &mut [ParticleDrawCall]) {
+pub(crate) fn sort_particle_draws(draws: &mut [ParticleDrawCall]) {
     draws.sort_by(|a, b| {
         let ka = a.blend.is_order_independent();
         let kb = b.blend.is_order_independent();
@@ -404,15 +500,31 @@ pub fn sort_particle_draws(draws: &mut [ParticleDrawCall]) {
 mod tests {
     use super::*;
 
+    /// The shader parses and validates as one module, its fog veil texel
+    /// the core's (was flint-render's `particle_shader_wgsl_parses_and_validates`).
     #[test]
-    fn shared_instance_type_is_64_bytes() {
-        assert_eq!(std::mem::size_of::<ParticleInstance>(), 64);
+    fn the_shader_parses_and_validates() {
+        let source = source();
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
     }
 
+    /// The module is the bytes flint-render built before #1738, the fog
+    /// veil's texel and the stages each with a newline after it: the same
+    /// WGSL, so the same pipelines and pixels.
     #[test]
-    fn blend_index_matches_pipeline_order() {
-        for (i, m) in ParticleBlendMode::ALL.iter().enumerate() {
-            assert_eq!(m.index(), i);
-        }
+    fn the_module_is_the_texel_then_the_stages() {
+        let expected = format!(
+            "{}\n{}\n",
+            flint_render::wgsl::FOG_VEIL,
+            include_str!("particle_shader.wgsl")
+        );
+        assert_eq!(source(), expected);
     }
 }

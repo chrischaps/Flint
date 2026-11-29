@@ -502,6 +502,48 @@ and hot reload work as they do.
   `within` already read the selectors, and a feature's extra draws (grass
   in the scene pass) are counted from `listed`. #1737 builds this section.
 
+**As built (#1738): particles, the first feature, and what the seam
+gained for it.** `flint_particles::render::ParticlesFeature` (the crate's
+`render` feature, which `player` and `cli` turn on; flint-render is now an
+optional dependency, section 12) is one kind, `Particles` at
+`Blended(30)`, the core's old particle rank, now free in
+`RESERVED_RANKS`. Its input is the package's `ParticleFrame` (the packed
+instances and a draw an emitter), which `ParticleSystem` packs into in
+place and every host lends through `ParticleSource::lend`; the trait moved
+from flint-render to `flint_package::particles` with the point, with
+`load_textures` in place of the hosts' `load_scene_particle_textures` call.
+The WGSL is `compose(&[FOG_VEIL, own])`, the bytes `wgsl!` made, and the
+pipelines' states are the core's veils' (`feature::targets`), so every
+golden is byte-identical. Four amendments, each the least the move needed:
+
+1. **A feature's files** (section 9): `capture_input` takes
+   `&mut InputFiles` and `restore_input` `&InputFiles`. A capture writes
+   each under `replay/<feature>/` and lists the names in `inputs.json`
+   (`frame.feature_files`); `frame_replay::read_feature_files` reads them
+   back before `replay_inputs`. `particles.bin` is
+   `replay/particles/particles.bin`, as this section planned.
+2. **The legacy section is the whole `ReplayInputs`**:
+   `InputSection::Legacy(&ReplayInputs)`, not `&FrameInputsState`, since a
+   capture before sections kept particles' draws at `inputs.json`'s top
+   level. Its files are what the manifest lists under `replay/` besides the
+   core's three. `FrameInputsState::particles` and `ReplayInputs::particles`
+   stay as read-only legacy (written false and empty), so a frame with no
+   feature still writes the bytes it did.
+3. **A draw with no mesh says its triangles** (`FeatureItem::triangles`):
+   the frame's stats, which counted particle instances, count a feature
+   kind's draws and triangles in `RenderStats::kinds` (where
+   `particle_draws` / `particle_instances` were). This stands in for the
+   `stats: Stat` answer section 3 sketched.
+4. **The fog veil's `fs_fog_veil` stays in `particle_shader.wgsl`**, and
+   so does the style veil's `fs_veil`, rather than moving into `COVERAGE`
+   (section 7). `COVERAGE`'s `style_veil_texel` is the same clamp, but a
+   changed module risks a driver's codegen moving golden pixels (#879), and
+   the move's done-when is byte identity.
+
+What it doesn't do yet, filed for this epic: a feature kind's scene draws
+are untimed by `--draw-times` and left out of the overdraw view
+(`draw_kind` skips both), which the core's particle layer had.
+
 ### 10. Quality keys, F4 rows and GPU timer scopes
 
 - **Knobs are descriptors**, as the post effects are (#741):

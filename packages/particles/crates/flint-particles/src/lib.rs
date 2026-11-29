@@ -10,14 +10,18 @@
 //!   alongside the inline `particle_emitter` component
 //! - Deterministic simulation: per-emitter seeded RNG, ordered instances,
 //!   fixed-step [`ParticleSystem::simulate_to`] for headless snapshots
-//! - GPU instance packing (one shared 64-byte [`ParticleInstance`] type)
+//! - GPU instance packing (one shared 64-byte [`ParticleInstance`] type,
+//!   a frame of them a [`ParticleFrame`])
+//! - Its render half (`render`, the crate's `render` feature, #1738): the
+//!   renderer's particles feature, its pipelines, shader and upload
 //!
-//! Design record: ADR 0068.
+//! Design record: ADR 0068; the render half, ADR 0141.
 
 pub mod curves;
 pub mod effect;
 pub mod emitter;
 pub mod extends;
+pub mod frame;
 pub mod loader;
 pub mod noise;
 pub mod particle;
@@ -29,6 +33,8 @@ pub mod sync;
 pub mod cli;
 #[cfg(feature = "player")]
 pub mod player;
+#[cfg(feature = "render")]
+pub mod render;
 
 use flint_core::Result;
 use flint_ecs::FlintWorld;
@@ -43,6 +49,7 @@ pub use emitter::{
     Burst, EmissionShape, EmitterConfig, EmitterState, Force, LifeEmitter, ParticleBlendMode,
     SortMode, SubEmitter,
 };
+pub use frame::{EmitterDraw, FrameDraw, ParticleFrame};
 pub use loader::{
     load_effect_from_file, load_effect_from_str, load_effects_from_dir,
     load_particle_effects_from_world, load_visible_effects, EFFECT_SUFFIX,
@@ -131,7 +138,8 @@ pub const POLICY: &str = PACKAGE_NAME;
 
 /// What a host steps (#1622): every call is the one it made on the system
 /// itself before the package was one, so a frame is the same.
-impl flint_render::ParticleSource for ParticleSystem {
+#[cfg(any(feature = "player", feature = "cli"))]
+impl flint_package::particles::ParticleSource for ParticleSystem {
     fn load(
         &mut self,
         project: &flint_core::project::Project,
@@ -152,6 +160,24 @@ impl flint_render::ParticleSource for ParticleSystem {
 
     fn texture_names(&self) -> Vec<String> {
         self.sync.texture_names()
+    }
+
+    fn load_textures(
+        &self,
+        renderer: &mut flint_render::SceneRenderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        project: &flint_core::project::Project,
+        scene_dir: &std::path::Path,
+    ) {
+        render::load_scene_particle_textures(
+            renderer,
+            device,
+            queue,
+            &self.sync.texture_names(),
+            project,
+            scene_dir,
+        );
     }
 
     fn sync_from_world(&mut self, world: &FlintWorld) {
@@ -177,8 +203,8 @@ impl flint_render::ParticleSource for ParticleSystem {
         ParticleSystem::pack(self, eye);
     }
 
-    fn draw_data(&self) -> Vec<ParticleDraw<'_>> {
-        self.sync.draw_data()
+    fn lend<'a>(&'a self, inputs: &mut flint_render::feature::FeatureInputs<'a>) {
+        inputs.give(self.sync.frame());
     }
 
     fn total_alive(&self) -> usize {
@@ -242,7 +268,7 @@ pub struct CaptureDrawn(pub bool);
 /// and on the command line alike).
 #[cfg(any(feature = "player", feature = "cli"))]
 pub fn point() -> flint_package::particles::Particles {
-    use flint_render::ParticleSource;
+    use flint_package::particles::ParticleSource;
     fn new() -> Box<dyn ParticleSource> {
         Box::new(ParticleSystem::new())
     }

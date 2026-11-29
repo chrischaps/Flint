@@ -44,6 +44,13 @@
 //! for the whole project, so its `name` and `[web]` aren't this scene's. A
 //! `video` or `poster` path is from the project root, and `--out` defaults
 //! to `dist/web` beside the scene.
+//!
+//! **A site's own front page** (#1813): `--home <url>` records in games.json
+//! where the player's bare address sends a visitor, instead of listing the
+//! games itself, and where a script's `quit_game()` goes back to. A site that
+//! exports its games into `play/` and keeps its own page at `/` passes
+//! `--home ../` (play.chaps.dev, chrischaps/play.chaps.dev). An iframe
+//! (`?embed=1`) keeps the player's own list.
 
 use super::bundle::{self, BundleArgs, WebMeta};
 use anyhow::{bail, Context, Result};
@@ -95,6 +102,12 @@ pub struct WebArgs {
     #[arg(long = "meta", value_name = "KEY=VALUE")]
     pub meta: Vec<String>,
 
+    /// The site's front page, a URL or a path from this folder (../): the
+    /// player's bare address goes there instead of listing the games, and
+    /// quit_game() goes back to it. Kept in games.json; empty clears it
+    #[arg(long, value_name = "URL")]
+    pub home: Option<String>,
+
     /// Empty the output folder first (only a past export: one with games.json)
     #[arg(long)]
     pub clean: bool,
@@ -130,6 +143,9 @@ fn web(args: WebArgs) -> Result<()> {
 
     let mut meta = game.web.clone();
     apply_meta(&mut meta, &args.meta)?;
+    if let Some(home) = &args.home {
+        check_home(home)?;
+    }
     if let Some(o) = &meta.orientation {
         if !ORIENTATIONS.contains(&o.as_str()) {
             bail!("orientation must be one of {ORIENTATIONS:?}, not {o:?}");
@@ -201,7 +217,10 @@ fn web(args: WebArgs) -> Result<()> {
         ),
         Err(_) => None,
     };
-    let (merged, count) = merge_listing(existing, &id, &meta)?;
+    let (mut merged, count) = merge_listing(existing, &id, &meta)?;
+    if let Some(home) = &args.home {
+        set_home(&mut merged, home);
+    }
     std::fs::write(&listing, serde_json::to_string_pretty(&merged)? + "\n")?;
 
     let size: u64 = packed.files.iter().map(|(_, s)| s).sum();
@@ -502,6 +521,33 @@ fn copy_media(meta: &mut WebMeta, root: &Path, into: &Path, id: &str) -> Result<
     Ok(())
 }
 
+/// A `--home` the page can follow: a path, or an http(s) URL. Any other
+/// scheme (`javascript:`, `data:`) is refused, since the page navigates to it.
+fn check_home(home: &str) -> Result<()> {
+    let home = home.trim();
+    let scheme = home
+        .split_once(':')
+        .filter(|(before, _)| !before.contains(['/', '?', '#']))
+        .map(|(before, _)| before.to_ascii_lowercase());
+    match scheme.as_deref() {
+        None | Some("http") | Some("https") => Ok(()),
+        Some(other) => bail!("--home {home:?}: a path or an http(s) URL, not a {other}: address"),
+    }
+}
+
+/// games.json's `home` (#1813): set it, or with an empty value remove it.
+fn set_home(listing: &mut serde_json::Value, home: &str) {
+    let Some(fields) = listing.as_object_mut() else {
+        return;
+    };
+    let home = home.trim();
+    if home.is_empty() {
+        fields.remove("home");
+    } else {
+        fields.insert("home".into(), home.into());
+    }
+}
+
 /// `games.json` with this game's entry in place of one of the same id, or
 /// added at the end; and how many games it lists.
 fn merge_listing(
@@ -603,5 +649,31 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(keys.len(), 3, "unset keys stay out: {keys:?}");
+    }
+
+    #[test]
+    fn home_is_a_path_or_a_web_address_and_empty_clears_it() {
+        for ok in [
+            "../",
+            "/",
+            "https://play.chaps.dev/",
+            "http://localhost:8000/",
+            "front.html?x=a:b",
+        ] {
+            assert!(check_home(ok).is_ok(), "{ok}");
+        }
+        for bad in ["javascript:alert(1)", "data:text/html,hi", " JavaScript:x"] {
+            assert!(check_home(bad).is_err(), "{bad}");
+        }
+        let (mut listing, _) = merge_listing(None, "float", &WebMeta::default()).unwrap();
+        set_home(&mut listing, "../");
+        assert_eq!(listing["home"], "../");
+        let (mut again, _) = merge_listing(Some(listing), "kart", &WebMeta::default()).unwrap();
+        assert_eq!(
+            again["home"], "../",
+            "a later export without --home keeps it"
+        );
+        set_home(&mut again, "");
+        assert!(again.get("home").is_none());
     }
 }

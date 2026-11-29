@@ -24,7 +24,7 @@
 //! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass | at the place |
 //! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
 //! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
-//! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737) | a frame a host keeps, a replay |
+//! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737), and its files under `replay/<name>/` ([`InputFiles`], #1738) | a frame a host keeps, a replay |
 //! | [`knobs`](RenderFeature::knobs) / [`knob_mut`](RenderFeature::knob_mut) | its F4 rows, as descriptors | the render panel |
 //!
 //! **Every method is required.** None has a default body, so a feature that
@@ -126,22 +126,32 @@ pub trait RenderFeature: Any + Send {
 
     /// Its input this frame as data (section 9, #1737): what it read of
     /// `inputs`, as JSON under its name in a capture's `inputs.json`
-    /// (`frame.features`) and description (`features.<name>.input`). Names
+    /// (`frame.features`) and description (`features.<name>.input`), and
+    /// what is better kept as bytes put in `files`, which a capture writes
+    /// under `replay/<name>/` (#1738: particles' `particles.bin`). Names
     /// entities by name (`world`), never by id. `None`: none was lent, or
-    /// nothing a replay needs. Asked only of a frame a host keeps.
+    /// nothing a replay needs. Asked only of a frame a host keeps; a frame
+    /// only described drops `files`.
     fn capture_input(
         &self,
         inputs: &FeatureInputs<'_>,
         world: &FlintWorld,
+        files: &mut InputFiles,
     ) -> Option<serde_json::Value>;
 
     /// Its input again (section 9, #1737), owned, for a replay to lend
     /// through `FrameInputs::features` as its package did: from what
-    /// [`capture_input`](Self::capture_input) wrote, or, from a capture
-    /// made before sections, the core's old fields
-    /// ([`InputSection::Legacy`]). Entities found by name in `world`.
-    /// `None`: it is off for the replayed frame.
-    fn restore_input(&self, section: InputSection<'_>, world: &FlintWorld) -> Option<OwnedInput>;
+    /// [`capture_input`](Self::capture_input) wrote, with the files it put
+    /// (read back from `replay/<name>/`), or, from a capture made before
+    /// sections, the core's old fields ([`InputSection::Legacy`]) with the
+    /// capture's other files under `replay/` (#1738). Entities found by
+    /// name in `world`. `None`: it is off for the replayed frame.
+    fn restore_input(
+        &self,
+        section: InputSection<'_>,
+        world: &FlintWorld,
+        files: &InputFiles,
+    ) -> Option<OwnedInput>;
 
     /// Its knobs (section 10): F4 rows, as descriptors.
     fn knobs(&self) -> &'static [Knob];
@@ -247,7 +257,8 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-pub const RESERVED_RANKS: [(Band, &str); 8] = [
+/// Particles took theirs, `Blended(30)`, with them (#1738).
+pub const RESERVED_RANKS: [(Band, &str); 7] = [
     (Band::Ground(10), "heightmap chunks"),
     (Band::Ground(20), "grass"),
     (Band::Water(10), "the ocean"),
@@ -255,7 +266,6 @@ pub const RESERVED_RANKS: [(Band, &str); 8] = [
     (Band::Sprites(10), "2D sprites"),
     (Band::Blended(10), "blended skinned meshes"),
     (Band::Blended(20), "echoes"),
-    (Band::Blended(30), "particle upload draws"),
 ];
 
 /// One place a feature records at, and the label its GPU timer scope (an
@@ -376,6 +386,10 @@ pub struct FeatureItem {
     /// Its world bounds: the frustum cull, the shadow layers' cull, the
     /// style bounds and the back-to-front sort.
     pub bounds: Option<Aabb>,
+    /// The triangles it draws, for the frame's stats (#1738): a draw with
+    /// no [`mesh`](Self::mesh) says it here (particles: two an instance);
+    /// one with a mesh counts the mesh's and leaves this 0.
+    pub triangles: u32,
 }
 
 /// A world box, min then max.
@@ -408,6 +422,8 @@ pub struct FeatureDraw {
     pub index: u32,
     pub mesh: Option<MeshRef>,
     pub bounds: Option<Aabb>,
+    /// The triangles it draws with no mesh ([`FeatureItem::triangles`]).
+    pub triangles: u32,
     /// Which feature, in the renderer's list.
     pub(crate) feature: u16,
     /// Its kind's slot in the draw list (every feature's kinds, in order).
@@ -601,11 +617,66 @@ pub enum InputSection<'a> {
     /// wrote.
     Written(&'a serde_json::Value),
     /// A capture made before features had sections (its `frame` table has
-    /// no `features`): the frame's inputs as the core's fields held them,
-    /// for a feature that moved out of one (the ocean's `ocean_tint`,
-    /// grass's `grass_time`) to read them from. ADR 0141 section 9 keeps
-    /// it until a version removes it.
-    Legacy(&'a crate::frame_replay::FrameInputsState),
+    /// no `features`): the frame's inputs as the core's fields held them
+    /// (`inputs.frame`), and what else `inputs.json` held then (particles'
+    /// top-level `particles`, #1738), for a feature that moved out of one
+    /// (the ocean's `ocean_tint`, grass's `grass_time`) to read them from.
+    /// ADR 0141 section 9 keeps it until a version removes it.
+    Legacy(&'a crate::frame_replay::ReplayInputs),
+}
+
+/// A feature's files in a capture (#1738, ADR 0141 section 9 as built):
+/// each a plain name (`particles.bin`) and its bytes, written under
+/// `replay/<feature>/`. In `inputs.json` it is the list of names
+/// (`frame.feature_files.<feature>`), so a replay reads the bytes back by
+/// them ([`read_feature_files`](crate::frame_replay::read_feature_files)).
+/// For a [`InputSection::Legacy`] capture it is the files `replay/` held
+/// besides the core's own, by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputFiles {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+impl InputFiles {
+    /// `bytes` as the file `name`: a plain name, no folder (a name with a
+    /// separator, or empty, is refused at the write).
+    pub fn put(&mut self, name: &str, bytes: Vec<u8>) {
+        self.files.insert(name.to_string(), bytes);
+    }
+
+    /// The file `name`'s bytes, when it is there.
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.files.get(name).map(Vec::as_slice)
+    }
+
+    /// Every file, by name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files.iter().map(|(n, b)| (n.as_str(), b.as_slice()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Whether `name` is one a capture can write: plain, no folder.
+    pub fn plain(name: &str) -> bool {
+        !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+    }
+}
+
+impl serde::Serialize for InputFiles {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.files.keys())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for InputFiles {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let names: Vec<String> = serde::Deserialize::deserialize(d)?;
+        Ok(Self {
+            files: names.into_iter().map(|n| (n, Vec::new())).collect(),
+        })
+    }
 }
 
 /// How many features' inputs a frame holds.
@@ -784,6 +855,23 @@ mod tests {
         assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.25));
         assert!(inputs.get::<OwnedInput>().is_none());
         assert!(inputs.get::<Grass>().is_none());
+    }
+
+    /// A feature's files are their names in `inputs.json`; the bytes come
+    /// back from the files themselves.
+    #[test]
+    fn a_features_files_serialize_as_their_names() {
+        let mut files = InputFiles::default();
+        files.put("b.bin", vec![1, 2]);
+        files.put("a.bin", vec![3]);
+        let json = serde_json::to_string(&files).unwrap();
+        assert_eq!(json, r#"["a.bin","b.bin"]"#);
+        let back: InputFiles = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.get("a.bin"), Some(&[][..]));
+        assert!(InputFiles::plain("particles.bin"));
+        for bad in ["", "../x", "a/b", r"a\b", ".hidden", "c:x"] {
+            assert!(!InputFiles::plain(bad), "{bad}");
+        }
     }
 
     #[test]

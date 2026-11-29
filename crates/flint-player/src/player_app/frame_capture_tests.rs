@@ -171,7 +171,6 @@ fn frame(app: &mut PlayerApp, gpu: &'static HeadlessContext) {
     if armed {
         let facts = FrameFacts {
             world: &app.core.world,
-            particles: None,
             scene_path: &app.core.scene_path,
             project: &app.core.project,
             index: Some(app.stats.perf.under_way_index()),

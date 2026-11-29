@@ -39,16 +39,17 @@ pub struct WrittenCapture {
     pub raw_bytes: u64,
 }
 
-/// The four files of a capture's `replay/` (ADR 0126 decision 4), as
-/// [`write_replay`] writes them.
+/// The files of a capture's `replay/` (ADR 0126 decision 4), as
+/// [`write_replay`] writes them: the core's three, each render feature's
+/// under `replay/<feature>/` (`inputs.frame.feature_files`, #1738: the
+/// particles package's `particles/particles.bin`, which was the core's
+/// fourth), and the styles' history.
 pub struct ReplayFiles<'a> {
     /// The world as it stood, in a scene's encoding.
     pub world_toml: &'a str,
     pub inputs: &'a crate::frame_replay::ReplayInputs,
     /// `skinning.bin`: the palettes `inputs.renderer.skinning` indexes.
     pub skinning: &'a [u8],
-    /// `particles.bin`: the packed stream `inputs.particles` indexes.
-    pub particles: &'a [u8],
     /// The styles' history textures (#1136), each a file under `replay/`
     /// (`history/ascii.tone.cells.bin`) that `inputs.renderer.style_history`
     /// names, with its bytes.
@@ -57,22 +58,34 @@ pub struct ReplayFiles<'a> {
 
 impl ReplayFiles<'_> {
     /// Every file [`write_replay`] writes, under the capture's folder: the
-    /// four of [`REPLAY_FILES`], then each history file.
+    /// three of [`REPLAY_FILES`], each feature's, then each history file.
     pub fn listed(&self) -> Vec<String> {
         REPLAY_FILES
             .iter()
             .map(|f| f.to_string())
+            .chain(
+                self.feature_files()
+                    .map(|(f, n, _)| format!("replay/{f}/{n}")),
+            )
             .chain(self.history.iter().map(|(f, _)| format!("replay/{f}")))
             .collect()
+    }
+
+    /// Each feature's file: the feature, the file's name, its bytes.
+    fn feature_files(&self) -> impl Iterator<Item = (&str, &str, &[u8])> {
+        self.inputs
+            .frame
+            .feature_files
+            .iter()
+            .flat_map(|(feature, files)| files.iter().map(move |(n, b)| (feature.as_str(), n, b)))
     }
 }
 
 /// The files [`write_replay`] always writes, under the capture's folder.
-pub const REPLAY_FILES: [&str; 4] = [
+pub const REPLAY_FILES: [&str; 3] = [
     "replay/world.toml",
     "replay/inputs.json",
     "replay/skinning.bin",
-    "replay/particles.bin",
 ];
 
 /// Write `files` into `dir/replay/` (made if missing). The player (#1086)
@@ -86,7 +99,18 @@ pub fn write_replay(dir: &Path, files: &ReplayFiles) -> io::Result<()> {
     let json = serde_json::to_string_pretty(files.inputs).map_err(io::Error::other)?;
     std::fs::write(replay.join("inputs.json"), json)?;
     std::fs::write(replay.join("skinning.bin"), files.skinning)?;
-    std::fs::write(replay.join("particles.bin"), files.particles)?;
+    // Each feature's, in a folder of its name (#1738), refused unless both
+    // names are plain: a feature names its own files
+    for (feature, name, bytes) in files.feature_files() {
+        if !crate::feature::InputFiles::plain(feature) || !crate::feature::InputFiles::plain(name) {
+            return Err(io::Error::other(format!(
+                "a render feature's file named {feature:?}/{name:?} isn't a plain name"
+            )));
+        }
+        let folder = replay.join(feature);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(name), bytes)?;
+    }
     let history = replay.join("history");
     if history.is_dir() {
         std::fs::remove_dir_all(&history)?;

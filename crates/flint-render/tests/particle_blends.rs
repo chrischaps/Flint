@@ -12,10 +12,8 @@ mod shared_gpu;
 
 use flint_core::Vec3;
 use flint_ecs::FlintWorld;
-use flint_render::{
-    Camera, CameraMode, ParticleBlendMode, ParticleDraw, ParticleInstance, RendererConfig,
-    SceneRenderer,
-};
+use flint_particles::{ParticleBlendMode, ParticleDraw, ParticleFrame, ParticleInstance};
+use flint_render::{Camera, CameraMode, RendererConfig, SceneRenderer};
 
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -86,35 +84,39 @@ fn camera() -> Camera {
 /// One frame over `backdrop`, with one untextured 3 m particle at the
 /// origin in `mode`, or none.
 fn frame(gpu: &Gpu, backdrop: [f32; 4], mode: Option<ParticleBlendMode>) -> Vec<u8> {
+    // Drawn by the particles package's render feature (#1738)
     let mut renderer = SceneRenderer::new_headless(
         gpu.device,
         gpu.queue,
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            features: vec![Box::new(flint_particles::render::ParticlesFeature::new())],
+            ..Default::default()
+        },
     );
     renderer.set_clear_color(backdrop);
     let world = FlintWorld::new();
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-    renderer.prepare(gpu.device, gpu.queue, &world, &Default::default());
-    if let Some(mode) = mode {
-        let instances = [ParticleInstance {
-            pos_size: [0.0, 0.0, 0.0, 3.0],
-            color: COLOR,
-            rotation_frame: [0.0, 0.0, 1.0, 1.0],
-            vel_stretch: [0.0, 0.0, 0.0, 3.0],
-        }];
-        renderer.update_particles(
-            gpu.device,
-            gpu.queue,
-            &[ParticleDraw {
-                instances: &instances,
-                blend_mode: mode,
-                ..Default::default()
-            }],
-        );
+    let instances = [ParticleInstance {
+        pos_size: [0.0, 0.0, 0.0, 3.0],
+        color: COLOR,
+        rotation_frame: [0.0, 0.0, 1.0, 1.0],
+        vel_stretch: [0.0, 0.0, 0.0, 3.0],
+    }];
+    let frame = mode.map(|mode| {
+        ParticleFrame::of(&[ParticleDraw {
+            instances: &instances,
+            blend_mode: mode,
+            ..Default::default()
+        }])
+    });
+    let mut inputs = flint_render::FrameInputs::default();
+    if let Some(frame) = &frame {
+        inputs.features.give(frame);
     }
+    renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
     renderer.render_to(
         gpu.device,
         gpu.queue,
