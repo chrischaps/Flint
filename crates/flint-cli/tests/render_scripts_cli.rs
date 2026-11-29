@@ -1540,3 +1540,109 @@ fn ui_focus_shows_a_text_inputs_caret() {
     );
     assert_eq!(at("focused.png", 30), [0, 0, 0], "and only there");
 }
+
+/// #1731: `terrain_height` reads the ground in a capture, as in the player.
+/// The `terrain_grass` fixture's terrain, placed at `[-32, 0, -32]`, with a
+/// script that asks for the ground under (0, 0): `flint-player` reads 5.2
+/// there (the issue's run), and so must `flint render --scripts` and
+/// `flint playtest` (the player's own frames with no window, #1343). The
+/// capture used to drop the ground its bind made, and its scripts read 0.
+#[test]
+fn terrain_height_in_a_capture_reads_the_ground_the_player_reads() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("render_scripts_cli")
+        .join("terrain_height");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("terrain")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scenes");
+    std::fs::copy(
+        fixture.join("terrain/heightmap.png"),
+        dir.join("terrain/heightmap.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Probe\"\n\n\
+         [camera]\nposition = [3.0, 12.0, 24.0]\ntarget = [0.0, 4.0, 0.0]\n\n\
+         [entities.ground]\narchetype = \"terrain\"\n\
+         [entities.ground.transform]\nposition = [-32.0, 0.0, -32.0]\n\
+         [entities.ground.terrain]\nheightmap = \"./terrain/heightmap.png\"\n\
+         width = 64.0\ndepth = 64.0\nheight_scale = 6.0\nchunk_resolution = 64\n\n\
+         [entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let g = terrain_height(0.0, 0.0);\n\
+         \x20   print(`ground under the probe ${g}`);\n\
+         \x20   test_log(\"ground\", g);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("idle.txt"), "").unwrap();
+    let schemas = schemas();
+
+    // The capture: the last value its scripts printed
+    let o = std::process::Command::new(FLINT)
+        .arg("render")
+        .arg(dir.join("game.scene.toml"))
+        .arg("--schemas")
+        .arg(&schemas)
+        .args([
+            "--scripts",
+            "--time",
+            "1",
+            "--width",
+            "64",
+            "--height",
+            "48",
+        ])
+        .arg("-o")
+        .arg(dir.join("probe.png"))
+        .output()
+        .expect("run flint");
+    if no_gpu(&o) {
+        return;
+    }
+    ok(&o);
+    let err = plain(&stderr(&o));
+    let rendered: f64 = err
+        .lines()
+        .filter_map(|l| l.split("ground under the probe ").nth(1))
+        .filter_map(|v| v.split_whitespace().next()?.parse().ok())
+        .last()
+        .unwrap_or_else(|| panic!("the probe never printed: {err}"));
+
+    // The playtest: the value it logged
+    let o = std::process::Command::new(FLINT)
+        .current_dir(&dir)
+        .arg("--json")
+        .arg("playtest")
+        .arg("game.scene.toml")
+        .args(["--input-script", "idle.txt", "--exit-after", "1"])
+        .arg("--schemas")
+        .arg(&schemas)
+        .output()
+        .expect("run flint");
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("one JSON report ({e}): {}", stderr(&o)));
+    assert!(o.status.success(), "{report:#}");
+    let played = report["log"]["ground"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no ground logged: {report:#}"));
+
+    assert!(
+        (rendered - 5.2).abs() < 0.01,
+        "flint render --scripts read {rendered} where flint-player reads 5.2"
+    );
+    assert!(
+        (played - 5.2).abs() < 0.01,
+        "flint playtest read {played} where flint-player reads 5.2"
+    );
+    assert_eq!(
+        rendered, played,
+        "one ground for the capture and the playtest"
+    );
+}

@@ -469,6 +469,8 @@ fn on_update() {
 }
 ```
 
+It gives the same answer in `flint-player`, `flint playtest` and `flint render --scripts`, so a capture draws a camera that follows the ground where the player draws it.
+
 This is useful for:
 
 - **NPC placement** --- keep characters on the ground
