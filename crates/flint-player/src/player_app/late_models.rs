@@ -89,10 +89,22 @@ impl PlayerApp {
     /// Load the models of the entities spawned since the last call: once a
     /// frame after the scripts, and at the end of `load_chunk`, so a chunk's
     /// models load inside its chunk note and load report. A host with no
-    /// renderer moves past them.
+    /// renderer draws none of them, but makes the triangles their `mesh`
+    /// and `convex` colliders name (#1769), as at the scene's load.
     pub(super) fn load_late_models(&mut self) {
         let new = self.late_models.take_new(&self.core.world);
         if new.is_empty() {
+            return;
+        }
+        if self.scene_renderer.is_none() {
+            let config = build_model_load_config_of(
+                &self.core.project,
+                &self.core.scene_path,
+                &self.core.world,
+                &new,
+                self.assets.of(&self.core.project),
+            );
+            self.core.make_collider_meshes(&config, Some(&new));
             return;
         }
         let ids = self.late_models.wanting_assets(&self.core.world, &new);

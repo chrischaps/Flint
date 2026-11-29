@@ -533,14 +533,15 @@ mod tests {
         );
         // Procgen is used, so it isn't named to leave out; nothing scanned
         // animates (#1620), emits (#1622) or poses (#1621), so animation,
-        // flipbook, particles and rig are, the grove has no terrain (#1623)
-        // and makes no sound (#1619)
+        // flipbook, particles and rig are, the grove has no terrain (#1623),
+        // makes no sound (#1619) and has no comic page (#1739)
         assert_eq!(
             left_out_lines(&engine_packages(), &found, None),
             [
                 "animation",
                 "audio",
                 "flipbook",
+                "panels",
                 "particles",
                 "rig",
                 "terrain"
@@ -564,6 +565,7 @@ mod tests {
                 "audio",
                 "first-person",
                 "flipbook",
+                "panels",
                 "particles",
                 "physics",
                 "procgen",
@@ -614,6 +616,7 @@ mod tests {
                 "animation",
                 "first-person",
                 "flipbook",
+                "panels",
                 "particles",
                 "physics",
                 "procgen",

@@ -5,7 +5,7 @@ and plays on the kernel alone. CI's `kernel 2d` job runs it.
 scripts/package-deps-check.py holds the crate graph to the rule. This is the
 promise the rule is for: a game can leave every package out. A flint with no
 package makes a project with `flint init --template 2d`, which writes its
-own five `= false` lines (ADR 0138 decision 7); this sets every other
+own six `= false` lines (ADR 0138 decision 7); this sets every other
 standard package `false` too, so `[packages]` drops the whole standard tier
 and lists no feature package. Then:
 
@@ -42,7 +42,7 @@ REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLAYTEST = REPO / "tests" / "fixtures" / "packages" / "kernel-2d.playtest.txt"
 # What the 2d template writes itself (ADR 0138 decision 7)
-TEMPLATE_FALSE = ["physics", "first-person", "rig", "particles", "terrain"]
+TEMPLATE_FALSE = ["physics", "first-person", "rig", "particles", "terrain", "panels"]
 
 failures = []
 

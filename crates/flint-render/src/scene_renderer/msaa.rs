@@ -16,7 +16,7 @@ use crate::TrustedShader;
 #[derive(Default)]
 pub(crate) struct MsaaTargets {
     /// The targets at one view's size; each comic panel holds its own
-    /// (`panels::ViewSlot`) and swaps it in around its draw.
+    /// (`views::ViewSlot`) and swaps it in around its draw.
     view: MsaaView,
     resolve: Option<DepthResolve>,
 }
@@ -58,7 +58,7 @@ impl MsaaTargets {
         self.view.depth = None;
     }
 
-    /// Trade this view's targets for a panel's (`panels::ViewSlot`).
+    /// Trade this view's targets for a panel's (`views::ViewSlot`).
     pub(crate) fn swap_view(&mut self, other: &mut MsaaView) {
         std::mem::swap(&mut self.view, other);
     }

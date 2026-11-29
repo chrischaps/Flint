@@ -28,13 +28,13 @@
 //!
 //! This module is the description: parsing and editing a layout, its pixel
 //! rectangles and each panel's camera, and the compositor that lays the
-//! panels on the page. Drawing a panel is the renderer's
-//! (`scene_renderer/panels.rs`).
+//! panels on the page. Drawing a panel is the renderer's (its view loop,
+//! `flint-render`'s `scene_renderer/views.rs`), which asks the package's
+//! [`PanelComposer`](crate::PanelComposer) for the views.
 
-use crate::camera::Camera;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-use crate::TrustedShader;
 use flint_core::Vec3;
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::{Camera, TrustedShader};
 
 /// The most panels a page draws; more are left out with a warning.
 pub const MAX_PANELS: usize = 16;
@@ -320,7 +320,7 @@ pub fn merge_panel(table: &mut toml::Table, name: &str, keys: &toml::Table) {
     if !panel.is_table() {
         *panel = toml::Value::Table(toml::Table::new());
     }
-    crate::look::merge(panel.as_table_mut().expect("made a table above"), keys);
+    flint_render::look::merge(panel.as_table_mut().expect("made a table above"), keys);
 }
 
 fn parse_panel(name: &str, t: &toml::Table) -> Result<PanelSpec, String> {

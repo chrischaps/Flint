@@ -13,14 +13,23 @@
 //! ([`RenderFeatures::add_to`]). A host asks [`RenderFeatures::make`]; a
 //! build with no render feature makes an empty list, which draws the
 //! kernel's frame.
+//!
+//! The same list carries the run's **view composer** (ADR 0141 section 13,
+//! #1739): at most one package's maker
+//! ([`Registry::view_composer`](crate::Registry::view_composer), comic
+//! panels'), which a host makes with [`RenderFeatures::composer`] into
+//! `RendererConfig::composer`. None: every frame is one view.
 
 use flint_render::feature::{FeatureCx, MakeFeature, RenderFeature};
+use flint_render::view_composer::{MakeComposer, ViewComposer};
 
 /// Every render feature's maker, with the package that registered it, in
 /// the order they registered.
 #[derive(Clone, Default)]
 pub struct RenderFeatures {
     makers: Vec<(&'static str, MakeFeature)>,
+    /// The view composer's maker, with its package: at most one.
+    composer: Option<(&'static str, MakeComposer)>,
 }
 
 impl RenderFeatures {
@@ -42,6 +51,30 @@ impl RenderFeatures {
     pub fn make(&self, host: &'static str) -> Vec<Box<dyn RenderFeature>> {
         let cx = FeatureCx { host };
         self.makers.iter().map(|(_, make)| make(&cx)).collect()
+    }
+
+    /// `package`'s view composer: one a run, so a second package's
+    /// replaces the first's, with a warning.
+    pub fn set_composer(&mut self, package: &'static str, make: MakeComposer) -> &mut Self {
+        if let Some((before, _)) = self.composer {
+            tracing::warn!(
+                "two packages register a view composer: `{package}`'s replaces `{before}`'s"
+            );
+        }
+        self.composer = Some((package, make));
+        self
+    }
+
+    /// The view composer, made for `host`: what a host hands
+    /// `RendererConfig::composer`. `None` when no package registered one.
+    pub fn composer(&self, host: &'static str) -> Option<Box<dyn ViewComposer>> {
+        let cx = FeatureCx { host };
+        self.composer.map(|(_, make)| make(&cx))
+    }
+
+    /// The package whose view composer it is.
+    pub fn composer_package(&self) -> Option<&'static str> {
+        self.composer.map(|(package, _)| package)
     }
 
     /// The packages that registered one, in order.
@@ -67,6 +100,15 @@ impl RenderFeatures {
             .get::<RenderFeatures>()
             .map(|features| features.make(host))
             .unwrap_or_default()
+    }
+
+    /// The view composer the command line's `points` carry, made for
+    /// `host`: none when no package registered one.
+    pub fn composer_from_points(
+        points: &crate::cli::Points,
+        host: &'static str,
+    ) -> Option<Box<dyn ViewComposer>> {
+        points.get::<RenderFeatures>()?.composer(host)
     }
 }
 

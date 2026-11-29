@@ -22,7 +22,7 @@ use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
-pub use live::LIVE_FIELDS;
+pub use live::live_fields;
 pub use module::{TerrainHeight, TerrainModule, TERRAIN_MODULE};
 
 pub use crate::PACKAGE_NAME;

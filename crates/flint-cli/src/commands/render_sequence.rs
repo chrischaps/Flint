@@ -16,6 +16,9 @@ pub(super) struct SequenceRig<'a> {
     /// `--mesh` (#222): each frame shows the next file on each binding
     pub(super) meshes: &'a [crate::commands::mesh_seq::MeshBinding],
     pub(super) scene_name: &'a str,
+    /// A package's debug view's lines (#1770), made once from the world
+    /// before the first frame
+    pub(super) view_lines: &'a [flint_core::world_line::WorldLine],
 }
 
 /// Where a `--mesh` sequence's frames go: a PNG a frame (`seq.png` numbered as
@@ -176,6 +179,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
         mut animation,
         meshes,
         scene_name,
+        view_lines,
     } = rig;
     // A mesh sequence's frames are --fps apart, as its GIF plays them
     let dt = args.seq.frame_dt.unwrap_or(if meshes.is_empty() {
@@ -261,6 +265,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
                 // History smoothing scales by the frame's game time (#342)
                 dt,
                 particles: particle_draws.as_deref(),
+                world_lines: view_lines,
                 ..still_inputs(args, &camera, time)
             },
         );

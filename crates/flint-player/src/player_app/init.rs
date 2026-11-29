@@ -816,6 +816,9 @@ impl PlayerApp {
                     sample_count: self.launch.msaa_sample_count,
                     // The packages' render features (ADR 0141, #1736)
                     features: crate::packages::registry().render_features().make("player"),
+                    composer: crate::packages::registry()
+                        .render_features()
+                        .composer("player"),
                     ..Default::default()
                 },
             )
@@ -825,6 +828,8 @@ impl PlayerApp {
             tracing::info!(target: "player", "pass knobs: {}", knobs.describe());
             scene_renderer.set_pass_knobs(Some(knobs.clone()));
         }
+        // `--debug-mode` (#1770)
+        self.lay_debug_mode(&mut scene_renderer);
 
         // Gamepad backend and the egui overlay
         load_report::timed(Stage::Hud, String::new, || {

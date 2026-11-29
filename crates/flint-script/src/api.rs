@@ -43,7 +43,6 @@ mod opts;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod overhead;
-mod panels;
 mod persistence;
 mod post_process;
 #[cfg(test)]
@@ -110,7 +109,6 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     touch::register(api);
     style::register(api);
     style_field::register(api);
-    panels::register(api);
     spline::register(api);
     ocean::register(api);
     chunk::register(api);
