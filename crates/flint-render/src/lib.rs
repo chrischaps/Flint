@@ -87,9 +87,6 @@ pub use bitmap_font::{BitmapFont, Glyph, TEXT_ALIGNS};
 pub use camera::{Camera, CameraMode};
 pub use context::{resolve_present_mode, PresentOptions, RenderContext, RenderError, Vsync};
 pub use debug::{DebugMode, DebugState};
-/// A terrain's chunks, as the renderer draws them: plain data in
-/// flint-geometry, so the renderer links no terrain crate (#1615).
-pub use flint_geometry::terrain_chunk::TerrainChunk;
 pub use frustum::Frustum;
 pub use glyph_atlas::{
     EdgeGlyphs, GlyphAtlas, GlyphError, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphAtlas, RampMap,

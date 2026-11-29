@@ -21,9 +21,23 @@ name. This fails on each way the source can name one:
      package a scan credits, a scene table's rule). What the kernel says or
      takes of a package comes from its manifest or its registration.
 
-Comments are not read, nor are string literals for (2). A word inside a
-longer string (`"[procgen] ..."`) is not (3): only a literal that is the
-name. The kernel's own name, `engine`, is its own.
+  4. in the renderer, flint-render (Phase 4a's gate, #1746, epic #1734):
+     a package's name as a word of any name in its crate at all, outside
+     test code: a file or folder under `src/` (`ocean.rs`, `ocean/`,
+     `ocean_shader.wgsl`), an identifier of its Rust (`OceanPipeline`,
+     `mod ocean`, `grass_time`, `Draw::Particles`) or its WGSL (`fn
+     ocean_wave`), and a Cargo feature of its own (`[features] ocean`).
+     Phase 4a moved every feature's render half into its package, on the
+     seam (ADR 0141); what is moved back is found under its own name,
+     whether or not it names the package's crate or feature. A word is a
+     part of a snake_case or CamelCase name, in the package's name or its
+     singular or plural (`sprite`, `sprites`; `first_person`). What is still
+     named is RENDERER_WORDS, each identifier by its file with the reason,
+     and one that matches nothing fails, as for EXCEPTIONS.
+
+Comments are not read, nor are string literals for (2) and (4). A word
+inside a longer string (`"[procgen] ..."`) is not (3): only a literal that
+is the name. The kernel's own name, `engine`, is its own.
 
 The packages are read from packages/*/package.toml, so a new package is
 held with no edit here. What is still named on purpose is EXCEPTIONS, each
@@ -142,6 +156,110 @@ EXCEPTIONS = {
 }
 
 
+# Rule 4: the renderer, which Phase 4a emptied of features (#1746).
+RENDERER = "flint-render"
+
+# (file, package): (the identifiers excused there, why). Each identifier of
+# the set must still be found in that file, and no other word of that
+# package may be: a new one is a new reason.
+_BILLBOARD = (
+    "the billboard, the kernel's draw kind (#1665 left it in the core: the style "
+    "mask, the veils and the selection outline draw it), whose instance still carries "
+    "its old name: the sprite package reads the `sprite` component and hands the "
+    "core a billboard (`EntityCx::billboard`)"
+)
+_BAND_2D = (
+    "`Band::Sprites` / `Stage::Sprites`, the core's band for 2D draws between the "
+    "opaque and blended ones (ADR 0141 decision 16), which any package's layered "
+    "2D joins: the core's order, not the package"
+)
+_VIEWS = (
+    "a frame description's `panels`, its views (`PanelDescription`, ADR 0126's "
+    "format): what any view composer splits a frame into, as the CLI's `frame show` "
+    "exception says, not the comic panels package"
+)
+_LEGACY = (
+    "a field of `FrameInputsState` a capture made before Phase 4a wrote: the "
+    "package's feature reads it from such a capture (`InputSection::Legacy`), and "
+    "it is written empty since, so old captures still replay"
+)
+RENDERER_WORDS = {
+    **{
+        (f"crates/flint-render/src/{file}", "sprite"): (set(idents), _BILLBOARD)
+        for file, idents in {
+            "billboard_pipeline.rs": ["SpriteInstance", "sprite", "sprite_bounds", "sprite_buffer"],
+            "billboard_shader.wgsl": ["SpriteInstance", "sprite", "sprite_sampler", "sprite_texture"],
+            "selection_mask_billboard.wgsl": [
+                "SpriteInstance", "sprite", "sprite_sampler", "sprite_texture",
+            ],
+            "style_mask_billboard.wgsl": [
+                "SpriteInstance", "sprite", "sprite_alpha", "sprite_sampler", "sprite_texture",
+            ],
+            "scene_renderer/extract.rs": [
+                "SpriteInstance", "sprite_bounds", "sprite_buffer", "sprite_instance",
+            ],
+        }.items()
+    },
+    **{
+        (f"crates/flint-render/src/{file}", "sprite"): ({"Sprites"}, _BAND_2D)
+        for file in [
+            "feature.rs", "scene_renderer/draw_list.rs", "scene_renderer/features.rs",
+            "scene_renderer/render_passes.rs",
+        ]
+    },
+    ("crates/flint-render/src/model_loader.rs", "sprite"): (
+        {"SPRITE", "sprite_texture"},
+        "the core's load of a `sprite`'s texture by name, with the models' textures "
+        "(the flint-core `sprite` exception above); #1852 takes it out",
+    ),
+    ("crates/flint-render/src/frame_capture.rs", "panels"): (
+        {"PanelDescription", "panel", "panels"}, _VIEWS,
+    ),
+    ("crates/flint-render/src/scene_renderer/describe.rs", "panels"): (
+        {"PanelDescription", "panels"}, _VIEWS,
+    ),
+    ("crates/flint-render/src/scene_renderer/views.rs", "panels"): ({"panels"}, _VIEWS),
+    ("crates/flint-render/src/stylize/component_schema.rs", "panels"): (
+        {"panel"},
+        "`ComponentSchema::panel`, flint-schema's editor panel a component's fields "
+        "show in, which a style's per-entity schema leaves `None`",
+    ),
+    ("crates/flint-render/src/stylize/reveal.rs", "panels"): (
+        {"Panel"},
+        "`RevealShape::Panel`, a style reveal's shape (a rectangle opening to the "
+        "frame's edges): stylize's word, which leaves with stylize in Phase 4b",
+    ),
+    ("crates/flint-render/src/camera.rs", "first-person"): (
+        {"FirstPerson", "update_first_person"},
+        "`CameraMode::FirstPerson`, the kernel camera's mode (a view from a point, "
+        "looking): the first-person package's walker drives it, as a game's script can",
+    ),
+    ("crates/flint-render/src/frame_replay.rs", "first-person"): (
+        {"FirstPerson"}, "a capture's camera mode, `CameraMode::FirstPerson` read and written",
+    ),
+    ("crates/flint-render/src/model_loader.rs", "animation"): (
+        {"has_animations", "has_node_animations"},
+        "whether a glTF file carries animations: the file format's word, which the "
+        "loader reports, not the package",
+    ),
+    ("crates/flint-render/src/frame_replay.rs", "grass"): (
+        {"grass_benders", "grass_time", "grass_wooze", "GRASS_GROUND"},
+        _LEGACY + "; and `GRASS_GROUND`, replay's fresh-only note that a grass mask "
+        "may have been repainted, which #1882 gives to the grass package",
+    ),
+    ("crates/flint-render/src/frame_replay.rs", "terrain"): (
+        {"TERRAIN"},
+        "replay's fresh-only note that a terrain may have been edited at run time "
+        "(the flint-core `terrain` exception above), which #1882 gives to the "
+        "terrain package",
+    ),
+    ("crates/flint-render/src/frame_replay.rs", "ocean"): (
+        {"OceanTintState", "ocean_tint"}, _LEGACY,
+    ),
+    ("crates/flint-render/src/frame_replay.rs", "particles"): ({"particles"}, _LEGACY),
+}
+
+
 def manifests():
     features, crates, names = {}, {}, set()
     for file in sorted((REPO / "packages").glob("*/package.toml")):
@@ -219,6 +337,18 @@ def blank(text, keep_strings):
     return "".join(out)
 
 
+_BLANKED = {}
+
+
+def blanked(file, keep_strings):
+    """`blank` of a file's text, once a run for each (file, keep_strings):
+    rule 4 and the module walk read the files the main walk reads."""
+    key = (Path(file).resolve(), keep_strings)
+    if key not in _BLANKED:
+        _BLANKED[key] = blank(Path(file).read_text(encoding="utf-8"), keep_strings)
+    return _BLANKED[key]
+
+
 def item_end(code, at):
     """Where the item starting at `at` ends: its matching `}` or its `;`."""
     depth, i = 0, at
@@ -256,8 +386,8 @@ def test_regions(code):
 
 def child_modules(code, file):
     """Each `mod x;` of a file: (name, its file, declared under cfg(test))."""
-    regions = test_regions(blank(code, keep_strings=False))
-    kept = blank(code, keep_strings=True)
+    regions = test_regions(blanked(file, keep_strings=False))
+    kept = blanked(file, keep_strings=True)
     out = []
     for m in re.finditer(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", kept):
         attrs, name = m.group(1), m.group(2)
@@ -297,6 +427,112 @@ def test_files(src):
     return test
 
 
+# --- rule 4: the renderer names no feature ----------------------------------
+
+
+def package_words(names):
+    """Each package's name as words, `("first", "person")`, mapped to the
+    package; a one-word name also as its singular and plural."""
+    forms = {}
+    for name in names:
+        words = tuple(name.split("-"))
+        forms[words] = name
+        if len(words) == 1:
+            forms[(name.removesuffix("s"),)] = name
+            forms[(name + "s",)] = name
+    return forms
+
+
+def words(ident):
+    """`OceanTintState` -> ocean, tint, state; `grass_time` -> grass, time."""
+    out = []
+    for part in ident.split("_"):
+        out += [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", part)]
+    return out
+
+
+def package_in(ident, forms, seen={}):
+    """The package whose name is a word (or run of words) of `ident`.
+    Memoised: an identifier is met thousands of times."""
+    if ident not in seen:
+        w = words(ident)
+        seen[ident] = next(
+            (
+                name
+                for i in range(len(w))
+                for form, name in forms.items()
+                if form[0] == w[i] and tuple(w[i:i + len(form)]) == form
+            ),
+            None,
+        )
+    return seen[ident]
+
+
+IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+def renderer_words(forms):
+    """{(file, package): {identifier: [file:line]}} over flint-render: its
+    `src/` files' and folders' names, its Rust outside test code and its
+    WGSL (comments not read, nor strings), and its Cargo features."""
+    root = REPO / "crates" / RENDERER
+    src = root / "src"
+    found = {}
+
+    def note(file, at_line, ident):
+        name = package_in(ident, forms)
+        if name:
+            shown = file.relative_to(REPO).as_posix()
+            found.setdefault((shown, name), {}).setdefault(ident, []).append(
+                f"{shown}:{at_line}"
+            )
+
+    for path in sorted(src.rglob("*")):
+        note(path, 0, path.stem if path.is_file() else path.name)
+    tests = test_files(src)
+    for file in sorted([*src.rglob("*.rs"), *src.rglob("*.wgsl")]):
+        if file.resolve() in tests:
+            continue
+        bare = blanked(file, keep_strings=False)
+        regions = test_regions(bare) if file.suffix == ".rs" else []
+        for m in IDENT.finditer(bare):
+            if any(a <= m.start() < b for a, b in regions):
+                continue
+            note(file, bare.count("\n", 0, m.start()) + 1, m.group(0))
+    with open(root / "Cargo.toml", "rb") as f:
+        for feature in tomllib.load(f).get("features", {}):
+            note(root / "Cargo.toml", 0, feature)
+    return found
+
+
+def renderer_failures(names):
+    found = renderer_words(package_words(names))
+    failures = []
+    for (shown, name), idents in sorted(found.items()):
+        excused, _why = RENDERER_WORDS.get((shown, name), (set(), ""))
+        named = {i: at for i, at in idents.items() if i not in excused}
+        if named:
+            places = [f"`{i}` at {', '.join(a.removesuffix(':0') for a in at[:3])}" for i, at in named.items()]
+            failures.append(
+                f"{shown} names the `{name}` package, in {RENDERER} (#1746): "
+                + "; ".join(places[:5])
+                + (f" and {len(places) - 5} more" if len(places) > 5 else "")
+                + f". A feature's render half is its package's, on the render-feature seam "
+                f"(ADR 0141): move it to packages/{name}/, or, if the word isn't the package, "
+                f"rename it or add it to RENDERER_WORDS with why"
+            )
+    for (shown, name), (excused, why) in RENDERER_WORDS.items():
+        gone = sorted(i for i in excused if i not in found.get((shown, name), {}))
+        if gone:
+            failures.append(
+                f"RENDERER_WORDS excuses {', '.join(f'`{i}`' for i in gone)} in {shown} "
+                f"({why}), which matches nothing now: take it out of "
+                f"scripts/package-names-check.py"
+            )
+    held = sum(len(excused) for excused, _ in RENDERER_WORDS.values())
+    return failures, held
+
+
 # --- the check -------------------------------------------------------------
 
 
@@ -314,9 +550,8 @@ def main():
             continue
         tests = test_files(src)
         for file in sorted(src.rglob("*.rs")):
-            text = file.read_text(encoding="utf-8")
-            code = blank(text, keep_strings=True)
-            bare = blank(text, keep_strings=False)
+            code = blanked(file, keep_strings=True)
+            bare = blanked(file, keep_strings=False)
             shown = file.relative_to(REPO).as_posix()
             line = lambda at: code.count("\n", 0, at) + 1  # noqa: E731
             for m in re.finditer(r'feature\s*=\s*"([^"]+)"', code):
@@ -366,6 +601,8 @@ def main():
                 f"the exception for {kind} `{name}` in {launcher} matches nothing now "
                 f"({why}): take it out of EXCEPTIONS in scripts/package-names-check.py"
             )
+    renderer, renderer_held = renderer_failures(names)
+    failures += renderer
     if failures:
         for f in failures:
             print(f"package-names-check: {f}", file=sys.stderr)
@@ -380,7 +617,8 @@ def main():
     print(
         f"package-names-check: no package named in the {len(kernel)} kernel crates' src/ "
         f"({len(features)} features, {len(crates)} crates, {len(names)} names; "
-        f"{held} exceptions, each with its reason)"
+        f"{held} exceptions, each with its reason); {RENDERER} names no feature "
+        f"({renderer_held} words excused, each by its file and reason)"
     )
     return 0
 

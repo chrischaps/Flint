@@ -409,12 +409,17 @@ jobs:
       # package's list skipped, saying so. The render_goldens step above ran
       # every list on the all-on build with --require-packages. Last, as it
       # rebuilds target/debug/flint.exe without the packages (flint-render
-      # and below are the same build, so it relinks the CLI and player)
+      # and below are the same build, so it relinks the CLI and player).
+      # Phase 4a's gate (#1746): flint-render has no render feature in it
+      # here, and the player builds that way too, beside the CLI that draws
+      # the kernel's cases. scripts/package-names-check.py (the rustfmt job)
+      # holds flint-render's source to naming none
       - name: Kernel goldens with no package (--no-default-features)
         if: success() || failure()
         shell: bash
         run: |
           cargo build -p flint-cli --bin flint --no-default-features
+          cargo build -p flint-player --bin flint-player --no-default-features
           target/debug/flint.exe goldens --require-gpu \
             --out-dir target/tmp/kernel-goldens 2>&1 | tee target/kernel-goldens.txt
           grep -q "^  list  the kernel's" target/kernel-goldens.txt
