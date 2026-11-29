@@ -139,6 +139,9 @@ pub struct CharacterController {
     collisions: Vec<CharacterCollision>,
     /// The step's pushes, likewise
     pushes: Vec<push::Push>,
+    /// The `transform.position` the last step wrote, to tell a script's
+    /// write from the controller's own (#1733). `None` until a step writes.
+    written: Option<Vec3>,
 }
 
 impl Default for CharacterController {
@@ -170,6 +173,7 @@ impl CharacterController {
             pitch: 0.0,
             collisions: Vec::new(),
             pushes: Vec::new(),
+            written: None,
         }
     }
 
@@ -181,13 +185,51 @@ impl CharacterController {
         let player = find_player(world)?;
         self.set_player_entity(player);
         self.face_start(world);
+        self.written = None;
         physics.drive(player);
         Some(player)
     }
 
     /// Set which entity is the player character
     pub fn set_player_entity(&mut self, entity_id: EntityId) {
+        if self.player_entity != Some(entity_id) {
+            self.written = None;
+        }
         self.player_entity = Some(entity_id);
+    }
+
+    /// A script's `set_position` since the last step (#1733): the
+    /// transform no longer holds what the controller wrote, so the body is
+    /// put there before the step sweeps from it. Without this the step
+    /// began from the body's pose and wrote it back over the script's.
+    /// A teleport stops a fall (a checkpoint isn't reached at the speed
+    /// the player was falling) and leaves the walk to the next sweep.
+    fn follow_teleport(
+        &mut self,
+        world: &FlintWorld,
+        physics: &mut PhysicsSystem,
+        entity_id: EntityId,
+        body_handle: RigidBodyHandle,
+    ) {
+        let Some(written) = self.written else {
+            return;
+        };
+        let Some(at) = world.get_transform(entity_id).map(|t| t.position) else {
+            return;
+        };
+        if at == written {
+            return;
+        }
+        if let Some(body) = physics.bodies_mut().get_mut(body_handle) {
+            let pose = Isometry::from_parts(vector![at.x, at.y, at.z].into(), *body.rotation());
+            // Both the pose and the next kinematic pose, so the step
+            // carries no velocity from the old place to the new one
+            body.set_position(pose, true);
+            body.set_next_kinematic_position(pose);
+        }
+        self.vertical_velocity = 0.0;
+        self.grounded = false;
+        self.written = Some(at);
     }
 
     /// Get the player entity
@@ -308,6 +350,7 @@ impl CharacterController {
         if world.get_components(entity_id).is_none() {
             return;
         }
+        self.follow_teleport(world, physics, entity_id, body_handle);
         let settings = Settings::of(world, entity_id);
         let (move_speed, jump_force) = (settings.move_speed, settings.jump_force);
         self.controller.autostep = (settings.step_height > 0.0).then_some(CharacterAutostep {
@@ -442,9 +485,11 @@ impl CharacterController {
             body.set_next_kinematic_position(new_pos);
         }
 
-        // Write back to Flint transform
+        // Write back to Flint transform, remembering what was written so
+        // the next step can tell a script's write from this one
         if let Some(body) = physics.bodies().get(body_handle) {
             let pos = body.translation();
+            self.written = Some(Vec3::new(pos.x, pos.y, pos.z));
             if let Some(mut components) = world.get_components_mut(entity_id) {
                 let position_value = toml::Value::Array(vec![
                     toml::Value::Float(pos.x as f64),

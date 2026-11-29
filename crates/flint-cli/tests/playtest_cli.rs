@@ -968,6 +968,63 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
 }
 
+/// #1733: a script's `set_position` on the player holds. The director
+/// moves the standing player 8 m across and 2 m up at 1 s; it is there the
+/// frames after, falls onto the floor and stands there two seconds on.
+/// Before, the first-person controller's next step swept from the body's
+/// old pose and wrote it back over the script's, so the move lasted one
+/// frame (Relief's walk from the tour's camera).
+#[test]
+fn a_player_moved_by_set_position_stays_where_it_was_put() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("teleport");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Teleport\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.player]\n[entities.player.transform]\nposition = [0.0, 1.0, 0.0]\n\
+         [entities.player.rigidbody]\nbody_type = \"kinematic\"\n\
+         [entities.player.collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+         [entities.player.character_controller]\nmove_speed = 5.0\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/game.rhai"),
+        "fn on_update() {\n\
+         \x20   let p = get_entity(\"player\");\n\
+         \x20   if persist_get(\"moved\") != true && total_time() >= 1.0 {\n\
+         \x20       test_log(\"before_x\", get_position(p).x);\n\
+         \x20       set_position(p, 8.0, 3.0, -6.0);\n\
+         \x20       persist_set(\"moved\", true);\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "1.1 expect player transform.position.x > 7.99\n\
+         1.1 expect player transform.position.z < -5.99\n\
+         1.1 expect player transform.position.y > 2.5\n\
+         3.0 expect player transform.position.x > 7.99\n\
+         3.0 expect player transform.position.z < -5.99\n\
+         3.0 expect player transform.position.y < 1.5\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.2"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    assert!(d["log"]["before_x"].as_f64().unwrap().abs() < 0.01, "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 6, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}
+
 /// #1769: a `mesh` collider whose triangles come from a procgen spec has
 /// them in a playtest too. Two slabs, each the mock generator's unit cube
 /// drawn 8 m wide: `drawn`'s collider is the spec it draws, `hull`'s a spec
