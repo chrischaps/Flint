@@ -55,5 +55,5 @@ archetype = "terrain"
 [entities.mountain.transform]
 position = [-1024, 0, -1024]
 [entities.mountain.terrain]
-spec = "../../examples/mountain/mountain.terrain.toml"
+spec = "../../../terrain/examples/mountain/mountain.terrain.toml"
 lod_distance = 160.0
