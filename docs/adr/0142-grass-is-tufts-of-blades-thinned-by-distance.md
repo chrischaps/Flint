@@ -97,12 +97,13 @@ nothing. The time follows the triangle count and the pixels covered. So:
 
 | View (1080p) | Tufts before, after | Grass + Shadows + Scene before | after |
 |---|---|---|---|
-| The fixture's own (density 24, 40 m) | 23,935, 12,310 | 0.553 ms | 0.548 ms |
-| From 45 m back | 19,662, 8,161 | 0.481 ms | 0.427 ms |
-| From 45 m back, density 40, reach 80 m | 81,920, 27,816 | 0.968 ms | 0.739 ms |
+| The fixture's own (density 24, 40 m) | 23,935, 12,310 | 0.551 ms | 0.549 ms |
+| From 45 m back | 19,662, 8,161 | 0.482 ms | 0.435 ms |
+| From 45 m back, density 40, reach 80 m | 81,920, 27,816 | 0.963 ms | 0.758 ms |
 
-The same frames with the grass off cost 0.274 and 0.265 ms, so the grass
-itself went 0.28 to 0.27 ms, 0.22 to 0.16 ms and 0.70 to 0.47 ms. The
+Each is the median of five runs, before and after alternated. The same
+frames with the grass off cost 0.275 and 0.264 ms, so the grass itself
+went 0.28 to 0.27 ms, 0.22 to 0.17 ms and 0.70 to 0.49 ms. The
 shadow passes' share fell to about a tenth of what it was; the scene pass
 costs more than before (0.38 against 0.28 ms on the first view), because
 the field now covers the ground the spikes left bare. At 4K, where fill
