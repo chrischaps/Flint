@@ -28,6 +28,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::None,
     styled: false,
     selectable: true,
+    wooze: false,
     wireframe: Lines::None,
 }];
 
@@ -172,6 +173,9 @@ impl RenderFeature for Swatch {
                     transform: Arc::new(bind),
                     material: None,
                     double_sided: true,
+                    bones: None,
+                    shadow_bones: None,
+                    kept: None,
                 },
                 transform,
             ));
@@ -201,6 +205,7 @@ impl RenderFeature for Swatch {
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
                 triangles: 0,
+                soft_edge: false,
                 lod: None,
             },
         );
@@ -262,11 +267,18 @@ impl RenderFeature for Swatch {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     // It takes no input
     fn capture_input(

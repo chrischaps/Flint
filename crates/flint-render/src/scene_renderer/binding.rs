@@ -175,7 +175,7 @@ impl SceneRenderer {
             tracing::warn!("{warning}");
         }
         self.reset_style_history();
-        self.clear_entity_bone_buffers();
+        self.clear_motion_holds();
         self.reset_ambient();
         self.set_scene_shadows(true);
         self.set_default_lights(true);

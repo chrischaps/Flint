@@ -9,10 +9,7 @@
 use super::helpers::{
     extract_bounds_info, mat4_inv_transpose, parse_blend_mode, MaterialOverride, BLEND_MODES,
 };
-use super::{
-    draw_list::echo_order, hash_parts, transform_aabb, Blend, CachedBoneBind, Draw, DrawItem,
-    EchoDrawCall, Layer, SceneRenderer, SkinnedDrawCall, SHADOW_BONE_KEY, SKINNED_DRAW_KEY,
-};
+use super::{hash_parts, transform_aabb, Blend, Draw, DrawItem, SceneRenderer};
 use crate::billboard_pipeline::{BillboardDrawCall, BillboardUniforms, SpriteInstance};
 use crate::bounds_shapes::{bounds_shape_mesh, BOUNDS_SHAPES};
 use crate::gpu_counts::CountedDevice;
@@ -25,7 +22,6 @@ use crate::texture_cache::TextureCache;
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use std::sync::Arc;
 
 impl SceneRenderer {
     /// The colour that replaces a model entity's base colour, from its
@@ -231,361 +227,92 @@ impl SceneRenderer {
         found
     }
 
-    /// Extract a skinned (skeletal) entity into draw calls.
-    /// Returns `true` if skinned meshes were found (caller should `continue`).
-    pub(super) fn extract_skinned_entity(
-        &mut self,
-        device: &wgpu::Device,
+    /// One sub-mesh's material as a model draw reads it (#1744): the
+    /// import's `material` under `entity`'s `material` component and
+    /// `material_overrides`, its textures from `tex_cache`. What a render
+    /// feature that draws a model builds its draws from
+    /// (`PrepareCx::model_material`): rig's skinned meshes add their part
+    /// tints and soft edges to it.
+    pub(crate) fn model_material(
         tex_cache: &TextureCache,
         world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        asset_name: &str,
-        model_matrix: [[f32; 4]; 4],
-        need_overlay: bool,
-    ) -> bool {
-        let skinned_meshes = match self.mesh_cache.get_skinned(asset_name) {
-            Some(meshes) => meshes,
-            None => return false,
-        };
+        entity_id: EntityId,
+        material: &flint_import::ImportedMaterial,
+    ) -> crate::feature::mesh::ModelMaterial {
+        let (_, _, has_bc) = Self::resolve_texture(
+            tex_cache,
+            material.base_color_texture.as_deref(),
+            &tex_cache.default_white,
+        );
+        let (_, _, has_nm) = Self::resolve_texture(
+            tex_cache,
+            material.normal_texture.as_deref(),
+            &tex_cache.default_normal,
+        );
+        let (_, _, has_mr) = Self::resolve_texture(
+            tex_cache,
+            material.metallic_roughness_texture.as_deref(),
+            &tex_cache.default_metallic_roughness,
+        );
+        let (_, _, has_em) = Self::resolve_texture(
+            tex_cache,
+            material.emissive_texture.as_deref(),
+            &tex_cache.default_white,
+        );
 
-        let inv_transpose = mat4_inv_transpose(&model_matrix);
-        let first_echo_draw = self.draws.layer(Layer::Echo).len();
-        // All of an entity's echoes read the transform of its first part, as
-        // every part's holds the same matrices.
-        let mut echo_transform: Option<Arc<wgpu::BindGroup>> = None;
-        // Debug views are for the geometry itself, and return an alpha of 1.
-        let echoes = match self.debug_state.mode {
-            crate::debug::DebugMode::Pbr => self.skinning.echoes.get(&entity_id),
-            _ => None,
-        };
-        let echoes_lighten = self.skinning.echo_lighten.contains(&entity_id);
-        // A soft silhouette (#582). Debug views are of the geometry, opaque.
-        let part_softness = match self.debug_state.mode {
-            crate::debug::DebugMode::Pbr => self.skinning.part_softness.get(&entity_id),
-            _ => None,
-        };
+        // Material color override (entity, then parent) — same contract as
+        // the static model path, so a scene can tint a skinned figure via
+        // `material.base_color_r/g/b` too.
+        let material_override =
+            Self::ecs_material_override(world, entity_id, &material.name, material.base_color[3]);
+        let base_color = material_override
+            .base_color
+            .or_else(|| Self::ecs_base_color_override(world, entity_id))
+            .unwrap_or(material.base_color);
 
-        for (mesh_index, gpu_mesh) in skinned_meshes.iter().enumerate() {
-            let transform_uniforms = TransformUniforms {
-                view_proj: [[0.0; 4]; 4],
-                model: model_matrix,
-                model_inv_transpose: inv_transpose,
-                camera_pos: [0.0; 3],
-                _pad: 0.0,
-            };
-
-            let (bc_view, _, has_bc) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.base_color_texture.as_deref(),
-                &tex_cache.default_white,
-            );
-            let (nm_view, _, has_nm) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.normal_texture.as_deref(),
-                &tex_cache.default_normal,
-            );
-            let (mr_view, _, has_mr) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.metallic_roughness_texture.as_deref(),
-                &tex_cache.default_metallic_roughness,
-            );
-            let (em_view, _, has_em) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.emissive_texture.as_deref(),
-                &tex_cache.default_white,
-            );
-
-            // Material color override (entity, then parent) — same contract as
-            // the static model path, so a scene can tint a skinned figure via
-            // `material.base_color_r/g/b` too.
-            let material_override = Self::ecs_material_override(
-                world,
-                entity_id,
-                &gpu_mesh.material.name,
-                gpu_mesh.material.base_color[3],
-            );
-            let base_color = material_override
-                .base_color
-                .or_else(|| Self::ecs_base_color_override(world, entity_id))
-                .unwrap_or(gpu_mesh.material.base_color);
-
-            let mut material_uniforms = MaterialUniforms::from_pbr(
-                base_color,
-                gpu_mesh.material.metallic,
-                gpu_mesh.material.roughness,
-            );
-            material_uniforms.has_base_color_tex = if has_bc { 1 } else { 0 };
-            material_uniforms.has_normal_map = if has_nm { 1 } else { 0 };
-            material_uniforms.has_metallic_roughness_tex = if has_mr { 1 } else { 0 };
-            if gpu_mesh.material.use_vertex_color {
-                material_uniforms.use_vertex_color = 1;
-            }
-            material_uniforms.set_emission_overridden(
-                &gpu_mesh.material,
-                material_override.emissive,
-                material_override.emissive_strength,
-            );
-            material_uniforms.set_double_sided(&gpu_mesh.material);
-            material_uniforms.scale_emission(Self::ecs_emissive_scale(world, entity_id));
-            Self::apply_unlit(world, entity_id, &mut material_uniforms);
-            material_uniforms.glow_surface = Self::ecs_glow_surface(world, entity_id);
-            material_uniforms.vertex_tint = Self::ecs_vertex_tint(world, entity_id);
-            if let Some(tint) = self
-                .skinning
-                .part_tints
-                .get(&entity_id)
-                .and_then(|tints| tints.get(mesh_index))
-            {
-                for (out, by) in material_uniforms.vertex_tint.iter_mut().zip(tint) {
-                    *out *= by;
-                }
-            }
-            material_uniforms.has_emissive_tex = if has_em { 1 } else { 0 };
-            if let Some(softness) = part_softness
-                .and_then(|parts| parts.get(mesh_index))
-                .filter(|softness| **softness > 0.0)
-            {
-                material_uniforms.set_edge_softness(*softness);
-            }
-
-            // Cached like a static model's binds (`cached_binds`), keyed
-            // the same way: uniforms plus texture identity.
-            let material_key = hash_parts(&[
-                bytemuck::bytes_of(&material_uniforms),
-                gpu_mesh
-                    .material
-                    .base_color_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .normal_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .metallic_roughness_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .emissive_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-            ]);
-            let key = (entity_id, SKINNED_DRAW_KEY | mesh_index as u32);
-            let binds = Self::cached_binds(
-                &mut self.draw_bind_cache,
-                self.extract_frame,
-                device,
-                &self.layouts,
-                key,
-                &transform_uniforms,
-                &material_uniforms,
-                material_key,
-                bc_view,
-                nm_view,
-                mr_view,
-                em_view,
-            );
-            let transform = binds.transform.clone();
-            let transform_bind_group = binds.transform_bind_group.clone();
-            let material_buffer = binds.material_buffer.clone();
-            let material_bind_group = binds.material_bind_group.clone();
-
-            // One draw per echo per part, in the part's own colours (tint and
-            // all) at the echo's opacity. No more buffers than the opacities
-            // and colours in use: a material is shared by its content.
-            for (echo, copy) in echoes.into_iter().flatten().enumerate() {
-                if copy.opacity <= 0.0 {
-                    continue;
-                }
-                let mut uniforms = material_uniforms;
-                uniforms.opacity = copy.opacity;
-                let echo_key =
-                    hash_parts(&[&material_key.to_le_bytes(), &copy.opacity.to_le_bytes()]);
-                let (buffer, bind_group) = Self::shared_material(
-                    &mut self.draw_bind_cache,
-                    self.extract_frame,
-                    device,
-                    &self.layouts,
-                    &uniforms,
-                    echo_key,
-                    bc_view,
-                    nm_view,
-                    mr_view,
-                    em_view,
-                );
-                let blend = if echoes_lighten {
-                    Blend::Lighten
-                } else {
-                    Blend::Alpha
-                };
-                let draw = EchoDrawCall {
-                    vertex_buffer: gpu_mesh.vertex_buffer.clone(),
-                    index_buffer: gpu_mesh.index_buffer.clone(),
-                    index_count: gpu_mesh.index_count,
-                    transform_bind_group: echo_transform
-                        .get_or_insert_with(|| transform_bind_group.clone())
-                        .clone(),
-                    material_buffer: buffer,
-                    material_bind_group: bind_group,
-                    bone_bind_group: copy.bind_group.clone(),
-                    origin: [model_matrix[3][0], model_matrix[3][1], model_matrix[3][2]],
-                    echo,
-                    sort_depth: 0.0,
-                };
-                // An echo casts nothing: the shadow is the prop's own
-                self.draws.push(DrawItem::new(
-                    Some(entity_id),
-                    blend,
-                    false,
-                    Draw::Echo(draw),
-                ));
-            }
-
-            let entity_bones = self.skinning.bone_buffers.get(&entity_id);
-            let from_entity = entity_bones.is_some();
-            let bone_layout = &self
-                .pipelines
-                .skinned
-                .as_ref()
-                .unwrap()
-                .bone_bind_group_layout;
-            let stale = self
-                .skinning
-                .bone_binds
-                .get(&key)
-                .is_none_or(|b| b.from_entity != from_entity);
-            if stale {
-                let bind_group = Self::create_bone_bind(
-                    device,
-                    bone_layout,
-                    entity_bones.unwrap_or(&gpu_mesh.bone_buffer),
-                );
-                self.skinning.bone_binds.insert(
-                    key,
-                    CachedBoneBind {
-                        from_entity,
-                        bind_group: Arc::new(bind_group),
-                        touched: 0,
-                    },
-                );
-            }
-            let bone = self.skinning.bone_binds.get_mut(&key).unwrap();
-            bone.touched = self.extract_frame;
-            let bone_bind_group = bone.bind_group.clone();
-
-            // Most draws' shadows follow the bones they're drawn with.
-            let shadow_bone_bind_group = match self.skinning.shadow_bone_buffers.get(&entity_id) {
-                None => bone_bind_group.clone(),
-                Some(bones) => {
-                    let shadow_key = (entity_id, key.1 | SHADOW_BONE_KEY);
-                    let shadow = self
-                        .skinning
-                        .bone_binds
-                        .entry(shadow_key)
-                        .or_insert_with(|| {
-                            let layout = &self
-                                .pipelines
-                                .skinned
-                                .as_ref()
-                                .unwrap()
-                                .bone_bind_group_layout;
-                            CachedBoneBind {
-                                from_entity: true,
-                                bind_group: Arc::new(Self::create_bone_bind(device, layout, bones)),
-                                touched: 0,
-                            }
-                        });
-                    shadow.touched = self.extract_frame;
-                    shadow.bind_group.clone()
-                }
-            };
-
-            // Check transparency from glTF material and ECS material component
-            let gltf_alpha = gpu_mesh.material.base_color[3];
-            let ecs_material = world.view(entity_id, comp::MATERIAL);
-            let ecs_opacity = ecs_material.f32("opacity", 1.0);
-            let blend_mode =
-                parse_blend_mode(ecs_material.choice("blend_mode", BLEND_MODES, "alpha"));
-            material_uniforms.opacity = ecs_opacity;
-            material_uniforms.texture_scale = ecs_material.f32("texture_scale", 1.0);
-
-            let see_through = ecs_opacity < 1.0
-                || gltf_alpha < 1.0
-                || base_color[3] < 1.0
-                || blend_mode != BlendMode::Alpha
-                || gpu_mesh.material.alpha_mode == flint_import::AlphaMode::Blend;
-            // A soft edge (#582) draws translucent too, but stops the light whole.
-            let soft_edge_only = !see_through && material_uniforms.edge_softness() > 0.0;
-            let is_transparent = see_through || soft_edge_only;
-
-            // Wireframe edges for debug modes: unique edges of the triangle
-            // list, indexed into the same skinned vertex buffer so the lines
-            // are posed by the bone matrices exactly like the surface.
-            let (wire_index_buffer, wire_index_count) = if need_overlay {
-                let wire_indices = triangles_to_wireframe_indices(&gpu_mesh.triangle_indices());
-                if wire_indices.is_empty() {
-                    (None, 0)
-                } else {
-                    let buf =
-                        device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Skinned Wireframe Index Buffer"),
-                            contents: bytemuck::cast_slice(&wire_indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                    (Some(buf), wire_indices.len() as u32)
-                }
-            } else {
-                (None, 0)
-            };
-
-            let skinned_draw = SkinnedDrawCall {
-                vertex_buffer: gpu_mesh.vertex_buffer.clone(),
-                index_buffer: gpu_mesh.index_buffer.clone(),
-                index_count: gpu_mesh.index_count,
-                transform,
-                transform_bind_group,
-                material_buffer,
-                material_bind_group,
-                bone_bind_group,
-                shadow_bone_bind_group,
-                wire_index_buffer,
-                wire_index_count,
-                model: model_matrix,
-                model_inv_transpose: inv_transpose,
-                sort_depth: 0.0,
-                world_aabb: {
-                    let bones = self
-                        .skinning
-                        .bone_matrices
-                        .get(&entity_id)
-                        .or_else(|| self.skinning.asset_bone_matrices.get(asset_name))
-                        .map_or(&[][..], Vec::as_slice);
-                    let (lo, hi) = super::posed_aabb(bones, gpu_mesh.aabb_min, gpu_mesh.aabb_max);
-                    Some(transform_aabb(&model_matrix, lo, hi))
-                },
-                double_sided: gpu_mesh.material.double_sided,
-                soft_edge_only,
-            };
-            self.draws.push(DrawItem::new(
-                Some(entity_id),
-                Blend::of_mesh(is_transparent, blend_mode),
-                Self::ecs_casts_shadow(world, entity_id),
-                Draw::Skinned(skinned_draw),
-            ));
+        let mut material_uniforms =
+            MaterialUniforms::from_pbr(base_color, material.metallic, material.roughness);
+        material_uniforms.has_base_color_tex = if has_bc { 1 } else { 0 };
+        material_uniforms.has_normal_map = if has_nm { 1 } else { 0 };
+        material_uniforms.has_metallic_roughness_tex = if has_mr { 1 } else { 0 };
+        if material.use_vertex_color {
+            material_uniforms.use_vertex_color = 1;
         }
+        material_uniforms.set_emission_overridden(
+            material,
+            material_override.emissive,
+            material_override.emissive_strength,
+        );
+        material_uniforms.set_double_sided(material);
+        material_uniforms.scale_emission(Self::ecs_emissive_scale(world, entity_id));
+        Self::apply_unlit(world, entity_id, &mut material_uniforms);
+        material_uniforms.glow_surface = Self::ecs_glow_surface(world, entity_id);
+        material_uniforms.vertex_tint = Self::ecs_vertex_tint(world, entity_id);
+        material_uniforms.has_emissive_tex = if has_em { 1 } else { 0 };
 
-        // They came a part at a time: a whole echo at a time, in its order,
-        // is what keeps overlapping copies from flickering.
-        self.draws.layer_mut(Layer::Echo)[first_echo_draw..].sort_by_key(echo_order);
-
-        true
+        // Check transparency from glTF material and ECS material component
+        let gltf_alpha = material.base_color[3];
+        let ecs_material = world.view(entity_id, comp::MATERIAL);
+        let ecs_opacity = ecs_material.f32("opacity", 1.0);
+        let blend_mode = parse_blend_mode(ecs_material.choice("blend_mode", BLEND_MODES, "alpha"));
+        let see_through = ecs_opacity < 1.0
+            || gltf_alpha < 1.0
+            || base_color[3] < 1.0
+            || blend_mode != BlendMode::Alpha
+            || material.alpha_mode == flint_import::AlphaMode::Blend;
+        crate::feature::mesh::ModelMaterial {
+            uniforms: material_uniforms,
+            base_color,
+            see_through,
+            casts_shadow: Self::ecs_casts_shadow(world, entity_id),
+            blend_mode,
+            textures: [
+                material.base_color_texture.clone(),
+                material.normal_texture.clone(),
+                material.metallic_roughness_texture.clone(),
+                material.emissive_texture.clone(),
+            ],
+        }
     }
 
     /// Extract a standard (non-skinned) model entity into draw calls.

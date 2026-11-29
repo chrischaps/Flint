@@ -58,6 +58,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::Own,
     styled: false,
     selectable: false,
+    wooze: false,
     wireframe: Lines::None,
 }];
 
@@ -196,6 +197,7 @@ impl RenderFeature for ParticlesFeature {
                     bounds: None,
                     // Instanced quads, two triangles each
                     triangles: d.instance_count * 2,
+                    soft_edge: false,
                     lod: None,
                 },
             );
@@ -291,11 +293,18 @@ impl RenderFeature for ParticlesFeature {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     fn capture_input(
         &self,

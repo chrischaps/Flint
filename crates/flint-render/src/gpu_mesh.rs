@@ -1,8 +1,8 @@
 //! GPU mesh cache — uploads imported meshes to GPU buffers
 
 use crate::gpu_counts::CountedDevice;
+use crate::pipeline::MAX_BONES;
 use crate::primitives::{SkinnedVertex, Vertex};
-use crate::skinned_pipeline::MAX_BONES;
 use flint_import::{ImportResult, ImportedMaterial};
 use std::collections::HashMap;
 use std::sync::Arc;

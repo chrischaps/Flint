@@ -29,6 +29,10 @@ player = [
 # decision 9): the Living Props panel, its pick keys (F8, Shift+F8) and the
 # `debug` module's A/B and commit calls (#854).
 debug-hud = ["player", "dep:flint-debug-ui"]
+# With the rig package too (the manifest's `[with.rig]`, #1744): the props'
+# bones, echoes, tints and soft edges go to the rig's render half, which
+# draws skinned meshes. Without it a build draws no living prop.
+rig = ["player", "dep:flint-rig", "flint-rig?/render"]
 # The package's part of the `flint` command line (`src/cli/`, #1558):
 # `cli::extensions()`, which adds no command and fills the kernel's points:
 # `render`'s stage (props over time, wooze and echoes sweeps, the boil,
@@ -54,6 +58,7 @@ flint-script = { workspace = true, optional = true }
 flint-runtime = { workspace = true, optional = true }
 flint-scene = { workspace = true, optional = true }
 flint-debug-ui = { workspace = true, optional = true }
+flint-rig = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }

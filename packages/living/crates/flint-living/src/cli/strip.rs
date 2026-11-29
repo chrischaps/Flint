@@ -453,6 +453,11 @@ impl StripStage {
             RendererConfig {
                 show_grid: false,
                 sample_count: SAMPLE_COUNT,
+                // The prop is skinned: the rig's render half draws it (#1744)
+                #[cfg(feature = "rig")]
+                features: vec![flint_rig::render::RigFeature::make(
+                    &flint_render::feature::FeatureCx { host: "strip" },
+                )],
                 ..Default::default()
             },
         );
@@ -572,18 +577,20 @@ fn render_echo_frames(
         .world
         .get_id(PREVIEW_ASSET)
         .context("the strip's world has no prop")?;
-    stage.renderer.set_entity_echo_lighten(
-        entity,
-        living.echo_blend == flint_procgen::EchoBlend::Lighten,
-    );
+    if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+        rig.set_entity_echo_lighten(
+            entity,
+            living.echo_blend == flint_procgen::EchoBlend::Lighten,
+        );
+    }
 
     let mut frames = Vec::with_capacity(times.len());
     for &t in times {
         let ctx = &stage.ctx;
         let bones = still_palette(stream, skeleton, rig, t, living.slide_shown(0.0), [0.0; 2])?;
-        stage
-            .renderer
-            .write_entity_bones(&ctx.device, &ctx.queue, entity, 0, &bones);
+        if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+            rig.write_entity_bones(&ctx.device, &ctx.queue, entity, 0, &bones);
+        }
         for (index, echo) in echoes.iter().enumerate() {
             let bones = still_palette(
                 stream,
@@ -593,15 +600,17 @@ fn render_echo_frames(
                 echo.slide_shown(living.echo_slide),
                 echo.place,
             )?;
-            stage.renderer.write_entity_echo_bones(
-                &ctx.device,
-                &ctx.queue,
-                entity,
-                index,
-                echo.opacity,
-                0,
-                &bones,
-            );
+            if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+                rig.write_entity_echo_bones(
+                    &ctx.device,
+                    &ctx.queue,
+                    entity,
+                    index,
+                    echo.opacity,
+                    0,
+                    &bones,
+                );
+            }
         }
         frames.push(stage.capture()?);
     }

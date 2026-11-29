@@ -61,6 +61,9 @@ flint-particles = { workspace = true, features = ["render"] }
 # The grass GPU tests (`tests/runtime_mesh.rs`, the frame-input tests) draw
 # through the grass package's render feature (#1742), as every host does
 flint-grass = { workspace = true, features = ["render"] }
+# The skinned GPU tests (living props' echoes in `tests/quality.rs`, skinned
+# shadows and masks) draw through the rig package's render feature (#1744)
+flint-rig = { workspace = true, features = ["render"] }
 # The sprite tests (a styled billboard in `tests/stylize.rs`, a sprite's
 # read mistakes in `tests/frame_inputs.rs`) draw through the sprite
 # package's render feature (#1665), as every host does

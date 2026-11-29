@@ -144,8 +144,11 @@ fn a_capture_replays_byte_for_byte_and_steps_its_scene_pass_to_the_captured_imag
     if !capture(&fixture("two_crates.scene.toml"), &cap) {
         return;
     }
-    // The capture holds its replay inputs, and names them
-    for f in ["world.toml", "inputs.json", "skinning.bin", "particles.bin"] {
+    // The capture holds its replay inputs, and names them: the core's three
+    // (`skinning.bin` empty since #1744, rig's palettes being
+    // `replay/rig/skinning.bin`; a feature's files are under its own folder,
+    // the particles' since #1738)
+    for f in ["world.toml", "inputs.json", "skinning.bin"] {
         assert!(cap.join("replay").join(f).is_file(), "no replay/{f}");
     }
     let m = manifest(&cap);

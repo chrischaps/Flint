@@ -1,16 +1,17 @@
 //! Skinned entities' per-entity state, owned by [`SkinningState`] (ADR 0118,
-//! #736): each entity's own bone buffer (so entities instancing one asset can
-//! play different clips) and the CPU copy the style scissor bounds with
-//! (#385), shadow bones of their own, living props' echoes (#228) and
-//! whether they may only lighten, per-part tints and soft silhouettes
-//! (#582), and the skinned draws' bone bind groups kept across frames.
-//! Hosts write it through `SceneRenderer`'s setters, which forward here; the
-//! skinned extraction in `extract.rs` reads it while it builds the draws.
+//! #736; the rig package's since #1744): each entity's own bone buffer (so
+//! entities instancing one asset can play different clips) and the CPU copy
+//! the style scissor bounds with (#385), shadow bones of their own, living
+//! props' echoes (#228) and whether they may only lighten, per-part tints
+//! and soft silhouettes (#582), and the skinned draws' bone bind groups
+//! kept across frames. Hosts write it through [`RigFeature`](super::RigFeature)'s
+//! writers; its `prepare` reads it while it builds the draws.
 
-use super::SceneRenderer;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
 use flint_core::EntityId;
-use std::collections::{HashMap, HashSet};
+use flint_render::feature::mesh::MAX_BONES;
+use flint_render::frame_replay::{BoneMatrix, PaletteEntry, PaletteKind};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The tables the skinned draws are built from.
@@ -46,8 +47,8 @@ pub(crate) struct SkinningState {
     pub(crate) bone_binds: HashMap<(EntityId, u32), CachedBoneBind>,
 }
 
-/// One skinned draw's bone bind group, kept across frames like
-/// [`CachedDrawBinds`](super::CachedDrawBinds). It points at the entity's own bone buffer once
+/// One skinned draw's bone bind group, kept across frames like the core's
+/// draw binds. It points at the entity's own bone buffer once
 /// `update_bone_matrices` has made one, and at the asset's shared buffer
 /// before that; `from_entity` records which, so the switch rebuilds it.
 pub(crate) struct CachedBoneBind {
@@ -63,7 +64,7 @@ pub(crate) fn write_bones(
     first: usize,
     matrices: &[[[f32; 4]; 4]],
 ) {
-    let room = crate::skinned_pipeline::MAX_BONES.saturating_sub(first);
+    let room = MAX_BONES.saturating_sub(first);
     let matrices = &matrices[..matrices.len().min(room)];
     if !matrices.is_empty() {
         queue.write_buffer_counted(
@@ -91,28 +92,30 @@ impl SkinningState {
     ///
     /// Each skinned entity gets its own storage buffer (created on first use),
     /// so several entities instancing the same asset can play different clips.
-    /// The asset's shared buffer is also written so code paths that draw the
-    /// asset without an entity (previews) keep animating, and an entity before
-    /// its own first write draws in a pose; with several entities on one asset
-    /// only its owner writes it (`asset_bone_owner`, #1177).
+    /// The asset's shared buffer (`asset_buffer`) is also written so code
+    /// paths that draw the asset without an entity (previews) keep animating,
+    /// and an entity before its own first write draws in a pose; with several
+    /// entities on one asset only its owner writes it (`asset_bone_owner`,
+    /// #1177). `due` is the motion hold's say (#405,
+    /// `SceneRenderer::bones_due`), asked only once the entity has a buffer.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_bone_matrices(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        motion_hold: &mut crate::motion_hold::MotionHold,
-        mesh_cache: &crate::gpu_mesh::MeshCache,
-        entity_id: flint_core::EntityId,
+        due: &mut dyn FnMut(EntityId) -> bool,
+        asset_buffer: Option<&wgpu::Buffer>,
+        entity_id: EntityId,
         asset_name: &str,
         matrices: &[[[f32; 4]; 4]],
     ) {
         // A pose held on twos (#405) is written once a tick; the frames
         // between draw the buffer as it was, CPU copies included
-        if self.bone_buffers.contains_key(&entity_id) && !motion_hold.bones_due(entity_id) {
+        if self.bone_buffers.contains_key(&entity_id) && !due(entity_id) {
             return;
         }
         let bytes: &[u8] = bytemuck::cast_slice(matrices);
-        let capacity = crate::skinned_pipeline::MAX_BONES * std::mem::size_of::<[[f32; 4]; 4]>();
+        let capacity = MAX_BONES * std::mem::size_of::<[[f32; 4]; 4]>();
         let buffer = self.bone_buffers.entry(entity_id).or_insert_with(|| {
             device.create_buffer_counted(&wgpu::BufferDescriptor {
                 label: Some(&format!(
@@ -128,7 +131,7 @@ impl SkinningState {
             })
         });
         queue.write_buffer_counted(buffer, 0, &bytes[..bytes.len().min(capacity)]);
-        let kept = &matrices[..matrices.len().min(crate::skinned_pipeline::MAX_BONES)];
+        let kept = &matrices[..matrices.len().min(MAX_BONES)];
         let entity = self.bone_matrices.entry(entity_id).or_default();
         entity.clear();
         entity.extend_from_slice(kept);
@@ -136,11 +139,8 @@ impl SkinningState {
             return;
         }
         // Its sub-meshes share one buffer
-        if let Some(mesh) = mesh_cache
-            .get_skinned(asset_name)
-            .and_then(|meshes| meshes.first())
-        {
-            queue.write_buffer_counted(&mesh.bone_buffer, 0, bytes);
+        if let Some(buffer) = asset_buffer {
+            queue.write_buffer_counted(buffer, 0, bytes);
         }
     }
 
@@ -181,7 +181,7 @@ impl SkinningState {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
+        entity_id: EntityId,
         first: usize,
         matrices: &[[[f32; 4]; 4]],
     ) {
@@ -198,7 +198,7 @@ impl SkinningState {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
+        entity_id: EntityId,
         matrices: &[[[f32; 4]; 4]],
     ) {
         let buffer = self
@@ -222,7 +222,7 @@ impl SkinningState {
         bone_layout: Option<&wgpu::BindGroupLayout>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
+        entity_id: EntityId,
         echo: usize,
         opacity: f32,
         first: usize,
@@ -234,7 +234,7 @@ impl SkinningState {
         let echoes = self.echoes.entry(entity_id).or_default();
         while echoes.len() <= echo {
             let bones = create_entity_bones(device, "Entity Echo Bone Buffer");
-            let bind_group = SceneRenderer::create_bone_bind(device, bone_layout, &bones);
+            let bind_group = flint_render::feature::bone_bind(device, bone_layout, &bones);
             echoes.push(EntityEcho {
                 bones,
                 bind_group: Arc::new(bind_group),
@@ -248,7 +248,7 @@ impl SkinningState {
     /// Stop drawing an entity's echoes from `count` on. Their buffers stay, ready
     /// for the next write, so a slider sweeping a count allocates nothing on its
     /// way back up: an opacity of 0 is what leaves one out at extraction.
-    pub(crate) fn set_entity_echo_count(&mut self, entity_id: flint_core::EntityId, count: usize) {
+    pub(crate) fn set_entity_echo_count(&mut self, entity_id: EntityId, count: usize) {
         if let Some(echoes) = self.echoes.get_mut(&entity_id) {
             for echo in echoes.iter_mut().skip(count) {
                 echo.opacity = 0.0;
@@ -259,11 +259,7 @@ impl SkinningState {
     /// How an entity's echoes meet what's behind them: over it at their
     /// opacity (`false`, the default), or `lighten`, the brighter of the two,
     /// so an echo can only add light and never darken the form it's behind.
-    pub(crate) fn set_entity_echo_lighten(
-        &mut self,
-        entity_id: flint_core::EntityId,
-        lighten: bool,
-    ) {
+    pub(crate) fn set_entity_echo_lighten(&mut self, entity_id: EntityId, lighten: bool) {
         if lighten {
             self.echo_lighten.insert(entity_id);
         } else {
@@ -276,7 +272,7 @@ impl SkinningState {
     /// few materials, however many entities use them: keep them few.
     pub(crate) fn set_entity_part_tint(
         &mut self,
-        entity_id: flint_core::EntityId,
+        entity_id: EntityId,
         part: usize,
         tint: [f32; 3],
     ) {
@@ -295,7 +291,7 @@ impl SkinningState {
     /// tint, so a few distinct values cost a few materials.
     pub(crate) fn set_entity_part_softness(
         &mut self,
-        entity_id: flint_core::EntityId,
+        entity_id: EntityId,
         part: usize,
         softness: f32,
     ) {
@@ -311,7 +307,7 @@ impl SkinningState {
         parts[part] = softness;
     }
 
-    /// Drop every table (a scene is unloaded); the caller clears the hold.
+    /// Drop every table (a scene is unloaded).
     pub(crate) fn clear(&mut self) {
         self.bone_buffers.clear();
         self.bone_matrices.clear();
@@ -329,13 +325,213 @@ impl SkinningState {
 fn create_entity_bones(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
     device.create_buffer_counted(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: (crate::skinned_pipeline::MAX_BONES * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
+        size: (MAX_BONES * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
         // COPY_SRC: a frame capture reads the palettes back (#1086)
         usage: wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::COPY_DST
             | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
+}
+
+// ── A frame's capture: the rig's section (ADR 0141 section 9, #1744) ──
+
+/// A per-entity table, by entity name.
+fn by_entity<T: Clone>(
+    map: &HashMap<EntityId, Vec<T>>,
+    cx: &flint_render::feature::CaptureCx<'_>,
+) -> BTreeMap<String, Vec<T>> {
+    map.iter()
+        .map(|(id, v)| (cx.name(*id), v.clone()))
+        .collect()
+}
+
+/// The file a capture keeps the bone palettes in, under `replay/rig/`.
+pub const SKINNING_BIN: &str = "skinning.bin";
+
+/// The rig's section of a captured frame's renderer state: what the core's
+/// `ReplayRenderer` held before #1744 (`skinning`, `asset_bones`,
+/// `part_tints`, `part_softness`, `echo_lighten`), under the same names, with
+/// the palettes in its own `skinning.bin`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RigSection {
+    /// The index of `replay/rig/skinning.bin`: every bone, shadow and echo
+    /// palette, by entity name.
+    pub skinning: Vec<PaletteEntry>,
+    /// Each skinned asset's shared palette (what an entity without its own
+    /// buffer draws with), by asset name: kept on the CPU, so copied, not
+    /// read back. Empty unless a draw of the frame binds one.
+    pub asset_bones: BTreeMap<String, Vec<BoneMatrix>>,
+    pub part_tints: BTreeMap<String, Vec<[f32; 3]>>,
+    pub part_softness: BTreeMap<String, Vec<f32>>,
+    /// The entities whose echoes may only add light.
+    pub echo_lighten: Vec<String>,
+}
+
+impl SkinningState {
+    /// The section for a captured frame: each palette copied into
+    /// `skinning.bin` (after the frame's last draw), by entity name, the
+    /// rest from the CPU.
+    pub(crate) fn capture(&self, cx: &mut flint_render::feature::CaptureCx<'_>) -> RigSection {
+        let mut section = RigSection::default();
+        // By name, so two runs list them alike
+        let by_name = |cx: &flint_render::feature::CaptureCx<'_>, ids: Vec<EntityId>| {
+            let mut named: Vec<_> = ids.into_iter().map(|id| (cx.name(id), id)).collect();
+            named.sort();
+            named
+        };
+        let mut stage = |cx: &mut flint_render::feature::CaptureCx<'_>,
+                         mut entry: PaletteEntry,
+                         source: &wgpu::Buffer| {
+            if let Some(offset) = cx.copy(SKINNING_BIN, source) {
+                entry.offset = offset;
+                entry.count = (source.size() / std::mem::size_of::<BoneMatrix>() as u64) as u32;
+                section.skinning.push(entry);
+            }
+        };
+        for (entity, id) in by_name(cx, self.bone_buffers.keys().copied().collect()) {
+            let entry = PaletteEntry {
+                entity,
+                kind: PaletteKind::Bones,
+                ..Default::default()
+            };
+            stage(cx, entry, &self.bone_buffers[&id]);
+        }
+        for (entity, id) in by_name(cx, self.shadow_bone_buffers.keys().copied().collect()) {
+            let entry = PaletteEntry {
+                entity,
+                kind: PaletteKind::Shadow,
+                ..Default::default()
+            };
+            stage(cx, entry, &self.shadow_bone_buffers[&id]);
+        }
+        for (entity, id) in by_name(cx, self.echoes.keys().copied().collect()) {
+            for (i, echo) in self.echoes[&id].iter().enumerate() {
+                let entry = PaletteEntry {
+                    entity: entity.clone(),
+                    kind: PaletteKind::Echo,
+                    echo: Some(i),
+                    opacity: Some(echo.opacity),
+                    ..Default::default()
+                };
+                stage(cx, entry, &echo.bones);
+            }
+        }
+        // Only while a draw binds an asset's shared palette (an entity
+        // before its first own write); it is its owner's, the lowest id
+        // that wrote the asset (#1177), so the same every run
+        if self.bone_binds.values().any(|b| !b.from_entity) {
+            section.asset_bones = self
+                .asset_bone_matrices
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+        }
+        section.part_tints = by_entity(&self.part_tints, cx);
+        section.part_softness = by_entity(&self.part_softness, cx);
+        let mut echo_lighten: Vec<String> =
+            self.echo_lighten.iter().map(|id| cx.name(*id)).collect();
+        echo_lighten.sort();
+        section.echo_lighten = echo_lighten;
+        section
+    }
+
+    /// Put back a section's palettes (`skinning`: `skinning.bin`'s bytes),
+    /// asset palettes, part tints and softness and which echoes lighten.
+    /// What names no entity of `world`, and palettes past the end of the
+    /// file, are said.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore(
+        &mut self,
+        bone_layout: Option<&wgpu::BindGroupLayout>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &flint_ecs::FlintWorld,
+        meshes: &flint_render::MeshCache,
+        section: &RigSection,
+        skinning: &[u8],
+    ) -> Vec<String> {
+        let mut unknown = std::collections::BTreeSet::new();
+        let mut id_of = |name: &str| {
+            let id = world.get_id(name);
+            if id.is_none() {
+                unknown.insert(name.to_string());
+            }
+            id
+        };
+        let palette = |e: &PaletteEntry| -> Option<Vec<BoneMatrix>> {
+            let start = e.offset as usize;
+            let end = start + e.count as usize * std::mem::size_of::<BoneMatrix>();
+            skinning
+                .get(start..end)
+                .map(bytemuck::pod_collect_to_vec::<u8, BoneMatrix>)
+        };
+        let mut short = 0usize;
+        for e in &section.skinning {
+            let (Some(id), Some(m)) = (id_of(&e.entity), palette(e)) else {
+                short += palette(e).is_none() as usize;
+                continue;
+            };
+            match e.kind {
+                PaletteKind::Bones => {
+                    self.write_entity_bones(device, queue, id, 0, &m);
+                    // The CPU copy the style scissor bounds with
+                    let kept = &m[..m.len().min(MAX_BONES)];
+                    self.bone_matrices.insert(id, kept.to_vec());
+                }
+                PaletteKind::Shadow => self.write_entity_shadow_bones(device, queue, id, &m),
+                PaletteKind::Echo => {
+                    let opacity = e.opacity.unwrap_or(1.0);
+                    self.write_entity_echo_bones(
+                        bone_layout,
+                        device,
+                        queue,
+                        id,
+                        e.echo.unwrap_or(0),
+                        opacity,
+                        0,
+                        &m,
+                    );
+                }
+            }
+        }
+        for (asset, m) in &section.asset_bones {
+            self.asset_bone_matrices.insert(asset.clone(), m.clone());
+            if let Some(mesh) = meshes.get_skinned(asset).and_then(|meshes| meshes.first()) {
+                queue.write_buffer_counted(&mesh.bone_buffer, 0, bytemuck::cast_slice(m));
+            }
+        }
+        for (name, tints) in &section.part_tints {
+            if let Some(id) = id_of(name) {
+                for (part, tint) in tints.iter().enumerate() {
+                    self.set_entity_part_tint(id, part, *tint);
+                }
+            }
+        }
+        for (name, soft) in &section.part_softness {
+            if let Some(id) = id_of(name) {
+                for (part, s) in soft.iter().enumerate() {
+                    self.set_entity_part_softness(id, part, *s);
+                }
+            }
+        }
+        for name in &section.echo_lighten {
+            if let Some(id) = id_of(name) {
+                self.set_entity_echo_lighten(id, true);
+            }
+        }
+        let mut said: Vec<String> = unknown
+            .into_iter()
+            .map(|n| format!("the capture's renderer state names {n:?}, which the replay's world has no entity of"))
+            .collect();
+        if short > 0 {
+            said.push(format!(
+                "{short} bone palettes run past the end of skinning.bin"
+            ));
+        }
+        said
+    }
 }
 
 #[cfg(test)]
@@ -407,5 +603,24 @@ mod tests {
         // A scene unloaded forgets the owners
         skinning.clear();
         assert!(skinning.write_asset_palette(high, "a", &palette(6.0)));
+    }
+
+    /// The section reads what the core's `ReplayRenderer` wrote before
+    /// #1744: the same names, so a capture from before restores through it.
+    #[test]
+    fn the_section_is_the_old_fields_by_their_names() {
+        let old = flint_render::frame_replay::ReplayRenderer {
+            skinning: vec![PaletteEntry {
+                entity: "bot".into(),
+                count: 256,
+                ..Default::default()
+            }],
+            echo_lighten: vec!["tree".into()],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&old).unwrap();
+        let section: RigSection = serde_json::from_value(json).unwrap();
+        assert_eq!(section.skinning, old.skinning);
+        assert_eq!(section.echo_lighten, old.echo_lighten);
     }
 }

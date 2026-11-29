@@ -126,7 +126,10 @@ fn scene(gpu: &Gpu) -> (SceneRenderer, FlintWorld) {
         SIZE,
         SIZE,
         RendererConfig {
-            features: vec![Box::new(flint_particles::render::ParticlesFeature::new())],
+            features: vec![
+                Box::new(flint_particles::render::ParticlesFeature::new()),
+                Box::new(flint_rig::render::RigFeature::new()),
+            ],
             ..Default::default()
         },
     );
@@ -656,14 +659,18 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
     }
     let prop = world.get_id("prop").unwrap();
     let figure = world.get_id("woozy_figure").unwrap();
-    renderer.write_entity_bones(
+    // The rig package's render half holds the bones (#1744)
+    let rig = renderer
+        .feature_mut::<flint_rig::render::RigFeature>()
+        .expect("the rig's feature");
+    rig.write_entity_bones(
         gpu.device,
         gpu.queue,
         prop,
         0,
         &[translation(-2.0, 0.0, 0.0)],
     );
-    renderer.write_entity_echo_bones(
+    rig.write_entity_echo_bones(
         gpu.device,
         gpu.queue,
         prop,
@@ -672,15 +679,15 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
         0,
         &[translation(-2.5, 0.3, 0.5)],
     );
-    renderer.set_entity_echo_lighten(prop, true);
-    renderer.write_entity_bones(
+    rig.set_entity_echo_lighten(prop, true);
+    rig.write_entity_bones(
         gpu.device,
         gpu.queue,
         figure,
         0,
         &[translation(2.0, 0.0, 0.0)],
     );
-    renderer.set_entity_part_softness(figure, 0, 0.5);
+    rig.set_entity_part_softness(figure, 0, 0.5);
 
     let woozy = flint_render::ShallowWoozeDraw {
         amplitude: 0.3,

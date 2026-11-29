@@ -149,6 +149,22 @@ impl Gpu {
         )
     }
 
+    /// A renderer that draws skinned meshes: with the rig package's render
+    /// feature, as every host whose packages list the rig has (#1744).
+    fn skinned_renderer(&self) -> SceneRenderer {
+        SceneRenderer::new_headless(
+            self.device,
+            self.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(flint_rig::render::RigFeature::new())],
+                ..Default::default()
+            },
+        )
+    }
+
     /// Extract and render one frame, then wait for the GPU.
     fn frame(&self, renderer: &mut SceneRenderer, world: &FlintWorld, camera: &Camera) {
         renderer.prepare(
@@ -2492,7 +2508,7 @@ fn a_scenes_grass_ground_loads_from_beside_the_scene() {
 #[test]
 fn a_skinned_model_still_draws_after_a_reload() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.skinned_renderer();
     let demo = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/scenes/x.scene.toml"
@@ -2526,6 +2542,51 @@ fn a_skinned_model_still_draws_after_a_reload() {
         skinned_draws[1], skinned_draws[0],
         "the reload drew it as the first load did"
     );
+}
+
+/// GPU skinning is the rig package's (#1744): a renderer with no render
+/// feature (a build without the rig) loads a skinned GLB and draws none of
+/// it, makes no skinned pipeline, and the frame's other draws are what they
+/// were; the same renderer with the rig's feature draws it skinned.
+#[test]
+fn without_the_rig_feature_a_skinned_model_draws_nothing() {
+    let gpu = gpu_or_skip!();
+    let demo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/scenes/x.scene.toml"
+    );
+    let config = flint_render::model_loader::ModelLoadConfig::from_scene_path(demo);
+    let camera = Camera::default();
+    let mut draws = Vec::new();
+    for mut renderer in [gpu.renderer(), gpu.skinned_renderer()] {
+        let mut world = FlintWorld::new();
+        let id = world.spawn("ybot").unwrap();
+        let mut model = toml::Table::new();
+        model.insert("asset".into(), "YBotWithIdle".into());
+        world.set_component(id, "model", model.into()).unwrap();
+        let loaded = flint_render::model_loader::load_models_from_world(
+            &mut world,
+            &mut renderer,
+            gpu.device,
+            gpu.queue,
+            &config,
+        );
+        assert!(
+            loaded.skinned_entities.contains_key(&id),
+            "it loads skinned either way"
+        );
+        gpu.frame(&mut renderer, &world, &camera);
+        let stats = renderer.collect_stats();
+        draws.push((
+            stats.skinned_draws,
+            stats.draw_calls,
+            renderer.feature_names().count(),
+        ));
+    }
+    let (kernel, rig) = (draws[0], draws[1]);
+    assert_eq!(kernel, (0, 0, 0), "the kernel draws no skinned mesh");
+    assert!(rig.0 > 0, "the rig's feature draws it: {rig:?}");
+    assert_eq!(rig.0, rig.1, "and nothing else");
 }
 
 /// The terrain editor's two uploads (`flint terrain-edit`): a full load

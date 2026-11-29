@@ -220,7 +220,7 @@ impl SceneRenderer {
                 // A feature's level (#1822): the same rule, the switch
                 // distances times `lod_scale`
                 Draw::Feature(d) => d.lod.is_some_and(|l| !l.drawn_from(eye, lod_scale)),
-                Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) => false,
+                Draw::Billboard(_) => false,
             };
             item.set_lod_culled(out);
             culled += out as u32;
@@ -246,7 +246,7 @@ impl SceneRenderer {
                         && d.bounds
                             .is_some_and(|(min, max)| !frustum.aabb_visible(min, max))
                 }
-                Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) => false,
+                Draw::Billboard(_) => false,
             };
             item.set_camera_culled(out);
         }
@@ -296,23 +296,6 @@ impl SceneRenderer {
             double_sided: false,
             model_mesh: false,
         }
-    }
-
-    /// A skinned draw's bind group over `bones`, the entity's own bone
-    /// buffer or the asset's shared one.
-    pub(super) fn create_bone_bind(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        bones: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: bones.as_entire_binding(),
-            }],
-            label: Some("Skinned Draw Bone Bind Group"),
-        })
     }
 
     pub(super) fn create_transform_bind(
@@ -430,7 +413,7 @@ impl SceneRenderer {
     pub(crate) fn wooze_built(&self) -> (bool, bool, bool) {
         (
             self.pipelines.wooze_standard.is_some(),
-            self.pipelines.wooze_skinned.is_some(),
+            false,
             self.shadow_pass
                 .as_ref()
                 .is_some_and(|sp| sp.wooze.is_some()),
@@ -446,14 +429,13 @@ impl SceneRenderer {
         let map = &self.shallow_wooze;
         let drift = |id: Option<flint_core::EntityId>| Some(map.get(&id?)?.uniforms());
 
-        let (mut any_standard, mut any_skinned) = (false, false);
+        let mut any_standard = false;
         for item in self.draws.iter_mut() {
-            // The kinds whose meshes have a woozy vertex stage
+            // The kinds whose meshes have a woozy vertex stage. A feature's
+            // item drifts when its kind says so, at its push (#1744)
             let woozy = match &item.draw {
                 Draw::Static(d) => !d.is_wireframe,
-                Draw::Skinned(_) => true,
-                // A feature's vertex stage is its own (ADR 0141 section 4)
-                Draw::Echo(_) | Draw::Billboard(_) | Draw::Feature(_) => false,
+                Draw::Billboard(_) | Draw::Feature(_) => false,
             };
             let Some(wooze) = drift(item.entity).filter(|_| woozy) else {
                 continue;
@@ -465,15 +447,13 @@ impl SceneRenderer {
                     }
                     any_standard = true;
                 }
-                Draw::Skinned(_) => any_skinned = true,
-                Draw::Echo(_) | Draw::Billboard(_) | Draw::Feature(_) => {}
+                Draw::Billboard(_) | Draw::Feature(_) => {}
             }
             item.vertex = VertexStage::Wooze(wooze);
         }
 
-        self.pipelines
-            .ensure_wooze(device, any_standard, any_skinned);
-        if any_standard || any_skinned {
+        self.pipelines.ensure_wooze(device, any_standard);
+        if any_standard {
             if let Some(shadow_pass) = &mut self.shadow_pass {
                 shadow_pass.ensure_wooze(device);
             }

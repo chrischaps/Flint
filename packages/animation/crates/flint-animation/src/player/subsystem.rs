@@ -45,6 +45,8 @@ pub struct Animation {
     tweens: FieldTweens,
     /// What the registered kinds do with a model spawned later.
     late: Vec<super::LateModels>,
+    /// Where the kinds' skins go (#1744).
+    writers: Vec<super::WriteSkin>,
 }
 
 impl Animation {
@@ -68,6 +70,7 @@ impl Animation {
             late: kinds
                 .map(|k| k.0.iter().filter_map(|k| k.late).collect())
                 .unwrap_or_default(),
+            writers: kinds.map(ClipKinds::writers).unwrap_or_default(),
         };
         animation
             .system
@@ -127,22 +130,30 @@ impl Animation {
     fn pose(&mut self, ctx: &mut StageCtx) {
         if let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) {
             flint_core::scope!("upload_bones");
-            upload(&self.system, renderer, device, queue);
+            upload(&self.system, &self.writers, renderer, device, queue);
         }
         self.system.pose(ctx.world);
     }
 }
 
-/// Every skinned entity's bones, as the kinds hold them, to the renderer.
+/// Every skinned entity's bones, as the kinds hold them, to the renderer,
+/// through the kinds' writers (#1744: the rig's render half). None: no
+/// package draws skinned meshes, and nothing goes up.
 pub(super) fn upload(
     system: &AnimationSystem,
+    writers: &[super::WriteSkin],
     renderer: &mut flint_render::SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) {
+    if writers.is_empty() {
+        return;
+    }
     system.skins(&mut |id, asset, matrices| {
         if let Some(matrices) = matrices {
-            renderer.update_bone_matrices(device, queue, id, asset, matrices);
+            for write in writers {
+                write(renderer, device, queue, id, asset, matrices);
+            }
         }
     });
 }

@@ -429,11 +429,18 @@ impl RenderFeature for GrassFeature {
         }
     }
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Its input as the frame takes it: the wind's own clock and the comb
     /// (the lent input's, else living's beat), and the benders. `None` for a

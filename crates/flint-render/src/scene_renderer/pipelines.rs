@@ -15,7 +15,6 @@ use crate::instanced_pipeline::InstancedPipelines;
 use crate::ocean_pipeline::OceanPipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::shared;
-use crate::skinned_pipeline::SkinnedPipeline;
 use crate::sky_pipeline::SkyPipeline;
 use crate::skybox_pipeline::SkyboxPipeline;
 use crate::wooze_pipeline::WoozePipelineSet;
@@ -30,7 +29,6 @@ pub(crate) struct Present {
     /// The instanced static draws' (#1824): built on the first batch.
     pub instanced: bool,
     pub wooze_standard: bool,
-    pub wooze_skinned: bool,
     pub ocean: bool,
     pub sky: bool,
 }
@@ -40,7 +38,6 @@ impl Present {
     pub const NEW: Self = Self {
         instanced: false,
         wooze_standard: false,
-        wooze_skinned: false,
         ocean: true,
         sky: true,
     };
@@ -63,10 +60,8 @@ pub(crate) struct ScenePipelines {
     /// Instanced static draws (#1824): built the first frame a scene has
     /// a batch.
     pub instanced: Option<Arc<InstancedPipelines>>,
-    pub skinned: Option<Arc<SkinnedPipeline>>,
     /// Shallow wooze (#215): built the first frame a draw needs them.
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
-    pub wooze_skinned: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
     pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
@@ -99,6 +94,7 @@ impl ScenePipelines {
                 transform: &layouts.transform_bind_group_layout,
                 material: &layouts.material_bind_group_layout,
                 lights: &layouts.light_bind_group_layout,
+                bones: &layouts.bone_bind_group_layout,
             },
         };
         for feature in &mut features.list {
@@ -107,25 +103,12 @@ impl ScenePipelines {
         let main = shared(device, "scene: PBR", key, || {
             RenderPipeline::new(device, format, samples, layouts)
         });
-        let skinned = shared(device, "scene: skinned", key, || {
-            SkinnedPipeline::new(
-                device,
-                format,
-                &layouts.transform_bind_group_layout,
-                &layouts.material_bind_group_layout,
-                &layouts.light_bind_group_layout,
-                samples,
-            )
-        });
         let instanced = present
             .instanced
             .then(|| instanced(device, format, samples, layouts));
         let wooze_standard = present
             .wooze_standard
             .then(|| wooze_standard(device, &main, format, samples));
-        let wooze_skinned = present
-            .wooze_skinned
-            .then(|| wooze_skinned(device, &skinned, format, samples));
 
         // Graceful degradation: a GPU that can't build one of these (no
         // compute shaders, a driver that crashes compiling) goes without it.
@@ -173,9 +156,7 @@ impl ScenePipelines {
             })),
             main,
             instanced,
-            skinned: Some(skinned),
             wooze_standard,
-            wooze_skinned,
             ocean,
             sky,
         }
@@ -213,9 +194,7 @@ impl ScenePipelines {
             format: _,
             main: _,
             instanced,
-            skinned: _,
             wooze_standard,
-            wooze_skinned,
             billboard: _,
             ocean,
             sky,
@@ -224,15 +203,15 @@ impl ScenePipelines {
         Present {
             instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
-            wooze_skinned: wooze_skinned.is_some(),
             ocean: ocean.is_some(),
             sky: sky.is_some(),
         }
     }
 
-    /// Build shallow wooze's standard and skinned sets if asked for and not
-    /// built yet, at this set's sample count.
-    pub fn ensure_wooze(&mut self, device: &wgpu::Device, standard: bool, skinned: bool) {
+    /// Build shallow wooze's standard set if asked for and not built yet,
+    /// at this set's sample count. (A render feature builds its own woozy
+    /// sets: rig's skinned one, #1744.)
+    pub fn ensure_wooze(&mut self, device: &wgpu::Device, standard: bool) {
         if standard && self.wooze_standard.is_none() {
             self.wooze_standard = Some(wooze_standard(
                 device,
@@ -240,11 +219,6 @@ impl ScenePipelines {
                 self.format,
                 self.samples,
             ));
-        }
-        if skinned && self.wooze_skinned.is_none() {
-            if let Some(base) = &self.skinned {
-                self.wooze_skinned = Some(wooze_skinned(device, base, self.format, self.samples));
-            }
         }
     }
 
@@ -278,17 +252,5 @@ fn wooze_standard(
 ) -> Arc<WoozePipelineSet> {
     shared(device, "scene: wooze", (format, samples), || {
         WoozePipelineSet::standard(device, main, format, samples)
-    })
-}
-
-/// Shallow wooze's skinned set over `base`.
-fn wooze_skinned(
-    device: &wgpu::Device,
-    base: &SkinnedPipeline,
-    format: wgpu::TextureFormat,
-    samples: u32,
-) -> Arc<WoozePipelineSet> {
-    shared(device, "scene: wooze skinned", (format, samples), || {
-        WoozePipelineSet::skinned(device, base, format, samples)
     })
 }

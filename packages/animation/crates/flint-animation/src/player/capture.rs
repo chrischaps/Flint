@@ -39,6 +39,8 @@ pub struct HeadlessAnimation {
     loaded: Vec<String>,
     /// Sequence cues and sprite-end events fired with no script to hear them.
     unheard: usize,
+    /// Where the kinds' skins go (#1744).
+    writers: Vec<super::WriteSkin>,
 }
 
 impl HeadlessAnimation {
@@ -62,6 +64,7 @@ impl HeadlessAnimation {
             time: 0.0,
             loaded,
             unheard: 0,
+            writers: kinds.map(ClipKinds::writers).unwrap_or_default(),
         }
     }
 
@@ -85,7 +88,7 @@ impl HeadlessAnimation {
 
     /// Give the renderer every skinned entity's bones as they stand.
     pub fn upload(&self, renderer: &mut SceneRenderer, device: &wgpu::Device, queue: &wgpu::Queue) {
-        super::subsystem::upload(&self.system, renderer, device, queue);
+        super::subsystem::upload(&self.system, &self.writers, renderer, device, queue);
     }
 
     /// The clips and their playback.

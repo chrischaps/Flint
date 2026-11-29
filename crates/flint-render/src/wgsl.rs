@@ -42,6 +42,12 @@ pub const PBR_SURFACE: &str = include_str!("pbr_surface.wgsl");
 pub const MESH_VERTEX: &str = include_str!("mesh_vertex.wgsl");
 /// `skin_transform` (a shader binds its own `bone_matrices`).
 pub const SKINNING: &str = include_str!("skinning.wgsl");
+/// A skinned mesh's vertex stage (#1744): `bone_matrices` at group 3,
+/// `SkinnedVertexInput` and `vs_skinned` into the surface's `VertexOutput`
+/// (needs [`MESH_VERTEX`], [`SKINNING`] and [`PBR_SURFACE`]): the stage
+/// every core pass redraws a skinned mesh through, so a feature's skinned
+/// pipelines put each vertex where those passes do.
+pub const SKINNED_VERTEX: &str = include_str!("skinned_vertex.wgsl");
 /// Shallow wooze's world-space noise (#215).
 pub const WOOZE_NOISE: &str = include_str!("wooze_noise.wgsl");
 /// The fog veil's texels (#513): `fog_veil_texel`, `fog_veil_light_texel`.
@@ -51,7 +57,7 @@ pub const FOG_VEIL: &str = include_str!("fog_veil.wgsl");
 pub const COVERAGE: &str = include_str!("coverage.wgsl");
 
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 13] = [
+pub const ALL: [(&str, &str); 14] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
@@ -62,6 +68,7 @@ pub const ALL: [(&str, &str); 13] = [
     ("pbr_surface.wgsl", PBR_SURFACE),
     ("mesh_vertex.wgsl", MESH_VERTEX),
     ("skinning.wgsl", SKINNING),
+    ("skinned_vertex.wgsl", SKINNED_VERTEX),
     ("wooze_noise.wgsl", WOOZE_NOISE),
     ("fog_veil.wgsl", FOG_VEIL),
     ("coverage.wgsl", COVERAGE),
