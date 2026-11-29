@@ -24,6 +24,9 @@ living = ["dep:flint-wooze"]
 # the terrain package's bake (#1168), so a `.terrain.toml` is a spec like any
 # other. The launchers turn it on when a game lists both packages.
 terrain = ["dep:flint-terrain"]
+# The `[with.rig]` part (#1744): a living rig's pose goes to the rig
+# package's render half, which draws skinned meshes.
+rig = ["player", "dep:flint-rig", "flint-rig?/render"]
 player = ["dep:flint-package", "dep:flint-render", "dep:flint-ecs", "dep:flint-asset", "dep:wgpu"]
 
 [dependencies]
@@ -36,6 +39,7 @@ flint-package = { workspace = true, optional = true }
 flint-render = { workspace = true, optional = true }
 flint-ecs = { workspace = true, optional = true }
 flint-asset = { workspace = true, optional = true }
+flint-rig = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 # The scene tables living props own (`[living]`, `[wooze]`; #686) are read out
 # of a `SceneFile`, checked against their `[table.*]` schemas, and written back

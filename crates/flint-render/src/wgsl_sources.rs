@@ -58,8 +58,10 @@ pub(crate) const SCENE: &str = wgsl!(
     "shader.wgsl",
 );
 
-/// A skinned mesh: `vs_skinned`, `fs_skinned`, `fs_skinned_lighten`, over
-/// the same surface as [`SCENE`].
+/// A skinned mesh's vertex stage, `vs_skinned`, over the same surface as
+/// [`SCENE`] (its veils' and albedo's stages): what the core's passes redraw
+/// a skinned mesh through. The rig package's skinned pipelines compose the
+/// same files with their fragment stages after (#1744).
 pub(crate) const SKINNED: &str = wgsl!(
     "lights.wgsl",
     "light_bindings.wgsl",
@@ -71,7 +73,7 @@ pub(crate) const SKINNED: &str = wgsl!(
     "skinning.wgsl",
     "fog_veil.wgsl",
     "pbr_surface.wgsl",
-    "skinned_shader.wgsl",
+    "skinned_vertex.wgsl",
 );
 
 /// Terrain: its splat-map surface through the meshes' lighting.
@@ -112,13 +114,6 @@ pub(crate) const GRASS: &str = wgsl!(
     "local_lights.wgsl",
     "mesh_vertex.wgsl",
     "grass_render.wgsl",
-);
-
-/// The skinned wireframe (#602): its edge lines on the scene's pose.
-pub(crate) const WIRE: &str = wgsl!(
-    "mesh_vertex.wgsl",
-    "skinning.wgsl",
-    "skinned_wire_shader.wgsl"
 );
 
 /// The shadow pass's two vertex stages, static and skinned.
@@ -169,7 +164,7 @@ pub(crate) const VOLUMETRIC: &str = wgsl!(
 #[cfg(test)]
 pub(crate) const ALL: [(&str, &str); 6] = [
     ("shader.wgsl", SCENE),
-    ("skinned_shader.wgsl", SKINNED),
+    ("skinned_vertex.wgsl", SKINNED),
     ("terrain_shader.wgsl", TERRAIN),
     ("ocean_shader.wgsl", OCEAN),
     ("grass_render.wgsl", GRASS),
@@ -208,7 +203,6 @@ mod tests {
             .map(|&(name, source)| (name, source.to_string()))
             .collect();
         out.extend([
-            ("skinned_wire_shader.wgsl", WIRE.to_string()),
             ("wooze_vertex.wgsl", wooze_vertex()),
             (
                 "style_mask.wgsl",

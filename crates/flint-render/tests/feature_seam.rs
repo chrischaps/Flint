@@ -49,6 +49,8 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::None,
         styled: true,
         selectable: true,
+        wooze: false,
+        wires: false,
     },
     KindAnswers {
         name: "toy pane",
@@ -62,6 +64,8 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::Own,
         styled: false,
         selectable: false,
+        wooze: false,
+        wires: false,
     },
 ];
 
@@ -246,6 +250,7 @@ impl Toy {
             (PassKind::Scene, _) => &p.pane,
             (PassKind::FogVeil, _) => &p.fog_veil,
             (PassKind::StyleVeil, _) => &p.style_veil,
+            (PassKind::Wires, _) => unreachable!("its kinds draw no wireframe"),
         }
     }
 }
@@ -400,6 +405,9 @@ impl RenderFeature for Toy {
                         transform: Arc::new(transform_bind),
                         material: None,
                         double_sided: true,
+                        bones: None,
+                        shadow_bones: None,
+                        kept: None,
                     },
                     transform,
                     bounds: (
@@ -474,6 +482,7 @@ impl RenderFeature for Toy {
                     mesh: Some(m.mesh.clone()),
                     bounds: Some(m.bounds),
                     triangles: 0,
+                    soft_edge: false,
                 },
             );
         }
@@ -527,14 +536,22 @@ impl RenderFeature for Toy {
         self.log().submitted += 1;
     }
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         Some(serde_json::json!({ "tint": self.tint, "glow": self.glow }))
     }
 
-    fn restore(&mut self, section: &serde_json::Value) {
-        if let Some(glow) = section.get("glow").and_then(|g| g.as_f64()) {
-            self.glow = glow as f32;
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        section: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        if let RestoreSection::Written(section) = section {
+            if let Some(glow) = section.get("glow").and_then(|g| g.as_f64()) {
+                self.glow = glow as f32;
+            }
         }
+        Vec::new()
     }
 
     fn capture_input(

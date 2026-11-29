@@ -541,9 +541,20 @@ impl AssetSink for GpuSink<'_> {
             .load_skinned_model(self.device, self.queue, name, &import);
     }
 
+    /// A living rig's pose, to the rig package's render half (the
+    /// `[with.rig]` part, #1744); without it no skinned mesh draws.
     fn upload_bones(&mut self, entity: EntityId, name: &str, palette: &[[[f32; 4]; 4]]) {
-        self.renderer
-            .update_bone_matrices(self.device, self.queue, entity, name, palette);
+        #[cfg(feature = "rig")]
+        flint_rig::render::upload_skin(
+            self.renderer,
+            self.device,
+            self.queue,
+            entity,
+            name,
+            palette,
+        );
+        #[cfg(not(feature = "rig"))]
+        let _ = (entity, name, palette);
     }
 
     fn upload_image(&mut self, name: &str, image: &ImageData) {

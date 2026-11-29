@@ -58,7 +58,10 @@ flint-terrain = { workspace = true, features = ["render"] }
 # `tests/quality.rs`) draw through the particles package's render feature
 # (#1738), as every host does
 flint-particles = { workspace = true, features = ["render"] }
-naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
+# The skinned GPU tests (living props' echoes in `tests/quality.rs`, skinned
+# shadows and masks) draw through the rig package's render feature (#1744)
+flint-rig = { workspace = true, features = ["render"] }
+naga ={ version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }
 

@@ -51,7 +51,7 @@ impl SceneRenderer {
     ) -> Option<FrameDescription> {
         let log = *self.frame_log.take()?;
         // Each render feature's section: its input and its state (#1737)
-        let features = self.describe_features();
+        let features = self.describe_features(world);
         let mut names = Namer {
             world,
             meshes: self.mesh_cache.names_by_buffer(),
@@ -405,11 +405,7 @@ impl SceneRenderer {
         }
         let lod = match &item.draw {
             Draw::Static(d) => d.lod,
-            Draw::Skinned(_)
-            | Draw::Echo(_)
-            | Draw::Billboard(_)
-            | Draw::Terrain(_)
-            | Draw::Feature(_) => None,
+            Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => None,
         };
         let Some(lod) = lod else {
             return Some("lod");
@@ -437,22 +433,6 @@ impl SceneRenderer {
                 d.double_sided,
                 None,
             ),
-            Draw::Skinned(d) => (
-                key(&d.vertex_buffer),
-                material(&d.material_buffer),
-                d.index_count / 3,
-                1,
-                d.double_sided,
-                None,
-            ),
-            Draw::Echo(d) => (
-                key(&d.vertex_buffer),
-                material(&d.material_buffer),
-                d.index_count / 3,
-                1,
-                false,
-                None,
-            ),
             Draw::Billboard(_) => (None, None, 2, 1, false, Some("billboard quad".to_string())),
             Draw::Terrain(n) => {
                 let t = self
@@ -465,7 +445,7 @@ impl SceneRenderer {
             Draw::Feature(d) => match &d.mesh {
                 Some(m) => (
                     key(&m.vertex),
-                    None,
+                    m.kept.as_ref().and_then(|k| material(&k.material)),
                     m.index_count / 3,
                     1,
                     m.double_sided,

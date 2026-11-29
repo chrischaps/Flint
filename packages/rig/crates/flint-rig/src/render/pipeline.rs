@@ -1,13 +1,50 @@
-//! Render pipeline for skinned meshes with bone matrix storage buffer
+//! The skinned meshes' pipelines (#1744, moved from flint-render's
+//! `skinned_pipeline.rs`): the scene pass's opaque, blended, soft-edge and
+//! echo pipelines over the core's skinned vertex stage, the wireframe's
+//! posed lines, shallow wooze's woozy set, and the echoes' own coverage
+//! in both veils.
+//!
+//! The scene module is the core's lighting and surface, the core's
+//! `vs_skinned` ([`wgsl::SKINNED_VERTEX`]) and this package's fragment
+//! stages, composed in the order flint-render's skinned shader was, so the
+//! pipelines are the ones the core built and every pixel is what it was.
 
-use crate::gpu_counts::CountedDevice;
-use crate::primitives::SkinnedVertex;
-use crate::TrustedShader;
+use flint_render::feature::mesh::{ADDITIVE_BLEND, LIGHTEN_BLEND, MULTIPLY_BLEND};
+use flint_render::feature::{targets, FeatureLayouts, SkinnedVertex};
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::wgsl;
+use flint_render::TrustedShader;
 
-/// Maximum bone count per skeleton (determines storage buffer size)
-pub const MAX_BONES: usize = 256;
+/// The fragment stages of a skinned mesh: `fs_skinned`, `fs_skinned_lighten`.
+const OWN: &str = include_str!("skinned_shader.wgsl");
+/// The wireframe's posed lines (#602).
+const WIRE: &str = include_str!("skinned_wire_shader.wgsl");
 
-/// The skinned mesh render pipeline
+/// The scene module: the core's surface, its skinned vertex stage, then the
+/// fragment stages (the order flint-render's `wgsl_sources::SKINNED` was).
+pub fn source() -> String {
+    wgsl::compose(&[
+        wgsl::LIGHTS,
+        wgsl::LIGHT_BINDINGS,
+        wgsl::BRDF,
+        wgsl::SHADOWS,
+        wgsl::DIRECT_LIGHT,
+        wgsl::TONEMAP,
+        wgsl::MESH_VERTEX,
+        wgsl::SKINNING,
+        wgsl::FOG_VEIL,
+        wgsl::PBR_SURFACE,
+        wgsl::SKINNED_VERTEX,
+        OWN,
+    ])
+}
+
+/// The wireframe's module: the vertex side and its lines.
+pub fn wire_source() -> String {
+    wgsl::compose(&[wgsl::MESH_VERTEX, wgsl::SKINNING, WIRE])
+}
+
+/// The skinned mesh render pipelines at one sample count.
 pub struct SkinnedPipeline {
     pub pipeline: wgpu::RenderPipeline,
     /// `pipeline` culling nothing, for glTF `doubleSided` materials (#623).
@@ -26,53 +63,32 @@ pub struct SkinnedPipeline {
     /// A body translucent only for its soft edge (#582): front faces, alpha
     /// blended, depth written.
     pub soft_edge_pipeline: wgpu::RenderPipeline,
-    pub bone_bind_group_layout: wgpu::BindGroupLayout,
     /// What shallow wooze's skinned pipelines build on (#215).
     pub(crate) shader: wgpu::ShaderModule,
     pub(crate) pipeline_layout: wgpu::PipelineLayout,
 }
 
 impl SkinnedPipeline {
-    /// Create the skinned mesh pipeline.
-    ///
-    /// Uses bind groups 0-2 from the standard pipeline (transform, material, lights)
-    /// and adds bind group 3 for bone matrices (storage buffer).
+    /// Every skinned pipeline for targets of `format` at `sample_count`,
+    /// over the core's groups 0-2 and its bone layout at 3.
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        transform_bind_group_layout: &wgpu::BindGroupLayout,
-        material_bind_group_layout: &wgpu::BindGroupLayout,
-        light_bind_group_layout: &wgpu::BindGroupLayout,
+        layouts: &FeatureLayouts<'_>,
         sample_count: u32,
     ) -> Self {
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Skinned PBR Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::SKINNED.into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
-
-        // Bind group 3: Bone matrices storage buffer (vertex shader only)
-        let bone_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-                label: Some("Bone Bind Group Layout"),
-            });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Skinned PBR Pipeline Layout"),
             bind_group_layouts: &[
-                Some(transform_bind_group_layout),
-                Some(material_bind_group_layout),
-                Some(light_bind_group_layout),
-                Some(&bone_bind_group_layout),
+                Some(layouts.transform),
+                Some(layouts.material),
+                Some(layouts.lights),
+                Some(layouts.bones),
             ],
             immediate_size: 0,
         });
@@ -128,7 +144,7 @@ impl SkinnedPipeline {
         // left of the old outline shader)
         let wire_shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Skinned Wire Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::WIRE.into()),
+            source: wgpu::ShaderSource::Wgsl(wire_source().into()),
         });
 
         // Alpha-blended meshes draw in two passes, back faces first (cull front) then
@@ -203,7 +219,7 @@ impl SkinnedPipeline {
             "Skinned Echo Lighten Pipeline",
             Some(wgpu::Face::Back),
             "fs_skinned_lighten",
-            crate::pipeline::LIGHTEN_BLEND,
+            LIGHTEN_BLEND,
             false,
         );
         // A body translucent only for its soft edge (#582): front faces, blended,
@@ -216,96 +232,21 @@ impl SkinnedPipeline {
             alpha,
             true,
         );
-
-        // Transparent additive pipeline for skinned meshes
-        let transparent_additive_pipeline =
-            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
-                label: Some("Skinned Transparent Additive Pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_skinned"),
-                    buffers: &[Some(SkinnedVertex::desc())],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_skinned"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(crate::pipeline::ADDITIVE_BLEND),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            });
-
-        // Transparent multiply pipeline for skinned meshes
-        let transparent_multiply_pipeline =
-            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
-                label: Some("Skinned Transparent Multiply Pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_skinned"),
-                    buffers: &[Some(SkinnedVertex::desc())],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_skinned"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(crate::pipeline::MULTIPLY_BLEND),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            });
+        // Additive and multiply: both faces, no depth write
+        let transparent_additive_pipeline = make_transparent(
+            "Skinned Transparent Additive Pipeline",
+            None,
+            "fs_skinned",
+            ADDITIVE_BLEND,
+            false,
+        );
+        let transparent_multiply_pipeline = make_transparent(
+            "Skinned Transparent Multiply Pipeline",
+            None,
+            "fs_skinned",
+            MULTIPLY_BLEND,
+            false,
+        );
 
         // Wireframe line pipeline for skinned meshes — same skinning vertex
         // path as the scene's, drawn as edge lines (LessEqual, unbiased:
@@ -365,9 +306,97 @@ impl SkinnedPipeline {
             transparent_multiply_pipeline,
             echo_lighten_pipeline,
             soft_edge_pipeline,
-            bone_bind_group_layout,
             shader,
             pipeline_layout,
         }
+    }
+}
+
+/// The echoes' own coverage (ADR 0141 `Coverage::Own`, #1744): front faces
+/// only, as the scene draws them, through the scene module's `vs_skinned`
+/// over the surface's veil stages, in the states the core's veils used for
+/// them before the move. Single-sample; made the first frame an echo draws.
+pub struct EchoVeils {
+    /// The fog veil (#513): one that covers by its alpha, one that only
+    /// adds light (`echo_blend = "lighten"`).
+    pub fog_covers: wgpu::RenderPipeline,
+    pub fog_light: wgpu::RenderPipeline,
+    /// The style veil (#290).
+    pub style: wgpu::RenderPipeline,
+}
+
+impl EchoVeils {
+    pub fn new(device: &wgpu::Device, layouts: &FeatureLayouts<'_>) -> Self {
+        let module = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Echo Veil Skinned Shader"),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let make = |label: &str, fs: &str, target: wgpu::ColorTargetState| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[
+                    Some(layouts.transform),
+                    Some(layouts.material),
+                    Some(layouts.lights),
+                    Some(layouts.bones),
+                ],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_skinned"),
+                    buffers: &[Some(SkinnedVertex::desc())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    targets: &[Some(target)],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(targets::depth(false)),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            fog_covers: make("Fog Veil Echo (covers)", "fs_fog_veil", targets::fog_veil()),
+            fog_light: make(
+                "Fog Veil Echo (light)",
+                "fs_fog_veil_light",
+                targets::fog_veil(),
+            ),
+            style: make("Style Veil Echo Pipeline", "fs_veil", targets::style_veil()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validated(source: &str, name: &str) {
+        let module = naga::front::wgsl::parse_str(source).expect(name);
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect(name);
+    }
+
+    #[test]
+    fn the_shaders_validate() {
+        validated(&source(), "the skinned scene module");
+        validated(&wire_source(), "the skinned wireframe module");
     }
 }

@@ -54,7 +54,7 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 pub use crate::pipeline::TransformUniforms;
-pub use crate::primitives::Vertex;
+pub use crate::primitives::{SkinnedVertex, Vertex};
 pub use crate::scene_renderer::Blend;
 
 /// One package's render half (ADR 0141 section 1).
@@ -118,11 +118,23 @@ pub trait RenderFeature: Any + Send {
     fn submitted(&mut self);
 
     /// Its share of a captured frame's renderer state (section 9), as JSON
-    /// under its name; `None`: nothing a replay needs.
-    fn capture(&self) -> Option<serde_json::Value>;
+    /// under its name, naming entities by name ([`CaptureCx::name`]); `None`:
+    /// nothing a replay needs. What it keeps on the GPU it copies with
+    /// [`CaptureCx::copy`] into files of its own, read back with the frame
+    /// and written under `replay/<name>/` (#1744: rig's bone palettes). A
+    /// frame only described asks it with no copies made.
+    fn capture(&self, cx: &mut CaptureCx<'_>) -> Option<serde_json::Value>;
 
-    /// Put back what [`capture`](Self::capture) wrote.
-    fn restore(&mut self, section: &serde_json::Value);
+    /// Put back what [`capture`](Self::capture) wrote, with its files: from
+    /// its section, or from a capture made before sections, the core's old
+    /// fields ([`RestoreSection::Legacy`], with the old `replay/skinning.bin`
+    /// as `skinning.bin`). What it couldn't, a line each.
+    fn restore(
+        &mut self,
+        cx: &mut RestoreCx<'_>,
+        section: RestoreSection<'_>,
+        files: &InputFiles,
+    ) -> Vec<String>;
 
     /// Its input this frame as data (section 9, #1737): what it read of
     /// `inputs`, as JSON under its name in a capture's `inputs.json`
@@ -257,15 +269,13 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-/// Particles took theirs, `Blended(30)`, with them (#1738).
-pub const RESERVED_RANKS: [(Band, &str); 7] = [
+/// Particles took theirs, `Blended(30)`, with them (#1738), and the rig its
+/// three, `Opaque(10)`, `Blended(10)` and `Blended(20)` (#1744).
+pub const RESERVED_RANKS: [(Band, &str); 4] = [
     (Band::Ground(10), "heightmap chunks"),
     (Band::Ground(20), "grass"),
     (Band::Water(10), "the ocean"),
-    (Band::Opaque(10), "opaque skinned meshes"),
     (Band::Sprites(10), "2D sprites"),
-    (Band::Blended(10), "blended skinned meshes"),
-    (Band::Blended(20), "echoes"),
 ];
 
 /// One place a feature records at, and the label its GPU timer scope (an
@@ -314,6 +324,16 @@ pub struct KindAnswers {
     pub styled: bool,
     /// The selection outline draws it.
     pub selectable: bool,
+    /// Its items drift by their entity's `shallow_wooze` (#215) through the
+    /// core's woozy vertex stage (ADR 0141 section 4, #1744): the core marks
+    /// each one ([`FeatureDraw::woozy`]), and every pass that redraws it as
+    /// a mesh draws it woozy too. Only a kind whose meshes take the core's
+    /// vertex stage (`AsMesh`, `AsSkinned`) may say yes.
+    pub wooze: bool,
+    /// The wireframe views draw its edges: the overlay and the
+    /// wireframe-only mode call [`draw_items`](RenderFeature::draw_items)
+    /// with [`PassKind::Wires`] (#1744: a skinned mesh's posed edges).
+    pub wires: bool,
 }
 
 /// How a kind's items are ordered for each camera.
@@ -323,6 +343,11 @@ pub enum Sort {
     Kept,
     /// Back to front by their bounds' centre, stable.
     BackToFront,
+    /// Back to front by their mesh's origin (the translation of
+    /// [`MeshRef::model`]; none sorts as the camera's), stable, so an
+    /// entity's parts keep their order (#1744: skinned meshes and echoes
+    /// sort as the core's blended layers did).
+    ByOrigin,
 }
 
 /// Whether the camera's frustum culls a kind's items.
@@ -342,12 +367,19 @@ pub enum Blends {
 
 /// What a pass that redraws geometry draws an item as. `AsMesh` draws its
 /// [`MeshRef`] through the pass's own pipeline, as the core's meshes are,
-/// so the pass reaches into no feature. (`AsSkinned` comes with rig's move,
-/// #1744; `Own` with the first feature that needs it.)
+/// so the pass reaches into no feature. (`Own` comes with the first feature
+/// that needs it.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
     None,
     AsMesh,
+    /// Its [`MeshRef`] posed by its bones ([`MeshRef::bones`], group 3 in
+    /// the core's layout; its vertices [`SkinnedVertex`]), through the
+    /// pass's skinned pipeline and the core's skinning vertex stage (ADR
+    /// 0141 section 4, #1744). The shadow pass binds
+    /// [`MeshRef::shadow_bones`] when there are any. A skinned mesh's bounds
+    /// move with its bones, so the shadow layers never cull it.
+    AsSkinned,
 }
 
 /// How a blended item is veiled.
@@ -355,6 +387,13 @@ pub enum Redraw {
 pub enum Coverage {
     /// Not at all: it covers nothing the veils need to know.
     None,
+    /// The core veils it (both veils) as it redraws a skinned mesh: its
+    /// [`MeshRef`] posed by its bones, both faces, through the vertex stage
+    /// the scene drew it with (woozy or not). An item that is blended only
+    /// for its soft edge ([`FeatureItem::soft_edge`]) writes depth in the
+    /// scene unless it drifts, so the fog veil leaves it out then (#582,
+    /// #1744).
+    AsSkinned,
     /// The feature draws its coverage through
     /// [`draw_items`](RenderFeature::draw_items) with
     /// [`PassKind::FogVeil`] and [`PassKind::StyleVeil`], over the core's
@@ -390,6 +429,11 @@ pub struct FeatureItem {
     /// no [`mesh`](Self::mesh) says it here (particles: two an instance);
     /// one with a mesh counts the mesh's and leaves this 0.
     pub triangles: u32,
+    /// A blended item that is translucent only at its soft edge (#582): its
+    /// feature draws it writing depth unless it drifts, so the fog veil
+    /// leaves it out then (the composite fogs it as opaque). Asked only of
+    /// a kind whose coverage is [`Coverage::AsSkinned`].
+    pub soft_edge: bool,
 }
 
 /// A world box, min then max.
@@ -412,6 +456,45 @@ pub struct MeshRef {
     pub material: Option<Arc<wgpu::BindGroup>>,
     /// Both faces cast (glTF `doubleSided`).
     pub double_sided: bool,
+    /// Group 3 in the core's bone layout ([`FeatureLayouts::bones`]): the
+    /// pose an `AsSkinned` answer draws it in. Its vertices are then
+    /// [`SkinnedVertex`].
+    pub bones: Option<Arc<wgpu::BindGroup>>,
+    /// The pose its shadow is cast in, when not [`bones`](Self::bones).
+    pub shadow_bones: Option<Arc<wgpu::BindGroup>>,
+    /// Its transform and material as the core keeps them
+    /// ([`PrepareCx::mesh_binds`]): the core writes the transform for each
+    /// camera (and the drift of a woozy item) and the material's per-frame
+    /// flags, as it does its own draws', and keeps them while the item is
+    /// pushed. `None`: the feature writes its own at
+    /// [`camera`](RenderFeature::camera).
+    pub kept: Option<KeptBinds>,
+}
+
+/// A mesh draw's transform slot and material as the core's bind cache keeps
+/// them (#1744): what [`PrepareCx::mesh_binds`] and
+/// [`PrepareCx::shared_material`] hand back, for [`MeshRef::kept`].
+#[derive(Clone)]
+pub struct KeptBinds {
+    /// The bind cache's key, which the item keeps alive.
+    pub(crate) key: Option<(EntityId, u32)>,
+    /// Its slot, written each camera; `None` for a draw that reads
+    /// another's (an echo reads its entity's first part's).
+    pub(crate) transform: Option<crate::scene_renderer::TransformTarget>,
+    pub(crate) model_inv_transpose: [[f32; 4]; 4],
+    pub(crate) material: Arc<crate::scene_renderer::MaterialBuffer>,
+    pub(crate) material_key: u64,
+}
+
+impl KeptBinds {
+    /// These binds, reading another draw's transform rather than writing
+    /// one of their own (an echo reads its entity's): the core writes only
+    /// the material's flags.
+    pub fn without_transform(mut self) -> Self {
+        self.transform = None;
+        self.key = None;
+        self
+    }
 }
 
 /// One of a feature's draws as a pass hands it back.
@@ -424,6 +507,13 @@ pub struct FeatureDraw {
     pub bounds: Option<Aabb>,
     /// The triangles it draws with no mesh ([`FeatureItem::triangles`]).
     pub triangles: u32,
+    /// It drifts this frame (its kind answered [`KindAnswers::wooze`] and
+    /// its entity has a `shallow_wooze`): the core's passes redraw it
+    /// through the woozy vertex stage, and its feature draws it so in the
+    /// scene. The drift is in its kept transform slot.
+    pub woozy: bool,
+    /// [`FeatureItem::soft_edge`].
+    pub soft_edge: bool,
     /// Which feature, in the renderer's list.
     pub(crate) feature: u16,
     /// Its kind's slot in the draw list (every feature's kinds, in order).
@@ -455,6 +545,11 @@ pub enum PassKind {
     /// The style veil ([`targets::style_veil`]): single-sample, the scene's
     /// depth read-only.
     StyleVeil,
+    /// The wireframe views' lines, for a kind that answered
+    /// [`KindAnswers::wires`]: the overlay over the lit scene and the
+    /// wireframe-only mode, in the scene's pass (its format and sample
+    /// count; [`PipelineCx::scene_depth`] and `LessEqual`).
+    Wires,
 }
 
 /// The core's three shared layouts a feature's pipelines take groups 0 and
@@ -464,6 +559,10 @@ pub struct FeatureLayouts<'a> {
     pub transform: &'a wgpu::BindGroupLayout,
     pub material: &'a wgpu::BindGroupLayout,
     pub lights: &'a wgpu::BindGroupLayout,
+    /// Group 3 of a skinned mesh: its bones, one read-only storage buffer
+    /// of [`crate::MAX_BONES`] matrices (#1744). The core's, since every
+    /// pass's skinned stage binds it (ADR 0141 section 4).
+    pub bones: &'a wgpu::BindGroupLayout,
 }
 
 /// What [`build_pipelines`](RenderFeature::build_pipelines) builds against.
@@ -552,17 +651,121 @@ pub struct PrepareCx<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub layouts: FeatureLayouts<'a>,
+    /// The core's meshes: a skinned model's sub-meshes, by its asset name
+    /// ([`MeshCache::get_skinned`](crate::MeshCache::get_skinned), #1744).
+    pub meshes: &'a crate::MeshCache,
+    /// The debug view this frame ([`crate::DebugMode::Pbr`]: lit).
+    pub debug_mode: crate::DebugMode,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
+    pub(crate) core: crate::scene_renderer::CoreCx<'a>,
 }
 
 impl PrepareCx<'_> {
     /// One draw of this frame, of `kind`. Out of range, or an opaque kind
     /// given a blend (or the other way about), it is refused with a
-    /// warning in debug builds and dropped.
-    pub fn push(&mut self, kind: KindId, item: FeatureItem) {
-        self.sink.push(kind, item);
+    /// warning in debug builds and dropped. Whether it drifts this frame
+    /// ([`FeatureDraw::woozy`]; only a kind that answered
+    /// [`KindAnswers::wooze`] does).
+    pub fn push(&mut self, kind: KindId, item: FeatureItem) -> bool {
+        self.sink.push(kind, item)
+    }
+
+    /// Whether the debug view draws the wireframe's lines (the overlay or
+    /// wireframe-only): a kind that answered [`KindAnswers::wires`] makes
+    /// its edges then.
+    pub fn wireframes(&self) -> bool {
+        matches!(
+            self.debug_mode,
+            crate::DebugMode::WireframeOverlay | crate::DebugMode::WireframeOnly
+        )
+    }
+
+    /// The world matrix to draw `entity` with: `live`, or the one kept on
+    /// a motion hold's tick (#405), as the core's draws take theirs.
+    pub fn held_matrix(&mut self, entity: EntityId, live: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        self.core.motion_hold.matrix(entity, live)
+    }
+
+    /// `entity`'s bones on the GPU are this frame's (#405): a hold that
+    /// starts now keeps them for its tick. Call it for every entity with
+    /// bones of its own while [`motion_held`](Self::motion_held).
+    pub fn bones_shown(&mut self, entity: EntityId) {
+        self.core.motion_hold.bones_shown(entity);
+    }
+
+    /// Whether anything is drawn on ticks this frame (#405).
+    pub fn motion_held(&self) -> bool {
+        self.core.motion_hold.any()
+    }
+
+    /// `material` (a sub-mesh's, from its import) as the core reads a
+    /// model's under `entity`'s components (#1744).
+    pub fn model_material(
+        &self,
+        world: &FlintWorld,
+        entity: EntityId,
+        material: &flint_import::ImportedMaterial,
+    ) -> mesh::ModelMaterial {
+        crate::scene_renderer::SceneRenderer::model_material(
+            self.core.textures,
+            world,
+            entity,
+            material,
+        )
+    }
+
+    /// The binds of one mesh draw, `key` its own in the draw cache (`(entity,
+    /// mesh::FEATURE_KEY | n)`): its transform slot, made with `transform`
+    /// and written by the core for each camera, and `material`'s bind group,
+    /// shared with every draw of the same content. Kept while an item
+    /// carries [`MeshBinds::kept`](mesh::MeshBinds::kept).
+    pub fn mesh_binds(
+        &mut self,
+        key: (EntityId, u32),
+        transform: &TransformUniforms,
+        material: &mesh::ModelMaterial,
+    ) -> mesh::MeshBinds {
+        self.core.mesh_binds(self.device, key, transform, material)
+    }
+
+    /// `material`'s bind group alone, shared under `key` with every draw of
+    /// it (an echo's, at its own opacity): binds that read another draw's
+    /// transform ([`KeptBinds::without_transform`]).
+    pub fn shared_material(
+        &mut self,
+        material: &mesh::ModelMaterial,
+        key: u64,
+    ) -> (Arc<wgpu::BindGroup>, KeptBinds) {
+        self.core.shared_material(self.device, material, key)
+    }
+
+    /// A bind group over `bones` in the core's bone layout
+    /// ([`FeatureLayouts::bones`]).
+    pub fn bone_bind(&self, bones: &wgpu::Buffer) -> wgpu::BindGroup {
+        bone_bind(self.device, self.layouts.bones, bones)
     }
 }
+
+/// A bind group over `bones` in `layout`, the core's bone layout.
+pub fn bone_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    bones: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    use crate::gpu_counts::CountedDevice;
+    device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: bones.as_entire_binding(),
+        }],
+        label: Some("Skinned Draw Bone Bind Group"),
+    })
+}
+
+/// A mesh draw's material and binds, from the core (#1744).
+#[path = "feature_mesh.rs"]
+pub mod mesh;
 
 /// A camera's uniforms, at each `encode_to`.
 pub struct CameraCx<'a> {
@@ -604,6 +807,87 @@ pub struct PassCx<'p, 'e> {
 }
 
 // ── Inputs ────────────────────────────────────────────────────────────
+
+/// What [`capture`](RenderFeature::capture) is handed: the world to name
+/// entities by, and the captured frame's encoder for its GPU copies.
+pub struct CaptureCx<'a> {
+    pub world: Option<&'a FlintWorld>,
+    pub(crate) copies: Option<GpuCopies<'a>>,
+    /// Each file's bytes asked for so far, its next copy's offset.
+    sizes: std::collections::BTreeMap<String, u64>,
+}
+
+/// The frame's encoder and where a capture's copies go.
+pub(crate) struct GpuCopies<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub staged: &'a mut Vec<crate::frame_replay::StagedFile>,
+}
+
+impl<'a> CaptureCx<'a> {
+    pub(crate) fn new(world: Option<&'a FlintWorld>, copies: Option<GpuCopies<'a>>) -> Self {
+        Self {
+            world,
+            copies,
+            sizes: Default::default(),
+        }
+    }
+
+    /// `id`'s name in the world, else `#<id>`.
+    pub fn name(&self, id: EntityId) -> String {
+        self.world
+            .and_then(|w| w.get_name(id))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("#{}", id.0))
+    }
+
+    /// Append `buffer`'s bytes to its file `file` (a plain name): copied in
+    /// the frame's encoder after its last draw, so they hold what it drew
+    /// with, and read back with its images. The byte offset they start at
+    /// in the file; `None` for a buffer made without `COPY_SRC`, which
+    /// isn't copied. A frame only described copies nothing and says the
+    /// offsets all the same.
+    pub fn copy(&mut self, file: &str, buffer: &wgpu::Buffer) -> Option<u64> {
+        if !buffer.usage().contains(wgpu::BufferUsages::COPY_SRC) {
+            return None;
+        }
+        let size = self.sizes.entry(file.to_string()).or_default();
+        let offset = *size;
+        *size += buffer.size();
+        if let Some(c) = &mut self.copies {
+            c.staged.push(crate::frame_replay::StagedFile::copy(
+                c.device, c.encoder, file, buffer,
+            ));
+        }
+        Some(offset)
+    }
+
+    /// Whether this capture copies (a kept frame) or only describes.
+    pub fn copies(&self) -> bool {
+        self.copies.is_some()
+    }
+}
+
+/// What [`restore`](RenderFeature::restore) is handed.
+pub struct RestoreCx<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub world: &'a FlintWorld,
+    /// The core's meshes (a skinned asset's shared bone buffer, #1744).
+    pub meshes: &'a crate::MeshCache,
+}
+
+/// Where a replay reads a feature's renderer state from.
+#[derive(Clone, Copy, Debug)]
+pub enum RestoreSection<'a> {
+    /// The section its [`capture`](RenderFeature::capture) wrote.
+    Written(&'a serde_json::Value),
+    /// A capture made before features had sections: the core's old fields
+    /// (#1744: rig reads `skinning`, `asset_bones`, `part_tints`,
+    /// `part_softness` and `echo_lighten` from them). ADR 0141 section 9
+    /// keeps it until a version removes it.
+    Legacy(&'a crate::frame_replay::ReplayRenderer),
+}
 
 /// A feature's input as a replay holds it: owned, lent to the frame by
 /// [`FeatureInputs::give_owned`].

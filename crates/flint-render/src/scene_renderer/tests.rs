@@ -148,7 +148,6 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         MainPipe::TerrainDebug,
         MainPipe::TerrainUnderLines,
         MainPipe::Line,
-        MainPipe::SkinnedSoftEdge,
         MainPipe::Billboard,
     ];
     for woozy in bools {
@@ -157,16 +156,10 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
                 woozy,
                 double_sided,
             });
-            main.push(MainPipe::Skinned {
-                woozy,
-                double_sided,
-            });
         }
         for mode in modes {
             main.push(MainPipe::MeshBlended { woozy, mode });
-            main.push(MainPipe::SkinnedBlended { woozy, mode });
         }
-        main.push(MainPipe::Echo { lighten: woozy });
     }
     let mut casters = Vec::new();
     for woozy in bools {
@@ -191,6 +184,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    // The particles' four are their feature's since #1738
-    assert_eq!(names.len(), 28 + 8);
+    // The particles' four are their feature's since #1738, the skinned
+    // meshes' and echoes' thirteen the rig's since #1744
+    assert_eq!(names.len(), 15 + 8);
 }

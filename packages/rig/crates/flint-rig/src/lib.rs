@@ -16,8 +16,12 @@
 //! Its `player` feature is the package's player part (`player::PACKAGE`):
 //! both kinds on animation's `ClipKinds` point, a spawned model's skeleton,
 //! and the still's IK. Its `cli` feature is the model previewer, `flint
-//! edit <model>.glb` (`cli::extensions()`). GPU skinning stays in
-//! flint-render until Phase 4, fed bone matrices as plain data.
+//! edit <model>.glb` (`cli::extensions()`). Its `render` feature is GPU
+//! skinning (ADR 0141, #1744): [`render::RigFeature`], the skinned
+//! pipelines, each entity's bones and the skinned draws, on the renderer's
+//! render-feature seam, which the player part registers; flint-render keeps
+//! only the skinned vertex stage and the bone layout every pass redraws
+//! through.
 
 pub mod blend;
 #[cfg(test)]
@@ -33,6 +37,9 @@ pub mod skeleton;
 
 #[cfg(feature = "player")]
 pub mod player;
+
+#[cfg(feature = "render")]
+pub mod render;
 
 #[cfg(feature = "cli")]
 pub mod cli;

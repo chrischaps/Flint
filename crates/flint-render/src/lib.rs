@@ -65,7 +65,6 @@ pub mod render_stats;
 mod scene_renderer;
 pub(crate) mod selection_outline;
 pub(crate) mod shadow;
-pub(crate) mod skinned_pipeline;
 pub(crate) mod sky_pipeline;
 pub(crate) mod skybox_pipeline;
 pub mod split_view;
@@ -111,6 +110,8 @@ pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
+/// The most bones one skinned mesh's buffer holds.
+pub use pipeline::MAX_BONES;
 pub use postprocess::{post_process_config_from_def, PostProcessConfig, HDR_FORMAT};
 pub use primitives::{
     create_box_mesh, create_plane_mesh, generate_normal_arrows, generate_skeleton_lines,
@@ -126,8 +127,6 @@ pub use scene_renderer::{
     LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
     SceneRenderer, SplineCollider, SteppedPass, TerrainSplat, View2d, DEFAULT_CLEAR_COLOR,
 };
-/// The most bones one skinned mesh's buffer holds.
-pub use skinned_pipeline::MAX_BONES;
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
 
@@ -307,12 +306,6 @@ mod tests {
     fn sky_shader_wgsl_parses() {
         let source = include_str!("sky_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("sky_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn skinned_wire_shader_wgsl_parses() {
-        let source = crate::wgsl_sources::WIRE;
-        naga::front::wgsl::parse_str(source).expect("skinned_wire_shader.wgsl failed to parse");
     }
 
     #[test]

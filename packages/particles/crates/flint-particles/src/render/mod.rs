@@ -58,6 +58,8 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::Own,
     styled: false,
     selectable: false,
+    wooze: false,
+    wires: false,
 }];
 
 /// The file a capture keeps the frame's packed instances in.
@@ -195,6 +197,7 @@ impl RenderFeature for ParticlesFeature {
                     bounds: None,
                     // Instanced quads, two triangles each
                     triangles: d.instance_count * 2,
+                    soft_edge: false,
                 },
             );
         }
@@ -249,6 +252,8 @@ impl RenderFeature for ParticlesFeature {
                     Some(v) => &v.style_alpha,
                     None => return,
                 },
+                // Its kind draws no wireframe (`wires: false`)
+                PassKind::Wires => return,
             };
             cx.pass.set_pipeline(pipeline);
             cx.pass
@@ -261,11 +266,18 @@ impl RenderFeature for ParticlesFeature {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 
     fn capture_input(
         &self,

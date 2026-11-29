@@ -13,7 +13,7 @@
 //! the main pass and the style mask draw in, so a pass that walks the whole
 //! list walks it in that order and the main pass draws a layer at a time.
 
-use super::{DrawCall, EchoDrawCall, SkinnedDrawCall};
+use super::DrawCall;
 use crate::billboard_pipeline::BillboardDrawCall;
 use crate::pipeline::BlendMode;
 use crate::wooze_pipeline::ShallowWoozeUniforms;
@@ -25,11 +25,6 @@ pub(super) enum Draw {
     /// A model's sub-mesh or a procedural box, opaque or blended, or a
     /// wireframe box (`DrawCall::is_wireframe`).
     Static(DrawCall),
-    /// A skinned mesh's sub-mesh, posed by its bone bind group.
-    Skinned(SkinnedDrawCall),
-    /// One part of one echo of a living prop (#228): its entity's skinned
-    /// mesh under the echo's bones, translucent, writing no depth.
-    Echo(EchoDrawCall),
     /// A camera-facing sprite, cut out at half alpha, writing depth.
     Billboard(BillboardDrawCall),
     /// Chunk `n` of the bound terrain (`TerrainRenderer::draws`), which
@@ -46,8 +41,6 @@ impl Draw {
         match self {
             Draw::Static(d) if d.is_wireframe => "Wire box",
             Draw::Static(_) => "Static",
-            Draw::Skinned(_) => "Skinned",
-            Draw::Echo(_) => "Echo",
             Draw::Billboard(_) => "Billboard",
             Draw::Terrain(_) => "Terrain chunk",
             Draw::Feature(d) => d.answers.name,
@@ -163,10 +156,7 @@ impl DrawItem {
             Draw::Terrain(_) => Layer::Terrain,
             Draw::Static(_) if opaque => Layer::OpaqueStatic,
             Draw::Static(_) => Layer::BlendedStatic,
-            Draw::Skinned(_) if opaque => Layer::OpaqueSkinned,
-            Draw::Skinned(_) => Layer::BlendedSkinned,
             Draw::Billboard(_) => Layer::Billboard,
-            Draw::Echo(_) => Layer::Echo,
             Draw::Feature(d) => return Slot::Kind(d.slot),
         })
     }
@@ -229,21 +219,16 @@ impl DrawItem {
 
 /// The groups the list is kept in, in the order the main pass draws them
 /// (the main pass draws other things between them: grass and the ocean
-/// after the terrain, the grid after the billboards, 2D sprites before the
-/// blended statics).
+/// after the terrain, the features' kinds at their bands (rig's skinned
+/// meshes after the opaque statics, #1744), the grid after the billboards,
+/// 2D sprites before the blended statics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     Terrain,
     OpaqueStatic,
-    OpaqueSkinned,
     Billboard,
     /// Sorted back to front for each camera.
     BlendedStatic,
-    /// Sorted back to front for each camera.
-    BlendedSkinned,
-    /// Sorted back to front by their entity's origin for each camera; an
-    /// entity's echoes keep their order (farthest from now first).
-    Echo,
 }
 
 impl Layer {
@@ -252,23 +237,17 @@ impl Layer {
         match self {
             Layer::Terrain => "Terrain",
             Layer::OpaqueStatic => "Opaque static",
-            Layer::OpaqueSkinned => "Opaque skinned",
             Layer::Billboard => "Billboards",
             Layer::BlendedStatic => "Blended static",
-            Layer::BlendedSkinned => "Blended skinned",
-            Layer::Echo => "Echoes",
         }
     }
 
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 4;
     pub const ALL: [Layer; Layer::COUNT] = [
         Layer::Terrain,
         Layer::OpaqueStatic,
-        Layer::OpaqueSkinned,
         Layer::Billboard,
         Layer::BlendedStatic,
-        Layer::BlendedSkinned,
-        Layer::Echo,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -280,12 +259,7 @@ impl Layer {
     fn extracted(self) -> bool {
         match self {
             Layer::Terrain => false,
-            Layer::OpaqueStatic
-            | Layer::OpaqueSkinned
-            | Layer::Billboard
-            | Layer::BlendedStatic
-            | Layer::BlendedSkinned
-            | Layer::Echo => true,
+            Layer::OpaqueStatic | Layer::Billboard | Layer::BlendedStatic => true,
         }
     }
 }
@@ -326,17 +300,14 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 10] = [
+pub(super) const CORE_ORDER: [(Stage, Slot); 7] = [
     (Stage::Ground, Slot::Layer(Layer::Terrain)),
     (Stage::Ground, Slot::Grass),
     (Stage::Water, Slot::Water),
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
-    (Stage::Opaque, Slot::Layer(Layer::OpaqueSkinned)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
     (Stage::Sprites, Slot::Sprites),
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
-    (Stage::Blended, Slot::Layer(Layer::BlendedSkinned)),
-    (Stage::Blended, Slot::Layer(Layer::Echo)),
 ];
 
 /// The frame's draws, a vector a layer and one a feature kind, each kept
@@ -345,8 +316,8 @@ pub(super) struct DrawList {
     layers: [Vec<DrawItem>; Layer::COUNT],
     /// Each feature kind's items (ADR 0141), by kind slot.
     kinds: Vec<Vec<DrawItem>>,
-    /// Which kinds sort back to front for each camera.
-    kind_sorts: Vec<bool>,
+    /// How each kind sorts for each camera.
+    kind_sorts: Vec<crate::feature::Sort>,
     /// The scene pass's order: every layer once, every kind once, and the
     /// draws between them that are no item.
     order: Vec<(Stage, Slot)>,
@@ -386,9 +357,8 @@ impl Default for DrawList {
 
 impl DrawList {
     /// The features' kinds and the order with them in it, from the
-    /// renderer's features at its build. `sorts[k]`: kind `k` sorts back to
-    /// front.
-    pub fn set_kinds(&mut self, order: Vec<(Stage, Slot)>, sorts: Vec<bool>) {
+    /// renderer's features at its build. `sorts[k]`: how kind `k` sorts.
+    pub fn set_kinds(&mut self, order: Vec<(Stage, Slot)>, sorts: Vec<crate::feature::Sort>) {
         self.kinds = sorts.iter().map(|_| Vec::new()).collect();
         self.kind_sorts = sorts;
         self.order = order;
@@ -570,11 +540,9 @@ impl DrawList {
         };
         match item.draw {
             Draw::Terrain(n) => label.mark(pass, format_args!("{who} · Terrain chunk {n}")),
-            Draw::Static(_)
-            | Draw::Skinned(_)
-            | Draw::Echo(_)
-            | Draw::Billboard(_)
-            | Draw::Feature(_) => label.mark(pass, format_args!("{who} · {}", item.draw.kind())),
+            Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => {
+                label.mark(pass, format_args!("{who} · {}", item.draw.kind()))
+            }
         }
     }
 
@@ -595,10 +563,6 @@ impl DrawList {
         &self.layers[layer.index()]
     }
 
-    pub fn layer_mut(&mut self, layer: Layer) -> &mut Vec<DrawItem> {
-        &mut self.layers[layer.index()]
-    }
-
     /// How many items there are, in every layer and kind.
     pub fn len(&self) -> usize {
         self.layers
@@ -606,6 +570,11 @@ impl DrawList {
             .chain(self.kinds.iter())
             .map(Vec::len)
             .sum()
+    }
+
+    /// Every feature kind's item, in slot order.
+    pub fn feature_items(&self) -> impl Iterator<Item = &DrawItem> {
+        self.kinds.iter().flatten()
     }
 
     /// Every item, in the scene pass's order.
@@ -653,22 +622,21 @@ impl DrawList {
         );
     }
 
-    /// Back-to-front order for this camera of the three blended layers,
-    /// by squared distance from `camera` (stable, so equally far items keep
-    /// their order: an entity's parts, an entity's echoes).
+    /// Back-to-front order for this camera of the blended layer and the
+    /// kinds that sort, by squared distance from `camera` (stable, so
+    /// equally far items keep their order: an entity's parts, an entity's
+    /// echoes).
     pub fn sort_blended(&mut self, camera: [f32; 3]) {
         flint_core::scope!("sort_blended");
         let distance = |p: [f32; 3]| {
             let (dx, dy, dz) = (p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]);
             dx * dx + dy * dy + dz * dz
         };
-        for layer in [Layer::BlendedStatic, Layer::BlendedSkinned, Layer::Echo] {
-            let items = &mut self.layers[layer.index()];
+        {
+            let items = &mut self.layers[Layer::BlendedStatic.index()];
             for item in items.iter_mut() {
                 match &mut item.draw {
                     Draw::Static(d) => d.sort_depth = distance(origin(&d.model)),
-                    Draw::Skinned(d) => d.sort_depth = distance(origin(&d.model)),
-                    Draw::Echo(d) => d.sort_depth = distance(d.origin),
                     Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
                 }
             }
@@ -679,36 +647,31 @@ impl DrawList {
             items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
         }
         // A feature's kinds that answered `Sort::BackToFront`, by their
-        // bounds' centres (ADR 0141)
-        for (items, sorts) in self.kinds.iter_mut().zip(&self.kind_sorts) {
-            if !*sorts {
+        // bounds' centres, or `Sort::ByOrigin`, by their mesh's (ADR 0141,
+        // #1744: rig's blended skinned meshes and echoes)
+        use crate::feature::Sort;
+        for (items, sort) in self.kinds.iter_mut().zip(&self.kind_sorts) {
+            if *sort == Sort::Kept {
                 continue;
             }
             for item in items.iter_mut() {
                 if let Draw::Feature(d) = &mut item.draw {
-                    d.sort_depth = d.bounds.map_or(0.0, |(min, max)| {
-                        distance([
-                            (min[0] + max[0]) * 0.5,
-                            (min[1] + max[1]) * 0.5,
-                            (min[2] + max[2]) * 0.5,
-                        ])
-                    });
+                    d.sort_depth = match sort {
+                        Sort::ByOrigin => {
+                            d.mesh.as_ref().map_or(0.0, |m| distance(origin(&m.model)))
+                        }
+                        Sort::BackToFront | Sort::Kept => d.bounds.map_or(0.0, |(min, max)| {
+                            distance([
+                                (min[0] + max[0]) * 0.5,
+                                (min[1] + max[1]) * 0.5,
+                                (min[2] + max[2]) * 0.5,
+                            ])
+                        }),
+                    };
                 }
             }
             items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
         }
-    }
-}
-
-/// An echo's place among its entity's echoes, which draw in that order.
-pub(super) fn echo_order(item: &DrawItem) -> usize {
-    match &item.draw {
-        Draw::Echo(d) => d.echo,
-        Draw::Static(_)
-        | Draw::Skinned(_)
-        | Draw::Billboard(_)
-        | Draw::Terrain(_)
-        | Draw::Feature(_) => 0,
     }
 }
 
@@ -731,8 +694,6 @@ fn origin(model: &[[f32; 4]; 4]) -> [f32; 3] {
 fn sort_depth(item: &DrawItem) -> f32 {
     match &item.draw {
         Draw::Static(d) => d.sort_depth,
-        Draw::Skinned(d) => d.sort_depth,
-        Draw::Echo(d) => d.sort_depth,
         Draw::Feature(d) => d.sort_depth,
         Draw::Billboard(_) | Draw::Terrain(_) => 0.0,
     }
