@@ -20,7 +20,7 @@ use crate::errors::Failure;
 use flint_core::callbacks::{self as cb, Callback};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_runtime::GameEvent;
+use flint_runtime::{Contact, GameEvent};
 
 impl ScriptEngine {
     /// Call `callback` with `args` on `entity`'s script, as the entity the
@@ -203,9 +203,15 @@ impl ScriptEngine {
 
         for event in events {
             match event {
-                GameEvent::CollisionStarted { entity_a, entity_b } => {
-                    self.call_collision(*entity_a, *entity_b);
-                    self.call_collision(*entity_b, *entity_a);
+                GameEvent::CollisionStarted {
+                    entity_a,
+                    entity_b,
+                    contact,
+                } => {
+                    // Each side reads the normal pushing it away from the other
+                    let towards_a = contact.map(Contact::flipped);
+                    self.call_collision(*entity_a, *entity_b, towards_a);
+                    self.call_collision(*entity_b, *entity_a, *contact);
                 }
                 GameEvent::CollisionEnded { entity_a, entity_b } => {
                     self.call_collision_exit(*entity_a, *entity_b);
@@ -232,9 +238,23 @@ impl ScriptEngine {
         }
     }
 
-    fn call_collision(&mut self, entity: EntityId, other: EntityId) {
-        if self.defines(entity, |s| s.defines(Callback::Collision)) {
-            self.call(entity, cb::ON_COLLISION, (other.raw() as i64,));
+    /// `on_collision(other)`, or `on_collision(other, contact)` to a script
+    /// that takes the contact (#1772); `contact`'s normal points away from
+    /// `other`, towards `entity`.
+    fn call_collision(&mut self, entity: EntityId, other: EntityId, contact: Option<Contact>) {
+        let takes = self
+            .scripts
+            .get(&entity)
+            .and_then(|s| s.takes(Callback::Collision));
+        match takes {
+            Some(2) => {
+                let map = contact_map(contact.unwrap_or_default());
+                self.call(entity, cb::ON_COLLISION, (other.raw() as i64, map));
+            }
+            Some(_) => {
+                self.call(entity, cb::ON_COLLISION, (other.raw() as i64,));
+            }
+            None => {}
         }
     }
 
@@ -426,4 +446,24 @@ pub(super) fn name_of(script: &ScriptInstance, entity: EntityId) -> String {
     } else {
         script.entity_name.clone()
     }
+}
+
+/// `on_collision`'s second argument (#1772): `#{x, y, z, nx, ny, nz,
+/// impulse}`, all floats, the point and normal in world space.
+pub(crate) fn contact_map(contact: Contact) -> rhai::Dynamic {
+    let [x, y, z] = contact.point;
+    let [nx, ny, nz] = contact.normal;
+    let mut map = rhai::Map::new();
+    for (key, value) in [
+        ("x", x),
+        ("y", y),
+        ("z", z),
+        ("nx", nx),
+        ("ny", ny),
+        ("nz", nz),
+        ("impulse", contact.impulse),
+    ] {
+        map.insert(key.into(), rhai::Dynamic::from_float(f64::from(value)));
+    }
+    rhai::Dynamic::from_map(map)
 }

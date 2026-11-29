@@ -9,9 +9,7 @@
 //! never what the last scene left. What tears the last scene down is
 //! `teardown_current_scene` in `transition.rs`.
 
-use super::scene_loading::{
-    build_model_load_config, load_scripts_from_world, terrain_surface, LoadedGrassInfo,
-};
+use super::scene_loading::{build_model_load_config, load_scripts_from_world, LoadedGrassInfo};
 use super::PlayerApp;
 use anyhow::Result;
 use flint_core::frame_notes::{self, NoteKind};
@@ -158,7 +156,7 @@ impl PlayerApp {
                         scope: &self.kept_asset_scope(),
                     },
                 );
-                self.keep_scene_ground(ground);
+                self.core.keep_scene_ground(ground);
                 // ...and on its made meshes (#1769): the triangles its
                 // `mesh` and `convex` colliders name, made with no GPU
                 let config = build_model_load_config(
@@ -332,35 +330,12 @@ impl PlayerApp {
             self.scene.post_process.as_ref(),
         );
 
-        self.keep_scene_ground(ground);
+        self.core.keep_scene_ground(ground);
         bound.grass.map(|grass| LoadedGrassInfo {
             config: grass.config,
             terrain_entity_name: grass.entity_name,
             component: grass.component,
         })
-    }
-
-    /// The ground the bind made (#1623), or with no renderer the packages'
-    /// ground readers (#1343): its surface (a heightfield collider, #1219,
-    /// for the physics package, #1617), and the run resource the terrain
-    /// package's subsystem hands its scripts (`terrain_height`). None: the
-    /// last scene's goes.
-    fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
-        match ground {
-            Some(ground) => {
-                self.core
-                    .resources
-                    .get_or_insert_with(Surfaces::default)
-                    .grids
-                    .push(terrain_surface(&ground));
-                self.core.resources.insert(ground);
-            }
-            None => {
-                self.core
-                    .resources
-                    .remove::<flint_geometry::ground::SceneGround>();
-            }
-        }
     }
 
     /// Physics, audio, animation, particles and scripts, in that order. The

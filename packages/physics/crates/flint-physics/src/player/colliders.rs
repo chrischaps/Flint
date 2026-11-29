@@ -11,6 +11,16 @@
 //! `flint_import::import_gltf_geometry`, which skips the textures; a model
 //! used by several colliders is read once a scene.
 //!
+//! **A model's file, for an entity that came later** (#1777). A script's
+//! `spawn_entity` with a `model` and a `mesh` or `convex` collider was never
+//! in a request, so its body was a box of `size`. [`Colliders`] keeps the
+//! scene's search and every file it read, and [`Colliders::refresh`] asks
+//! the file for a spawned collider that has no triangles yet, before the
+//! step that makes its body: a model the scene already read is handed over
+//! from the cache (the same `Arc`, so one shape for every crate of it), and
+//! a name with no file is looked for once a scene, quietly (a spec the
+//! queue makes later, or a missing model the body's own warning names).
+//!
 //! **A made mesh** (catalog > procgen > file, #32). An asset maker leaves
 //! each mesh's triangles in the kernel's
 //! [`MadeTriangles`](flint_package::surfaces::MadeTriangles) by name before
@@ -61,6 +71,14 @@ pub struct Colliders {
     walked_at: Option<(u64, u64, u64)>,
     /// Entities told their runtime mesh keeps no triangles
     warned: HashSet<EntityId>,
+    /// Where the scene's models are found (the scene's entry's search, a
+    /// chunk's catalog names laid in), for an entity spawned later
+    search: Option<ModelLoadConfig>,
+    /// Each model name's file, or `None` when the search found none
+    found: HashMap<String, Option<PathBuf>>,
+    /// Each model file's triangles, read once a scene (`None`: it didn't
+    /// read)
+    files: HashMap<PathBuf, Option<Arc<ColliderMesh>>>,
 }
 
 /// The package's `scene_read`: which model each mesh collider takes its
@@ -83,6 +101,29 @@ impl Colliders {
     pub(crate) fn walk_again(&mut self) {
         self.walked_at = None;
         self.warned.clear();
+    }
+
+    /// A scene is entered (`entering`) or a chunk loaded: keep the search
+    /// its models were found by, for what spawns later. A new scene forgets
+    /// the last one's files; a chunk adds its catalog's names.
+    pub(crate) fn keep_search(&mut self, config: Option<&ModelLoadConfig>, entering: bool) {
+        if entering {
+            self.search = config.cloned();
+            self.found.clear();
+            self.files.clear();
+            return;
+        }
+        match (self.search.as_mut(), config) {
+            (Some(kept), Some(config)) => {
+                for (name, path) in &config.overrides {
+                    kept.overrides
+                        .entry(name.clone())
+                        .or_insert_with(|| path.clone());
+                }
+            }
+            (None, config) => self.search = config.cloned(),
+            (Some(_), None) => {}
+        }
     }
 
     /// Whether [`refresh`](Self::refresh) has anything to look at: the
@@ -168,10 +209,21 @@ impl Colliders {
         else {
             return;
         };
-        let mesh = if runtime {
-            self.runtime_mesh(entity, name, world, renderer)
+        let holds = physics.collider_mesh_of(entity).is_some();
+        let (mesh, from) = if runtime {
+            (
+                self.runtime_mesh(entity, name, world, renderer),
+                "runtime mesh",
+            )
+        } else if let Some(mesh) = made.get(name).filter(|_| !self.catalog_names(name)) {
+            // An asset maker's (procgen's, #1557): physics names none
+            (Some(mesh.clone()), "made mesh")
+        } else if !holds {
+            // An entity that came after the scene's read (#1777): its
+            // model's file, as the read would have handed it
+            (self.file_mesh(name, false), "model file")
         } else {
-            made.get(name).cloned()
+            return;
         };
         let Some(mesh) = mesh else {
             return;
@@ -183,13 +235,67 @@ impl Colliders {
             return;
         }
         tracing::debug!(target: "load", kind = "collider",
-            "Collider mesh: {} '{name}' for {} ({} triangles)",
-            // An asset maker's (procgen's, #1557): physics names none
-            if runtime { "runtime mesh" } else { "made mesh" },
+            "Collider mesh: {from} '{name}' for {} ({} triangles)",
             world.get_name(entity).unwrap_or("?"),
             mesh.triangles.len()
         );
         physics.set_collider_mesh(entity, mesh);
+    }
+
+    /// Whether the catalog names a file for `name`, which comes before a
+    /// made mesh of the name.
+    fn catalog_names(&self, name: &str) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| search.overrides.contains_key(name))
+    }
+
+    /// The triangles of the model `name`'s file, by the kept search: looked
+    /// for and read once a scene. A model not found is warned about with
+    /// every path tried only when `warn` (the scene's read); a later
+    /// entity's stays quiet, since a spec the queue hasn't made yet has no
+    /// file either, and its body's warning names the box. A file that
+    /// doesn't read is warned about once.
+    fn file_mesh(&mut self, name: &str, warn: bool) -> Option<Arc<ColliderMesh>> {
+        let search = self.search.as_ref()?;
+        let path = self
+            .found
+            .entry(name.to_string())
+            .or_insert_with(|| match resolve_model_path(search, name) {
+                Ok(path) => Some(path),
+                Err(missing) => {
+                    if warn {
+                        tracing::warn!("collider: {}", search.not_found_text(&missing));
+                    } else {
+                        tracing::debug!(target: "load", kind = "collider",
+                            "Collider mesh: no file for '{name}'"
+                        );
+                    }
+                    None
+                }
+            })
+            .clone()?;
+        self.files
+            .entry(path)
+            .or_insert_with_key(|path| match flint_import::import_gltf_geometry(path) {
+                Ok(model) => {
+                    let (positions, triangles) = model.triangles();
+                    tracing::debug!(target: "load", kind = "collider",
+                        "Collider mesh: {} ({} triangles)",
+                        flint_core::project::shown(path),
+                        triangles.len()
+                    );
+                    Some(Arc::new(ColliderMesh {
+                        positions,
+                        triangles,
+                    }))
+                }
+                Err(e) => {
+                    tracing::warn!("collider: {}: {e}", flint_core::project::shown(path));
+                    None
+                }
+            })
+            .clone()
     }
 
     /// The triangles of the runtime mesh `name`, from its ray target. `None`
@@ -234,58 +340,47 @@ impl Colliders {
     }
 }
 
-/// The triangles of each requested model, handed to `physics`: a made mesh
-/// of the name first (unless the catalog names a file for it), then the
-/// model's file. A model that isn't found is warned about with every path
-/// tried; one that doesn't read is warned about with why.
+/// [`Colliders::hand_over`] for a host with no run's `Colliders` to keep
+/// the search in: a capture's physics view (#1770), which makes its own
+/// simulation from the world and finds the models by `config`.
 pub(crate) fn hand_over(
     physics: &mut PhysicsSystem,
     requests: &[(EntityId, String)],
     config: &ModelLoadConfig,
     made: &MadeTriangles,
 ) {
-    let mut read: HashMap<PathBuf, Option<Arc<ColliderMesh>>> = HashMap::new();
-    for (entity, asset) in requests {
-        if !config.overrides.contains_key(asset) {
-            if let Some(mesh) = made.get(asset) {
-                tracing::debug!(target: "load", kind = "collider",
-                    "Collider mesh: made mesh '{asset}' ({} triangles)",
-                    mesh.triangles.len()
-                );
-                physics.set_collider_mesh(*entity, mesh.clone());
-                continue;
-            }
-        }
-        let path = match resolve_model_path(config, asset) {
-            Ok(path) => path,
-            Err(missing) => {
-                tracing::warn!("collider: {}", config.not_found_text(&missing));
-                continue;
-            }
-        };
-        let mesh = read
-            .entry(path.clone())
-            .or_insert_with(|| match flint_import::import_gltf_geometry(&path) {
-                Ok(model) => {
-                    let (positions, triangles) = model.triangles();
+    let mut once = Colliders::default();
+    once.keep_search(Some(config), true);
+    once.hand_over(physics, requests, made);
+}
+
+impl Colliders {
+    /// The triangles of each requested model, handed to `physics`: a made
+    /// mesh of the name first (unless the catalog names a file for it),
+    /// then the model's file, by the search
+    /// [`keep_search`](Self::keep_search) kept. A model that isn't found is
+    /// warned about with every path tried; one that doesn't read is warned
+    /// about with why.
+    pub(crate) fn hand_over(
+        &mut self,
+        physics: &mut PhysicsSystem,
+        requests: &[(EntityId, String)],
+        made: &MadeTriangles,
+    ) {
+        for (entity, asset) in requests {
+            if !self.catalog_names(asset) {
+                if let Some(mesh) = made.get(asset) {
                     tracing::debug!(target: "load", kind = "collider",
-                        "Collider mesh: {} ({} triangles)",
-                        flint_core::project::shown(&path),
-                        triangles.len()
+                        "Collider mesh: made mesh '{asset}' ({} triangles)",
+                        mesh.triangles.len()
                     );
-                    Some(Arc::new(ColliderMesh {
-                        positions,
-                        triangles,
-                    }))
+                    physics.set_collider_mesh(*entity, mesh.clone());
+                    continue;
                 }
-                Err(e) => {
-                    tracing::warn!("collider: {}: {e}", flint_core::project::shown(&path));
-                    None
-                }
-            })
-            .clone();
-        if let Some(mesh) = mesh {
-            physics.set_collider_mesh(*entity, mesh);
+            }
+            if let Some(mesh) = self.file_mesh(asset, true) {
+                physics.set_collider_mesh(*entity, mesh);
+            }
         }
     }
 }

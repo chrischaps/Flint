@@ -5,8 +5,9 @@
 //! ground and mask), and the count read back for stats a frame or so late.
 //! The methods that build and drive it stay `SceneRenderer`'s (they read
 //! its pipelines, layouts and shadow pass), here as an `impl` block with
-//! their bodies as written. The host's clock is still `grass_time`, and
-//! the woozy comb `grass_wooze`, until #739.
+//! their bodies as written. The host's clock comes in as `grass_time`, and
+//! the woozy comb as `grass_wooze` (#739). Both are grass's inputs, not the
+//! wooze vertex stage's, and leave with grass (#1742).
 
 use super::*;
 use crate::grass_pipeline::{
@@ -66,7 +67,8 @@ pub(crate) struct GrassRenderer {
 
 impl SceneRenderer {
     /// Initialize grass GPU resources for the loaded terrain.
-    /// Call after load_terrain() when grass is enabled.
+    /// The terrain package's binder calls it after loading the terrain,
+    /// when grass is enabled.
     #[allow(clippy::too_many_arguments)]
     pub fn load_grass(
         &mut self,

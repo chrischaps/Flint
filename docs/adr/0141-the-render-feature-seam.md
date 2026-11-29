@@ -351,6 +351,14 @@ reason this stays goes into `crates/flint-render/CLAUDE.md`. The names stay
 too (`wooze`, `ShallowWoozeDraw` in `flint_core::field_frame`). #1746's
 names check takes them as plain data, as it takes `BoilFrame`.
 
+**As built (#1743).** Nothing moved. The reason is now beside the code:
+`wooze_pipeline.rs`'s module doc and `crates/flint-render/CLAUDE.md`'s
+"Wooze's vertex stage stays the core's". Its pay-nothing claim is the
+existing test `a_scene_without_it_builds_none_of_it_and_one_with_it_only_what_it_uses`,
+and only living's subsystem, the viewer's `living` feature and a replay
+fill `FrameInputs::shallow_wooze`. The comb stays in #1742's scope, which
+already lists `grass_wooze` and the `[with.living]` part.
+
 ### 5. Pipelines: built in `ScenePipelines::build`, and the bind group budget
 
 `ScenePipelines` keeps the core's pipelines by name (`main`, `billboard`,

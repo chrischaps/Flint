@@ -300,6 +300,15 @@ impl HeadlessGame {
         );
     }
 
+    /// The ground the capture's bind made (#1623: the terrain package's
+    /// scene binder hands it back), kept as the player keeps it (#1731), so
+    /// the terrain's subsystem gives the scripts the ground and
+    /// `terrain_height` reads what the player reads. Call it before
+    /// [`start_subsystems`](Self::start_subsystems), which builds them.
+    pub fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
+        self.core.keep_scene_ground(ground);
+    }
+
     /// The run's resources (ADR 0137 decision 2): what a package's render
     /// part reads and leaves for its subsystem (living's props, the
     /// capture's wooze field, #1558).

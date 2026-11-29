@@ -149,6 +149,7 @@ fn a_scripts_event_crosses_a_transition_and_the_old_scenes_contacts_do_not() {
         app.core.events.push(GameEvent::CollisionStarted {
             entity_a: ball,
             entity_b: floor,
+            contact: None,
         });
         app.fire_event("kept".into(), toml::Value::Integer(9));
 
