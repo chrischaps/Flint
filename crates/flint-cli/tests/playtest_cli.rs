@@ -1147,3 +1147,74 @@ fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps
         "30 and 144 fps land apart: {ranges:?}"
     );
 }
+
+/// #1777: a barrel a script spawns mid-run with `model.asset` and a dynamic
+/// `convex` collider rests on its hull, as the scene's own barrel does. The
+/// scene's read (`scene_read`) asks only about the entities the scene file
+/// has, so before this the spawned one was a box of its `size`: 1 m here,
+/// scaled by 0.2, which rests 0.10 m above the slab against the hull's
+/// 0.19 (the fixture barrel is 1.93 m tall at scale 1).
+const BARREL_DROPPER: &str = r#"
+let dropped = false;
+fn on_update() {
+    if dropped || total_time() < 0.5 { return; }
+    dropped = true;
+    let id = spawn_entity("thrown");
+    set_field(id, "transform", "position", [0.0, 3.0, 0.0]);
+    set_field(id, "transform", "scale", [0.2, 0.2, 0.2]);
+    set_field(id, "model", "asset", "barrel");
+    set_field(id, "rigidbody", "body_type", "dynamic");
+    set_field(id, "collider", "shape", "convex");
+    set_field(id, "collider", "size", [1.0, 1.0, 1.0]);
+}
+"#;
+
+#[test]
+fn a_barrel_a_script_spawns_rests_on_its_convex_hull() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spawned-barrel");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::copy(
+        repo().join("tests/fixtures/scenes/models/barrel.glb"),
+        dir.join("models/barrel.glb"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/dropper.rhai"), BARREL_DROPPER).unwrap();
+    // A slab with its top at y = 0.5, the scene's own barrel at x = 4 (the
+    // one the scene's read hands over), and the script that drops another
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Barrels\"\n\n\
+         [entities.slab]\n[entities.slab.transform]\nscale = [12.0, 1.0, 6.0]\n\
+         [entities.slab.rigidbody]\nbody_type = \"static\"\n\
+         [entities.slab.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.placed]\n[entities.placed.transform]\nposition = [4.0, 3.0, 0.0]\n\
+         scale = [0.2, 0.2, 0.2]\n\
+         [entities.placed.model]\nasset = \"barrel\"\n\
+         [entities.placed.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.placed.collider]\nshape = \"convex\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.dropper]\n[entities.dropper.script]\nsource = \"dropper.rhai\"\n",
+    )
+    .unwrap();
+    // On its hull each rests near 0.5 + 0.193 = 0.69; as a box, 0.60
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.4 expect no entities where transform.position.y < -100\n\
+         3.5 expect placed transform.position.y > 0.66\n\
+         3.5 expect placed transform.position.y < 0.72\n\
+         3.5 expect thrown transform.position.y > 0.66\n\
+         3.5 expect thrown transform.position.y < 0.72\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // Neither barrel fell back to its box
+    let said = d["warnings"]["messages"].to_string();
+    assert!(!said.contains("no triangles"), "{said}");
+}
