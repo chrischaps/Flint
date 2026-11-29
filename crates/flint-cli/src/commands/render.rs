@@ -184,7 +184,26 @@ pub fn run(args: RenderArgs) -> Result<()> {
     if args.out.watch {
         return super::render_watch::run(fold_script_time(args));
     }
-    run_in(args, &mut RenderHost::default())
+    let done = run_in(args, &mut RenderHost::default());
+    say_build_time();
+    // The DXIL the render compiled, on disk before the process ends (#1355)
+    if !flint_render::dxil_cache::flush(std::time::Duration::from_secs(10)) {
+        eprintln!("warning: the DXIL cache was still writing after 10 s; the next render compiles the rest");
+    }
+    done
+}
+
+/// What building pipelines cost this render, the number #1355 measures:
+/// this thread's build time (`pipeline_cache::thread_build_time`), and on
+/// DX12 what the DXIL cache answered.
+fn say_build_time() {
+    let ms = flint_render::pipeline_cache::thread_build_time().as_secs_f64() * 1000.0;
+    say!("Pipeline builds: {ms:.1} ms");
+    if let Some(cache) = flint_render::dxil_cache::report() {
+        if cache.hits + cache.misses > 0 {
+            say!("{cache}");
+        }
+    }
 }
 
 /// `flint render` on `host`'s GPU (made on first use).

@@ -420,6 +420,10 @@ vars! {
         Kind::Choice(&["all", "default"]),
         default "every check but loop bounding",
         "all also keeps loop bounding in the engine's own shaders (it costs ASCII's pass 2.6x GPU)";
+    DXIL_CACHE = "FLINT_DXIL_CACHE", Render,
+        Kind::PathOrOff,
+        default "<OS cache dir>/flint/dxil-cache",
+        "Where DX12 keeps the DXIL its linked DXC compiled, so a later launch skips DXC; 0 compiles every shader each launch";
     GPU_LABELS = "FLINT_GPU_LABELS", Render,
         Kind::Choice(&["0", "off", "groups", "1", "on", "draws"]),
         default "draws under a capture tool, else groups",

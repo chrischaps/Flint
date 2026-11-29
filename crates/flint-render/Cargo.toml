@@ -88,6 +88,9 @@ exr = { version = "1.74", default-features = false }
 # which file it got. Already in the tree through wgpu-hal.
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
+# The DXIL cache's folder (#1355, `dxil_cache`): the OS cache directory,
+# %LOCALAPPDATA% on Windows.
+dirs = { workspace = true }
 
 # The linked DXC's version and notices (`gpu_select::static_dxc`): the
 # same crate wgpu-hal links, on the target it links it on.
