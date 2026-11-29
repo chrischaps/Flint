@@ -45,6 +45,11 @@ features = ["flint-grass/living"]
 [provides]
 crates = ["flint-grass"]
 components = ["grass_ground"]
+# A terrain's grass (#1896): the `grass.*` keys of the terrain package's
+# component are the grass's to read (its ground grower), so a scene that
+# writes one uses grass. `flint package used` names grass for it, and
+# `flint check` says `unlisted-package` when [packages] leaves grass out.
+fields = ["terrain.grass.*"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with a `grass_ground` hears once that it `does`.

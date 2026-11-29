@@ -65,6 +65,9 @@ pub struct Without {
     pub scene_tables: &'static [&'static str],
     /// `[provides] archetypes` (#1618).
     pub archetypes: &'static [&'static str],
+    /// `[provides] fields` (#1896): another package's component's fields
+    /// it reads, a family as one entry (grass's `terrain.grass.*`).
+    pub fields: &'static [&'static str],
     /// `[without] does`: what the scene's parts do in a build without it.
     pub does: Option<&'static str>,
     /// `[without] policies`: names a game state may give in every build.

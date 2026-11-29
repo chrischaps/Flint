@@ -473,13 +473,20 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
         .iter()
         .flat_map(|s| s.fields.iter().map(String::as_str))
         .collect();
-    let has_field = |entry: &str| fields.contains(entry);
+    // ... or, for a family (`terrain.grass.*`, #1896), at least one
+    let has_field = |entry: &str| {
+        fields.contains(entry)
+            || fields
+                .iter()
+                .any(|f| flint_core::package::field_names(entry, f))
+    };
     for p in &packages.packages {
         let file = flint_core::project::shown(&p.file);
-        // ... of a component another package owns, the kernel or one it
-        // requires: its own component's fields are its already, and a
-        // field of one it doesn't bring could be written where the
-        // component isn't
+        // ... of a component another package owns, the kernel, one it
+        // requires or one it has a part with (`[with.terrain]`: the
+        // grass's `terrain.grass.*`, #1896): its own component's fields
+        // are its already, and a field of one it neither brings nor works
+        // with could be written where nothing of it reads them
         for entry in &p.provides.fields {
             let Some((component, _)) = flint_core::package::field_of(entry) else {
                 continue;
@@ -491,11 +498,12 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 )),
                 Some(owner)
                     if owner.tier != flint_core::package::Tier::Kernel
-                        && !p.requires.contains_key(&owner.name) =>
+                        && !p.requires.contains_key(&owner.name)
+                        && !p.with.contains_key(&owner.name) =>
                 {
                     out.push(format!(
                         "{file}: provides.fields lists `{entry}`, and `{component}` is the \
-                         `{}` package's, which it doesn't require",
+                         `{}` package's, which it neither requires nor has a `[with]` part for",
                         owner.name
                     ))
                 }
@@ -858,10 +866,18 @@ fn a_field_entry_is_a_declared_field_of_a_required_packages_component() {
         .find(|p| p.name == "music")
         .unwrap();
     music.provides.fields.push("music_session.events".into());
+    // A family names at least one field (#1896)
+    let grass = packages
+        .packages
+        .iter_mut()
+        .find(|p| p.name == "grass")
+        .unwrap();
+    grass.provides.fields.push("terrain.gras.*".into());
     let found = problems(&packages, &inv);
     for want in [
         "packages/rhythm/package.toml: provides.fields lists `music_session.chrat`, and the tree has no field of that name",
-        "packages/rhythm/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it doesn't require",
+        "packages/rhythm/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it neither requires nor has a `[with]` part for",
+        "packages/grass/package.toml: provides.fields lists `terrain.gras.*`, and the tree has no field of that name",
         "packages/music/package.toml: provides.fields lists `music_session.events`, of its own component: its components' fields are its already",
     ] {
         assert!(

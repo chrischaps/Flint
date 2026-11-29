@@ -648,8 +648,9 @@ fn a_project_that_leaves_terrain_out_names_it_and_builds_without_it() {
 /// `[grass]` are the grass package's. With it, `flint check` holds the
 /// recipe's table to the package's fields (a typo is named with the near
 /// spelling, a wrong type is an error) and knows the component's keys;
-/// with `grass = false`, each `grass.*` key is a field `terrain` doesn't
-/// have and the recipe's table is said to grow nothing, where both used to
+/// with `grass = false`, the terrain's schema has no `grass.*` field, a key
+/// written is the left-out package's (`unlisted-package`, #1896) and nothing
+/// else, and the recipe's table is said to grow nothing, where both used to
 /// pass in silence and draw nothing.
 #[test]
 fn a_terrains_grass_keys_are_the_grass_packages() {
@@ -711,16 +712,24 @@ fn a_terrains_grass_keys_are_the_grass_packages() {
         "the grass package is in"
     );
 
-    // Without it: the component's key is unknown and the table grows nothing
+    // Without it: the component's key is the left-out package's (#1896's
+    // `unlisted-package`, naming the line to change), in no schema, and not
+    // said again as an `unknown-field`; the table grows nothing
     set_packages(&game, "grass = false\n");
     let doc = json(&flint(&game, &["check", "--json"]));
-    let unknown = on_terrain(&doc, "unknown-field");
-    let density = unknown
+    let unlisted = on_terrain(&doc, "unlisted-package");
+    let density = unlisted
         .iter()
         .find(|d| d["field"] == "grass.density")
         .unwrap_or_else(|| panic!("{doc:#}"));
     assert_eq!(density["component"], "terrain", "{doc:#}");
     assert_eq!(density["entity"], "ground", "{doc:#}");
+    assert!(on_terrain(&doc, "unknown-field").is_empty(), "{doc:#}");
+    let schema = json(&flint(&game, &["schema", "terrain", "--format", "json"]));
+    assert!(
+        !schema.to_string().contains("grass.density"),
+        "with grass left out, the terrain declares no grass field: {schema:#}"
+    );
     let grows = with_code(&doc, "bad-terrain-spec")
         .into_iter()
         .filter(|d| d["message"].as_str().unwrap().contains("grows nothing"))
@@ -868,6 +877,103 @@ fn check_names_rhythm_for_a_chart_with_only_music_listed() {
     let doc = json(&flint(
         &plain,
         &["check", "scenes/main.scene.toml", "--json"],
+    ));
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+}
+
+/// A `flint init` blank project with one scene of two terrains, each
+/// writing `terrain` (#1896).
+fn terrain_game(name: &str, terrain: &str) -> PathBuf {
+    let dir = scratch(name);
+    let o = flint(&dir, &["init", "game", "--template", "blank"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("game");
+    std::fs::write(
+        game.join("scenes/grassy.scene.toml"),
+        format!(
+            "[scene]\nname = \"hill\"\n\n[entities.hill.terrain]\n{terrain}\n\n\
+             [entities.dale.terrain]\n{terrain}\n"
+        ),
+    )
+    .unwrap();
+    game
+}
+
+const GRASSY: &str = "width = 64.0\ndepth = 64.0\n\"grass.enabled\" = true\n\
+                      \"grass.density\" = 8.0\n\"grass.max_distance\" = 40.0";
+
+/// #1896: a terrain's `grass.*` keys are the grass's (`[provides] fields =
+/// ["terrain.grass.*"]`), so the scan names grass with the family as one
+/// use, and with `grass = false` `flint check` says so once a file, with
+/// the line to delete; with grass in, or a terrain with no grass key, it
+/// says nothing of it.
+#[test]
+fn a_terrains_grass_is_a_use_of_grass_that_check_and_used_both_see() {
+    let game = terrain_game("grass_used", GRASSY);
+    let doc = json(&flint(&game, &["package", "used", "--json"]));
+    let names = used_names(&doc);
+    assert!(names.contains(&"grass".to_string()), "{doc:#}");
+    let grass = doc["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "grass")
+        .unwrap();
+    assert_eq!(
+        grass["uses"],
+        serde_json::json!([{
+            "file": "scenes/grassy.scene.toml",
+            "kind": "field",
+            "item": "terrain.grass.*",
+        }]),
+        "{doc:#}"
+    );
+    let text = stdout(&flint(&game, &["package", "used"]));
+    assert!(
+        text.contains("field terrain.grass.* in scenes/grassy.scene.toml"),
+        "{text}"
+    );
+
+    set_packages(&game, "grass = false\n");
+    let o = flint(&game, &["check", "scenes/grassy.scene.toml", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let doc = json(&o);
+    let unlisted = with_code(&doc, "unlisted-package");
+    assert_eq!(unlisted.len(), 1, "{doc:#}");
+    let grass = unlisted[0];
+    assert_eq!(grass["entity"], "dale", "{grass:#}");
+    assert_eq!(grass["component"], "terrain");
+    assert_eq!(grass["field"], "grass.density");
+    assert_eq!(
+        grass["message"],
+        "the field `terrain.grass.*` is the `grass` package's, and [packages] doesn't list it \
+         (1 other entity too)"
+    );
+    assert!(
+        grass["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("remove `grass = false` from [packages] in "),
+        "{grass:#}"
+    );
+    // A folder's check too, the issue's first miss
+    let doc = json(&flint(&game, &["check", "--json"]));
+    assert_eq!(with_code(&doc, "unlisted-package").len(), 1, "{doc:#}");
+
+    set_packages(&game, "");
+    let doc = json(&flint(
+        &game,
+        &["check", "scenes/grassy.scene.toml", "--json"],
+    ));
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+
+    let bare = terrain_game("grass_unused", "width = 64.0\ndepth = 64.0");
+    let doc = json(&flint(&bare, &["package", "used", "--json"]));
+    assert!(!used_names(&doc).contains(&"grass".to_string()), "{doc:#}");
+    set_packages(&bare, "grass = false\n");
+    let doc = json(&flint(
+        &bare,
+        &["check", "scenes/grassy.scene.toml", "--json"],
     ));
     assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
 }

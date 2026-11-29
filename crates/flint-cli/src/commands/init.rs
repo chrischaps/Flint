@@ -713,6 +713,7 @@ fn list_package(manifest: &Path, package: &str) -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn an_id_is_made_of_the_name() {
@@ -738,7 +739,7 @@ mod tests {
     /// `kernel 2d` job builds and plays the 2d project with the rest of the
     /// tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_seven_standard_packages() {
+    fn the_2d_template_leaves_out_eight_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -782,6 +783,137 @@ mod tests {
         for t in [Template::Walk, Template::Blank] {
             assert!(listed(t).is_empty(), "{}", t.name());
         }
+    }
+
+    /// #1897: a new game's `flint.toml`, `CLAUDE.md` and `AGENTS.md` each
+    /// name the standard and the feature packages by hand. Each list must
+    /// be exactly its tier's manifests under `packages/`, so the next
+    /// standard package can't be left out of them, as grass (#1742) and
+    /// ocean (#1741) were; and the prose about the 2d template counts and
+    /// names the lines it writes.
+    #[test]
+    fn each_templates_package_lists_are_the_manifests_tiers() {
+        let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        let mut tier: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for entry in std::fs::read_dir(&packages).unwrap() {
+            let manifest = entry.unwrap().path().join("package.toml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let doc: toml::Table = text.parse().unwrap();
+            let p = doc["package"].as_table().unwrap();
+            tier.entry(p["tier"].as_str().unwrap().to_owned())
+                .or_default()
+                .insert(p["name"].as_str().unwrap().to_owned());
+        }
+        let standard = &tier["standard"];
+        let feature = &tier["feature"];
+        assert!(standard.contains("grass") && standard.contains("ocean"));
+
+        let file = |name: &str| SHARED.iter().find(|f| f.0 == name).unwrap().1;
+        let between = |text: &'static str, from: &str, to: &str| -> &'static str {
+            let start = text
+                .find(from)
+                .unwrap_or_else(|| panic!("no {from:?} in the template"))
+                + from.len();
+            let len = text[start..]
+                .find(to)
+                .unwrap_or_else(|| panic!("no {to:?} after {from:?}"));
+            &text[start..start + len]
+        };
+        // `name` spans, a span's first word (`living = "*"` is living).
+        let quoted = |span: &str| -> BTreeSet<String> {
+            span.split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|q| q.split_whitespace().next())
+                .map(str::to_owned)
+                .collect()
+        };
+        let words = |span: &str| -> BTreeSet<String> {
+            span.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+
+        let toml = file("flint.toml");
+        let lists = [
+            (
+                "flint.toml, standard",
+                words(between(toml, "standard packages (", ")")),
+                standard,
+            ),
+            (
+                "flint.toml, feature",
+                quoted(between(
+                    toml,
+                    "feature package is in only",
+                    "Leaving one out",
+                )),
+                feature,
+            ),
+            (
+                "CLAUDE.md, standard",
+                quoted(between(
+                    file("CLAUDE.md"),
+                    "standard packages are in unless set to `false`:",
+                    "A feature package",
+                )),
+                standard,
+            ),
+            (
+                "CLAUDE.md, feature",
+                quoted(between(
+                    file("CLAUDE.md"),
+                    "A feature package is in only when listed:",
+                    "The 2d template",
+                )),
+                feature,
+            ),
+            (
+                "AGENTS.md, standard",
+                quoted(between(file("AGENTS.md"), "the standard packages (", ")")),
+                standard,
+            ),
+            (
+                "AGENTS.md, feature",
+                quoted(between(
+                    file("AGENTS.md"),
+                    "The feature packages",
+                    "are in only when listed",
+                )),
+                feature,
+            ),
+        ];
+        for (list, named, manifests) in lists {
+            assert_eq!(
+                &named, manifests,
+                "{list}: its list isn't the tier's manifests"
+            );
+        }
+
+        let off: BTreeSet<String> = Template::TwoD
+            .packages()
+            .lines()
+            .filter(|l| l.contains("= false"))
+            .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_owned)
+            .collect();
+        let count = [
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ][off.len()];
+        assert!(
+            file("AGENTS.md").contains(&format!("{count} `= false` lines")),
+            "AGENTS.md doesn't say {count} `= false` lines"
+        );
+        let mut said = quoted(between(
+            file("CLAUDE.md"),
+            &format!("The 2d template sets {count} to `false`:"),
+            ", each with a comment",
+        ));
+        said.remove("false");
+        assert_eq!(said, off, "CLAUDE.md's 2d sentence");
     }
 
     #[test]
