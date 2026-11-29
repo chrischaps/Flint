@@ -1,0 +1,40 @@
+# The vehicle package's goldens (#1745): its cases, their goldens and the
+# scenes only they load, beside the package. Its kart is a `vehicle` on
+# physics' colliders, so the case is the vehicle package's, which requires
+# physics (crates/flint-cli/src/commands/golden_lists.rs holds where each
+# case belongs).
+#
+#   cargo run --bin flint -- goldens packages/vehicle/goldens/vehicle.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+
+[suite]
+name = "vehicle"
+package = "vehicle"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# The vehicle mid-corner (#1629): the vehicle package's test track with the
+# kart frozen where its playtest has it 4.9 s into the lap, halfway round the
+# hairpin with the front wheels steered and every wheel posed on its spring.
+# Plain boxes, real lights, no style: it holds the package's example as the
+# book shows it (packages/vehicle/docs/images/vehicle-mid-corner.png is this
+# render). The lap itself is held by the example's playtest, in CI's
+# headless job (packages/vehicle/examples/test_track/playtests/lap_check.py).
+# Tighter than the suite's glyph tolerance: the front wheels put straight
+# (no steer, no roll) read 0.09% past 48, which the suite's 2% passes, and
+# 0.24% past 24 (mean 0.21), which this fails
+[[case]]
+name = "vehicle-mid-corner"
+scene = "packages/vehicle/goldens/scenes/vehicle_mid_corner.scene.toml"
+args = ["--no-grid"]
+tolerance = { level = 24, share = 0.0005, mean = 0.5 }
