@@ -6,8 +6,9 @@
 //! gets a query set of its own and a timestamp written inside the pass
 //! before and after each draw it names, counted as the frame's description
 //! lists the scene pass's draws (`log_scene_draws`: the list's items through
-//! the main pass's selector, grass after the terrain, each 2D sprite batch
-//! after the billboards). A draw's time is its second timestamp less its
+//! the main pass's selector, grass after the terrain, each draw a feature's
+//! band place lists, such as the sprite package's 2D batches after the
+//! billboards). A draw's time is its second timestamp less its
 //! first: on a GPU that writes a timestamp when the work before it is done,
 //! the time from the draws before it finishing to it finishing, so a draw
 //! overlapping the one before it is charged only for what it adds.
@@ -47,7 +48,7 @@ pub struct DrawTimesRead {
 }
 
 #[derive(Default)]
-pub(super) struct DrawTimes {
+pub(crate) struct DrawTimes {
     /// The draws this frame times, by their place in the scene pass's list.
     range: Option<Range<usize>>,
     timer: Option<Timer>,

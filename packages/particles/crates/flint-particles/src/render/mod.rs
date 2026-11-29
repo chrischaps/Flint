@@ -201,6 +201,20 @@ impl RenderFeature for ParticlesFeature {
         }
     }
 
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
     fn camera(&mut self, cx: &CameraCx<'_>) {
         if self.draws.is_empty() {
             return;
@@ -223,6 +237,10 @@ impl RenderFeature for ParticlesFeature {
     fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         if self.bind_shared(cx.pass).is_none() {

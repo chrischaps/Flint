@@ -70,7 +70,6 @@ pub(crate) mod skinned_pipeline;
 pub(crate) mod sky_pipeline;
 pub(crate) mod skybox_pipeline;
 pub mod split_view;
-pub(crate) mod sprite2d_pipeline;
 pub(crate) mod style_albedo;
 pub mod style_mask;
 pub mod stylize;
@@ -86,7 +85,7 @@ pub(crate) mod world_line_pipeline;
 
 pub use atlas::{AtlasRegistry, TextureAtlas};
 pub use bind_cache::{DepthKey, DepthTarget};
-pub use bitmap_font::{anchor_origin, apply_fill, BitmapFont};
+pub use bitmap_font::{BitmapFont, Glyph, TEXT_ALIGNS};
 pub use camera::{Camera, CameraMode};
 pub use context::{resolve_present_mode, PresentOptions, RenderContext, RenderError, Vsync};
 pub use debug::{DebugMode, DebugState};
@@ -580,12 +579,6 @@ mod tests {
     fn ssao_blur_shader_wgsl_parses() {
         let source = include_str!("ssao_blur_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("ssao_blur_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn sprite2d_shader_wgsl_parses() {
-        let source = include_str!("sprite2d_shader.wgsl");
-        naga::front::wgsl::parse_str(source).expect("sprite2d_shader.wgsl failed to parse");
     }
 
     #[test]

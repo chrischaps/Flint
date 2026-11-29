@@ -50,7 +50,6 @@ impl SceneRenderer {
             tc.clear_user_textures();
         }
         self.draws.clear_extracted();
-        self.sprite2d_batches.clear();
         self.wireframe_overlay_draws.clear();
         self.normal_arrow_draws.clear();
         self.skeleton_overlay_draws.clear();

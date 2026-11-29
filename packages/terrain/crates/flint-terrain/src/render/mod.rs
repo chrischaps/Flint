@@ -400,6 +400,20 @@ impl RenderFeature for TerrainFeature {
         }
     }
 
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
     fn camera(&mut self, cx: &CameraCx<'_>) {
         self.view = cx.debug;
         // Each chunk's transform for this camera
@@ -437,6 +451,10 @@ impl RenderFeature for TerrainFeature {
     fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         let (Some(lit), Some(material)) = (&self.pipeline, &self.chunks.material_bind_group) else {

@@ -162,8 +162,28 @@ impl SceneRenderer {
             }
         }
         let transparent_draws = blended_draws;
-        let sprite_batches = self.sprite2d_batches.len() as u32;
         let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
+
+        // What a feature's band places list (#1665: the sprite package's
+        // batches), a row of `kinds` by what they draw
+        let mut listed_draws = 0u32;
+        for &(_, slot) in self.draws.order() {
+            self.features.listed_at(slot, |l| {
+                listed_draws += 1;
+                triangles += l.triangles;
+                match kinds.iter_mut().find(|k| k.name == l.what) {
+                    Some(k) => {
+                        k.draws += 1;
+                        k.triangles += l.triangles;
+                    }
+                    None => kinds.push(crate::render_stats::KindStats {
+                        name: l.what.to_string(),
+                        draws: 1,
+                        triangles: l.triangles,
+                    }),
+                }
+            });
+        }
 
         // A batch's copies are one draw (#1824)
         let (instanced_batches, instanced_copies) = self.instancing.scene_drawn;
@@ -172,12 +192,9 @@ impl SceneRenderer {
             + skinned_draws
             + transparent_draws
             + billboard_draws
-            + sprite_batches
+            + listed_draws
             + grass_draw_calls;
 
-        // Sprites: instanced quads (2 triangles per instance)
-        let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
-        triangles += sprite_instances * 2;
         // Grass: each tuft is its blades (the far ones fold some away in
         // the vertex shader, which the count doesn't see)
         let blades = self.grass.config.as_ref().map_or(0, |c| c.blades);
@@ -210,7 +227,6 @@ impl SceneRenderer {
             transparent_draws,
             billboard_draws,
             kinds,
-            sprite_batches,
             grass_instances: self.grass.instance_count,
             grass_draw_calls,
             instanced_batches,

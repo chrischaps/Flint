@@ -26,7 +26,12 @@ use std::path::{Path, PathBuf};
 pub(super) const ASSET_FIELDS: &[(&str, &str, AssetKind)] = &[
     ("model", "asset", AssetKind::Models),
     ("material", "texture", AssetKind::Textures),
-    ("sprite", "texture", AssetKind::Textures),
+    // The sprite package's component (#1665), by the kernel's name for it
+    (
+        flint_core::components::SPRITE,
+        "texture",
+        AssetKind::Textures,
+    ),
     ("audio_source", "file", AssetKind::Audio),
     ("script", "source", AssetKind::Scripts),
     // The terrain package's component (#1623), by the kernel's name for it

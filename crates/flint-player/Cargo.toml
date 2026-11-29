@@ -44,7 +44,8 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 # package-sync:features
 packages = [
     "animation", "audio", "debug-hud", "first-person", "flipbook", "living", "music",
-    "panels", "particles", "physics", "procgen", "rhythm", "rig", "terrain", "vehicle",
+    "panels", "particles", "physics", "procgen", "rhythm", "rig", "sprite", "terrain",
+    "vehicle",
 ]
 packages-gamepad = ["flint-rhythm-game?/gamepad"]
 packages-sound = ["flint-audio?/device", "flint-music?/device", "flint-rhythm-game?/device"]
@@ -55,7 +56,7 @@ debug-hud = [
     "flint-rhythm-game?/debug-hud",
 ]
 first-person = ["physics", "dep:flint-first-person", "flint-first-person?/player"]
-flipbook = ["animation", "dep:flint-flipbook", "flint-flipbook?/player"]
+flipbook = ["animation", "sprite", "dep:flint-flipbook", "flint-flipbook?/player"]
 living = ["procgen", "dep:flint-living", "flint-living?/player"]
 music = ["audio", "dep:flint-music", "flint-music?/player"]
 panels = ["dep:flint-panels", "flint-panels?/player"]
@@ -64,6 +65,7 @@ physics = ["dep:flint-physics", "flint-physics?/player"]
 procgen = ["dep:flint-procgen", "flint-procgen?/player"]
 rhythm = ["audio", "music", "dep:flint-rhythm-game", "flint-rhythm-game?/player"]
 rig = ["animation", "dep:flint-rig", "flint-rig?/player"]
+sprite = ["dep:flint-sprite", "flint-sprite?/player"]
 terrain = ["dep:flint-terrain", "flint-terrain?/player", "flint-procgen?/terrain"]
 vehicle = ["physics", "dep:flint-vehicle", "flint-vehicle?/player"]
 # package-sync:end
@@ -144,6 +146,7 @@ flint-physics = { workspace = true, optional = true }
 flint-procgen = { workspace = true, optional = true }
 flint-rhythm-game = { workspace = true, optional = true }
 flint-rig = { workspace = true, optional = true }
+flint-sprite = { workspace = true, optional = true }
 flint-terrain = { workspace = true, optional = true }
 flint-vehicle = { path = "../../packages/vehicle/crates/flint-vehicle", optional = true }
 # package-sync:end

@@ -43,6 +43,9 @@ pub(crate) struct FeatureSet {
     pub kind_ranges: Vec<std::ops::Range<usize>>,
     /// Every place, in the features' order.
     pub places: Vec<FeaturePlace>,
+    /// Each feature that draws entities itself, and the components it
+    /// asks for them by (`RenderFeature::entity_components`, #1665).
+    pub entity_components: Vec<(u16, &'static [&'static str])>,
     /// The scene pass's order with the features' kinds and places in it.
     pub order: Vec<(Stage, Slot)>,
     /// The camera this view draws through, set at
@@ -64,7 +67,6 @@ fn reserved(band: Band) -> Option<Slot> {
         Band::Ground(20) => Slot::Grass,
         Band::Water(10) => Slot::Water,
         Band::Opaque(10) => Slot::Layer(Layer::OpaqueSkinned),
-        Band::Sprites(10) => Slot::Sprites,
         Band::Blended(10) => Slot::Layer(Layer::BlendedSkinned),
         Band::Blended(20) => Slot::Layer(Layer::Echo),
         _ => return None,
@@ -102,7 +104,6 @@ const CORE_LABELS: &[&str] = &[
     "Volumetric",
     "Sky",
     "Water",
-    "2D sprites",
 ];
 
 impl FeatureSet {
@@ -188,6 +189,10 @@ impl FeatureSet {
                     place: p.place,
                     label: p.label,
                 });
+            }
+            let components = feature.entity_components();
+            if !components.is_empty() {
+                set.entity_components.push((id, components));
             }
             set.list.push(feature);
         }
@@ -277,6 +282,31 @@ impl FeatureSet {
         self.list.is_empty()
     }
 
+    /// Every draw a feature's band place `slot` lists this frame (#1665),
+    /// in its order; none for any other slot, or a place that lists none.
+    pub fn listed_at(&self, slot: Slot, mut each: impl FnMut(crate::feature::Listed)) {
+        let Slot::Placed { feature, band } = slot else {
+            return;
+        };
+        self.list[feature as usize].listed(Place::Scene(band), &mut |l| each(l));
+    }
+
+    /// How many draws `slot` lists ([`listed_at`](Self::listed_at)).
+    pub fn listed_count(&self, slot: Slot) -> usize {
+        let mut n = 0;
+        self.listed_at(slot, |_| n += 1);
+        n
+    }
+
+    /// Whether the band place `slot` lists its draws (rather than being
+    /// the pass's `also`).
+    pub fn lists(&self, slot: Slot) -> bool {
+        let Slot::Placed { feature, band } = slot else {
+            return false;
+        };
+        self.list[feature as usize].listed(Place::Scene(band), &mut |_| {})
+    }
+
     /// Hand `items` (feature draws, in the list's order) to their features
     /// in `pass`, a run of one kind per call: a pass's `Own` arm (ADR 0141
     /// section 3). Each run is one `draw_items`, so the fog veil calls a
@@ -298,6 +328,8 @@ impl FeatureSet {
                 lights,
                 view_proj: self.view_proj,
                 shadow_layer: None,
+                listed_limit: usize::MAX,
+                times: None,
             };
             self.list[first.feature as usize].draw_items(kind, &mut cx, run);
             run.clear();
@@ -312,6 +344,35 @@ impl FeatureSet {
             run.push(d);
         }
         flush(&mut run, pass);
+    }
+}
+
+/// What a feature's [`EntityCx`](crate::feature::EntityCx) reaches of the
+/// core in the walk (#1665): the draw list for a billboard, and the
+/// `ui_text` fonts.
+pub(crate) struct EntitySink<'a> {
+    pub(super) draws: &'a mut super::DrawList,
+    pub(super) billboard: Option<&'a crate::billboard_pipeline::BillboardPipeline>,
+    pub(super) fonts: &'a std::collections::HashMap<String, Option<crate::BitmapFont>>,
+}
+
+impl EntitySink<'_> {
+    pub fn billboard(
+        &mut self,
+        device: &wgpu::Device,
+        textures: &crate::TextureCache,
+        b: &crate::feature::Billboard<'_>,
+    ) {
+        if let Some(bp) = self.billboard {
+            super::extract::push_billboard(self.draws, bp, device, textures, b);
+        }
+    }
+
+    pub fn font(&self, textures: &crate::TextureCache, spec: &str) -> Option<&crate::BitmapFont> {
+        self.fonts
+            .get(spec)?
+            .as_ref()
+            .filter(|f| textures.contains(&f.texture))
     }
 }
 
@@ -457,6 +518,8 @@ impl super::SceneRenderer {
             features,
             draws,
             layouts,
+            texture_cache,
+            extract_frame,
             debug_state,
             ..
         } = self;
@@ -476,6 +539,8 @@ impl super::SceneRenderer {
                 device,
                 queue,
                 layouts: FeatureSet::layouts(layouts),
+                textures: texture_cache.as_ref(),
+                walk: *extract_frame,
                 debug: debug_state.mode,
                 sink: ItemSink {
                     kinds: items,
@@ -487,6 +552,57 @@ impl super::SceneRenderer {
             };
             feature.prepare(&mut cx, world, inputs);
         }
+    }
+
+    /// Hand `id` to the first feature that draws entities with one of its
+    /// components and takes it (`RenderFeature::entity`, #1665), in
+    /// `update_from_world`'s walk: `true` when one did.
+    pub(super) fn feature_entity(
+        &mut self,
+        device: &wgpu::Device,
+        textures: &crate::TextureCache,
+        world: &flint_ecs::FlintWorld,
+        id: flint_core::EntityId,
+        matrix: [[f32; 4]; 4],
+    ) -> bool {
+        let super::SceneRenderer {
+            features,
+            draws,
+            pipelines,
+            bitmap_font_cache,
+            extract_frame,
+            camera_offset,
+            ortho_height,
+            aspect_ratio,
+            ..
+        } = self;
+        for &(feature, components) in &features.entity_components {
+            if !components
+                .iter()
+                .any(|c| world.get_component(id, c).is_some())
+            {
+                continue;
+            }
+            let mut cx = crate::feature::EntityCx {
+                device,
+                textures,
+                view_2d: crate::View2d {
+                    camera_offset: *camera_offset,
+                    ortho_height: *ortho_height,
+                    aspect_ratio: *aspect_ratio,
+                },
+                walk: *extract_frame,
+                sink: EntitySink {
+                    draws: &mut *draws,
+                    billboard: pipelines.billboard.as_deref(),
+                    fonts: bitmap_font_cache,
+                },
+            };
+            if features.list[feature as usize].entity(&mut cx, world, id, matrix) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Each feature's scene load (`bind_scene`).
@@ -750,9 +866,24 @@ mod tests {
             _: &FeatureInputs<'_>,
         ) {
         }
+        fn entity_components(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn entity(
+            &mut self,
+            _: &mut EntityCx<'_>,
+            _: &flint_ecs::FlintWorld,
+            _: flint_core::EntityId,
+            _: [[f32; 4]; 4],
+        ) -> bool {
+            false
+        }
         fn camera(&mut self, _: &CameraCx<'_>) {}
         fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
         fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+        fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+            false
+        }
         fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
         fn submitted(&mut self) {}
         fn capture(&self) -> Option<serde_json::Value> {
@@ -843,7 +974,6 @@ mod tests {
                     band: Band::Opaque(20)
                 },
                 Slot::Layer(L::Billboard),
-                Slot::Sprites,
                 Slot::Layer(L::BlendedStatic),
                 Slot::Kind(2),
                 Slot::Layer(L::BlendedSkinned),

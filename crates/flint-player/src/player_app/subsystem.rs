@@ -131,8 +131,10 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
 /// flipbook package's (#1620), the particles package's (#1622: an effect
 /// needs no emitter in the scene), the physics package's (#1617), the
 /// terrain package's (`terrain_height`, #1623), the panels package's (its
-/// module's edits, #1739), the audio package's and the music package's
-/// `music` module (#1619). A test of a scene's own leaves them out.
+/// module's edits, #1739), the sprite package's (its `sprite` and
+/// `screen_ui` modules, #1665), the audio package's and the music
+/// package's `music` module (#1619). A test of a scene's own leaves them
+/// out.
 #[cfg(test)]
 pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
     &[
@@ -142,6 +144,7 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "panels",
         "particles",
         "physics",
+        "sprite",
         "terrain",
     ],
     &[
@@ -155,6 +158,8 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "physics",
         "physics_2d",
         "nav",
+        "sprite",
+        "screen_ui",
         "terrain",
     ],
 );

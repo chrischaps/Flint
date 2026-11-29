@@ -1,0 +1,40 @@
+[package]
+name = "flint-sprite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The sprite package (#1665, ADR 0141 section 16): the sprite component and its 2D UI, the 2D sprite pass as a render feature, and the sprite and screen_ui script modules"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`, #1665): the render feature every
+# renderer a host builds from the package list gets, and the `sprite` and
+# `screen_ui` script modules. flint-player's generated `sprite` feature
+# turns it on.
+player = ["dep:flint-package", "dep:flint-script"]
+
+# The kernel only (#1624's rule). Its whole crate is the render half, as
+# panels' is (ADR 0141 section 12): nothing but the renderer reads a sprite
+# to draw it, and the readers that need only its name (physics' 2D sizes,
+# flipbook's rects, the kernel's texture loads) take
+# `flint_core::components::SPRITE`, so flint-render isn't behind a feature.
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+flint-render = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+toml = { workspace = true }
+serde_json = { workspace = true }
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+pollster = { workspace = true }
+image = { workspace = true }
+
+[lints]
+workspace = true
