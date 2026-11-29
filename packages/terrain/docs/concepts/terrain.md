@@ -388,6 +388,7 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `depth` | f32 | 256.0 | World-space extent along Z axis |
 | `height_scale` | f32 | 50.0 | Maximum height in world units |
 | `chunk_resolution` | i32 | 64 | Vertices per chunk edge (higher = more detail) |
+| `lod_distance` | f32 | 0.0 | Metres within which a chunk draws every vertex; coarser past it ([Distance LOD](#distance-lod)). 0 draws every chunk whole |
 | `texture_tile` | f32 | 16.0 | Texture tiling factor per 100 world units |
 | `splat_map` | string | the bake's | Path to RGBA splat map PNG |
 | `layer0_texture` | string | none | Layer 0 texture (splat R channel) |
@@ -633,6 +634,28 @@ flint render levels/island.scene.toml --debug-mode normals --output normals.png 
 
 Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
 
+### Distance LOD
+
+A mountain the player sees whole is mostly far away, and a far chunk drawn at every vertex spends triangles on bumps smaller than a pixel. Give the terrain a `lod_distance` and each chunk draws at one of three levels, picked from its distance to the camera:
+
+```toml
+[entities.mountain.terrain]
+spec = "mountain.terrain.toml"
+lod_distance = 160.0   # every vertex within 160 m, every second to 320 m, every fourth past that
+```
+
+The coarse levels take every second or fourth vertex of the same grid, with its own height and normal, so the light on a far slope stays the light of its full mesh. A level needs a `chunk_resolution` it divides: 64 gives all three, an odd number only the full one.
+
+**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none.
+
+**The shadows cast the level the camera sees.** The level is picked once for each camera, before the shadow cascades are drawn, so a slope's shadow comes from the same triangles as the slope. The quality key `lod_scale` multiplies the switch distances, as it does a model's levels: `--quality lod_scale=0.5` drops to the coarse levels sooner, `lod_scale=1000` draws every chunk in view whole.
+
+**The ground doesn't change.** Physics' heightfield, `terrain_height`, `terrain_normal` and the grass all read the full grid; only the drawing does.
+
+On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_distance = 160`), seen whole from high on the slope at 1080p, the scene pass drew 0.53 million triangles where it drew 6.5 million, and the shadow cascades 1.6 million where they drew 19.6 million. On an integrated GPU the frame went from 22.6 ms to 12.9 ms; on a discrete one the GPU's share of it fell from 3.6 ms to 1.6 ms (Flint#1822).
+
+The switch is a pop, not a blend: pick a distance that keeps the full level as far out as the detail you need to read, and look at it with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
+
 ## Scene Transitions
 
 Terrain is fully cleared and reloaded during [scene transitions](scripting.md). When `load_scene()` is called:
@@ -658,12 +681,12 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 ## Limitations
 
 - **One terrain per scene** --- currently only the first terrain entity is loaded
-- **No mesh LOD** --- all chunks render at full resolution regardless of distance (chunks outside the camera frustum are culled; grass thins with distance)
+- **LOD pops** --- a chunk switches level at once, with no morph between ([Distance LOD](#distance-lod)); without `lod_distance` every chunk draws whole
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 
-See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: chunk LOD, several terrains a scene, and more.
+See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: several terrains a scene, and more.
 
 ## Further Reading
 

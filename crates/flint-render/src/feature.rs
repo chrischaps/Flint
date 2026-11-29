@@ -443,6 +443,76 @@ pub struct FeatureItem {
     /// no [`mesh`](Self::mesh) says it here (particles: two an instance);
     /// one with a mesh counts the mesh's and leaves this 0.
     pub triangles: u32,
+    /// The camera distances it draws at (#1822): one of several levels of
+    /// detail a feature pushes for the same thing, of which the core keeps
+    /// the one each camera's distance picks, before the shadow pass, so
+    /// every shadow view draws the level the camera sees. `None` draws at
+    /// every distance.
+    pub lod: Option<FeatureLod>,
+}
+
+/// A feature item's level of detail (#1822): drawn while the camera is at
+/// least `near` and less than `far` metres from the closest point of
+/// `ref_min..ref_max` (a box every level of the thing shares, so the
+/// levels hand over at one distance), both times the renderer's
+/// `lod_scale` (the quality key), as a model's `flint_lod` levels are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeatureLod {
+    pub near: f32,
+    pub far: f32,
+    pub ref_min: [f32; 3],
+    pub ref_max: [f32; 3],
+}
+
+impl FeatureLod {
+    /// Whether a camera at `eye` draws this level, its switches times
+    /// `lod_scale`: `near` inclusive, `far` exclusive, so two levels that
+    /// meet at one distance never both draw (a model level's rule).
+    pub fn drawn_from(&self, eye: [f32; 3], lod_scale: f32) -> bool {
+        let mut d2 = 0.0;
+        for i in 0..3 {
+            let v = (self.ref_min[i] - eye[i])
+                .max(0.0)
+                .max(eye[i] - self.ref_max[i]);
+            d2 += v * v;
+        }
+        let d = f32::sqrt(d2);
+        d >= self.near * lod_scale && d < self.far * lod_scale
+    }
+}
+
+#[cfg(test)]
+mod lod_tests {
+    use super::FeatureLod;
+
+    /// Three levels over one box hand over at one distance each, exactly
+    /// one drawn from anywhere, and `lod_scale` moves the switches.
+    #[test]
+    fn one_level_of_three_is_drawn_from_any_distance() {
+        let band = |near, far| FeatureLod {
+            near,
+            far,
+            ref_min: [0.0, 0.0, 0.0],
+            ref_max: [10.0, 5.0, 10.0],
+        };
+        let levels = [
+            band(0.0, 50.0),
+            band(50.0, 100.0),
+            band(100.0, f32::INFINITY),
+        ];
+        for x in [5.0, 30.0, 59.9, 60.0, 60.1, 110.0, 300.0, 5000.0] {
+            let eye = [x, 2.0, 5.0];
+            let drawn: Vec<usize> = (0..3).filter(|&l| levels[l].drawn_from(eye, 1.0)).collect();
+            assert_eq!(drawn.len(), 1, "from x = {x}: {drawn:?}");
+        }
+        // Inside the box: the full level; 60 m off its side: the half
+        let inside = [5.0, 2.0, 5.0];
+        assert!(levels[0].drawn_from(inside, 1.0));
+        assert!(levels[1].drawn_from([70.0, 2.0, 5.0], 1.0));
+        // At half the scale the half level comes at 25 m, at twice it at 100
+        assert!(levels[1].drawn_from([40.0, 2.0, 5.0], 0.5));
+        assert!(levels[0].drawn_from([100.0, 2.0, 5.0], 2.0));
+    }
 }
 
 /// A world box, min then max.
@@ -485,6 +555,9 @@ pub struct FeatureDraw {
     pub(crate) answers: &'static KindAnswers,
     /// Its squared distance from this camera, for `Sort::BackToFront`.
     pub(crate) sort_depth: f32,
+    /// Its level of detail ([`FeatureItem::lod`]), which the core's LOD
+    /// cull reads.
+    pub(crate) lod: Option<FeatureLod>,
 }
 
 impl FeatureDraw {

@@ -415,6 +415,7 @@ impl ItemSink<'_> {
             mesh,
             bounds,
             triangles,
+            lod,
         } = item;
         items.push(DrawItem::new(
             entity,
@@ -430,6 +431,7 @@ impl ItemSink<'_> {
                 slot: self.first_slot + kind.0,
                 answers,
                 sort_depth: 0.0,
+                lod,
             }),
         ));
     }

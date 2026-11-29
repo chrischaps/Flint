@@ -11,8 +11,8 @@
 //! draws in [`TerrainRenderer::upload_chunks`] (#918).
 
 use super::pipeline::{
-    normal_binding, TerrainDrawCall, TerrainFrameFlags, TerrainLayerUniforms, TerrainPipeline,
-    TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR, NORMAL_SAMPLER,
+    normal_binding, ChunkLevel, TerrainDrawCall, TerrainFrameFlags, TerrainLayerUniforms,
+    TerrainPipeline, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR, NORMAL_SAMPLER,
 };
 use crate::terrain::LayerSurface;
 use flint_core::project::AssetScope;
@@ -88,11 +88,22 @@ pub(crate) struct TerrainRenderer {
     /// Each layer's own roughness, `None` the terrain's: what a run-time
     /// material change lays the terrain's under (`set_material`).
     pub(crate) layer_roughness: [Option<f32>; 4],
+    /// Distance LOD (#1822): the metres within which a chunk draws whole,
+    /// its half level out to twice that, its quarter past; 0 is off.
+    /// `upload_chunks` reads it.
+    pub(crate) lod_distance: f32,
+    /// The levels a chunk has (each the same), which an item's number
+    /// counts by: chunk `n`'s level `l` is item `n * stride + l`.
+    pub(crate) stride: u32,
 }
 
 /// One triangle list the terrain's chunks are drawn with, and its edges.
 pub(crate) struct ChunkShape {
     triangles: Vec<u32>,
+    /// A distance-LOD level's key (#1822), and the index buffer every
+    /// chunk drawing the level shares.
+    key: Option<(usize, u8)>,
+    buffer: Option<Arc<wgpu::Buffer>>,
     /// The triangles' edges, each once, as a line list: made the first
     /// frame a wireframe view draws the terrain (`ensure_wires`).
     pub(crate) wire: Option<(wgpu::Buffer, u32)>,
@@ -342,6 +353,11 @@ impl TerrainRenderer {
     /// One draw per chunk, placed by `transform`: its vertex, index and
     /// transform buffers and its transform bind group, and its bounds in
     /// the world for culling. Replaces every draw; the material stays.
+    /// One draw per chunk, placed by `transform`: its vertex and transform
+    /// buffers, its transform bind group, each level's index buffer (one,
+    /// the chunk's triangles, unless `lod_distance` is set: #1822), and its
+    /// bounds in the world for culling. Replaces every draw; the material
+    /// stays.
     pub(crate) fn upload_chunks(
         &mut self,
         device: &wgpu::Device,
@@ -357,21 +373,30 @@ impl TerrainRenderer {
                 .iter()
                 .map(|c| axis(&c.grid_pos) + 1)
                 .max()
-                .unwrap_or(1) as f32
+                .unwrap_or(1)
         };
-        self.grid = [extent(|p| p.0), extent(|p| p.1)];
+        let grid = (extent(|p| p.0), extent(|p| p.1));
+        self.grid = [grid.0 as f32, grid.1 as f32];
+        let lod = self.lod_distance > 0.0;
 
         let model = transform.to_matrix();
         let model_inv_transpose = inverse_transpose(&model);
         let offset = [model[3][0], model[3][1], model[3][2]];
 
         for chunk in chunks {
-            let vertices: Vec<Vertex> = (0..chunk.positions.len())
+            // With distance LOD, the chunk's levels and the skirts under
+            // its inner edges (#1822); without, its own mesh, as before
+            let levels = lod.then(|| crate::chunk::chunk_levels(chunk, grid));
+            let (positions, normals, uvs) = match &levels {
+                Some(l) => (&l.positions, &l.normals, &l.uvs),
+                None => (&chunk.positions, &chunk.normals, &chunk.uvs),
+            };
+            let vertices: Vec<Vertex> = (0..positions.len())
                 .map(|i| Vertex {
-                    position: chunk.positions[i],
-                    normal: chunk.normals[i],
+                    position: positions[i],
+                    normal: normals[i],
                     color: [1.0, 1.0, 1.0, 1.0],
-                    uv: chunk.uvs[i],
+                    uv: uvs[i],
                 })
                 .collect();
 
@@ -382,12 +407,39 @@ impl TerrainRenderer {
                     usage: wgpu::BufferUsages::VERTEX,
                 });
 
-            let index_buffer =
-                device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Terrain Chunk Index Buffer"),
-                    contents: bytemuck::cast_slice(&chunk.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
+            let levels = match &levels {
+                // A level's triangles are shared by every chunk with the
+                // same inner edges, so its buffer is made once a terrain
+                Some(l) => l
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(n, tris)| {
+                        let shape = self.shape_keyed(device, (n, l.inner), tris);
+                        ChunkLevel {
+                            index_buffer: self.shapes[shape]
+                                .buffer
+                                .clone()
+                                .expect("a keyed shape has its buffer"),
+                            index_count: tris.len() as u32,
+                            shape,
+                        }
+                    })
+                    .collect(),
+                None => {
+                    let index_buffer =
+                        device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Terrain Chunk Index Buffer"),
+                            contents: bytemuck::cast_slice(&chunk.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    vec![ChunkLevel {
+                        index_buffer: Arc::new(index_buffer),
+                        index_count: chunk.indices.len() as u32,
+                        shape: self.shape_of(&chunk.indices),
+                    }]
+                }
+            };
 
             let transform_uniforms = TransformUniforms {
                 view_proj: [[0.0; 4]; 4], // Updated per frame
@@ -414,20 +466,18 @@ impl TerrainRenderer {
                     label: Some("Terrain Chunk Transform Bind Group"),
                 });
 
-            let shape = self.shape_of(&chunk.indices);
             self.draws.push(TerrainDrawCall {
                 vertex_buffer: Arc::new(vertex_buffer),
-                index_buffer: Arc::new(index_buffer),
-                index_count: chunk.indices.len() as u32,
+                levels,
                 transform_buffer,
                 transform_bind_group: Arc::new(transform_bind_group),
                 model,
                 model_inv_transpose,
                 aabb_min: std::array::from_fn(|k| chunk.aabb_min[k] + offset[k]),
                 aabb_max: std::array::from_fn(|k| chunk.aabb_max[k] + offset[k]),
-                shape,
             });
         }
+        self.stride = self.draws.iter().map(|d| d.levels.len()).max().unwrap_or(1) as u32;
     }
 
     /// The index of `triangles` among the shapes, added if it is new.
@@ -438,6 +488,31 @@ impl TerrainRenderer {
         self.shapes.push(ChunkShape {
             triangles: triangles.to_vec(),
             wire: None,
+            key: None,
+            buffer: None,
+        });
+        self.shapes.len() - 1
+    }
+
+    /// The shape of a level's triangles by its key (the level, the chunk's
+    /// inner edges: what decides the list, #1822), with its index buffer,
+    /// both made the first time a chunk has the key. A terrain of 1,024
+    /// chunks has at most 27 such lists.
+    fn shape_keyed(&mut self, device: &wgpu::Device, key: (usize, u8), triangles: &[u32]) -> usize {
+        if let Some(n) = self.shapes.iter().position(|s| s.key == Some(key)) {
+            debug_assert!(self.shapes[n].triangles == triangles, "{key:?}");
+            return n;
+        }
+        let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+            label: Some("Terrain Chunk Level Index Buffer"),
+            contents: bytemuck::cast_slice(triangles),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        self.shapes.push(ChunkShape {
+            triangles: triangles.to_vec(),
+            wire: None,
+            key: Some(key),
+            buffer: Some(Arc::new(buffer)),
         });
         self.shapes.len() - 1
     }
@@ -457,9 +532,9 @@ impl TerrainRenderer {
         }
     }
 
-    /// Chunk `draw`'s edges, once a wireframe view has made them.
-    pub(crate) fn wire_of(&self, draw: &TerrainDrawCall) -> Option<(&wgpu::Buffer, u32)> {
-        let (buffer, count) = self.shapes.get(draw.shape)?.wire.as_ref()?;
+    /// A chunk level's edges, once a wireframe view has made them.
+    pub(crate) fn wire_of(&self, level: &ChunkLevel) -> Option<(&wgpu::Buffer, u32)> {
+        let (buffer, count) = self.shapes.get(level.shape)?.wire.as_ref()?;
         Some((buffer, *count))
     }
 
@@ -468,6 +543,8 @@ impl TerrainRenderer {
         self.draws.clear();
         self.shapes.clear();
         self.entity = None;
+        self.lod_distance = 0.0;
+        self.stride = 1;
         self.material_bind_group = None;
         self.material_buffer = None;
         self.layered = false;

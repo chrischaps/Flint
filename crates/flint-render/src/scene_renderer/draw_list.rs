@@ -790,6 +790,7 @@ mod tests {
                 slot: 0,
                 answers: &KIND,
                 sort_depth: 0.0,
+                lod: None,
             }),
         )
     }

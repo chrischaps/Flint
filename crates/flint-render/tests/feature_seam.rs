@@ -480,6 +480,7 @@ impl RenderFeature for Toy {
                     mesh: Some(m.mesh.clone()),
                     bounds: Some(m.bounds),
                     triangles: 0,
+                    lod: None,
                 },
             );
         }
