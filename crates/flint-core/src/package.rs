@@ -276,6 +276,26 @@ impl Provides {
         }
     }
 
+    /// Whether `item` of `kind` is one this package provides: the same
+    /// name, or for a field, one an entry names ([`field_names`], so each
+    /// field of a family, #1896).
+    pub fn lists(&self, kind: Kind, item: &str) -> bool {
+        self.entry_for(kind, item).is_some()
+    }
+
+    /// The entry of `kind` that names `item`, as the manifest writes it:
+    /// `terrain.grass.*` for the field `terrain.grass.density` (#1896),
+    /// else `item` itself.
+    pub fn entry_for(&self, kind: Kind, item: &str) -> Option<&str> {
+        self.of(kind)
+            .iter()
+            .find(|e| match kind {
+                Kind::Field => field_names(e, item),
+                _ => *e == item,
+            })
+            .map(String::as_str)
+    }
+
     /// Whether `file` (a path, or a file's name) is a spec file one of
     /// [`Provides::specs`]' patterns names.
     pub fn makes_from(&self, file: &str) -> bool {
@@ -513,9 +533,7 @@ impl Packages {
 
     /// The package that provides `item` of `kind`, if one does.
     pub fn owner(&self, kind: Kind, item: &str) -> Option<&Package> {
-        self.packages
-            .iter()
-            .find(|p| p.provides.of(kind).iter().any(|i| i == item))
+        self.packages.iter().find(|p| p.provides.lists(kind, item))
     }
 
     /// Whether any problem is an error.
@@ -1096,7 +1114,8 @@ impl Parse<'_> {
                     format!("provides.fields[{i}]"),
                     format!(
                         "`{field}` is no field: a component's name, `.` and one of its \
-                         fields, as `music_session.chart`"
+                         fields, as `music_session.chart`, or a family of them ending in \
+                         `.*`, as `terrain.grass.*`"
                     ),
                 );
             }
@@ -1106,11 +1125,45 @@ impl Parse<'_> {
 }
 
 /// A `[provides] fields` entry read: `("music_session", "chart")` of
-/// `music_session.chart`. `None` unless it is two names one `.` apart.
+/// `music_session.chart`. The field may be a dotted key, as a schema
+/// declares `"grass.enabled"` on `terrain`, and its last part may be `*`
+/// (#1896): `terrain.grass.*` names every `grass.<key>` field of a
+/// terrain, one entry for a family of keys. `None` unless it is a
+/// component's name, `.`, then the field's names one `.` apart, a `*`
+/// only last and only after a name.
 pub fn field_of(entry: &str) -> Option<(&str, &str)> {
     let (component, field) = entry.split_once('.')?;
     let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    (name(component) && name(field)).then_some((component, field))
+    let parts: Vec<&str> = field.split('.').collect();
+    let (last, before) = parts.split_last()?;
+    let fits =
+        before.iter().all(|p| name(p)) && (name(last) || (*last == "*" && !before.is_empty()));
+    (name(component) && fits).then_some((component, field))
+}
+
+/// Whether the `[provides] fields` entry `entry` names `item`, a field as
+/// a scene writes it (`<component>.<key>`, the key whole:
+/// `terrain.grass.enabled`): the same text, or under an entry's `.*`, a
+/// field the part before the `*` starts (`terrain.grass.*` names
+/// `terrain.grass.density`, never `terrain.grass` or `terrain.grassy`).
+pub fn field_names(entry: &str, item: &str) -> bool {
+    match entry.strip_suffix('*') {
+        Some(prefix) => item.len() > prefix.len() && item.starts_with(prefix),
+        None => entry == item,
+    }
+}
+
+/// Whether an entity writes a field the `[provides] fields` entry `entry`
+/// names, `component` being its table of a component by name (#1896): the
+/// question a host asks of a package's fields when the package isn't there
+/// to read them, an entry a family or one field alike.
+pub fn writes_field<'v>(entry: &str, component: impl Fn(&str) -> Option<&'v toml::Value>) -> bool {
+    let Some((name, _)) = field_of(entry) else {
+        return false;
+    };
+    component(name)
+        .and_then(toml::Value::as_table)
+        .is_some_and(|t| t.keys().any(|k| field_names(entry, &format!("{name}.{k}"))))
 }
 
 /// A `[provides] specs` pattern's ending: `.procgen.toml` of

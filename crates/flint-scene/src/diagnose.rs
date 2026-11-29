@@ -389,17 +389,28 @@ pub fn unlisted_fields(scene: &SceneFile, in_use: &flint_core::package::InUse) -
             };
             let mut fields: Vec<&String> = table.keys().collect();
             fields.sort_unstable();
+            // A family of keys (`terrain.grass.*`, #1896) is one use an
+            // entity: said once, at the first key written
+            let mut said: Vec<&str> = Vec::new();
             for field in fields {
                 let item = format!("{component}.{field}");
-                if let Some(package) = in_use.left_out_owner(Kind::Field, &item) {
-                    found.push(
-                        in_use
-                            .unlisted(Kind::Field, &item, &package.name)
-                            .entity(name.as_str())
-                            .component(component.as_str())
-                            .field(field.as_str()),
-                    );
+                let Some(package) = in_use.left_out_owner(Kind::Field, &item) else {
+                    continue;
+                };
+                let Some(entry) = package.provides.entry_for(Kind::Field, &item) else {
+                    continue;
+                };
+                if said.contains(&entry) {
+                    continue;
                 }
+                said.push(entry);
+                found.push(
+                    in_use
+                        .unlisted(Kind::Field, entry, &package.name)
+                        .entity(name.as_str())
+                        .component(component.as_str())
+                        .field(field.as_str()),
+                );
             }
         }
     }

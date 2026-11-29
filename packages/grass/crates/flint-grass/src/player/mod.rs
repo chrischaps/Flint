@@ -48,15 +48,35 @@ impl Package for GrassPackage {
     }
 }
 
-/// What a scene with a `grass_ground` hears when the project's
-/// `[packages]` leaves `grass` out.
+/// What a scene with a `grass_ground`, or a ground that writes the grass's
+/// keys (its manifest's `[provides] fields`, a terrain's `grass.*`, #1896),
+/// hears when the project's `[packages]` leaves `grass` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::GRASS_GROUND]
+    let components = [comp::GRASS_GROUND]
         .into_iter()
-        .filter(|c| !ctx.world.entities_with_component(c).is_empty())
-        .collect();
+        .filter(|c| !ctx.world.entities_with_component(c).is_empty());
+    let manifest = in_use.left_out.iter().find(|p| p.name == PACKAGE_NAME);
+    let fields = manifest
+        .map(|m| m.provides.fields.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|entry| writes_field(ctx.world, entry));
+    let uses: Vec<&str> = components.chain(fields).collect();
     flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "grow no grass")
+}
+
+/// Whether an entity of `world` writes a field the `[provides] fields`
+/// entry names (`terrain.grass.*`): only those with its component are asked.
+fn writes_field(world: &flint_ecs::FlintWorld, entry: &str) -> bool {
+    let Some((component, _)) = flint_core::package::field_of(entry) else {
+        return false;
+    };
+    world
+        .entities_with_component(component)
+        .iter()
+        .any(|&id| flint_core::package::writes_field(entry, |c| world.get_component(id, c)))
 }
 
 /// The subsystem, for every scene the grass package is in (#1864): a

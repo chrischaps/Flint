@@ -7,7 +7,8 @@
 //! - an entity's component and archetype, in a scene, a chunk or a prefab;
 //! - a field it writes that a package other than the component's gives
 //!   its meaning (`[provides] fields`: `music_session.chart` is rhythm's,
-//!   #1581);
+//!   #1581), a family of keys named once by its entry (a terrain's
+//!   `grass.*` is grass's `terrain.grass.*`, #1896);
 //! - a scene's top-level table (`[living]`, `[wooze]`);
 //! - a script's call of a function in a package's script module (the
 //!   script checker's walk, so a comment or a string is no call);
@@ -160,9 +161,16 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                         (_, toml::Value::Table(fields)) => {
                             add(Kind::Component, key, file, &mut found);
                             // A field another package gives its meaning:
-                            // `music_session.chart` is rhythm's (#1581)
+                            // `music_session.chart` is rhythm's (#1581),
+                            // and a terrain's `grass.*` keys the grass's
+                            // (#1896), a family named once by its entry
                             for field in fields.keys() {
-                                add(Kind::Field, &format!("{key}.{field}"), file, &mut found);
+                                let item = format!("{key}.{field}");
+                                let entry = packages
+                                    .packages
+                                    .iter()
+                                    .find_map(|p| p.provides.entry_for(Kind::Field, &item));
+                                add(Kind::Field, entry.unwrap_or(&item), file, &mut found);
                             }
                         }
                         _ => {}
