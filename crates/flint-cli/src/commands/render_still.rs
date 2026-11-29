@@ -177,6 +177,9 @@ pub(super) fn render_still(
         packages.as_ref(),
     );
 
+    // A package's debug view (#1770) reads the scene before its models load
+    let mut debug_view = DebugViewRun::before_models(args, &world, packages.as_ref());
+
     // Load models and textures from the scene
     let config = ModelLoadConfig::in_project(assets.project.clone(), &args.scene);
     let models = model_loader::load_models_from_world(
@@ -266,6 +269,15 @@ pub(super) fn render_still(
         particle_sim = Some(particles);
     }
 
+    // The debug view's lines, made from the posed world (#1770)
+    if let Some(debug_view) = debug_view.as_mut() {
+        debug_view.draw(&mut world, &config);
+    }
+    let view_lines = debug_view
+        .as_ref()
+        .map(DebugViewRun::lines)
+        .unwrap_or_default();
+
     // The frame's inputs, and the world read into the draw lists (#739)
     let particle_draws = particle_sim.as_ref().map(|p| p.draw_data());
     renderer.prepare(
@@ -274,6 +286,7 @@ pub(super) fn render_still(
         &world,
         &FrameInputs {
             particles: particle_draws.as_deref(),
+            world_lines: view_lines,
             ..still_inputs(args, &camera, time)
         },
     );
@@ -306,6 +319,7 @@ pub(super) fn render_still(
                 animation: animation.as_deref_mut(),
                 meshes: &meshes,
                 scene_name: &scene_file.scene.name,
+                view_lines,
             },
             frames,
         );
@@ -359,6 +373,7 @@ pub(super) fn render_still(
                 let inputs = renderer.frame_inputs_state(
                     &FrameInputs {
                         particles: particle_draws.as_deref(),
+                        world_lines: view_lines,
                         ..still_inputs(args, &camera, time)
                     },
                     &world,

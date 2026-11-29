@@ -262,6 +262,47 @@ impl Registry {
         self
     }
 
+    /// This package's debug view (#1770): lines over the frame under a
+    /// `--debug-mode` name, in the player and `flint render`
+    /// ([`crate::debug_view`]). A name a shading mode or an earlier view
+    /// has is refused with a warning.
+    pub fn debug_view(
+        &mut self,
+        name: &'static str,
+        does: &'static str,
+        draw: crate::debug_view::DrawView,
+    ) -> &mut Self {
+        use crate::debug_view::{DebugView, DebugViews};
+        let package = self.current;
+        let taken = flint_render::DebugMode::named(name).is_some()
+            || self
+                .point::<DebugViews>()
+                .is_some_and(|views| views.named(name).is_some());
+        if taken {
+            tracing::warn!(
+                "debug view '{name}' ({package}) is already a --debug-mode name; left out"
+            );
+            return self;
+        }
+        if self.point::<DebugViews>().is_none() {
+            self.insert_point(DebugViews::default());
+        }
+        if let Some(views) = self.point_mut::<DebugViews>() {
+            views.0.push(DebugView {
+                package,
+                name,
+                does,
+                draw,
+            });
+        }
+        self
+    }
+
+    /// Every package's debug view, in registration order (#1770).
+    pub fn debug_views(&self) -> Option<&crate::debug_view::DebugViews> {
+        self.point::<crate::debug_view::DebugViews>()
+    }
+
     /// A registration point an earlier package inserted, to fill; `None`
     /// when that package isn't in the run.
     pub fn point_mut<T: Any + Send + Sync>(&mut self) -> Option<&mut T> {

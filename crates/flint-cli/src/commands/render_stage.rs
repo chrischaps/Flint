@@ -102,6 +102,9 @@ pub(super) struct Stage {
     /// The HUD's painter when scripts run (#731): their draw calls and UI
     /// documents over each capture, as the player draws them.
     hud: Option<flint_player::HeadlessHud>,
+    /// A package's debug view (`--debug-mode physics`, #1770), drawn from
+    /// the world as each capture finds it
+    view: Option<DebugViewRun>,
 }
 
 impl Stage {
@@ -234,6 +237,9 @@ impl Stage {
 
         // Load models and textures from the scene
         let config = ModelLoadConfig::from_scene_path(&args.scene);
+
+        // A package's debug view (#1770) reads the scene before its models load
+        let view = DebugViewRun::before_models(args, &world, packages.as_ref());
 
         // The scene's game (#725), which owns the world from here
         let wants_living = living_wanted(&world);
@@ -504,6 +510,7 @@ impl Stage {
             style_dt: FrameInputs::default().dt,
             replay_inputs: None,
             hud,
+            view,
         })
     }
 
@@ -656,6 +663,11 @@ impl Stage {
         // where the load put it, and the grass where the load's first step
         // left it: woozy grass's sway and comb, else at rest.
         let clocked = on_clock(args);
+        // A package's debug view (#1770), from the world this moment holds
+        if let Some(view) = self.view.as_mut() {
+            let models = ModelLoadConfig::in_project(self.project.clone(), &args.scene);
+            view.draw(self.game.world_mut(), &models);
+        }
         // Each emitter's draw, as the renderer takes it (#1615)
         let particle_draws = particle_time.map(|_| {
             self.game
@@ -696,6 +708,11 @@ impl Stage {
             inputs.grass_time = inputs.grass_time.or(Some(0.0));
         }
         inputs.particles = particle_draws.as_deref();
+        inputs.world_lines = self
+            .view
+            .as_ref()
+            .map(DebugViewRun::lines)
+            .unwrap_or_default();
         // A captured frame keeps its inputs for its replay (#1089)
         self.replay_inputs = self
             .renderer

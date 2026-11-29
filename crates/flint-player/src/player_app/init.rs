@@ -825,6 +825,8 @@ impl PlayerApp {
             tracing::info!(target: "player", "pass knobs: {}", knobs.describe());
             scene_renderer.set_pass_knobs(Some(knobs.clone()));
         }
+        // `--debug-mode` (#1770)
+        self.lay_debug_mode(&mut scene_renderer);
 
         // Gamepad backend and the egui overlay
         load_report::timed(Stage::Hud, String::new, || {

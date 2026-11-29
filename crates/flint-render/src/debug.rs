@@ -34,6 +34,40 @@ pub enum DebugMode {
 }
 
 impl DebugMode {
+    /// What `--debug-mode` calls each mode (`flint render`, `flint play`,
+    /// `flint-player`): one table, so a name can't be accepted by one host
+    /// and fall through to plain PBR in another (#308). Every mode but PBR,
+    /// the default, has exactly one name. A package's debug view
+    /// (`flint_package::debug_view`, #1770) takes a name outside it.
+    pub const NAMES: &'static [(&'static str, DebugMode)] = &[
+        ("wireframe", Self::WireframeOnly),
+        ("wireframe-overlay", Self::WireframeOverlay),
+        ("normals", Self::Normals),
+        ("depth", Self::Depth),
+        ("uv", Self::UvChecker),
+        ("unlit", Self::Unlit),
+        ("metalrough", Self::MetallicRoughness),
+        ("style", Self::StyleMask),
+        ("edges", Self::StyleEdges),
+    ];
+
+    /// The mode `--debug-mode <name>` selects, if `name` is one of
+    /// [`NAMES`](Self::NAMES).
+    pub fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, mode)| mode)
+    }
+
+    /// The `--debug-mode` name of the mode (`pbr` for the default).
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|&&(_, m)| m == self)
+            .map_or("pbr", |&(name, _)| name)
+    }
+
     /// All modes in cycle order, for UI enumeration (combo boxes)
     pub const ALL: [DebugMode; 10] = [
         Self::Pbr,

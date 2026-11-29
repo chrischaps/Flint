@@ -1,6 +1,6 @@
 # Debug Panels
 
-> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
+> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's, and the Physics panel the `physics` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
 
 Flint's runtime tuning surface is a set of egui **debug panels** that live in the `debug-hud` package's crate, `flint-debug-ui`, and are hosted by the player. One of them, F4's Rendering & Effects panel, is the kernel's (`flint-widgets`, with the widgets every panel draws with), so the scene viewer hosts it too without the package (#1583). They exist so that a tuning session ends as a diff to the scene file rather than as notes: every panel edits live values, and most can write those values back into the scene TOML.
 
@@ -43,7 +43,7 @@ A package declares its subsystem's keys when it registers (`Registry::debug_keys
 
 ## Layout
 
-Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Living Props 40, Styles 24, Grass Debug 22, Particles 14, a schema's panel one for each row it draws, and anything else, including every panel a game's extension adds, 6. The assignment is deterministic and never produces an empty column.
+Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Living Props 40, Styles 24, Grass Debug 22, Particles 14, Physics 12, a schema's panel one for each row it draws, and anything else, including every panel a game's extension adds, 6. The assignment is deterministic and never produces an empty column.
 
 A panel can instead ask for the `Bottom` layout, a full-width strip. The Manifest Map uses it; timeline-shaped panels should.
 
@@ -63,6 +63,7 @@ Scene-component panels are created **only when their driving component is presen
 | (its schema's title) | any component one of whose fields says `panel = ...` in its schema | Its status line, trigger buttons and tune fields. [Below](#a-panel-from-a-schema) |
 | Rendering & Effects | always, when a renderer exists | See below |
 | Particles | `particle_emitter` or `particle_effect` | Alive counts per effect instance, play / stop / burst, the global particle budget, and a draw toggle that keeps simulating while hiding the result |
+| Physics | `rigidbody` or `collider` | Nothing to tune: the bodies by type, dynamic ones awake and asleep, colliders and sensors, joints, the last step's contact pairs and points, the step's time and the gravity; and the switch for the [physics view](../concepts/physics-and-runtime.md#seeing-the-colliders) (`--debug-mode physics`), with a box each for colliders, joints and contacts and the colours' legend |
 | Styles | a `[post_process.styles]` table, or a `style_mask` entity | The [style editor](../concepts/stylize-passes.md) F4 has, plus the scene's styled entities, each with its style and that style's mask-view hue |
 | Living Props | `living_prop` | Every knob of a grove live, the warped clock as a curve, freeze and single-step, a pose overlay, picking a tree in the world to tune its species, and presets saved as TOML. [Below](#living-props-f3) |
 | Music Guide | active music session | Upcoming input windows and per-channel targets |
