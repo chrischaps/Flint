@@ -159,6 +159,15 @@ impl PlayerApp {
                     },
                 );
                 self.keep_scene_ground(ground);
+                // ...and on its made meshes (#1769): the triangles its
+                // `mesh` and `convex` colliders name, made with no GPU
+                let config = build_model_load_config(
+                    &self.core.project,
+                    &self.core.scene_path,
+                    &self.core.world,
+                    self.assets.of(&self.core.project),
+                );
+                self.core.make_collider_meshes(&config, None);
                 None
             }
         };

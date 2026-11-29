@@ -905,6 +905,80 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
 }
 
+/// #1769: a `mesh` collider whose triangles come from a procgen spec has
+/// them in a playtest too. Two slabs, each the mock generator's unit cube
+/// drawn 8 m wide: `drawn`'s collider is the spec it draws, `hull`'s a spec
+/// only `collider.model` names. A playtest opens no renderer, so the
+/// procgen package makes the triangles alone, as the terrain's ground
+/// reader does its ground (#1343). Without them each slab is a box of its
+/// 0.2 m `size` (1.6 m wide here), and a ball dropped 3 m out falls past it.
+#[test]
+fn a_ball_dropped_on_a_procgen_mesh_collider_comes_to_rest_on_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("procgen-collider");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("specs")).unwrap();
+    for name in ["slab", "slab_hull"] {
+        std::fs::write(
+            dir.join(format!("specs/{name}.procgen.toml")),
+            format!(
+                "generator = \"mock\"\n[meta]\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+                 [seed]\nmode = \"fixed\"\nvalue = 7\n"
+            ),
+        )
+        .unwrap();
+    }
+    let slab = |name: &str, z: f32, collider_model: &str| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [0.0, 0.0, {z}]\n\
+             scale = [8.0, 1.0, 8.0]\n\
+             [entities.{name}.model]\nasset = \"slab\"\n\
+             [entities.{name}.rigidbody]\nbody_type = \"static\"\n\
+             [entities.{name}.collider]\nshape = \"mesh\"\nsize = [0.2, 0.2, 0.2]\n{collider_model}\n"
+        )
+    };
+    let ball = |name: &str, z: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [3.0, 6.0, {z}]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.{name}.collider]\nshape = \"sphere\"\nsize = [1.0, 1.0, 1.0]\n\n"
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Slabs\"\n\n{}{}{}{}",
+            slab("drawn", 0.0, ""),
+            ball("on_drawn", 0.0),
+            slab("hull", 20.0, "model = \"slab_hull\"\n"),
+            ball("on_hull", 20.0),
+        ),
+    )
+    .unwrap();
+    // The cube's top is y = 0.5 and the ball's radius 0.5: each rests at 1
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect on_drawn transform.position.y > 5\n\
+         3.0 expect on_drawn transform.position.y > 0.95\n\
+         3.0 expect on_drawn transform.position.y < 1.05\n\
+         3.0 expect on_hull transform.position.y > 0.95\n\
+         3.0 expect on_hull transform.position.y < 1.05\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // No collider fell back to its box, and physics looked for no file
+    // (the load summary's `missing-asset` for a spec only `collider.model`
+    // names is the schema's, #1768)
+    let said = d["warnings"]["messages"].to_string();
+    assert!(!said.contains("no triangles"), "{said}");
+    assert!(!said.contains("collider: model"), "{said}");
+}
+
 /// #1764: physics writes a dynamic body's pose as `rotation_quat`, and
 /// `get_rotation` read only `rotation`, the scene's zeros, however far the
 /// body had turned. A plank hinged at one end to a post falls about z onto
