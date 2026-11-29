@@ -1,0 +1,4 @@
+### The listener hears the way the camera looks: left is left, up is up (#1666)
+**Package.** audio
+**What changed.** A placed sound is now heard from the camera's own frame, under a first-person eye and under a script's camera (`set_camera_position` / `set_camera_target`, a vehicle's chase camera) alike. Before, the listener turned the opposite way to the eye: looking down +Z or -Z a sound on the screen's right was louder in the left ear (looking down ±X it was right), and a first-person eye looking up favoured sounds below it. `flint_runtime::Eye::pitch` now counts up from level everywhere, `Eye::looking` included (it counted down), and `AudioEngine::update_listener(position, yaw, pitch)` takes that pitch.
+**What to do.** Nothing, unless a game balanced its stereo by ear around the swapped sides: listen again. Rust code calling `update_listener` with a pitch that counts down should negate it.

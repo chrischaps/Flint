@@ -39,6 +39,8 @@ use web_time::Instant;
 mod backend;
 mod duck;
 mod keyed;
+#[cfg(test)]
+mod listener_tests;
 mod local;
 mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
@@ -1074,9 +1076,11 @@ impl AudioEngine {
         self.mixer.has_listener()
     }
 
-    /// Update listener position and orientation from yaw/pitch angles
+    /// Move the listener to `position`, facing as an eye with this `yaw`
+    /// and `pitch` looks ([`flint_runtime::Eye`]'s angles: pitch counts up
+    /// from level; see [`Ears::facing`]).
     pub fn update_listener(&mut self, position: Vec3, yaw: f32, pitch: f32) {
-        let orientation = glam::Quat::from_euler(glam::EulerRot::YXZ, -yaw, -pitch, 0.0);
+        let orientation = Ears::facing(to_glam_vec3(position), yaw, pitch).orientation;
         if self.has_listener() {
             self.listener_position = Some(position);
             self.listener_orientation = orientation;
