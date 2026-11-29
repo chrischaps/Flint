@@ -168,12 +168,9 @@ fn a_scene_with_no_grass_still_has_the_grass_subsystem() {
     }
     vfs::scoped(Arc::new(game()), || {
         let mut app = started_in_a(None);
-        assert!(app
-            .core
-            .subsystems
-            .find::<flint_grass::player::GrassSubsystem>()
-            .is_some());
+        assert!(app.core.subsystems.names().contains(&"grass"));
         app.tick();
+        assert!(app.core.subsystems.names().contains(&"grass"));
     });
 }
 
