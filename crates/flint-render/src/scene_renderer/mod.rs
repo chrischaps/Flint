@@ -36,8 +36,9 @@ pub use capture::HeldFrameCapture;
 pub use describe::FrameHost;
 pub use draw_list::Blend;
 use draw_list::{Draw, DrawItem, DrawList, Layer, Slot, Stage, VertexStage};
+pub(crate) use draw_times::DrawTimes;
 pub use draw_times::DrawTimesRead;
-pub(crate) use features::ItemSink;
+pub(crate) use features::{EntitySink, ItemSink};
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
@@ -64,7 +65,6 @@ use crate::postprocess::{
 };
 use crate::primitives::create_grid_mesh;
 use crate::shadow::{ShadowPass, DEFAULT_SHADOW_RESOLUTION};
-use crate::sprite2d_pipeline::Sprite2dInstanceGpu;
 use crate::texture_cache::TextureCache;
 use crate::wooze_pipeline::{grow_bounds, DriftUniforms, ShallowWoozeDraw, ShallowWoozeUniforms};
 use flint_core::components as comp;
@@ -654,8 +654,6 @@ pub struct SceneRenderer {
     world_line_pipeline: Option<crate::world_line_pipeline::WorldLinePipeline>,
     /// Main-pass clear colour (linear RGBA).
     clear_color: [f32; 4],
-    // 2D sprites
-    sprite2d_batches: Vec<crate::sprite2d_pipeline::Sprite2dBatch>,
     /// MSAA's targets and depth resolve (ADR 0058), made the first frame
     /// that draws at the sample count `pipelines` was built with.
     msaa: msaa::MsaaTargets,
@@ -877,7 +875,6 @@ impl SceneRenderer {
             world_line_px_per_point: 1.0,
             world_line_pipeline: None,
             clear_color: DEFAULT_CLEAR_COLOR,
-            sprite2d_batches: Vec::new(),
             msaa: Default::default(),
             postprocess_pipeline: Some(postprocess_pipeline),
             postprocess_resources: Some(postprocess_resources),
@@ -1343,7 +1340,6 @@ impl SceneRenderer {
         self.draws.clear_extracted();
         self.draws
             .sync_terrain(self.terrain.draws.len(), self.terrain.entity);
-        self.sprite2d_batches.clear();
         self.wireframe_overlay_draws.clear();
         self.normal_arrow_draws.clear();
         self.extract_frame = self.extract_frame.wrapping_add(1);
@@ -1436,9 +1432,6 @@ impl SceneRenderer {
         let need_normals = self.debug_state.show_normals;
         let arrow_length = self.debug_state.normal_arrow_length;
 
-        // Collect sprite2d instances for batching (texture_name, layer, instance data)
-        let mut sprite2d_collected: Vec<(String, i32, Sprite2dInstanceGpu)> = Vec::new();
-
         // Temporarily take texture_cache to avoid borrow conflicts
         let tex_cache = self.texture_cache.take();
         let tex_cache_ref = tex_cache.as_ref().unwrap();
@@ -1469,7 +1462,6 @@ impl SceneRenderer {
                     .unwrap_or_else(|| Transform::default().to_matrix());
                 // Held on twos (#405): where it was drawn when its tick began
                 let model_matrix = self.motion_hold.matrix(entity.id, model_matrix);
-                let world_pos = [model_matrix[3][0], model_matrix[3][1], model_matrix[3][2]];
 
                 // Check if entity has a model component
                 let model_asset = world
@@ -1511,29 +1503,10 @@ impl SceneRenderer {
                     }
                 }
 
-                // Check for sprite component — render as billboard or 2D sprite
-                let sprite = world.view(entity.id, comp::SPRITE);
-                if sprite.exists() {
-                    self.extract_sprite_entity(
-                        device,
-                        tex_cache_ref,
-                        world,
-                        entity.id,
-                        &sprite,
-                        world_pos,
-                        &mut sprite2d_collected,
-                    );
-                    continue;
-                }
-
-                // Standalone ui_text: entities with ui_text but no sprite
-                if self.extract_ui_text_entity(
-                    tex_cache_ref,
-                    world,
-                    entity.id,
-                    world_pos,
-                    &mut sprite2d_collected,
-                ) {
+                // An entity a render feature draws itself (#1665: the
+                // sprite package's sprites, billboards and 2D text), with
+                // the matrix it is drawn with
+                if self.feature_entity(device, tex_cache_ref, world, entity.id, model_matrix) {
                     continue;
                 }
 
@@ -1558,12 +1531,6 @@ impl SceneRenderer {
                     arrow_length,
                 );
             }
-        }
-
-        // Sort & batch sprite2d instances
-        {
-            flint_core::scope!("extract::sprite2d", sprite2d_collected.len());
-            self.batch_sprite2d_instances(device, tex_cache_ref, sprite2d_collected);
         }
 
         {

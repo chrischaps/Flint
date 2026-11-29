@@ -268,7 +268,7 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
     let mut magenta = Vec::new();
     let mut rows = Vec::new();
     for points in [&registered, &none] {
-        let mut state = viewer_state("selection_outline.scene.toml");
+        let mut state = viewer_state("pbr_test.scene.toml");
         let mut renderer = SceneRenderer::new_headless(
             device,
             queue,

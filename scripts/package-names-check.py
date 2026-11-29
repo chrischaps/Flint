@@ -83,6 +83,12 @@ EXCEPTIONS = {
     "readers of a terrain use: the renderer's terrain draws and replay, the scene check's "
     "lone-collider rule, the CLI's asset fields. The component is the terrain package's "
     "(#1623); its GPU half leaves the renderer in Phase 4 (ADR 0138 decision 5)",
+    ("flint-core", "string", "sprite", "crates/flint-core/src/components.rs"): "the "
+    "`sprite` component's name (`components::SPRITE`), the one spelling the kernel's "
+    "readers of a sprite's `texture` use (the renderer's texture loads, the player's late "
+    "and missing textures, `flint check`'s asset fields) and the packages that read its "
+    "size or rect (physics, flipbook). The component and its drawing are the sprite "
+    "package's (#1665)",
     ("flint-render", "string", "terrain", "crates/flint-render/src/scene_renderer/render_passes.rs"):
     "the terrain pipeline's name in a frame's description (`MainPipe::Terrain`): the "
     "renderer's GPU half of terrain, which stays in flint-render until Phase 4's "

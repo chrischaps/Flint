@@ -2129,6 +2129,7 @@ dependencies = [
  "flint-scene",
  "flint-schema",
  "flint-script",
+ "flint-sprite",
  "flint-terrain",
  "flint-vehicle",
  "flint-wooze",
@@ -2404,6 +2405,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "web-time",
+]
+
+[[package]]
+name = "flint-sprite"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "flint-script",
+ "image",
+ "naga",
+ "pollster",
+ "serde_json",
+ "toml",
+ "wgpu",
 ]
 
 [[package]]

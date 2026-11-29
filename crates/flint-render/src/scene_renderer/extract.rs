@@ -1,7 +1,10 @@
 //! Entity extraction helpers for `update_from_world()`.
 //!
 //! Each method examines one entity type and pushes draw calls into the
-//! appropriate draw-list on `SceneRenderer`.
+//! appropriate draw-list on `SceneRenderer`. An entity a render feature
+//! draws itself (the sprite package's, #1665) is the feature's
+//! (`RenderFeature::entity`); its billboards come back through
+//! [`push_billboard`].
 
 use super::helpers::{
     extract_bounds_info, mat4_inv_transpose, parse_blend_mode, MaterialOverride, BLEND_MODES,
@@ -11,9 +14,6 @@ use super::{
     EchoDrawCall, Layer, SceneRenderer, SkinnedDrawCall, SHADOW_BONE_KEY, SKINNED_DRAW_KEY,
 };
 use crate::billboard_pipeline::{BillboardDrawCall, BillboardUniforms, SpriteInstance};
-use crate::bitmap_font::{
-    anchor_origin, apply_fill, FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES, TEXT_ALIGNS,
-};
 use crate::bounds_shapes::{bounds_shape_mesh, BOUNDS_SHAPES};
 use crate::gpu_counts::CountedDevice;
 use crate::pipeline::{BlendMode, MaterialUniforms, TransformUniforms};
@@ -21,11 +21,10 @@ use crate::primitives::{
     create_box_mesh, create_wireframe_box_mesh, generate_normal_arrows,
     triangles_to_wireframe_indices, Mesh,
 };
-use crate::sprite2d_pipeline::Sprite2dInstanceGpu;
 use crate::texture_cache::TextureCache;
 use flint_core::components as comp;
 use flint_core::EntityId;
-use flint_ecs::{ComponentView, FlintWorld};
+use flint_ecs::FlintWorld;
 use std::sync::Arc;
 
 impl SceneRenderer {
@@ -834,384 +833,6 @@ impl SceneRenderer {
         true
     }
 
-    /// Extract a sprite entity (sprite2d or billboard) into draw calls.
-    pub(super) fn extract_sprite_entity(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        // Every field through the typed view (ADR 0115): a wrong type or an
-        // unknown mode reads as the default and is reported once
-        let visible = sprite.bool("visible", true);
-        let mode = sprite.choice("mode", SPRITE_MODES, "billboard");
-
-        if visible && mode == "sprite2d" {
-            // ── Sprite2D path: collect for batched instanced rendering ──
-            self.extract_sprite2d(
-                tex_cache,
-                world,
-                entity_id,
-                sprite,
-                world_pos,
-                sprite2d_collected,
-            );
-        } else if visible {
-            // ── Billboard path: existing per-entity rendering ──
-            self.extract_billboard(device, tex_cache, entity_id, sprite, world_pos);
-        }
-    }
-
-    /// Sprite2D extraction — collect instances for batched rendering.
-    fn extract_sprite2d(
-        &mut self,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        let tex_name = sprite.str("texture", "");
-        let width = sprite.f32("width", 1.0);
-        let height = sprite.f32("height", 1.0);
-        let anchor_y = sprite.f32("anchor_y", 0.0);
-        let layer = sprite.i64("layer", 0) as i32;
-        let flip_x = sprite.bool("flip_x", false);
-        let flip_y = sprite.bool("flip_y", false);
-        let tint = sprite.vec4("tint", [1.0, 1.0, 1.0, 1.0]);
-        // [x, y, w, h] in pixels
-        let source_rect = sprite.vec4("source_rect", [0.0, 0.0, 0.0, 0.0]);
-
-        // Convert source_rect to UV coordinates
-        let uv_rect = if source_rect[2] > 0.0 && source_rect[3] > 0.0 {
-            // Get texture dimensions for pixel → UV conversion
-            let (tw, th) = tex_cache.get_dimensions(tex_name).unwrap_or((1, 1));
-            let tw = tw as f32;
-            let th = th as f32;
-            [
-                source_rect[0] / tw,
-                source_rect[1] / th,
-                (source_rect[0] + source_rect[2]) / tw,
-                (source_rect[1] + source_rect[3]) / th,
-            ]
-        } else {
-            // Full texture
-            [0.0, 0.0, 1.0, 1.0]
-        };
-
-        // ── Screen anchor vs parallax position ──
-        let sa = world.view(entity_id, comp::SCREEN_ANCHOR);
-        let parallax = world.view(entity_id, comp::PARALLAX);
-        let (adjusted_x, adjusted_y, skip_tiling) = if sa.exists() {
-            let anchor_name = sa.choice("anchor", SCREEN_ANCHORS, "center");
-            let off_x = sa.f32("offset_x", 0.0);
-            let off_y = sa.f32("offset_y", 0.0);
-            let half_w = self.ortho_height * self.aspect_ratio * 0.5;
-            let half_h = self.ortho_height * 0.5;
-            let (ax, ay) = anchor_origin(anchor_name, half_w, half_h);
-            (
-                self.camera_offset[0] + ax + off_x,
-                self.camera_offset[1] + ay + off_y,
-                true,
-            )
-        } else {
-            let scroll_rate = parallax.f32("scroll_rate", 1.0);
-            (
-                world_pos[0] + self.camera_offset[0] * (1.0 - scroll_rate),
-                world_pos[1] + self.camera_offset[1] * (1.0 - scroll_rate),
-                false,
-            )
-        };
-
-        // ── ui_fill clipping ──
-        let (uv_rect, width, height, fill_x_off, fill_y_off) =
-            if let Some(fill) = Some(world.view(entity_id, comp::UI_FILL)).filter(|f| f.exists()) {
-                let value = fill.f32("value", 1.0);
-                // An unknown direction has always clipped nothing; a value
-                // that is no string fills left to right
-                let direction = match fill.raw("direction") {
-                    Some(v) if v.is_str() => {
-                        fill.opt_choice("direction", FILL_DIRECTIONS).unwrap_or("")
-                    }
-                    _ => fill.choice("direction", FILL_DIRECTIONS, "left_to_right"),
-                };
-                apply_fill(uv_rect, width, height, value, direction)
-            } else {
-                (uv_rect, width, height, 0.0, 0.0)
-            };
-
-        let final_x = adjusted_x + fill_x_off;
-        let final_y = adjusted_y + fill_y_off;
-
-        // ── Parallax tiling (skipped for screen-anchored sprites) ──
-        if !skip_tiling {
-            let repeat_x = parallax.bool("repeat_x", false);
-            let repeat_y = parallax.bool("repeat_y", false);
-
-            if repeat_x || repeat_y {
-                let viewport_h = self.ortho_height;
-                let viewport_w = viewport_h * self.aspect_ratio;
-                let cam_x = self.camera_offset[0];
-                let cam_y = self.camera_offset[1];
-
-                let (start_tx, end_tx) = if repeat_x && width > 0.0 {
-                    let left = cam_x - viewport_w * 0.5;
-                    let right = cam_x + viewport_w * 0.5;
-                    let start = ((left - final_x) / width).floor() as i32 - 1;
-                    let end = ((right - final_x) / width).ceil() as i32 + 1;
-                    (start, end)
-                } else {
-                    (0, 1)
-                };
-                let (start_ty, end_ty) = if repeat_y && height > 0.0 {
-                    let bottom = cam_y - viewport_h * 0.5;
-                    let top = cam_y + viewport_h * 0.5;
-                    let start = ((bottom - final_y) / height).floor() as i32 - 1;
-                    let end = ((top - final_y) / height).ceil() as i32 + 1;
-                    (start, end)
-                } else {
-                    (0, 1)
-                };
-
-                for ty in start_ty..end_ty {
-                    for tx in start_tx..end_tx {
-                        let tile_x = final_x + tx as f32 * width;
-                        let tile_y = final_y + ty as f32 * height;
-                        let instance = Sprite2dInstanceGpu {
-                            pos_layer: [tile_x, tile_y, 0.5, layer as f32 * 0.01],
-                            size: [width, height, anchor_y, 0.0],
-                            uv_rect,
-                            tint,
-                            flags: [
-                                if flip_x { 1.0 } else { 0.0 },
-                                if flip_y { 1.0 } else { 0.0 },
-                                0.0,
-                                0.0,
-                            ],
-                        };
-                        sprite2d_collected.push((tex_name.to_string(), layer, instance));
-                    }
-                }
-                return; // tiled sprites already emitted
-            }
-        }
-
-        // Single sprite instance
-        let instance = Sprite2dInstanceGpu {
-            pos_layer: [final_x, final_y, 0.5, layer as f32 * 0.01],
-            size: [width, height, anchor_y, 0.0],
-            uv_rect,
-            tint,
-            flags: [
-                if flip_x { 1.0 } else { 0.0 },
-                if flip_y { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
-            ],
-        };
-        sprite2d_collected.push((tex_name.to_string(), layer, instance));
-
-        // ── ui_text: expand text to glyph sprite instances ──
-        let ui_text = world.view(entity_id, comp::UI_TEXT);
-        if ui_text.exists() {
-            let font_path_str = ui_text.str("font", "");
-            let text = ui_text.str("text", "");
-            let text_size = ui_text.f32("size", 1.0);
-            let text_color = ui_text.vec4("color", [1.0, 1.0, 1.0, 1.0]);
-            let align = ui_text.choice("align", TEXT_ALIGNS, "left");
-
-            if !font_path_str.is_empty() && !text.is_empty() {
-                // Fonts load and upload with the scene's textures
-                // (`SceneRenderer::load_ui_font`); one that didn't draws nothing.
-                if let Some(font) = self.ui_font(tex_cache, font_path_str) {
-                    let glyphs = font
-                        .layout_text(text, final_x, final_y, text_size, text_color, layer, align);
-                    sprite2d_collected.extend(glyphs);
-                }
-            }
-        }
-    }
-
-    /// Billboard sprite extraction — create per-entity draw call.
-    fn extract_billboard(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-    ) {
-        let bp = match &self.pipelines.billboard {
-            Some(bp) => bp,
-            None => return,
-        };
-
-        let tex_name = sprite.str("texture", "");
-        let width = sprite.f32("width", 1.0);
-        let height = sprite.f32("height", 1.0);
-        let frame = sprite.i64("frame", 0) as u32;
-        let frames_x = sprite.i64("frames_x", 1) as u32;
-        let frames_y = sprite.i64("frames_y", 1) as u32;
-        let anchor_y = sprite.f32("anchor_y", 0.0);
-        let fullbright = sprite.bool("fullbright", true);
-
-        let sprite_instance = SpriteInstance {
-            world_pos,
-            width,
-            height,
-            frame,
-            frames_x,
-            frames_y,
-            anchor_y,
-            fullbright: if fullbright { 1 } else { 0 },
-            selection_highlight: 0,
-            _pad1: 0.0,
-        };
-
-        let world_aabb = crate::billboard_pipeline::sprite_bounds(&sprite_instance);
-
-        // Billboard uniforms will be filled during render (need camera)
-        let billboard_uniforms = BillboardUniforms {
-            view_proj: [[0.0; 4]; 4],
-            camera_right: [1.0, 0.0, 0.0],
-            _pad0: 0.0,
-            camera_up: [0.0, 1.0, 0.0],
-            _pad1: 0.0,
-        };
-
-        let billboard_buffer =
-            device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                label: Some("Billboard Uniform Buffer"),
-                contents: bytemuck::cast_slice(&[billboard_uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-
-        let sprite_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-            label: Some("Sprite Instance Buffer"),
-            contents: bytemuck::cast_slice(&[sprite_instance]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let billboard_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout: &bp.billboard_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: billboard_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sprite_buffer.as_entire_binding(),
-                },
-            ],
-            label: Some("Billboard Bind Group"),
-        });
-
-        // Resolve sprite texture
-        let (tex_view, tex_sampler, _has_tex) = Self::resolve_texture(
-            tex_cache,
-            if tex_name.is_empty() {
-                None
-            } else {
-                Some(tex_name)
-            },
-            &tex_cache.default_white,
-        );
-
-        let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout: &bp.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(tex_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(tex_sampler),
-                },
-            ],
-            label: Some("Billboard Texture Bind Group"),
-        });
-
-        // Opaque: its alpha only cuts it out, and it writes depth
-        self.draws.push(DrawItem::new(
-            Some(entity_id),
-            Blend::Opaque,
-            false,
-            Draw::Billboard(BillboardDrawCall {
-                billboard_buffer,
-                sprite_buffer,
-                billboard_bind_group,
-                texture_bind_group,
-                world_aabb,
-            }),
-        ));
-    }
-
-    /// Extract a standalone `ui_text` entity (without a sprite component).
-    /// Returns `true` if the entity was processed (caller should `continue`).
-    pub(super) fn extract_ui_text_entity(
-        &mut self,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) -> bool {
-        if world.get_component(entity_id, comp::SPRITE).is_some() {
-            return false;
-        }
-
-        // Through the typed view (ADR 0115): a wrong type or an unknown
-        // `align` reads as the default and is reported once
-        let ui_text = world.view(entity_id, comp::UI_TEXT);
-        if !ui_text.exists() {
-            return false;
-        }
-
-        let font_path_str = ui_text.str("font", "");
-        let text = ui_text.str("text", "");
-
-        if font_path_str.is_empty() || text.is_empty() {
-            return false;
-        }
-
-        let text_size = ui_text.f32("size", 1.0);
-        let text_color = ui_text.vec4("color", [1.0, 1.0, 1.0, 1.0]);
-        let align = ui_text.choice("align", TEXT_ALIGNS, "left");
-        let layer = ui_text.i64("layer", 0) as i32;
-
-        // Compute position from screen_anchor or world pos
-        let sa = world.view(entity_id, comp::SCREEN_ANCHOR);
-        let (text_x, text_y) = if sa.exists() {
-            let anchor_name = sa.choice("anchor", SCREEN_ANCHORS, "center");
-            let off_x = sa.f32("offset_x", 0.0);
-            let off_y = sa.f32("offset_y", 0.0);
-            let half_w = self.ortho_height * self.aspect_ratio * 0.5;
-            let half_h = self.ortho_height * 0.5;
-            let (ax, ay) = anchor_origin(anchor_name, half_w, half_h);
-            (
-                self.camera_offset[0] + ax + off_x,
-                self.camera_offset[1] + ay + off_y,
-            )
-        } else {
-            (world_pos[0], world_pos[1])
-        };
-
-        if let Some(font) = self.ui_font(tex_cache, font_path_str) {
-            let glyphs =
-                font.layout_text(text, text_x, text_y, text_size, text_color, layer, align);
-            sprite2d_collected.extend(glyphs);
-        }
-
-        true
-    }
-
     /// Extract a bounds-only entity into procedural geometry draw calls.
     pub(super) fn extract_bounds_entity(
         &mut self,
@@ -1579,94 +1200,110 @@ impl SceneRenderer {
             }
         }
     }
+}
 
-    /// Sort collected sprite2d instances and batch them by texture for instanced rendering.
-    pub(super) fn batch_sprite2d_instances(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        mut collected: Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        if collected.is_empty() {
-            return;
-        }
+/// Push the billboard a feature asks for (#1665, `EntityCx::billboard`): the
+/// core's `Billboard` kind, cut out at half alpha and written to depth,
+/// which the style mask, the veil and the selection outline draw as their
+/// own. What the renderer drew for a `sprite` in billboard mode before the
+/// sprite package took the component.
+pub(super) fn push_billboard(
+    draws: &mut super::DrawList,
+    bp: &crate::billboard_pipeline::BillboardPipeline,
+    device: &wgpu::Device,
+    tex_cache: &TextureCache,
+    b: &crate::feature::Billboard<'_>,
+) {
+    let sprite_instance = SpriteInstance {
+        world_pos: b.position,
+        width: b.width,
+        height: b.height,
+        frame: b.frame,
+        frames_x: b.frames_x,
+        frames_y: b.frames_y,
+        anchor_y: b.anchor_y,
+        fullbright: if b.fullbright { 1 } else { 0 },
+        selection_highlight: 0,
+        _pad1: 0.0,
+    };
 
-        let sp = match &self.pipelines.sprite2d {
-            Some(sp) => sp,
-            None => return,
-        };
+    let world_aabb = crate::billboard_pipeline::sprite_bounds(&sprite_instance);
 
-        // Sort by (layer, texture_name) for optimal batching
-        collected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    // Billboard uniforms will be filled during render (need camera)
+    let billboard_uniforms = BillboardUniforms {
+        view_proj: [[0.0; 4]; 4],
+        camera_right: [1.0, 0.0, 0.0],
+        _pad0: 0.0,
+        camera_up: [0.0, 1.0, 0.0],
+        _pad1: 0.0,
+    };
 
-        // Group consecutive same-texture sprites into batches
-        let mut batch_start = 0;
-        while batch_start < collected.len() {
-            let batch_tex = &collected[batch_start].0;
-            let mut batch_end = batch_start + 1;
-            while batch_end < collected.len() && collected[batch_end].0 == *batch_tex {
-                batch_end += 1;
-            }
+    let billboard_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+        label: Some("Billboard Uniform Buffer"),
+        contents: bytemuck::cast_slice(&[billboard_uniforms]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
 
-            let instances: Vec<Sprite2dInstanceGpu> = collected[batch_start..batch_end]
-                .iter()
-                .map(|(_, _, inst)| *inst)
-                .collect();
+    let sprite_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+        label: Some("Sprite Instance Buffer"),
+        contents: bytemuck::cast_slice(&[sprite_instance]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
 
-            let instance_buffer =
-                device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Sprite2D Instance Buffer"),
-                    contents: bytemuck::cast_slice(&instances),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
+    let billboard_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        layout: &bp.billboard_bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: billboard_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: sprite_buffer.as_entire_binding(),
+            },
+        ],
+        label: Some("Billboard Bind Group"),
+    });
 
-            let instance_bind_group =
-                device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    layout: &sp.instance_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: instance_buffer.as_entire_binding(),
-                    }],
-                    label: Some("Sprite2D Instance Bind Group"),
-                });
+    // Resolve sprite texture
+    let (tex_view, tex_sampler, _has_tex) = SceneRenderer::resolve_texture(
+        tex_cache,
+        if b.texture.is_empty() {
+            None
+        } else {
+            Some(b.texture)
+        },
+        &tex_cache.default_white,
+    );
 
-            // Resolve texture
-            let (tex_view, tex_sampler, _) = Self::resolve_texture(
-                tex_cache,
-                if batch_tex.is_empty() {
-                    None
-                } else {
-                    Some(batch_tex.as_str())
-                },
-                &tex_cache.default_white,
-            );
+    let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        layout: &bp.texture_bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(tex_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(tex_sampler),
+            },
+        ],
+        label: Some("Billboard Texture Bind Group"),
+    });
 
-            let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                layout: &sp.texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(tex_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(tex_sampler),
-                    },
-                ],
-                label: Some("Sprite2D Texture Bind Group"),
-            });
-
-            self.sprite2d_batches
-                .push(crate::sprite2d_pipeline::Sprite2dBatch {
-                    instance_buffer,
-                    instance_count: instances.len() as u32,
-                    texture_bind_group,
-                    instance_bind_group,
-                });
-
-            batch_start = batch_end;
-        }
-    }
+    // Opaque: its alpha only cuts it out, and it writes depth
+    draws.push(DrawItem::new(
+        Some(b.entity),
+        Blend::Opaque,
+        false,
+        Draw::Billboard(BillboardDrawCall {
+            billboard_buffer,
+            sprite_buffer,
+            billboard_bind_group,
+            texture_bind_group,
+            world_aabb,
+        }),
+    ));
 }
 
 #[cfg(test)]
@@ -1800,7 +1437,6 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reads the checkout's schema files
     fn each_readers_choices_are_its_schemas_values() {
-        use crate::bitmap_font::{FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES, TEXT_ALIGNS};
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let values = |component: &str, field: &str| -> Vec<String> {
             let file = schemas.join(format!("components/{component}.toml"));
@@ -1814,12 +1450,8 @@ mod tests {
                 .collect()
         };
         for (component, field, reader) in [
-            (comp::SPRITE, "mode", SPRITE_MODES),
             (comp::MATERIAL, "blend_mode", BLEND_MODES),
             (comp::BOUNDS, "shape", BOUNDS_SHAPES),
-            (comp::SCREEN_ANCHOR, "anchor", SCREEN_ANCHORS),
-            (comp::UI_FILL, "direction", FILL_DIRECTIONS),
-            (comp::UI_TEXT, "align", TEXT_ALIGNS),
         ] {
             assert_eq!(
                 values(component, field),

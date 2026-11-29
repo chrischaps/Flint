@@ -9,10 +9,13 @@
 //! - No `camera_right`/`camera_up` needed — just `view_proj`
 //! - Storage buffer instancing for efficient batched rendering
 //! - Layer-based Z-offset for draw ordering (depth write disabled)
+//!
+//! flint-render's until #1665, when the sprite package took it; its WGSL
+//! is the same file, byte for byte.
 
-use crate::gpu_counts::CountedDevice;
-use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::TrustedShader;
 
 /// GPU instance data for a single 2D sprite — 80 bytes, 16-byte aligned (5 x vec4).
 #[repr(C)]

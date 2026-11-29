@@ -408,36 +408,6 @@ scene = "tests/fixtures/scenes/stylize_props_tear.scene.toml"
 args = ["--no-grid", "--set", "post.tear=0", "--style", "matrix:blend_source=tear"]
 matches = ["--no-grid", "--style", "ascii:off"]
 
-# Billboards need no veil (#737): their alpha cuts them out and what's
-# kept writes depth, so the mask's own depth test leaves the two wisps out
-# of the stone behind them. #1011 masks a styled billboard; this one must
-# stay byte for byte
-[[case]]
-name = "style-veil-billboard"
-scene = "tests/fixtures/scenes/style_veil_billboard.scene.toml"
-args = ["--no-grid"]
-
-# A styled billboard is masked (#1011): the middle wisp asks for ASCII, so
-# the mask draws its quad cut out by the same alpha the scene cut it by,
-# and only the wisp's shape turns to glyphs, over a pencil stone. The plain
-# wisp in front cuts through it by its depth. Before, the mask walked no
-# billboard and the wisp stayed a sprite. The mask, at 1x and 4x, then the
-# picture
-[[case]]
-name = "style-mask-billboard"
-scene = "tests/fixtures/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid", "--debug-mode", "style"]
-
-[[case]]
-name = "style-mask-billboard-msaa4"
-scene = "tests/fixtures/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid", "--debug-mode", "style", "--msaa", "4"]
-
-[[case]]
-name = "style-billboard-ascii"
-scene = "tests/fixtures/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid"]
-
 # --- pencil sketch (#273) ---------------------------------------------------
 #
 # Strokes are thin, hard-edged and everywhere, so a GPU that rounds one
@@ -964,55 +934,10 @@ args = ["--no-grid", "--look", "ascii_noir", "--sweep", "ascii.brightness=0,0.3"
 matches = ["--no-grid", "--look", "ascii_noir", "--sweep", "ascii.brightness=0,0.3",
            "--sweep", "ascii.contrast=1,2.2", "--sweep-crop", "220,130,240,135"]
 
-# --- the editor's selection outline (#602) ---------------------------------
-#
-# Not a style, but it is drawn over the finished image, after every style,
-# so it lives with them. tests/fixtures/scenes/selection_outline.scene.toml holds one of each
-# kind of thing a person picks in `flint edit`; --select draws its outline.
-# An outline is a thin line, about 0.2% of the frame here, so these hold a
-# share of 0.05%, not the suite's 2%: losing a quarter of one fails, the
-# shading noise between adapters doesn't. No shadows: their edges are the
-# part of this bench likeliest to shade differently on another GPU.
-[[case]]
-name = "selection-static"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "barrel"]
-tolerance = { level = 40, share = 0.0005, mean = 1.0 }
-
-[[case]]
-name = "selection-skinned"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "ybot"]
-tolerance = { level = 40, share = 0.0005, mean = 1.0 }
-
-# A parent with no mesh of its own: its children are outlined as one
-[[case]]
-name = "selection-parent"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "cart"]
-tolerance = { level = 40, share = 0.0005, mean = 1.0 }
-
-# A sprite follows its alpha cut-out; glass is outlined, not filled
-[[case]]
-name = "selection-billboard"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "wisp"]
-tolerance = { level = 40, share = 0.0005, mean = 1.0 }
-
-[[case]]
-name = "selection-transparent"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "glass"]
-tolerance = { level = 40, share = 0.0005, mean = 1.0 }
-
-# Selecting what draws nothing (a light) leaves the frame as it was, byte
-# for byte: the mask and outline passes do nothing without the selection's
-# draws, so an editor's frame with nothing outlined is the game's
-[[case]]
-name = "selection-nothing-drawn"
-scene = "tests/fixtures/scenes/selection_outline.scene.toml"
-args = ["--no-grid", "--no-shadows", "--select", "sun"]
-matches = ["--no-grid", "--no-shadows"]
+# The billboard cases and the editor's selection outline (#602, #737,
+# #1011) are the sprite package's list since #1665
+# (packages/sprite/goldens/sprite.goldens.toml): each bench draws a wisp
+# sprite, which a build without the package doesn't.
 
 # A tear with no scale given (#395): `tear_scale` defaults to 3 (#746 named
 # it), and a scale of 0 or less still draws as 3, so a partial tear tears in

@@ -2,13 +2,15 @@
 //! rectangle, flip, tint, layer, visibility) (ADR 0116). Its clips are the
 //! flipbook package's `flipbook` module since #1620 (`play_sprite` and its
 //! family, ADR 0139 section 7). The sprite setters change an entity that has a
-//! `sprite` and leave one without it alone.
+//! `sprite` and leave one without it alone. The sprite package's since #1665:
+//! it was flint-script's.
 
-use super::builder::kind::{Bool, Entity, Int, Num};
-use super::builder::ScriptApi;
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
+use flint_script::api::builder::kind::{Bool, Entity, Int, Num};
+use flint_script::api::Module;
+use flint_script::ScriptModule;
 
 /// Set fields of the entity's `sprite` table, when it has one.
 fn set_sprite(world: &mut FlintWorld, id: EntityId, fields: &[(&str, toml::Value)]) {
@@ -26,9 +28,29 @@ fn floats(v: [f64; 4]) -> toml::Value {
     toml::Value::Array(v.into_iter().map(toml::Value::Float).collect())
 }
 
-pub(crate) fn register(api: &mut ScriptApi) {
-    let mut m = api.module("sprite");
+/// The module's name.
+pub const MODULE: &str = comp::SPRITE;
 
+/// The `sprite` module, declared by the package and enabled in every scene.
+pub struct SpriteModule;
+
+pub static SPRITE_MODULE: SpriteModule = SpriteModule;
+
+impl ScriptModule for SpriteModule {
+    fn name(&self) -> &'static str {
+        MODULE
+    }
+
+    fn enabled_when(&self) -> &'static str {
+        "the sprite package is in the build (every scene)"
+    }
+
+    fn declare(&self, m: &mut Module<'_>) {
+        declare(m);
+    }
+}
+
+fn declare(m: &mut Module<'_>) {
     m.func(
         "set_sprite_source_rect",
         "Set the part of its image an entity's sprite shows, in pixels.",

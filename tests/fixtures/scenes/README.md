@@ -52,14 +52,15 @@ two frames on main too, and this copy draws one of them).
 | `stylize_props_plain`, `_ascii`, `_pencil`, `stylize_props`, `stylize_blend` | the props goldens: one bench per style (#386) |
 | `stylize_props_scripted` (+ `scripts/story_beat.rhai`) | the scripted-render goldens, `script-beat*` (#371): written here, not copied from an example |
 | `pbr_test` | ASCII and look goldens; `render_goldens.rs`'s flag test |
-| `ascii_edges`, `ascii_entities`, `selection_outline`, `pencil_sketch`, `watercolor`, `user_styles` | their own goldens; `user_styles` also `list_styles_cli.rs` |
+| `ascii_edges`, `ascii_entities`, `pencil_sketch`, `watercolor`, `user_styles` | their own goldens; `user_styles` also `list_styles_cli.rs` |
+| `selection_outline`, `style_mask_billboard`, `style_veil_billboard` (the sprite package's goldens since #1665, each with a billboard wisp; their models and textures stay here) | `selection-*`, `style-mask-billboard[-msaa4]`, `style-billboard-ascii`, `style-veil-billboard` (#602, #1011, #737) |
 | `mesh_sequence` | `render_mesh_cli.rs` |
 | `ascii_motion` | the sequence goldens `ascii-motion-tone` and `ascii-motion-edges` (#478): flint-examples' `ascii_motion` on 2026-11-13 without its orbit script, which `orbit = 6.8755` replaces. A change here moves their counts: re-measure and say so beside the budgets |
 | `pencil_meadow` | `look-rotoscope-meadow*` (#883): flint-examples' `reveal_tear`'s clearing and meadow as a still, written here with real `light` tables |
 | `pencil_dark_sky` | `look-rotoscope-dark-sky*` (#890): written here, a YBot under the default dark sky with real lights |
 | `pencil_rolling` | `pencil-local` (#544): flint-examples' `pencil_rolling` on 2026-11-17 without its script, the casks posed mid-roll and the crate turned; real `light` tables |
 | `tron_ground` | `reality-tron-ground` (#1181): written here, a 500 m tiled plane seen from 2 m at 5 degrees down and one crate; no light, so the built-in pair |
-| `style_veil_billboard` (and, in the living package's goldens since #1745, `style_veil_echo`, `style_mask_wooze`) | `style-veil-billboard`, `style-veil-echo`, `style-mask-wooze[-msaa4]` (#737): written here with real lights. The echo scene's oak is `specs/examples/oak_living.procgen.toml`, found by the asset search from the repo root, so a change to that spec moves `style-veil-echo` |
+| `style_veil_echo`, `style_mask_wooze` (the living package's goldens since #1745) | `style-veil-echo`, `style-mask-wooze[-msaa4]` (#737): written here with real lights. The echo scene's oak is `specs/examples/oak_living.procgen.toml`, found by the asset search from the repo root, so a change to that spec moves `style-veil-echo` |
 | `terrain_grass` | `render_entity_field_cli.rs` (#1699): written here, `style_terrain`'s ground with its grass on and no style, a real sun and a barrel to cast across the blades; the tests turn `ground.terrain.grass.density` and `sun.light.direction` |
 | `style_veil_wooze` (the living package's goldens since #1745) | `style-veil-wooze` (#1241): a drifting pane veils a glyph crate where it is drawn; a still pane beside it is the control. Real light |
 | `terrain_debug` (the terrain package's goldens since #1745; `terrain/heightmap_33.png` stays here) | `terrain-wireframe`, `terrain-normals` (#1692): written here, `style_terrain`'s hills from its heightmap cut to 33 px (4 x 4 chunks of 8 quads, so the triangles read) with no style, a barrel on the slope and a real sun |

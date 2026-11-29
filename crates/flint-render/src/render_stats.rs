@@ -43,11 +43,12 @@ pub struct RenderStats {
     pub transparent_draws: u32,
     pub billboard_draws: u32,
     /// Each render feature kind's draws and triangles (#1738: the particles
-    /// package's `Particles`), in the renderer's kind order; a kind with no
-    /// draw this frame is left out. Its draws are in `draw_calls` and
-    /// `entity_draws` or `transparent_draws` too.
+    /// package's `Particles`), in the renderer's kind order, then what a
+    /// feature's band places list by what they draw (#1665: the sprite
+    /// package's `Sprite batch`, once the frame's `sprite_batches`); a kind
+    /// with no draw this frame is left out. Its draws are in `draw_calls`,
+    /// and a kind's in `entity_draws` or `transparent_draws` too.
     pub kinds: Vec<KindStats>,
-    pub sprite_batches: u32,
     pub grass_instances: u32,
     pub grass_draw_calls: u32,
     // Shadow pass (estimated)
