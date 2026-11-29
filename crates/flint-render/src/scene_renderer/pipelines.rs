@@ -12,13 +12,12 @@
 
 use crate::billboard_pipeline::BillboardPipeline;
 use crate::grass_pipeline::GrassPipeline;
+use crate::instanced_pipeline::InstancedPipelines;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::{shared, shared_some};
 use crate::skinned_pipeline::SkinnedPipeline;
 use crate::sky_pipeline::SkyPipeline;
 use crate::skybox_pipeline::SkyboxPipeline;
-use crate::sprite2d_pipeline::Sprite2dPipeline;
-use crate::terrain_pipeline::{TerrainDebugPipelines, TerrainPipeline};
 use crate::wooze_pipeline::WoozePipelineSet;
 use std::sync::Arc;
 
@@ -28,9 +27,10 @@ use std::sync::Arc;
 /// build on this GPU (their buffers are only made when they did).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present {
+    /// The instanced static draws' (#1824): built on the first batch.
+    pub instanced: bool,
     pub wooze_standard: bool,
     pub wooze_skinned: bool,
-    pub terrain_debug: bool,
     pub grass: bool,
     pub sky: bool,
 }
@@ -38,9 +38,9 @@ pub(crate) struct Present {
 impl Present {
     /// What a new renderer builds: everything but what waits to be needed.
     pub const NEW: Self = Self {
+        instanced: false,
         wooze_standard: false,
         wooze_skinned: false,
-        terrain_debug: false,
         grass: true,
         sky: true,
     };
@@ -53,25 +53,22 @@ impl Present {
 /// own, so those two are all a set depends on, and with the cache on the
 /// next renderer on the device takes the same set (#911). What they hold
 /// besides pipelines and layouts is constant (the billboard quad, grass
-/// blade mesh). The 2D sprites' pipeline is the
-/// exception, built for each renderer: it holds a uniform buffer the frame
-/// writes.
+/// blade mesh). The 2D sprites' pipeline, which held a
+/// uniform buffer the frame writes, is the sprite package's since #1665.
 pub(crate) struct ScenePipelines {
     samples: u32,
     format: wgpu::TextureFormat,
     pub main: Arc<RenderPipeline>,
+    /// Instanced static draws (#1824): built the first frame a scene has
+    /// a batch.
+    pub instanced: Option<Arc<InstancedPipelines>>,
     pub skinned: Option<Arc<SkinnedPipeline>>,
     /// Shallow wooze (#215): built the first frame a draw needs them.
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
     pub wooze_skinned: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
-    pub terrain: Option<Arc<TerrainPipeline>>,
-    /// The terrain's debug views (#1692): built the first frame a debug
-    /// view draws a terrain.
-    pub terrain_debug: Option<Arc<TerrainDebugPipelines>>,
     pub grass: Option<Arc<GrassPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
-    pub sprite2d: Option<Sprite2dPipeline>,
     pub skybox: Option<Arc<SkyboxPipeline>>,
 }
 
@@ -119,6 +116,9 @@ impl ScenePipelines {
                 samples,
             )
         });
+        let instanced = present
+            .instanced
+            .then(|| instanced(device, format, samples, layouts));
         let wooze_standard = present
             .wooze_standard
             .then(|| wooze_standard(device, &main, format, samples));
@@ -163,32 +163,17 @@ impl ScenePipelines {
             })
             .flatten();
 
-        let terrain = shared(device, "scene: terrain", key, || {
-            TerrainPipeline::new(
-                device,
-                format,
-                &layouts.transform_bind_group_layout,
-                &layouts.light_bind_group_layout,
-                samples,
-            )
-        });
-        let terrain_debug = present
-            .terrain_debug
-            .then(|| terrain_debug(device, &terrain, format, samples));
-
         Self {
             samples,
             format,
             billboard: Some(shared(device, "scene: billboard", key, || {
                 BillboardPipeline::new(device, format, samples)
             })),
-            terrain: Some(terrain),
-            terrain_debug,
-            sprite2d: Some(Sprite2dPipeline::new(device, format, samples)),
             skybox: Some(shared(device, "scene: skybox", key, || {
                 SkyboxPipeline::new(device, format, samples)
             })),
             main,
+            instanced,
             skinned: Some(skinned),
             wooze_standard,
             wooze_skinned,
@@ -228,21 +213,19 @@ impl ScenePipelines {
             samples: _,
             format: _,
             main: _,
+            instanced,
             skinned: _,
             wooze_standard,
             wooze_skinned,
             billboard: _,
-            terrain: _,
-            terrain_debug,
             grass,
             sky,
-            sprite2d: _,
             skybox: _,
         } = self;
         Present {
+            instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
             wooze_skinned: wooze_skinned.is_some(),
-            terrain_debug: terrain_debug.is_some(),
             grass: grass.is_some(),
             sky: sky.is_some(),
         }
@@ -266,26 +249,23 @@ impl ScenePipelines {
         }
     }
 
-    /// Build the terrain's debug views' pipelines if not built yet (#1692).
-    pub fn ensure_terrain_debug(&mut self, device: &wgpu::Device) {
-        if self.terrain_debug.is_none() {
-            if let Some(terrain) = &self.terrain {
-                self.terrain_debug =
-                    Some(terrain_debug(device, terrain, self.format, self.samples));
-            }
+    /// Build the instanced static draws' pipelines if not built yet (#1824).
+    pub fn ensure_instanced(&mut self, device: &wgpu::Device, layouts: &SceneLayouts) {
+        if self.instanced.is_none() {
+            self.instanced = Some(instanced(device, self.format, self.samples, layouts));
         }
     }
 }
 
-/// The terrain's debug views over `terrain`, keyed as it is.
-fn terrain_debug(
+/// The instanced static draws' pair (#1824), keyed as the PBR set is.
+fn instanced(
     device: &wgpu::Device,
-    terrain: &TerrainPipeline,
     format: wgpu::TextureFormat,
     samples: u32,
-) -> Arc<TerrainDebugPipelines> {
-    shared(device, "scene: terrain debug", (format, samples), || {
-        terrain.debug_pipelines(device)
+    layouts: &SceneLayouts,
+) -> Arc<InstancedPipelines> {
+    shared(device, "scene: PBR instanced", (format, samples), || {
+        InstancedPipelines::new(device, format, samples, layouts)
     })
 }
 

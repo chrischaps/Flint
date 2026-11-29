@@ -70,10 +70,8 @@ texture_tile = 16.0
 ### Known Limitations
 
 - **One terrain per scene** — only the first terrain entity is loaded; additional terrain entities are ignored
-- **No LOD** — all chunks render at full resolution regardless of camera distance
-- **No normal maps** — all splat layers share the same geometric normal
-- **No triplanar mapping** — UV stretching visible on steep slopes
-- **Fixed PBR parameters** — metallic and roughness are uniform across the entire terrain
+- **LOD pops** — a chunk switches level at once (`lod_distance`, #1822); there is no geomorph between levels
+- **One metallic** — each layer has its own roughness (#1823), but metallic is the terrain's
 - **No runtime deformation** — terrain is static after loading (editor brushes work, but not in gameplay)
 
 ## Future Features — Prioritized by Impact
@@ -82,21 +80,19 @@ texture_tile = 16.0
 
 Chunks are tested against the camera frustum by AABB before submission (`flint-render/src/frustum.rs`); off-screen chunks cost nothing.
 
-### Priority 2: Distance-Based LOD
+### ~~Priority 2: Distance-Based LOD~~ Done (#1822)
 
-**Impact: High | Effort: Medium**
+`terrain.lod_distance`: three index lists per chunk (full, half, quarter) into one vertex buffer, picked per camera by the core's LOD cull before the shadow pass, with skirts under shared edges so no crack opens between levels. Left for later: geomorphing between levels, and a pick that remembers the last level so a camera on a boundary can't flicker between two.
 
-Generate 2-3 index buffers per chunk at different resolutions (full, half, quarter). Select LOD level based on camera distance. The chunk grid structure already supports this — each chunk just needs multiple index buffers. T-junction stitching (skirt vertices or degenerate triangles) is needed to prevent cracks between adjacent chunks at different LOD levels.
+### ~~Priority 3: Per-Layer Normal Maps~~ Done
 
-### Priority 3: Per-Layer Normal Maps
-
-**Impact: High | Effort: Medium**
+Done in #1823: `layerN_normal` and `layerN_roughness`, blended by the splat weights in the layered stage (`fs_layered`). What was planned:
 
 Add `layer0_normal` through `layer3_normal` fields to the terrain component schema. Sample normal maps in the fragment shader, blend by the same splat weights already computed, and perturb the geometric normal. The bind group has room for 4 additional texture slots. This is the single biggest visual quality improvement — it adds surface detail that makes grass, rock, dirt, and sand look distinct up close.
 
-### Priority 4: Triplanar Mapping
+### ~~Priority 4: Triplanar Mapping~~ Done
 
-**Impact: Medium | Effort: Low**
+Done in #1823, per layer: `layerN_triplanar = true`. What was planned:
 
 Project textures along all three world axes (XZ, XY, YZ), blending by the surface normal direction. This eliminates texture stretching on cliff faces and steep slopes. Shader-only change — no CPU-side modifications needed. The normal data is already available in the fragment shader.
 

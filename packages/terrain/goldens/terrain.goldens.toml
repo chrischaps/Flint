@@ -53,3 +53,38 @@ args = ["--no-grid", "--debug-mode", "wireframe"]
 name = "terrain-normals"
 scene = "packages/terrain/goldens/scenes/terrain_debug.scene.toml"
 args = ["--no-grid", "--debug-mode", "normals"]
+
+# A forest the recipe places (#1825): pines from `[[scatter]]`, thick on the
+# valley's meadow, thinning up the dirt toward the ridge and none on its
+# top band, kept off the steeps. No entity in the scene names a tree.
+[[case]]
+name = "terrain-forest"
+scene = "packages/terrain/goldens/scenes/forest.scene.toml"
+args = ["--no-grid"]
+
+# Snow you can read (#1823): matt, rippled powder (a normal map, roughness
+# 0.95) beside a glossy ice chute (0.18) that takes the low sun's glint,
+# and a cliff of strata drawn triplanar, its beds level up a 60-degree face.
+# Every case above sets no layer surface, so draws through `fs_main` as
+# before; this one draws through `fs_layered`
+[[case]]
+name = "terrain-snow"
+scene = "packages/terrain/goldens/scenes/snow.scene.toml"
+args = ["--no-grid"]
+
+# The same in the metal/rough view: each layer's roughness blended by the
+# splat (green), the ice chute dark down the bright powder
+[[case]]
+name = "terrain-snow-roughness"
+scene = "packages/terrain/goldens/scenes/snow.scene.toml"
+args = ["--no-grid", "--debug-mode", "metalrough"]
+
+# Distance LOD with no seams (#1822): hills at a grazing angle (`--pitch 5`)
+# with chunks at all three levels, where a slit between two levels would
+# show the sky. The tolerance is tight on purpose: the same frame drawn with
+# no skirts puts 153 pixels past 48 levels (0.066%), and this fails past 46.
+[[case]]
+name = "terrain-lod-seams"
+scene = "packages/terrain/goldens/scenes/lod.scene.toml"
+args = ["--no-grid", "--pitch", "5"]
+tolerance = { share = 0.0002 }

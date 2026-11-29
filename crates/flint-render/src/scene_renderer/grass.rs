@@ -67,7 +67,8 @@ pub(crate) struct GrassRenderer {
 
 impl SceneRenderer {
     /// Initialize grass GPU resources for the loaded terrain.
-    /// Call after load_terrain() when grass is enabled.
+    /// The terrain package's binder calls it after loading the terrain,
+    /// when grass is enabled.
     #[allow(clippy::too_many_arguments)]
     pub fn load_grass(
         &mut self,

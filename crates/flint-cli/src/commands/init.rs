@@ -186,8 +186,9 @@ impl Template {
     /// The lines under flint.toml's `[packages]` (ADR 0138 decision 7,
     /// #1624). A 2D game leaves out the standard packages a flat game has
     /// no use for, each line saying what it takes; it keeps sound, procgen,
-    /// the F3 panels, animation and flipbooks. The others write none: every
-    /// standard package is in.
+    /// the F3 panels, animation and flipbooks, and lists `sprite`, which
+    /// draws its scene (#1665). The others write none: every standard
+    /// package is in.
     fn packages(self) -> &'static str {
         match self {
             Template::TwoD => concat!(
@@ -198,6 +199,7 @@ impl Template {
                 "terrain = false        # heightmap ground: delete to get terrain back\n",
                 "panels = false         # comic panels, the frame as a page of views: delete to get panels back\n",
                 "ocean = false          # the sea, lakes and rivers: delete to get water back\n",
+                "sprite = \"*\"           # sprites, their 2D text and fills: the scene draws with it\n",
             ),
             _ => "",
         }
@@ -729,10 +731,11 @@ mod tests {
     }
 
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
-    /// first-person, rig, particles and terrain, each a standard package of
-    /// the engine's manifests; walk and blank list nothing, so every
-    /// standard package is in. CI's `kernel 2d` job builds and plays the
-    /// 2d project with the rest of the tier set false too.
+    /// first-person, rig, particles, terrain and panels, each a standard
+    /// package of the engine's manifests, and lists sprite (#1665); walk
+    /// and blank list nothing, so every standard package is in. CI's
+    /// `kernel 2d` job builds and plays the 2d project with the rest of the
+    /// tier set false too.
     #[test]
     fn the_2d_template_leaves_out_six_standard_packages() {
         let flint_toml = SHARED[0].1;
@@ -763,7 +766,8 @@ mod tests {
                 "terrain"
             ]
         );
-        assert_eq!(two_d.len(), 7, "{two_d:?}");
+        assert_eq!(two_d.len(), 8, "{two_d:?}");
+        assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
             let manifest = std::fs::read_to_string(packages.join(name).join("package.toml"))

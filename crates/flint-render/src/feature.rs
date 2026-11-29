@@ -58,6 +58,14 @@ pub use crate::pipeline::TransformUniforms;
 pub use crate::primitives::Vertex;
 pub use crate::scene_renderer::Blend;
 
+/// The inverse transpose of a model matrix's upper 3x3, embedded in a 4x4,
+/// as the core's own draws compute [`TransformUniforms::model_inv_transpose`]
+/// (#1740): a feature's mesh that writes its own transform takes the same
+/// bits.
+pub fn inverse_transpose(model: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    crate::scene_renderer::mat4_inv_transpose(model)
+}
+
 /// One package's render half (ADR 0141 section 1).
 pub trait RenderFeature: Any + Send {
     /// The package's name: its capture section's key, its F4 section's
@@ -96,6 +104,28 @@ pub trait RenderFeature: Any + Send {
     /// feature that pushes none this frame draws none.
     fn prepare(&mut self, cx: &mut PrepareCx<'_>, world: &FlintWorld, inputs: &FeatureInputs<'_>);
 
+    /// The components whose entities it draws itself (#1665): an entity
+    /// with one of them that the core drew no model for is handed to
+    /// [`entity`](Self::entity) in the core's walk of the world. Read once;
+    /// empty, the walk never asks.
+    fn entity_components(&self) -> &'static [&'static str];
+
+    /// One entity with an [`entity_components`](Self::entity_components)
+    /// component, in the core's walk (`update_from_world`, in its order,
+    /// before `prepare`): `matrix` is the one it is drawn with, held on
+    /// twos (#405). It pushes a core billboard through
+    /// [`EntityCx::billboard`], or keeps what it collects for `prepare`.
+    /// `true`: it took the entity, which the core then draws no `bounds`
+    /// box for. A split view's other side walks the world again with no
+    /// `prepare` after it, so a walk is numbered ([`EntityCx::walk`]).
+    fn entity(
+        &mut self,
+        cx: &mut EntityCx<'_>,
+        world: &FlintWorld,
+        id: EntityId,
+        matrix: [[f32; 4]; 4],
+    ) -> bool;
+
     /// A camera's uniforms, before any pass draws through it: once each
     /// `encode_to`, so each comic panel's camera writes its own.
     fn camera(&mut self, cx: &CameraCx<'_>);
@@ -128,6 +158,14 @@ pub trait RenderFeature: Any + Send {
     /// `ocean_grab_color`): what its places' `writes` say. Asked only of a
     /// frame described or captured, and for the renderer's GPU memory.
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)>;
+    /// What it draws at one of its [`Place::Scene`] places this frame that
+    /// is no item, as the frame's description, a replay's draw limit and
+    /// draw timer and the frame's stats count it (ADR 0141's `listed: n`,
+    /// #1665): each draw to `list`, in the order [`draw`](Self::draw)
+    /// makes them, which draws at most [`PassCx::listed_limit`] of them,
+    /// each through [`PassCx::timed`]. `false`: the place lists no draws
+    /// and is named in the scene pass's `also` (grass, the ocean).
+    fn listed(&self, place: Place, list: &mut dyn FnMut(Listed)) -> bool;
 
     /// Draw its `items`, all of one kind and in the list's order, in a pass
     /// that draws them itself: the scene pass, at the kind's band, and the
@@ -289,13 +327,12 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-/// Particles took theirs, `Blended(30)`, with them (#1738), and the water
-/// `Water(10)` (#1741).
-pub const RESERVED_RANKS: [(Band, &str); 6] = [
-    (Band::Ground(10), "heightmap chunks"),
+/// Particles took theirs, `Blended(30)`, with them (#1738), the heightmap
+/// chunks `Ground(10)` (#1740), the 2D sprites `Sprites(10)` (#1665) and
+/// the water `Water(10)` (#1741).
+pub const RESERVED_RANKS: [(Band, &str); 4] = [
     (Band::Ground(20), "grass"),
     (Band::Opaque(10), "opaque skinned meshes"),
-    (Band::Sprites(10), "2D sprites"),
     (Band::Blended(10), "blended skinned meshes"),
     (Band::Blended(20), "echoes"),
 ];
@@ -346,6 +383,21 @@ pub struct KindAnswers {
     pub styled: bool,
     /// The selection outline draws it.
     pub selectable: bool,
+    /// What the wireframe views draw it as (#1740): the overlay over the
+    /// lit scene, and the wireframe-only view.
+    pub wireframe: Lines,
+}
+
+/// What the wireframe views draw a kind's items as (#1740).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lines {
+    /// Nothing: it has no lines of its own.
+    None,
+    /// The feature draws them through
+    /// [`draw_items`](RenderFeature::draw_items) with
+    /// [`PassKind::Wireframe`], its items the camera draws, in the list's
+    /// order (terrain's chunk edges, #1692).
+    Own,
 }
 
 /// How a kind's items are ordered for each camera.
@@ -422,6 +474,76 @@ pub struct FeatureItem {
     /// no [`mesh`](Self::mesh) says it here (particles: two an instance);
     /// one with a mesh counts the mesh's and leaves this 0.
     pub triangles: u32,
+    /// The camera distances it draws at (#1822): one of several levels of
+    /// detail a feature pushes for the same thing, of which the core keeps
+    /// the one each camera's distance picks, before the shadow pass, so
+    /// every shadow view draws the level the camera sees. `None` draws at
+    /// every distance.
+    pub lod: Option<FeatureLod>,
+}
+
+/// A feature item's level of detail (#1822): drawn while the camera is at
+/// least `near` and less than `far` metres from the closest point of
+/// `ref_min..ref_max` (a box every level of the thing shares, so the
+/// levels hand over at one distance), both times the renderer's
+/// `lod_scale` (the quality key), as a model's `flint_lod` levels are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeatureLod {
+    pub near: f32,
+    pub far: f32,
+    pub ref_min: [f32; 3],
+    pub ref_max: [f32; 3],
+}
+
+impl FeatureLod {
+    /// Whether a camera at `eye` draws this level, its switches times
+    /// `lod_scale`: `near` inclusive, `far` exclusive, so two levels that
+    /// meet at one distance never both draw (a model level's rule).
+    pub fn drawn_from(&self, eye: [f32; 3], lod_scale: f32) -> bool {
+        let mut d2 = 0.0;
+        for i in 0..3 {
+            let v = (self.ref_min[i] - eye[i])
+                .max(0.0)
+                .max(eye[i] - self.ref_max[i]);
+            d2 += v * v;
+        }
+        let d = f32::sqrt(d2);
+        d >= self.near * lod_scale && d < self.far * lod_scale
+    }
+}
+
+#[cfg(test)]
+mod lod_tests {
+    use super::FeatureLod;
+
+    /// Three levels over one box hand over at one distance each, exactly
+    /// one drawn from anywhere, and `lod_scale` moves the switches.
+    #[test]
+    fn one_level_of_three_is_drawn_from_any_distance() {
+        let band = |near, far| FeatureLod {
+            near,
+            far,
+            ref_min: [0.0, 0.0, 0.0],
+            ref_max: [10.0, 5.0, 10.0],
+        };
+        let levels = [
+            band(0.0, 50.0),
+            band(50.0, 100.0),
+            band(100.0, f32::INFINITY),
+        ];
+        for x in [5.0, 30.0, 59.9, 60.0, 60.1, 110.0, 300.0, 5000.0] {
+            let eye = [x, 2.0, 5.0];
+            let drawn: Vec<usize> = (0..3).filter(|&l| levels[l].drawn_from(eye, 1.0)).collect();
+            assert_eq!(drawn.len(), 1, "from x = {x}: {drawn:?}");
+        }
+        // Inside the box: the full level; 60 m off its side: the half
+        let inside = [5.0, 2.0, 5.0];
+        assert!(levels[0].drawn_from(inside, 1.0));
+        assert!(levels[1].drawn_from([70.0, 2.0, 5.0], 1.0));
+        // At half the scale the half level comes at 25 m, at twice it at 100
+        assert!(levels[1].drawn_from([40.0, 2.0, 5.0], 0.5));
+        assert!(levels[0].drawn_from([100.0, 2.0, 5.0], 2.0));
+    }
 }
 
 /// A world box, min then max.
@@ -464,6 +586,9 @@ pub struct FeatureDraw {
     pub(crate) answers: &'static KindAnswers,
     /// Its squared distance from this camera, for `Sort::BackToFront`.
     pub(crate) sort_depth: f32,
+    /// Its level of detail ([`FeatureItem::lod`]), which the core's LOD
+    /// cull reads.
+    pub(crate) lod: Option<FeatureLod>,
 }
 
 impl FeatureDraw {
@@ -487,6 +612,13 @@ pub enum PassKind {
     /// The style veil ([`targets::style_veil`]): single-sample, the scene's
     /// depth read-only.
     StyleVeil,
+    /// A wireframe view's lines (#1740), for a kind whose
+    /// [`wireframe`](KindAnswers::wireframe) is `Own`: in the scene pass
+    /// (its targets and sample count), after the meshes' overlay lines, or
+    /// first in the wireframe-only view, where `depth_first` asks for the
+    /// items' depth before their lines (so a hill hides what is behind
+    /// it). The lights are bound at group 2.
+    Wireframe { depth_first: bool },
 }
 
 /// The core's three shared layouts a feature's pipelines take groups 0 and
@@ -588,8 +720,81 @@ pub struct PrepareCx<'a> {
     /// else `time`. The sky, the post chain's time and the ocean's waves
     /// run on it.
     pub time: f64,
+    /// The renderer's textures: the scene's images and the `ui_text`
+    /// fonts' atlases (`None` while a host has bound none).
+    pub textures: Option<&'a crate::TextureCache>,
+    /// The walk of the world this frame's items came from
+    /// ([`EntityCx::walk`]).
+    pub walk: u64,
+    /// The debug view the frame is drawn in (#1740): what a feature builds
+    /// a debug view's pipelines for the first frame it meets one, as
+    /// terrain's are (#1692).
+    pub debug: crate::DebugMode,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
     pub(crate) grab: &'a mut bool,
+}
+
+/// What [`entity`](RenderFeature::entity) draws with, in the core's walk.
+pub struct EntityCx<'a> {
+    pub device: &'a wgpu::Device,
+    /// The renderer's textures: the scene's images and the `ui_text`
+    /// fonts' atlases.
+    pub textures: &'a crate::TextureCache,
+    /// The frame's 2D view (`FrameInputs::view_2d`).
+    pub view_2d: crate::View2d,
+    /// Which walk of the world this is: a new number every walk, the same
+    /// in the [`PrepareCx`] after it.
+    pub walk: u64,
+    pub(crate) sink: crate::scene_renderer::EntitySink<'a>,
+}
+
+impl EntityCx<'_> {
+    /// Draw `billboard` as the core's camera-facing quad (ADR 0141's
+    /// `Billboard` kind: cut out at half alpha, depth-written, masked,
+    /// veiled and outlined by the core's passes).
+    pub fn billboard(&mut self, billboard: &Billboard<'_>) {
+        self.sink.billboard(self.device, self.textures, billboard);
+    }
+
+    /// The `ui_text` font `spec` names, once its atlas is loaded
+    /// (`SceneRenderer::load_ui_font`).
+    pub fn font(&self, spec: &str) -> Option<&crate::BitmapFont> {
+        self.sink.font(self.textures, spec)
+    }
+}
+
+/// A camera-facing quad the core draws for a feature (#1665): what the
+/// `sprite` component's `billboard` mode was to the renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct Billboard<'s> {
+    pub entity: EntityId,
+    /// Its world position (the anchor's).
+    pub position: [f32; 3],
+    /// The texture cache's name for its image; `""` is white.
+    pub texture: &'s str,
+    pub width: f32,
+    pub height: f32,
+    /// Its cell of a `frames_x` x `frames_y` sheet.
+    pub frame: u32,
+    pub frames_x: u32,
+    pub frames_y: u32,
+    /// How far up the quad its position is, 0 the bottom edge.
+    pub anchor_y: f32,
+    /// Unlit.
+    pub fullbright: bool,
+}
+
+/// One draw a feature makes at a scene place that is no item
+/// ([`RenderFeature::listed`]): a row of the frame's description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// What it draws, the description's kind and the stats' row
+    /// (`Sprite batch`).
+    pub what: &'static str,
+    /// The pipeline the description names (`sprite2d`).
+    pub pipeline: &'static str,
+    pub instances: u32,
+    pub triangles: u32,
 }
 
 impl PrepareCx<'_> {
@@ -622,6 +827,8 @@ pub struct CameraCx<'a> {
     pub up: [f32; 3],
     /// The debug view (`DebugMode::as_u32`): 0 lit.
     pub debug_mode: u32,
+    /// The debug view itself (#1740): the wireframe views are 0 above.
+    pub debug: crate::DebugMode,
     /// Whether a shader tonemaps itself (1: no HDR chain).
     pub tonemapping: u32,
     /// The frame's look clock ([`PrepareCx::time`]).
@@ -674,6 +881,23 @@ pub struct PassCx<'p, 'e> {
     /// At [`Place::InShadows`]: the shadow map layer (the sun's cascades
     /// 0-2, the spot 3, the point 4).
     pub shadow_layer: Option<usize>,
+    /// At a [`listed`](RenderFeature::listed) place: how many of its listed
+    /// draws to draw. All (`usize::MAX`) but under a replay's draw limit.
+    pub listed_limit: usize,
+    /// A replay's draw timer, when it times the scene pass's draws.
+    pub(crate) times: Option<&'p crate::scene_renderer::DrawTimes>,
+}
+
+impl<'e> PassCx<'_, 'e> {
+    /// Record one listed draw with `draw`, between a replay's two
+    /// timestamps when it times the scene pass's draws (#1203).
+    pub fn timed(&mut self, draw: impl FnOnce(&mut wgpu::RenderPass<'e>)) {
+        let slot = self.times.and_then(|t| t.before(self.pass));
+        draw(self.pass);
+        if let Some(t) = self.times {
+            t.after(self.pass, slot);
+        }
+    }
 }
 
 // ── Inputs ────────────────────────────────────────────────────────────

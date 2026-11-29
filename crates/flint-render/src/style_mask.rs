@@ -92,9 +92,10 @@
 //!
 //! ## Terrain and transparents (#310)
 //!
-//! Terrain chunks are masked when the terrain's entity (named by
-//! `SceneRenderer::set_terrain_entity`) is styled: they use the standard
-//! `Vertex` and transform layout, so the static pipeline draws them as is.
+//! Terrain chunks are masked when the terrain's entity (named by the
+//! terrain package's feature, `TerrainFeature::set_entity`, #1740) is
+//! styled: a feature's `AsMesh` item uses the standard `Vertex` and
+//! transform layout, so the static pipeline draws it as is.
 //!
 //! A styled transparent is a lens. Its draws come after every opaque one,
 //! back to front as the scene drew them; they write no depth, but each
@@ -2512,8 +2513,14 @@ mod tests {
     fn the_asset_fields_name_the_built_ins_their_loaders_take() {
         use flint_core::project::AssetKind;
         use flint_schema::FieldType;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-        let registry = flint_schema::SchemaRegistry::load_from_directory(&dir).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut registry =
+            flint_schema::SchemaRegistry::load_from_directory(&root.join("schemas")).unwrap();
+        // `ui_text` is the sprite package's (#1665); its fonts are this
+        // crate's to load
+        registry
+            .load_directory(&root.join("packages/sprite/schemas"))
+            .unwrap();
         let none = [crate::stylize::images::NO_IMAGE];
         let glyphs = [crate::glyph_atlas::BUILTIN_SET];
         let fields: [(&str, &str, &[AssetKind], &[&str]); 6] = [

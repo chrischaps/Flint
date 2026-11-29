@@ -35,6 +35,10 @@
 //! and `drifted` come on, so the woozy stages read the same transform and
 //! the same products. The plain modules keep those lines as comments, so a
 //! scene with no woozy draw compiles what it did.
+//!
+//! An instanced module (#1824) is the same with `//FLINT_INSTANCE `
+//! ([`instanced`]): mesh_vertex.wgsl's `instances` and its copies of the
+//! products, the PBR and shadow shaders' instanced entry points.
 
 /// One shader: the shared files named, then its own, as one `&'static str`.
 macro_rules! wgsl {
@@ -72,18 +76,6 @@ pub(crate) const SKINNED: &str = wgsl!(
     "fog_veil.wgsl",
     "pbr_surface.wgsl",
     "skinned_shader.wgsl",
-);
-
-/// Terrain: its splat-map surface through the meshes' lighting.
-pub(crate) const TERRAIN: &str = wgsl!(
-    "lights.wgsl",
-    "light_bindings.wgsl",
-    "brdf.wgsl",
-    "shadows.wgsl",
-    "direct_light.wgsl",
-    "tonemap.wgsl",
-    "mesh_vertex.wgsl",
-    "terrain_shader.wgsl",
 );
 
 /// Grass blades. The comb (#252) is shallow wooze's noise, so grass and a
@@ -128,6 +120,18 @@ pub(crate) fn woozy(source: &str) -> String {
     source.replace(WOOZE_SWITCH, "")
 }
 
+/// The prefix an instanced module's lines lose (#1824): mesh_vertex.wgsl's
+/// `instances` and `instance_world_of`, `vs_instanced`, `vs_shadow_instanced`.
+pub(crate) const INSTANCE_SWITCH: &str = "//FLINT_INSTANCE ";
+
+/// `source` with its instanced lines on. A switched line that is the
+/// prefix alone (trimmed) is a blank line.
+pub(crate) fn instanced(source: &str) -> String {
+    source
+        .replace(INSTANCE_SWITCH, "")
+        .replace(INSTANCE_SWITCH.trim_end(), "")
+}
+
 /// The main pass's woozy vertex stages (#215), `vs_wooze` and
 /// `vs_skinned_wooze`, over [`SCENE`]'s and [`SKINNED`]'s fragment stages.
 pub(crate) fn wooze_vertex() -> String {
@@ -153,10 +157,9 @@ pub(crate) const VOLUMETRIC: &str = wgsl!(
 
 /// Every assembled shader, by the name its errors should carry.
 #[cfg(test)]
-pub(crate) const ALL: [(&str, &str); 5] = [
+pub(crate) const ALL: [(&str, &str); 4] = [
     ("shader.wgsl", SCENE),
     ("skinned_shader.wgsl", SKINNED),
-    ("terrain_shader.wgsl", TERRAIN),
     ("grass_render.wgsl", GRASS),
     ("volumetric_shader.wgsl", VOLUMETRIC),
 ];
@@ -211,6 +214,7 @@ mod tests {
                 "selection_mask.wgsl (woozy)",
                 crate::selection_outline::mask_source(true),
             ),
+            ("shader.wgsl (instanced)", instanced(SCENE)),
         ]);
         out
     }
@@ -227,6 +231,7 @@ mod tests {
         ] {
             module(name, source);
         }
+        module("shadow_shader.wgsl (instanced)", &instanced(SHADOW));
     }
 
     /// #1244's done-when: the transform is declared in one file, and every
@@ -293,7 +298,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reading the crate's own source tree
     fn the_pieces_are_only_taken_assembled() {
-        const PIECES: [&str; 18] = [
+        const PIECES: [&str; 17] = [
             "lights.wgsl",
             "light_bindings.wgsl",
             "brdf.wgsl",
@@ -306,7 +311,6 @@ mod tests {
             "fog_veil.wgsl",
             "shader.wgsl",
             "skinned_shader.wgsl",
-            "terrain_shader.wgsl",
             "grass_render.wgsl",
             "volumetric_shader.wgsl",
             "skinned_wire_shader.wgsl",
@@ -536,46 +540,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// The terrain's uniforms (#1692): the frame writes its flags at
-    /// `TerrainUniforms::FRAME_OFFSET` as one struct, so the WGSL's members
-    /// must sit where the Rust struct puts them, `chunks` (a `vec2`,
-    /// aligned to 8) included.
-    #[test]
-    fn the_terrain_uniforms_are_laid_out_as_the_rust_struct() {
-        use crate::terrain_pipeline::{TerrainFrameFlags, TerrainUniforms};
-        let (module, _) = module("terrain_shader.wgsl", TERRAIN);
-        let (_, t) = module
-            .types
-            .iter()
-            .find(|(_, t)| t.name.as_deref() == Some("TerrainUniforms"))
-            .expect("TerrainUniforms");
-        assert_eq!(
-            t.inner.size(module.to_ctx()) as usize,
-            std::mem::size_of::<TerrainUniforms>()
-        );
-        let naga::TypeInner::Struct { members, .. } = &t.inner else {
-            panic!("TerrainUniforms is a struct");
-        };
-        let offset = |name: &str| {
-            members
-                .iter()
-                .find(|m| m.name.as_deref() == Some(name))
-                .unwrap_or_else(|| panic!("no member {name}"))
-                .offset as usize
-        };
-        let frame = TerrainUniforms::FRAME_OFFSET as usize;
-        assert_eq!(std::mem::offset_of!(TerrainUniforms, frame), frame);
-        assert_eq!(offset("enable_tonemapping"), frame);
-        assert_eq!(
-            offset("debug_mode"),
-            frame + std::mem::offset_of!(TerrainFrameFlags, debug_mode)
-        );
-        assert_eq!(
-            offset("chunks"),
-            frame + std::mem::offset_of!(TerrainFrameFlags, chunks)
-        );
     }
 
     /// The meshes' two modules draw one surface: every fragment stage the

@@ -49,9 +49,7 @@ mod post_process_tests;
 mod quality;
 pub mod registry;
 mod scene;
-mod screen_ui;
 mod spline;
-mod sprite;
 mod state;
 mod style;
 mod style_field;
@@ -102,8 +100,6 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     draw_world::register(api);
     view::register(api);
     ui::register(api);
-    screen_ui::register(api);
-    sprite::register(api);
     camera_2d::register(api);
     touch::register(api);
     style::register(api);

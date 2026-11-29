@@ -2154,6 +2154,7 @@ dependencies = [
  "flint-scene",
  "flint-schema",
  "flint-script",
+ "flint-sprite",
  "flint-terrain",
  "flint-vehicle",
  "flint-wooze",
@@ -2283,6 +2284,7 @@ dependencies = [
  "flint-pixels",
  "flint-scene",
  "flint-schema",
+ "flint-sprite",
  "flint-terrain",
  "image",
  "libloading",
@@ -2432,10 +2434,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-sprite"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "flint-script",
+ "image",
+ "naga",
+ "pollster",
+ "serde_json",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-terrain"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "clap",
  "egui",
  "flint-core",
@@ -2446,11 +2467,13 @@ dependencies = [
  "flint-script",
  "flint-viewer",
  "image",
+ "naga",
  "noise",
  "rand 0.9.2",
  "rand_chacha",
  "rhai",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
  "web-time",

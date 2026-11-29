@@ -74,8 +74,8 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 # package-sync:features
 packages = [
     "ai", "animation", "audio", "debug-hud", "first-person", "flipbook", "living", "music",
-    "ocean", "panels", "particles", "physics", "procgen", "rhythm", "rig", "terrain",
-    "vehicle",
+    "ocean", "panels", "particles", "physics", "procgen", "rhythm", "rig", "sprite",
+    "terrain", "vehicle",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -85,7 +85,7 @@ animation = ["flint-player/animation"]
 audio = ["flint-player/audio"]
 debug-hud = ["flint-player/debug-hud"]
 first-person = ["physics", "flint-player/first-person"]
-flipbook = ["animation", "flint-player/flipbook"]
+flipbook = ["animation", "sprite", "flint-player/flipbook"]
 living = ["procgen", "flint-player/living", "dep:flint-living", "flint-living?/cli"]
 music = ["audio", "flint-player/music", "dep:flint-music", "flint-music?/cli"]
 ocean = ["flint-player/ocean"]
@@ -98,6 +98,7 @@ rhythm = [
     "flint-rhythm-game?/cli",
 ]
 rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
+sprite = ["flint-player/sprite"]
 terrain = ["flint-player/terrain", "dep:flint-terrain", "flint-terrain?/cli"]
 vehicle = ["physics", "flint-player/vehicle"]
 # package-sync:end

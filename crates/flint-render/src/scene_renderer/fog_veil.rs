@@ -288,8 +288,8 @@ impl SceneRenderer {
                 crate::feature::Coverage::Own => VeilKind::Feature,
                 crate::feature::Coverage::None => return None,
             },
-            // Billboards and terrain don't blend
-            Draw::Billboard(_) | Draw::Terrain(_) => return None,
+            // Billboards don't blend
+            Draw::Billboard(_) => return None,
         };
         Some(VeilDraw { kind, light })
     }
@@ -549,7 +549,7 @@ impl SceneRenderer {
                     pass.set_index_buffer(d.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..d.index_count, 0, 0..1);
                 }
-                Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
+                Draw::Billboard(_) | Draw::Feature(_) => {}
             }
         }
         self.features.draw_runs(

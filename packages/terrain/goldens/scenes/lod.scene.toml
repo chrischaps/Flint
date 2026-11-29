@@ -1,0 +1,40 @@
+# Seams (#1822): the terrain's distance LOD seen at a grazing angle, where
+# a slit between two chunks of different levels would show the sky
+# through the hills. `lod_distance` is set so all three levels are in
+# the picture: whole chunks to 90 m, half to 180 m, a quarter past that.
+# The terrain package's golden `terrain-lod-seams` draws it at `--pitch 5`.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/lod.scene.toml --output seams.png --no-grid --pitch 5
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/lod.scene.toml --output wire.png --no-grid --pitch 5 --debug-mode wireframe
+
+[scene]
+name = "Seams"
+version = "1.0"
+description = "A hilly terrain in three levels of detail, at a grazing angle (#1822)"
+
+[camera]
+position = [0.0, 70.0, 100.0]
+target = [0.0, 56.0, -60.0]
+fov = 55.0
+far = 1200.0
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.36, 0.70, 1.0]
+horizon_color = [0.95, 0.80, 0.60, 1.0]
+haze_color = [0.95, 0.85, 0.70, 0.3]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.6, 0.35, -0.7]
+color = [1.0, 0.86, 0.68]
+intensity = 3.4
+
+[entities.hills]
+archetype = "terrain"
+[entities.hills.transform]
+position = [-256, 0, -256]
+[entities.hills.terrain]
+spec = "lod.terrain.toml"
+lod_distance = 90.0

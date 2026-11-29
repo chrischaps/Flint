@@ -145,6 +145,11 @@ impl PhysicsSubsystem {
         let Some(physics) = of_mut(ctx.resources) else {
             return;
         };
+        // What the change despawned (a rebake's old scatter, #1825); its
+        // new entities' bodies are made at the next sync, as a spawn's are
+        for id in &surfaces.gone {
+            physics.remove_entity(*id);
+        }
         for grid in surfaces.grids {
             physics.remove_entity(grid.entity);
             let field = StaticHeightfield {

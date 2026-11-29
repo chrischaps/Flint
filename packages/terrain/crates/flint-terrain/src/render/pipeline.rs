@@ -1,9 +1,29 @@
-//! Terrain rendering pipeline — splat-map blended PBR terrain
+//! Terrain rendering pipeline — splat-map blended PBR terrain. flint-render's
+//! until #1740, when the terrain's GPU half joined the terrain package's
+//! `render` feature (ADR 0141).
 
-use crate::gpu_counts::CountedDevice;
-use crate::primitives::Vertex;
-use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
+use flint_render::feature::Vertex;
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::TrustedShader;
+
+/// The terrain's module (ADR 0141 section 7): the meshes' lighting and
+/// vertex side from the core's prelude, then `terrain_shader.wgsl`. The
+/// same bytes flint-render's `wgsl!` made of the same pieces (#1740), so
+/// the drivers compile what they did.
+pub fn source() -> String {
+    use flint_render::wgsl::*;
+    compose(&[
+        LIGHTS,
+        LIGHT_BINDINGS,
+        BRDF,
+        SHADOWS,
+        DIRECT_LIGHT,
+        TONEMAP,
+        MESH_VERTEX,
+        include_str!("terrain_shader.wgsl"),
+    ])
+}
 
 /// Terrain-specific uniform data (bind group 1, binding 0)
 #[repr(C)]
@@ -13,10 +33,29 @@ pub struct TerrainUniforms {
     pub metallic: f32,
     pub roughness: f32,
     /// What each frame writes from here on: [`TerrainFrameFlags`], 20 bytes
-    /// at [`Self::FRAME_OFFSET`]. The struct is 32 bytes, as the WGSL's
-    /// (its `chunks` is a `vec2`, aligned to 8: offset 24).
+    /// at [`Self::FRAME_OFFSET`] (its `chunks` is a `vec2`, aligned to 8:
+    /// offset 24).
     pub frame: TerrainFrameFlags,
+    /// Each layer's surface past its colour (#1823), at byte 32: read by
+    /// the layered stages alone (`fs_layered`, `fs_debug_layered`). The
+    /// struct is 64 bytes, as the WGSL's.
+    pub layers: TerrainLayerUniforms,
 }
+
+/// The four layers' surfaces (#1823), as the layered stages read them.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct TerrainLayerUniforms {
+    /// Each layer's roughness: its own, else the terrain's.
+    pub roughness: [f32; 4],
+    /// Each layer's [`LAYER_NORMAL`] and [`LAYER_TRIPLANAR`] bits.
+    pub flags: [u32; 4],
+}
+
+/// A layer's flag: its normal map is loaded (binding `11 + layer`).
+pub const LAYER_NORMAL: u32 = 1;
+/// A layer's flag: it is sampled from all three world axes.
+pub const LAYER_TRIPLANAR: u32 = 2;
 
 /// The tail of [`TerrainUniforms`] a frame writes (byte offset 12): the
 /// tonemapping flag, the debug view and the chunk grid (#1692).
@@ -24,7 +63,7 @@ pub struct TerrainUniforms {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct TerrainFrameFlags {
     pub enable_tonemapping: u32,
-    /// [`crate::DebugMode::as_u32`]: which view `fs_debug` draws.
+    /// [`flint_render::DebugMode::as_u32`]: which view `fs_debug` draws.
     pub debug_mode: u32,
     pub _pad: u32,
     /// Chunks along x and z, for `fs_wire`'s chunk borders.
@@ -36,21 +75,43 @@ impl TerrainUniforms {
     pub const FRAME_OFFSET: u64 = 12;
 }
 
-/// A draw call for one terrain chunk
+/// The binding of layer `i`'s normal map (#1823): 11 to 14, after the
+/// four layers' colour, with one sampler for all four at
+/// [`NORMAL_SAMPLER`].
+pub const fn normal_binding(i: u32) -> u32 {
+    11 + i
+}
+
+/// The one sampler the four normal maps share: they are all loaded
+/// repeating, with mips.
+pub const NORMAL_SAMPLER: u32 = 15;
+
+/// A draw call for one terrain chunk. The buffers and the transform group
+/// are `Arc`s, which each frame's item lends the core's passes as its
+/// `MeshRef` (the shadows, the style mask, the selection) with no buffer
+/// of their own (ADR 0118's rule).
 pub struct TerrainDrawCall {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
+    pub vertex_buffer: std::sync::Arc<wgpu::Buffer>,
+    /// Its levels of detail, finest first (#1822): one, the chunk's own
+    /// triangles, unless the terrain has a `lod_distance`.
+    pub levels: Vec<ChunkLevel>,
     pub transform_buffer: wgpu::Buffer,
-    pub transform_bind_group: wgpu::BindGroup,
+    pub transform_bind_group: std::sync::Arc<wgpu::BindGroup>,
     pub model: [[f32; 4]; 4],
     pub model_inv_transpose: [[f32; 4]; 4],
     /// World-space AABB minimum corner (chunk local AABB + model translation)
     pub aabb_min: [f32; 3],
     /// World-space AABB maximum corner (chunk local AABB + model translation)
     pub aabb_max: [f32; 3],
+}
+
+/// One level of a chunk (#1822): its triangles, as an index buffer into
+/// the chunk's vertices.
+pub struct ChunkLevel {
+    pub index_buffer: std::sync::Arc<wgpu::Buffer>,
+    pub index_count: u32,
     /// Which of the terrain's chunk shapes (its triangle lists, kept once
-    /// each) this chunk is: where the wireframe views find its edges.
+    /// each) this level is: where the wireframe views find its edges.
     pub shape: usize,
 }
 
@@ -68,9 +129,8 @@ pub struct TerrainPipeline {
 
 /// The debug views' pipelines for a terrain's chunks (#1692), over the lit
 /// pipeline's module and layout, so a chunk binds the same groups. Built the
-/// first frame a debug view draws a terrain
-/// (`ScenePipelines::ensure_terrain_debug`), so a game pays nothing for
-/// them. The lit `fs_main` is none of them: a frame with no debug view is
+/// first frame a debug view draws a terrain (the feature's `prepare`), so a
+/// game pays nothing for them. The lit `fs_main` is none of them: a frame with no debug view is
 /// drawn by the code it always was.
 pub struct TerrainDebugPipelines {
     /// `fs_debug` over a chunk's triangles: normals, depth, UV checker,
@@ -88,6 +148,11 @@ pub struct TerrainDebugPipelines {
     /// wireframe overlay draws the terrain with, so its lines aren't cut to
     /// dashes where they and the surface round to the same depth.
     pub lit_under_lines: wgpu::RenderPipeline,
+    /// `shaded` for a layered terrain (#1823): `fs_debug_layered`, whose
+    /// normals are the normal maps' and whose roughness is the layers'.
+    pub shaded_layered: wgpu::RenderPipeline,
+    /// `lit_under_lines` for a layered terrain: `fs_layered`, pushed back.
+    pub layered_under_lines: wgpu::RenderPipeline,
 }
 
 /// How far a chunk drawn under its own lines is pushed back: a few depth
@@ -124,6 +189,14 @@ impl Variant {
             clamp: 0.0,
         },
     };
+
+    /// The lit chunk of a terrain whose layers ask for more than a colour
+    /// (#1823): `fs_layered`, the lit one's state.
+    const LAYERED: Self = Self {
+        label: "Terrain Layered Pipeline",
+        entry: "fs_layered",
+        ..Self::LIT
+    };
 }
 
 impl TerrainPipeline {
@@ -139,7 +212,7 @@ impl TerrainPipeline {
     ) -> Self {
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Terrain Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::TERRAIN.into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
 
         // Bind group 1: terrain material (uniforms + splat + 4 layers)
@@ -178,6 +251,13 @@ impl TerrainPipeline {
                     texture_entry(9),
                     // binding 10: layer 3 sampler
                     sampler_entry(10),
+                    // bindings 11-14: the layers' normal maps (#1823)
+                    texture_entry(normal_binding(0)),
+                    texture_entry(normal_binding(1)),
+                    texture_entry(normal_binding(2)),
+                    texture_entry(normal_binding(3)),
+                    // binding 15: the sampler they share
+                    sampler_entry(NORMAL_SAMPLER),
                 ],
             });
 
@@ -207,6 +287,30 @@ impl TerrainPipeline {
             format,
             sample_count,
         }
+    }
+
+    /// The colour format it draws into.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// The sample count it was built for.
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
+    }
+
+    /// The lit pipeline for a layered terrain (#1823), for this pipeline's
+    /// targets: built the first frame a layered terrain draws, so a plain
+    /// one never compiles it.
+    pub fn layered_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        build(
+            device,
+            &self.shader,
+            &self.layout,
+            self.format,
+            self.sample_count,
+            &Variant::LAYERED,
+        )
     }
 
     /// The debug views' pipelines, for this pipeline's targets.
@@ -246,6 +350,16 @@ impl TerrainPipeline {
                 label: "Terrain Under Lines Pipeline",
                 bias: LINE_ROOM,
                 ..Variant::LIT
+            }),
+            shaded_layered: make(Variant {
+                label: "Terrain Layered Debug Pipeline",
+                entry: "fs_debug_layered",
+                ..Variant::LIT
+            }),
+            layered_under_lines: make(Variant {
+                label: "Terrain Layered Under Lines Pipeline",
+                bias: LINE_ROOM,
+                ..Variant::LAYERED
             }),
         }
     }

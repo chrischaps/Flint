@@ -39,20 +39,20 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-43-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+44-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
   │                 examples, asset, render, style, gen, prefab, bundle, export, music, goldens, dxc, package, build
   ├── flint-asset-gen AI assets: Flux, Meshy, ElevenLabs, Mock
-  ├── flint-procgen   Procedural generation: generators, specs, GLB
+  ├── flint-procgen   Procgen: generators, specs, GLB
   ├── flint-procgen-cli `flint gen` and the spec editors
   ├── flint-procgen-ai AI-assisted procgen specs
   └── flint-ai-core   Paid AI calls: retries, prices, ledger
 flint-android       Android entry point (NativeActivity)
-flint-player        Standalone player: game loop, subsystems, egui HUD
+flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-rhythm-game Rhythm's subsystem; flint-rhythm: charts, judging
-  ├── flint-music    Music: suites, buses, tempo maps, conductor
+  ├── flint-music    Suites, buses, tempo maps, conductor
   ├── flint-input-capture 1 kHz pad capture
   ├── flint-debug-ui F3/F4 debug panels
   ├── flint-vehicle  Vehicles: raycast wheels, arcade assists
@@ -67,8 +67,9 @@ flint-player        Standalone player: game loop, subsystems, egui HUD
   ├── flint-audio    Kira spatial audio
   ├── flint-audio-worklet Kira in an AudioWorklet
   ├── flint-terrain  Heightmap ground, its editor
-  ├── flint-ocean    The sea, lakes
+  ├── flint-ocean    Sea, lakes
   ├── flint-panels   Comic panels
+  ├── flint-sprite   Sprites, 2D text
   ├── flint-physics  Rapier, joints
   ├── flint-runtime  Clock, input, events, states, saves, pads
   ├── flint-viewer   Inspector, gizmos, undo
@@ -78,7 +79,7 @@ flint-player        Standalone player: game loop, subsystems, egui HUD
   ├── flint-constraint Constraints + auto-fix
   ├── flint-query    PEG query language (pest)
   ├── flint-scene    TOML scene (de)serialization
-  ├── flint-render   wgpu PBR renderer, post, styles
+  ├── flint-render   wgpu PBR, post, styles
   ├── flint-pixels   Texel loops, optimized in debug
   ├── flint-ecs      The world: stable ids, components, hierarchy
   ├── flint-schema   Component/archetype schema system

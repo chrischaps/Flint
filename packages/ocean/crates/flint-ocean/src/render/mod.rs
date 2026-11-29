@@ -893,6 +893,21 @@ impl RenderFeature for OceanFeature {
         &[]
     }
 
+    /// It reads its components in `prepare`, not in the core's walk
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
     fn places(&self) -> &'static [PlaceAt] {
         &PLACES
     }
@@ -1062,6 +1077,11 @@ impl RenderFeature for OceanFeature {
 
     fn draws_at(&self, place: Place) -> bool {
         place == PLACES[0].place && self.any_active()
+    }
+
+    /// The water is no list of draws: its place is named in the pass's `also`
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
     }
 
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {

@@ -509,6 +509,10 @@ vars! {
         Kind::Path,
         default "none",
         "the panels package's GPU test (flint-panels) writes a frame to this folder";
+    SPRITE_DUMP = "FLINT_SPRITE_DUMP", Tests,
+        Kind::Path,
+        default "none",
+        "the sprite package's GPU test (flint-sprite's 2D-draw point) writes its two frames to this folder";
     CUBIC_MODEL = "FLINT_CUBIC_MODEL", Tests,
         Kind::Path,
         default "skipped",

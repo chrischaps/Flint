@@ -333,11 +333,8 @@ fn every_function_taking_an_entity_warns_once_on_a_dead_id() {
     }
     // The ported modules' entity functions are all here
     for name in [
+        // (the sprite and screen_ui modules are the sprite package's, #1665)
         "set_position",
-        "set_sprite_tint",
-        "get_sprite_layer",
-        "set_text",
-        "set_text_color",
         "follow_with_camera",
         "camera_follow",
         "set_entity_style",
@@ -802,7 +799,6 @@ fn the_draw_and_ui_modules_are_declared() {
         ("draw_world", "draw_world_text", 6),
         ("view", "world_to_screen", 3),
         ("ui", "load_ui", 1),
-        ("screen_ui", "set_text", 2),
         ("camera_2d", "follow_with_camera", 6),
         ("touch", "touch_x", 1),
         ("touch", "touch_id", 1),

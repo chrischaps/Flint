@@ -497,11 +497,8 @@ impl SceneRenderer {
         self.camera_frustum = Some(crate::frustum::Frustum::from_view_projection(&view_proj));
 
         // Draws an earlier render_to culled (another camera, same extract)
-        // come back for the shadow pass and this camera's test, and the
-        // terrain's chunks are items as the bound terrain has them now.
+        // come back for the shadow pass and this camera's test
         self.draws.uncull();
-        self.draws
-            .sync_terrain(self.terrain.draws.len(), self.terrain.entity);
 
         // Pick each model's level of detail for this camera and drop what is
         // past its draw distance (#56), before the shadow pass sees them.
@@ -509,16 +506,23 @@ impl SceneRenderer {
         // and what a replay hides (#1089), out of every pass
         self.draws.cull_hidden();
 
-        // Count visible terrain chunks for stats
-        self.terrain.visible_chunks = if let Some(ref frustum) = self.camera_frustum {
-            self.terrain
-                .draws
-                .iter()
-                .filter(|d| frustum.aabb_visible(d.aabb_min, d.aabb_max))
-                .count() as u32
-        } else {
-            self.terrain.draws.len() as u32
-        };
+        // The batches' switches for this camera and their matrices on the
+        // GPU (#1824): a replay's controls step draws one by one, so under
+        // them every member draws as itself
+        let stepped = self.draws.has_controls();
+        self.instancing.set_on(
+            !stepped && self.pipelines.instanced.is_some(),
+            !stepped
+                && self
+                    .shadow_pass
+                    .as_ref()
+                    .is_some_and(|sp| sp.instanced.is_some()),
+        );
+        self.instancing.upload(
+            device,
+            queue,
+            self.pipelines.instanced.as_ref().map(|p| &p.group_layout),
+        );
 
         let camera_pos = camera.position_array();
         let debug_mode_u32 = self.debug_state.mode.as_u32();
@@ -599,6 +603,20 @@ impl SceneRenderer {
         self.cull_draws_to_camera();
         // and, replaying, the scene pass's draws past its limit (#1089)
         self.cut_draws_to_limit();
+        // This camera's copies of each batch, as the culls left them (#1824)
+        let identity = super::helpers::identity_matrix();
+        self.instancing.prepare_scene(
+            device,
+            queue,
+            &self.draws,
+            &TransformUniforms {
+                view_proj,
+                model: identity,
+                model_inv_transpose: identity,
+                camera_pos,
+                _pad: 0.0,
+            },
+        );
 
         // All scene pipelines target Rgba16Float, so we always render to the HDR
         // buffer and composite to sRGB.

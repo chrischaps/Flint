@@ -133,13 +133,6 @@ impl SceneRenderer {
                     billboard_draws += 1;
                     triangles += 2;
                 }
-                // Every chunk, and the visible ones as draw calls below
-                Draw::Terrain(n) => {
-                    let chunk = self.terrain.draws.get(*n as usize);
-                    let t = chunk.map_or(0, |d| d.index_count / 3);
-                    triangles += t;
-                    shadow_caster_triangles += t;
-                }
                 // A feature's: by its kind's blend, and as it casts (ADR 0141)
                 Draw::Feature(_) if !item.drawn() => culled_draws += 1,
                 Draw::Feature(d) => {
@@ -168,22 +161,40 @@ impl SceneRenderer {
                 }
             }
         }
-        let terrain_draws = self.terrain.visible_chunks;
         let transparent_draws = blended_draws;
-        let sprite_batches = self.sprite2d_batches.len() as u32;
         let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
 
-        let draw_calls = entity_draws
+        // What a feature's band places list (#1665: the sprite package's
+        // batches), a row of `kinds` by what they draw
+        let mut listed_draws = 0u32;
+        for &(_, slot) in self.draws.order() {
+            self.features.listed_at(slot, |l| {
+                listed_draws += 1;
+                triangles += l.triangles;
+                match kinds.iter_mut().find(|k| k.name == l.what) {
+                    Some(k) => {
+                        k.draws += 1;
+                        k.triangles += l.triangles;
+                    }
+                    None => kinds.push(crate::render_stats::KindStats {
+                        name: l.what.to_string(),
+                        draws: 1,
+                        triangles: l.triangles,
+                    }),
+                }
+            });
+        }
+
+        // A batch's copies are one draw (#1824)
+        let (instanced_batches, instanced_copies) = self.instancing.scene_drawn;
+        let draw_calls = (entity_draws - instanced_copies.min(entity_draws))
+            + instanced_batches
             + skinned_draws
-            + terrain_draws
             + transparent_draws
             + billboard_draws
-            + sprite_batches
+            + listed_draws
             + grass_draw_calls;
 
-        // Sprites: instanced quads (2 triangles per instance)
-        let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
-        triangles += sprite_instances * 2;
         // Grass: each tuft is its blades (the far ones fold some away in
         // the vertex shader, which the count doesn't see)
         let blades = self.grass.config.as_ref().map_or(0, |c| c.blades);
@@ -193,8 +204,11 @@ impl SceneRenderer {
         // cascades, a spot's, #504, and a point light's six faces, #1112),
         // counting only the draws that cast (ADR 0100)
         let cascade_count = self.shadow_views_drawn();
-        let shadow_entity_draws = shadow_casters + terrain_draws;
-        let shadow_draw_calls = shadow_entity_draws * cascade_count;
+        let shadow_entity_draws = shadow_casters;
+        // less the batched copies the views drew, plus their batch draws (#1824)
+        let (shadow_batches, shadow_copies) = self.instancing.shadow_drawn;
+        let shadow_draw_calls =
+            (shadow_entity_draws * cascade_count).saturating_sub(shadow_copies) + shadow_batches;
         let shadow_triangles = shadow_caster_triangles * cascade_count;
 
         let style_memory = self.style_target_summary();
@@ -210,14 +224,13 @@ impl SceneRenderer {
             culled_draws,
             lod_culled_draws: self.lod_culled,
             skinned_draws,
-            terrain_draws,
-            terrain_total_chunks: self.terrain.total_chunks,
             transparent_draws,
             billboard_draws,
             kinds,
-            sprite_batches,
             grass_instances: self.grass.instance_count,
             grass_draw_calls,
+            instanced_batches,
+            instanced_copies,
             shadow_draw_calls,
             shadow_triangles,
             gpu_passes: self

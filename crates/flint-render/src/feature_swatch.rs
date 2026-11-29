@@ -28,6 +28,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::None,
     styled: false,
     selectable: true,
+    wireframe: Lines::None,
 }];
 
 const WGSL: &str = r#"
@@ -200,8 +201,23 @@ impl RenderFeature for Swatch {
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
                 triangles: 0,
+                lod: None,
             },
         );
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
@@ -225,6 +241,10 @@ impl RenderFeature for Swatch {
 
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
     }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {

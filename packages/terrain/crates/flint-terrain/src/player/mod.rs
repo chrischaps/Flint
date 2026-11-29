@@ -39,14 +39,17 @@ impl Package for TerrainPackage {
     }
 
     /// Its scene binder, its subsystem (every scene has one), its line for
-    /// a project that leaves it out and its script module.
+    /// a project that leaves it out, its script module and its render
+    /// feature (#1740: every host's renderer draws the terrain through it;
+    /// the command line's points copy it from here).
     fn register(&self, registry: &mut Registry) {
         registry
             .scene_binder(bind)
             .ground_reader(read_ground)
             .scene_subsystem(for_scene)
             .when_left_out(left_out)
-            .script_modules(&[&TERRAIN_MODULE]);
+            .script_modules(&[&TERRAIN_MODULE])
+            .render_feature(crate::render::TerrainFeature::make);
     }
 }
 
@@ -66,7 +69,7 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
 /// The ground reader (#1343): the ground [`bind`] would hand back, for a
 /// host with no renderer (`flint playtest` without `--render`), so its
 /// player stands on the terrain and `terrain_height` answers as in a window.
-pub fn read_ground(ctx: &GroundCtx) -> Option<SceneGround> {
+pub fn read_ground(ctx: &mut GroundCtx) -> Option<SceneGround> {
     crate::scene::read_ground(ctx.world, &ctx.scope.project, &ctx.scope.scene_dir)
 }
 

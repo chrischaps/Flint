@@ -3751,13 +3751,17 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
     let mut world = FlintWorld::new();
     let ground = flat_terrain(&mut world, 40.0);
     boxed(&mut world, "cube", 2.5, 2.5, None);
+    // With the terrain package's feature, which draws its chunks (#1740)
     let mut renderer = SceneRenderer::new_headless(
         gpu.device,
         gpu.queue,
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+            ..Default::default()
+        },
     );
     // Binding the scene and then its terrain loads the terrain and names it
     // for the mask (#739; the terrain package's since #1615). The scene is
@@ -3771,7 +3775,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
         &mut renderer,
         gpu.device,
         gpu.queue,
-        &world,
+        &mut world,
         &mut bound,
     );
     assert_eq!(terrain.map(|t| t.entity), Some(ground));
@@ -3968,7 +3972,11 @@ fn a_styled_billboard_is_masked_where_it_draws() {
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        // The billboard is the sprite package's to read (#1665)
+        RendererConfig {
+            features: vec![Box::new(flint_sprite::SpriteFeature::new())],
+            ..Default::default()
+        },
     );
     renderer.set_debug_mode(flint_render::DebugMode::StyleMask);
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());

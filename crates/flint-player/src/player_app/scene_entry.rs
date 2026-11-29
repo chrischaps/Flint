@@ -149,11 +149,13 @@ impl PlayerApp {
             _ => {
                 // Nothing is drawn, but the scene is still stood on (#1343):
                 // the ground its packages would have bound, made with no GPU
+                // and its scatter's trunks (#1825), which the reader spawns
+                let scope = self.kept_asset_scope();
                 let ground = crate::packages::registry().read_ground(
                     self.core.packages.as_ref(),
-                    &flint_package::bind::GroundCtx {
-                        world: &self.core.world,
-                        scope: &self.kept_asset_scope(),
+                    &mut flint_package::bind::GroundCtx {
+                        world: &mut self.core.world,
+                        scope: &scope,
                     },
                 );
                 self.core.keep_scene_ground(ground);
@@ -210,7 +212,7 @@ impl PlayerApp {
                     device,
                     queue,
                 },
-                world: &self.core.world,
+                world: &mut self.core.world,
                 bound: &mut bound,
             },
         );

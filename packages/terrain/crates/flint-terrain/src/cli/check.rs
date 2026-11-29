@@ -64,6 +64,7 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                     )),
             );
         }
+        out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
         let spec = TerrainConfig::from_spec(&source, scene_dir);
         // The recipe as the scene names it, not the path the search made
         let shown = view.str("spec", "").to_string();
@@ -116,6 +117,52 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     out
 }
 
+/// Each model a `[[scatter]]` rule names that the scene's search finds
+/// neither as a model file nor as a procgen spec's name (#1825): a
+/// `missing-asset` error on the recipe, at the rule, with the paths tried.
+/// Each name once, however many rules name it.
+fn missing_models(
+    source: &SpecSource,
+    recipe: &Path,
+    terrain: &str,
+    at: &TableCheck,
+    scene_dir: &Path,
+) -> Vec<Diagnostic> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, rule) in source.spec.scatter.iter().enumerate() {
+        for (name, _) in rule.choices() {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            let model = at.project.explain(AssetKind::Models, name, scene_dir);
+            if model.found.is_some()
+                || at
+                    .project
+                    .explain(AssetKind::Specs, name, scene_dir)
+                    .found
+                    .is_some()
+            {
+                continue;
+            }
+            out.push(
+                Diagnostic::error(
+                    codes::MISSING_ASSET,
+                    format!("scatter rule '{}' names model '{name}', which isn't found", rule.name),
+                )
+                .file(recipe)
+                .field(format!("scatter[{i}].model"))
+                .hint(format!(
+                    "the recipe of entity '{terrain}' in {}: neither a model file nor a procgen spec's name; its placements draw nothing",
+                    flint_core::project::shown(at.scene),
+                ))
+                .tried(model.tried),
+            );
+        }
+    }
+    out
+}
+
 /// The recipe's value of one of [`SPEC_KEYS`], as TOML. A texture layer
 /// the recipe names none for is no disagreement: the component adds one.
 fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
@@ -129,9 +176,19 @@ fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
         "metallic" => float(spec.metallic),
         "roughness" => float(spec.roughness),
         _ => {
-            let layer = key.strip_prefix("layer")?.strip_suffix("_texture")?;
-            let path = &spec.layer_textures[layer.parse::<usize>().ok()?];
-            (!path.is_empty()).then(|| toml::Value::String(path.clone()))
+            let (layer, what) = key.strip_prefix("layer")?.split_once('_')?;
+            let layer = layer.parse::<usize>().ok()?;
+            let surface = spec.layer_surfaces.get(layer)?;
+            let path = |p: &String| (!p.is_empty()).then(|| toml::Value::String(p.clone()));
+            match what {
+                "texture" => path(&spec.layer_textures[layer]),
+                "normal" => path(&surface.normal),
+                // A layer the recipe gives no roughness takes the terrain's:
+                // the component's is then no second copy
+                "roughness" => surface.roughness.and_then(float),
+                "triplanar" => Some(toml::Value::Boolean(surface.triplanar)),
+                _ => None,
+            }
         }
     }
 }
@@ -145,7 +202,7 @@ fn agrees(
     project: &Project,
     scene_dir: &Path,
 ) -> bool {
-    if !key.ends_with("_texture") {
+    if !key.ends_with("_texture") && !key.ends_with("_normal") {
         return reads_same(written, theirs);
     }
     let (Some(a), Some(b)) = (written.as_str(), theirs.as_str()) else {

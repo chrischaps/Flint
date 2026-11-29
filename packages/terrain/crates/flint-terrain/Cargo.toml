@@ -11,7 +11,7 @@ authors.workspace = true
 # linking this crate. The player, the viewer and `flint render` turn it on;
 # physics, scripts and procgen read the heights without it, so they link no
 # renderer through this crate.
-render = ["dep:flint-render", "dep:wgpu", "dep:tracing"]
+render = ["dep:flint-render", "dep:wgpu", "dep:tracing", "dep:bytemuck", "dep:serde_json"]
 # The package's player part (#1623, `player::PACKAGE`): the kernel's scene
 # binder (`render`'s `bind_terrain`), the subsystem and the `terrain` script
 # module. flint-player's generated `terrain` feature turns it on.
@@ -40,6 +40,9 @@ web-time = { workspace = true }
 flint-render = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+# The render half's uniforms and its feature's capture answers (#1740)
+bytemuck = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 flint-package = { workspace = true, optional = true }
 flint-script = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
@@ -48,6 +51,10 @@ anyhow = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The render half's WGSL against its Rust structs (#1740)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

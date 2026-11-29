@@ -1,0 +1,728 @@
+//! The terrain package's render half (ADR 0141, #1740): the terrain's
+//! pipeline, shader and draw kind, which flint-render held until this move.
+//! Behind the crate's `render` feature, which its `player` and `cli` parts
+//! turn on, so a game with `terrain = false` links no terrain pipeline and
+//! its renderer names none.
+//!
+//! [`TerrainFeature`] is a `RenderFeature` with one draw kind, `Terrain` at
+//! `Ground(10)`: the rank the core's terrain layer had, first in the scene
+//! pass and before the grass, so the pass's order and every pixel are what
+//! they were. Its items are one a chunk, in chunk order (`Sort::Kept`),
+//! culled by their bounds (`Cull::Bounds`, the frustum test each pass made
+//! of a chunk), cast and masked as meshes (`Redraw::AsMesh`: the core's
+//! shadow, style mask and selection passes draw a chunk's `MeshRef` through
+//! their own pipelines, as they drew the chunk), styled and selectable, and
+//! draw their own lines in the wireframe views (`Lines::Own`, #1692).
+//!
+//! It has no input: the scene binds it ([`crate::scene::bind_terrain`], the
+//! package's scene binder), and the package's own parts reach it with
+//! `renderer.feature_mut::<TerrainFeature>()` (its material at run time, the
+//! terrain editor's uploads). It binds the core's groups 0 (a chunk's
+//! transform) and 2 (the lights) and its own group 1 (the material).
+
+mod chunks;
+mod pipeline;
+
+pub use chunks::TerrainSplat;
+pub use pipeline::{
+    source, TerrainFrameFlags, TerrainLayerUniforms, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR,
+};
+
+use crate::terrain::LayerSurface;
+use chunks::TerrainRenderer;
+use flint_core::project::AssetScope;
+use flint_core::{EntityId, Transform};
+use flint_ecs::FlintWorld;
+use flint_geometry::terrain_chunk::TerrainChunk;
+use flint_render::feature::*;
+use flint_render::gpu_counts::CountedQueue;
+use flint_render::{DebugMode, TextureCache};
+use pipeline::{TerrainDebugPipelines, TerrainPipeline};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Its one kind.
+const CHUNK: KindId = KindId(0);
+
+static KINDS: [KindAnswers; 1] = [KindAnswers {
+    // The core's terrain layer's name, so a GPU debugger's group reads as it did
+    name: "Terrain",
+    // The core's terrain layer's rank (ADR 0141 section 2): first, before
+    // the grass (20)
+    band: Band::Ground(10),
+    // Chunk order: they write depth, so the order is the GPU's alone
+    sort: Sort::Kept,
+    cull: Cull::Bounds,
+    blend: Blends::Opaque,
+    shadow: Redraw::AsMesh,
+    geometry: Redraw::AsMesh,
+    albedo: false,
+    coverage: Coverage::None,
+    styled: true,
+    selectable: true,
+    wireframe: Lines::Own,
+}];
+
+/// The terrain's render feature: the bound terrain's chunks and material,
+/// and the pipelines they draw through.
+#[derive(Default)]
+pub struct TerrainFeature {
+    /// The lit pipeline, at the scene's sample count.
+    pipeline: Option<Arc<TerrainPipeline>>,
+    /// The debug views' pipelines (#1692): built the first frame a debug
+    /// view meets a terrain, and again at each MSAA change after.
+    debug: Option<Arc<TerrainDebugPipelines>>,
+    /// The lit pipeline of a layered terrain (#1823, `fs_layered`): built
+    /// the first frame one draws, and again at each MSAA change after, so
+    /// a scene of plain terrain never compiles it.
+    layered: Option<Arc<wgpu::RenderPipeline>>,
+    /// The scene's transform layout, a chunk's group 0, kept from
+    /// `build_pipelines` for the loads that come after it.
+    transform_layout: Option<wgpu::BindGroupLayout>,
+    /// The splat map and the four layers, its own cache (the renderer's
+    /// held them until #1740).
+    textures: Option<TextureCache>,
+    /// The loaded terrain.
+    chunks: TerrainRenderer,
+    /// The debug view this camera draws in, from `camera`.
+    view: DebugMode,
+}
+
+impl TerrainFeature {
+    /// A feature with nothing built yet: what the package's maker makes.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The maker the package registers (`Registry::render_feature`).
+    pub fn make(_: &FeatureCx) -> Box<dyn RenderFeature> {
+        Box::new(Self::new())
+    }
+
+    /// Load `chunks` placed by `transform`, with their material: the splat
+    /// map (a file the project's search finds from `scene_dir`, or the
+    /// pixels a recipe's bake made), the four layers and their surfaces
+    /// (#1823: normal maps, roughness, triplanar). Replaces a terrain
+    /// loaded before. Nothing before the renderer built its pipelines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scope: &AssetScope,
+        chunks: &[TerrainChunk],
+        transform: &Transform,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        splat: TerrainSplat<'_>,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        scene_dir: &Path,
+    ) {
+        let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
+            return;
+        };
+        let tc = self
+            .textures
+            .get_or_insert_with(|| TextureCache::new(device, queue));
+        self.chunks.load_terrain(
+            device,
+            queue,
+            tp,
+            tc,
+            layout,
+            scope,
+            chunks,
+            transform,
+            texture_tile,
+            metallic,
+            roughness,
+            splat,
+            layer_paths,
+            surfaces,
+            scene_dir,
+        );
+    }
+
+    /// Load chunks from raw data (heightmap-generated chunks and the splat
+    /// map's RGBA, `splat_res` a side), the layers' paths from `spec_dir`:
+    /// the terrain editor's full upload.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_from_data(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        chunks: &[TerrainChunk],
+        transform: &Transform,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        splat_data: &[u8],
+        splat_res: u32,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        spec_dir: &Path,
+    ) {
+        let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
+            return;
+        };
+        let tc = self
+            .textures
+            .get_or_insert_with(|| TextureCache::new(device, queue));
+        self.chunks.load_terrain_from_data(
+            device,
+            queue,
+            tp,
+            tc,
+            layout,
+            chunks,
+            transform,
+            texture_tile,
+            metallic,
+            roughness,
+            splat_data,
+            splat_res,
+            layer_paths,
+            surfaces,
+            spec_dir,
+        );
+    }
+
+    /// Only the chunks' geometry again, the material kept: a brush stroke.
+    pub fn reload_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        chunks: &[TerrainChunk],
+        transform: &Transform,
+    ) {
+        if let Some(layout) = &self.transform_layout {
+            self.chunks
+                .reload_terrain_geometry(device, layout, chunks, transform);
+        }
+    }
+
+    /// Write the splat map's texels in place (the terrain editor's paint):
+    /// `rgba` the size the map was loaded at.
+    pub fn update_splat(&self, queue: &wgpu::Queue, rgba: &[u8]) -> Result<(), String> {
+        match &self.textures {
+            Some(tc) => tc.update_rgba(queue, chunks::SPLAT, rgba),
+            None => Err("no terrain is loaded".into()),
+        }
+    }
+
+    /// Name the entity the loaded terrain belongs to (#310): a `style_mask`
+    /// (or a style's own component) on it, or on an ancestor, then masks the
+    /// chunks like any styled mesh. `None` leaves the terrain unmasked.
+    pub fn set_entity(&mut self, entity: Option<EntityId>) {
+        self.chunks.entity = entity;
+    }
+
+    /// Change the loaded terrain's material at run time (#1698): its
+    /// `texture_tile`, `metallic` and `roughness`, written into the uniform
+    /// every chunk shares, so the next frame draws them. One 12-byte write,
+    /// no new buffer or bind group (and, for a layered terrain, its layers'
+    /// roughness again, the ones that take the terrain's); nothing with no
+    /// terrain.
+    pub fn set_material(
+        &mut self,
+        queue: &wgpu::Queue,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+    ) {
+        if let Some(buf) = &self.chunks.material_buffer {
+            // texture_tile, metallic, roughness lead TerrainUniforms; the
+            // per-frame flags at byte 12 are left as they are
+            queue.write_buffer_counted(
+                buf,
+                0,
+                bytemuck::cast_slice(&[texture_tile, metallic, roughness]),
+            );
+            if self.chunks.layered {
+                queue.write_buffer_counted(
+                    buf,
+                    std::mem::offset_of!(TerrainUniforms, layers) as u64,
+                    bytemuck::cast_slice(&self.chunks.layer_roughness(roughness)),
+                );
+            }
+        }
+    }
+
+    /// Distance LOD for the next load (#1822): a chunk draws whole within
+    /// `metres` of the camera, every second vertex out to twice that and
+    /// every fourth past it, each level hanging skirts so no seam opens
+    /// between neighbours drawn at different levels. The core picks each
+    /// camera's level before the shadow pass, so the shadows cast the level
+    /// the camera sees, and the quality key `lod_scale` scales the
+    /// switches. 0 (the default, and after `clear`) draws every chunk
+    /// whole, as before. Takes effect at the next `load`.
+    pub fn set_lod_distance(&mut self, metres: f32) {
+        self.chunks.lod_distance = if metres.is_finite() {
+            metres.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// The camera distances chunk level `level` of `levels` draws at
+    /// (#1822): the full level within `lod_distance`, each next one out to
+    /// twice the last one's reach, the coarsest to any distance.
+    fn band(&self, level: usize, levels: usize) -> (f32, f32) {
+        let d = self.chunks.lod_distance;
+        let reach = |l: usize| d * (1u32 << l) as f32;
+        let near = if level == 0 { 0.0 } else { reach(level - 1) };
+        let far = if level + 1 == levels {
+            f32::INFINITY
+        } else {
+            reach(level)
+        };
+        (near, far)
+    }
+
+    /// Forget the loaded terrain (a scene's teardown, or the next bind).
+    pub fn clear(&mut self) {
+        self.chunks.clear();
+    }
+
+    /// The chunks the last full load made.
+    pub fn total_chunks(&self) -> u32 {
+        self.chunks.total_chunks
+    }
+
+    /// The chunks loaded now, which each frame draws as its items.
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.draws.len()
+    }
+
+    /// The entity the loaded terrain belongs to.
+    pub fn entity(&self) -> Option<EntityId> {
+        self.chunks.entity
+    }
+
+    /// Whether the loaded terrain draws through the layered stages
+    /// (#1823): a layer of it has a normal map, its own roughness or
+    /// triplanar on.
+    pub fn layered(&self) -> bool {
+        self.chunks.layered
+    }
+
+    /// The layered lit pipeline over the lit one, keyed as it is.
+    fn layered_pipeline(
+        device: &wgpu::Device,
+        lit: &TerrainPipeline,
+        key: (wgpu::TextureFormat, u32),
+    ) -> Arc<wgpu::RenderPipeline> {
+        flint_render::pipeline_cache::shared(device, "scene: terrain layered", key, || {
+            lit.layered_pipeline(device)
+        })
+    }
+
+    /// The debug views' pipelines over the lit one, keyed as it is.
+    fn debug_pipelines(
+        device: &wgpu::Device,
+        lit: &TerrainPipeline,
+        key: (wgpu::TextureFormat, u32),
+    ) -> Arc<TerrainDebugPipelines> {
+        flint_render::pipeline_cache::shared(device, "scene: terrain debug", key, || {
+            lit.debug_pipelines(device)
+        })
+    }
+}
+
+/// Whether `mode` is one of the wireframe views, which draw the chunks'
+/// edges.
+fn wireframe(mode: DebugMode) -> bool {
+    mode == DebugMode::WireframeOverlay || mode == DebugMode::WireframeOnly
+}
+
+impl RenderFeature for TerrainFeature {
+    fn name(&self) -> &'static str {
+        crate::PACKAGE_NAME
+    }
+
+    fn kinds(&self) -> &'static [KindAnswers] {
+        &KINDS
+    }
+
+    fn places(&self) -> &'static [PlaceAt] {
+        &[]
+    }
+
+    fn build_pipelines(&mut self, cx: &PipelineCx<'_>) {
+        let (device, format, samples) = (cx.device, cx.format, cx.samples);
+        let layouts = cx.layouts;
+        // Kept across renderers on the device by the set's key (#911)
+        let lit =
+            flint_render::pipeline_cache::shared(device, "scene: terrain", cx.cache_key(), || {
+                TerrainPipeline::new(device, format, layouts.transform, layouts.lights, samples)
+            });
+        // The debug views, made again at the new sample count once a view
+        // has asked for them (as `Present` made them)
+        if self.debug.is_some() {
+            self.debug = Some(Self::debug_pipelines(device, &lit, cx.cache_key()));
+        }
+        if self.layered.is_some() {
+            self.layered = Some(Self::layered_pipeline(device, &lit, cx.cache_key()));
+        }
+        self.pipeline = Some(lit);
+        self.transform_layout = Some(layouts.transform.clone());
+    }
+
+    fn new_view(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+
+    fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {
+        // The last scene's terrain goes; the package's scene binder builds
+        // this one's after (`scene::bind_terrain`)
+        self.chunks.clear();
+    }
+
+    fn prepare(&mut self, cx: &mut PrepareCx<'_>, _: &FlintWorld, _: &FeatureInputs<'_>) {
+        if self.chunks.draws.is_empty() {
+            return;
+        }
+        // A layered terrain (#1823): its pipeline, the first frame one draws
+        if self.chunks.layered && self.layered.is_none() {
+            if let Some(lit) = &self.pipeline {
+                let key = (lit.format(), lit.sample_count());
+                self.layered = Some(Self::layered_pipeline(cx.device, lit, key));
+            }
+        }
+        // A debug view of a terrain (#1692): its pipelines and, for the two
+        // wireframes, each chunk shape's edges, made the first frame one draws
+        let lines = wireframe(cx.debug);
+        if lines || cx.debug.as_u32() != 0 {
+            if self.debug.is_none() {
+                if let Some(lit) = &self.pipeline {
+                    let key = (lit.format(), lit.sample_count());
+                    self.debug = Some(Self::debug_pipelines(cx.device, lit, key));
+                }
+            }
+            if lines {
+                self.chunks.ensure_wires(cx.device);
+            }
+        }
+        let entity = self.chunks.entity;
+        let stride = self.chunks.stride.max(1);
+        // An item a chunk level (#1822): with one level, a chunk's item at
+        // every distance, as before; with more, each level's band, of which
+        // the core keeps the one each camera's distance picks
+        for (n, d) in self.chunks.draws.iter().enumerate() {
+            let levels = d.levels.len();
+            for (l, level) in d.levels.iter().enumerate() {
+                let lod = (levels > 1).then(|| {
+                    let (near, far) = self.band(l, levels);
+                    FeatureLod {
+                        near,
+                        far,
+                        ref_min: d.aabb_min,
+                        ref_max: d.aabb_max,
+                    }
+                });
+                cx.push(
+                    CHUNK,
+                    FeatureItem {
+                        entity,
+                        blend: Blend::Opaque,
+                        casts_shadow: true,
+                        index: n as u32 * stride + l as u32,
+                        mesh: Some(MeshRef {
+                            vertex: d.vertex_buffer.clone(),
+                            index: level.index_buffer.clone(),
+                            index_count: level.index_count,
+                            model: d.model,
+                            transform: d.transform_bind_group.clone(),
+                            material: None,
+                            double_sided: false,
+                        }),
+                        bounds: Some((d.aabb_min, d.aabb_max)),
+                        triangles: 0,
+                        lod,
+                    },
+                );
+            }
+        }
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
+    fn camera(&mut self, cx: &CameraCx<'_>) {
+        self.view = cx.debug;
+        // Each chunk's transform for this camera
+        for chunk in &self.chunks.draws {
+            let uniforms = TransformUniforms {
+                view_proj: cx.view_proj,
+                model: chunk.model,
+                model_inv_transpose: chunk.model_inv_transpose,
+                camera_pos: cx.camera_pos,
+                _pad: 0.0,
+            };
+            cx.queue.write_buffer_counted(
+                &chunk.transform_buffer,
+                0,
+                bytemuck::cast_slice(&[uniforms]),
+            );
+        }
+        // The material's frame flags: tonemapping, the debug view and the
+        // chunk grid (#1692), after texture_tile, metallic, roughness
+        if let Some(buf) = &self.chunks.material_buffer {
+            let flags = TerrainFrameFlags {
+                enable_tonemapping: cx.tonemapping,
+                debug_mode: cx.debug_mode,
+                _pad: 0,
+                chunks: self.chunks.grid,
+            };
+            cx.queue.write_buffer_counted(
+                buf,
+                TerrainUniforms::FRAME_OFFSET,
+                bytemuck::bytes_of(&flags),
+            );
+        }
+    }
+
+    fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
+
+    fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    fn draws_at(&self, _: Place) -> bool {
+        false
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
+
+    fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
+        let (Some(lit), Some(material)) = (&self.pipeline, &self.chunks.material_bind_group) else {
+            return;
+        };
+        // Each item's chunk and level (#1822: item `n * stride + l`)
+        let stride = self.chunks.stride.max(1);
+        let chunks = || {
+            items.iter().filter_map(move |item| {
+                let draw = self.chunks.draws.get((item.index / stride) as usize)?;
+                Some((draw, draw.levels.get((item.index % stride) as usize)?))
+            })
+        };
+        match pass {
+            PassKind::Scene => {
+                // A debug view draws a chunk through `fs_debug`, and the
+                // wireframe overlay lit under its lines (#1692), once their
+                // pipelines are made; a layered terrain (#1823) through
+                // each one's layered twin
+                let layered = self.chunks.layered;
+                let pipeline = match (&self.debug, &self.layered) {
+                    (Some(d), _) if self.view.as_u32() != 0 => match layered {
+                        true => &d.shaded_layered,
+                        false => &d.shaded,
+                    },
+                    (Some(d), _) if self.view == DebugMode::WireframeOverlay => match layered {
+                        true => &d.layered_under_lines,
+                        false => &d.lit_under_lines,
+                    },
+                    (_, Some(l)) if layered => &**l,
+                    _ => &lit.pipeline,
+                };
+                cx.pass.set_bind_group(1, material, &[]);
+                cx.pass.set_bind_group(2, cx.lights, &[]);
+                cx.pass.set_pipeline(pipeline);
+                for (draw, level) in chunks() {
+                    cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
+                    cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    cx.pass
+                        .set_index_buffer(level.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    cx.pass.draw_indexed(0..level.index_count, 0, 0..1);
+                }
+            }
+            // The chunks' triangles as lines (#1692): each through `fs_wire`,
+            // ink with its chunk's border in amber; for the wireframe view,
+            // which has no lit terrain under them, every chunk's depth first
+            PassKind::Wireframe { depth_first } => {
+                let Some(debug) = &self.debug else {
+                    return;
+                };
+                cx.pass.set_bind_group(1, material, &[]);
+                cx.pass.set_bind_group(2, cx.lights, &[]);
+                if depth_first {
+                    cx.pass.set_pipeline(&debug.depth);
+                    for (draw, level) in chunks() {
+                        cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
+                        cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                        cx.pass.set_index_buffer(
+                            level.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        cx.pass.draw_indexed(0..level.index_count, 0, 0..1);
+                    }
+                }
+                cx.pass.set_pipeline(&debug.wire);
+                for (draw, level) in chunks() {
+                    let Some((wire, count)) = self.chunks.wire_of(level) else {
+                        continue;
+                    };
+                    cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
+                    cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    cx.pass
+                        .set_index_buffer(wire.slice(..), wgpu::IndexFormat::Uint32);
+                    cx.pass.draw_indexed(0..count, 0, 0..1);
+                }
+            }
+            // Opaque: its veils are the core's depth, never its own
+            PassKind::FogVeil | PassKind::StyleVeil => {}
+        }
+    }
+
+    fn submitted(&mut self) {}
+
+    fn capture(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn restore(&mut self, _: &serde_json::Value) {}
+
+    fn capture_input(
+        &self,
+        _: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        _: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
+        // No input: a replay binds its scene, and the binder builds the terrain
+        None
+    }
+
+    fn restore_input(
+        &self,
+        _: InputSection<'_>,
+        _: &FlintWorld,
+        _: &InputFiles,
+    ) -> Option<OwnedInput> {
+        None
+    }
+
+    fn knobs(&self) -> &'static [Knob] {
+        &[]
+    }
+
+    fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The terrain's uniforms (#1692): the frame writes its flags at
+    /// `TerrainUniforms::FRAME_OFFSET` as one struct, so the WGSL's members
+    /// must sit where the Rust struct puts them, `chunks` (a `vec2`,
+    /// aligned to 8) included.
+    #[test]
+    fn the_terrain_uniforms_are_laid_out_as_the_rust_struct() {
+        let source = source();
+        let module = naga::front::wgsl::parse_str(&source).expect("the terrain's WGSL parses");
+        let (_, t) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("TerrainUniforms"))
+            .expect("TerrainUniforms");
+        assert_eq!(
+            t.inner.size(module.to_ctx()) as usize,
+            std::mem::size_of::<TerrainUniforms>()
+        );
+        let naga::TypeInner::Struct { members, .. } = &t.inner else {
+            panic!("TerrainUniforms is a struct");
+        };
+        let offset = |name: &str| {
+            members
+                .iter()
+                .find(|m| m.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no member {name}"))
+                .offset as usize
+        };
+        let frame = TerrainUniforms::FRAME_OFFSET as usize;
+        assert_eq!(std::mem::offset_of!(TerrainUniforms, frame), frame);
+        assert_eq!(offset("enable_tonemapping"), frame);
+        assert_eq!(
+            offset("debug_mode"),
+            frame + std::mem::offset_of!(TerrainFrameFlags, debug_mode)
+        );
+        assert_eq!(
+            offset("chunks"),
+            frame + std::mem::offset_of!(TerrainFrameFlags, chunks)
+        );
+        // The layers' tail (#1823), which `set_material` rewrites by offset
+        let layers = std::mem::offset_of!(TerrainUniforms, layers);
+        assert_eq!(offset("layer_roughness"), layers);
+        assert_eq!(
+            offset("layer_flags"),
+            layers + std::mem::offset_of!(TerrainLayerUniforms, flags)
+        );
+    }
+
+    /// A terrain with no layer asking for more than its colour draws
+    /// through `fs_main`, as before #1823: only a surface that says
+    /// something makes it layered.
+    #[test]
+    fn only_a_layer_that_asks_makes_the_terrain_layered() {
+        assert!(LayerSurface::default().is_plain());
+        let asks = [
+            LayerSurface {
+                normal: "ripples_normal.png".into(),
+                ..Default::default()
+            },
+            LayerSurface {
+                roughness: Some(0.1),
+                ..Default::default()
+            },
+            LayerSurface {
+                triplanar: true,
+                ..Default::default()
+            },
+        ];
+        assert!(asks.iter().all(|s| !s.is_plain()));
+    }
+
+    /// The module validates whole: the core's prelude and the terrain's own
+    /// stages, as a driver is handed it.
+    #[test]
+    fn the_terrains_module_validates() {
+        let source = source();
+        let module = naga::front::wgsl::parse_str(&source).expect("the terrain's WGSL parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("the terrain's module validates");
+    }
+
+    /// Its one kind takes the core's old terrain rank, and the core keeps
+    /// it no more (#1740).
+    #[test]
+    fn its_kind_takes_the_cores_old_rank() {
+        assert_eq!(KINDS[0].band, Band::Ground(10));
+        assert!(RESERVED_RANKS.iter().all(|(b, _)| *b != Band::Ground(10)));
+    }
+}
