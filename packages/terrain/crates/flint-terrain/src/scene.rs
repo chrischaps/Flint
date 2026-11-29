@@ -252,6 +252,7 @@ pub fn build_terrain(
                 config.roughness,
                 splat_arg,
                 &config.layer_textures,
+                &config.layer_surfaces,
                 scene_dir,
             );
             // A style_mask on the terrain entity masks its chunks (#310)

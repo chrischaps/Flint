@@ -61,3 +61,20 @@ args = ["--no-grid", "--debug-mode", "normals"]
 name = "terrain-forest"
 scene = "packages/terrain/goldens/scenes/forest.scene.toml"
 args = ["--no-grid"]
+
+# Snow you can read (#1823): matt, rippled powder (a normal map, roughness
+# 0.95) beside a glossy ice chute (0.18) that takes the low sun's glint,
+# and a cliff of strata drawn triplanar, its beds level up a 60-degree face.
+# Every case above sets no layer surface, so draws through `fs_main` as
+# before; this one draws through `fs_layered`
+[[case]]
+name = "terrain-snow"
+scene = "packages/terrain/goldens/scenes/snow.scene.toml"
+args = ["--no-grid"]
+
+# The same in the metal/rough view: each layer's roughness blended by the
+# splat (green), the ice chute dark down the bright powder
+[[case]]
+name = "terrain-snow-roughness"
+scene = "packages/terrain/goldens/scenes/snow.scene.toml"
+args = ["--no-grid", "--debug-mode", "metalrough"]

@@ -307,11 +307,23 @@ pub struct TextureLayers {
     pub layer3: Option<TextureLayer>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TextureLayer {
     pub path: String,
     #[serde(default)]
     pub label: String,
+    /// The layer's tangent-space normal map (#1823), from the spec's
+    /// folder: green up (OpenGL's, glTF's), sampled linear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// The layer's own roughness (#1823); unset, `[textures] roughness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f32>,
+    /// Sample the layer from all three world axes (#1823), so it doesn't
+    /// stretch on a cliff; unset or false, from above only. An `Option`
+    /// so a written `false` is read back, not reported unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triplanar: Option<bool>,
 }
 
 /// A procedural height generation layer
@@ -873,34 +885,35 @@ impl TerrainSpec {
         }
     }
 
+    /// The four layers' tables, `None` where the spec has none.
+    pub fn layers(&self) -> [Option<&TextureLayer>; 4] {
+        let l = &self.textures.layers;
+        [
+            l.layer0.as_ref(),
+            l.layer1.as_ref(),
+            l.layer2.as_ref(),
+            l.layer3.as_ref(),
+        ]
+    }
+
     /// Get layer texture paths as a 4-element array.
     pub fn layer_paths(&self) -> [String; 4] {
-        [
-            self.textures
-                .layers
-                .layer0
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer1
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer2
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer3
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-        ]
+        self.layers()
+            .map(|l| l.map(|l| l.path.clone()).unwrap_or_default())
+    }
+
+    /// Each layer's surface past its colour (#1823): its normal map's path
+    /// as the spec writes it (from the spec's folder), its roughness and
+    /// whether it is triplanar.
+    pub fn layer_surfaces(&self) -> [crate::terrain::LayerSurface; 4] {
+        self.layers().map(|l| {
+            l.map(|l| crate::terrain::LayerSurface {
+                normal: l.normal.clone().unwrap_or_default(),
+                roughness: l.roughness,
+                triplanar: l.triplanar.unwrap_or(false),
+            })
+            .unwrap_or_default()
+        })
     }
 }
 

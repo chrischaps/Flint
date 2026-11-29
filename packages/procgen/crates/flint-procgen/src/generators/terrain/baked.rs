@@ -333,7 +333,10 @@ pub fn param_schema() -> Json {
         "title": "texture layer",
         "properties": {
             "path": { "type": "string", "description": "The layer's albedo texture" },
-            "label": { "type": "string", "description": "What the layer is (grass, rock); names its share of the splat map" }
+            "label": { "type": "string", "description": "What the layer is (grass, rock); names its share of the splat map" },
+            "normal": { "type": "string", "description": "The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823)" },
+            "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness`" },
+            "triplanar": { "type": "boolean", "default": false, "description": "Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823)" }
         },
         "additionalProperties": false
     });
@@ -639,6 +642,9 @@ height_min = 0.4
             Some(flint_terrain::spec::TextureLayer {
                 path: "t.png".into(),
                 label: "t".into(),
+                normal: Some("t_normal.png".into()),
+                roughness: Some(0.2),
+                triplanar: Some(true),
             })
         };
         let l = &mut full.textures.layers;

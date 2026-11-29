@@ -32,8 +32,33 @@ pub struct TerrainConfig {
     pub metallic: f32,
     /// PBR roughness factor
     pub roughness: f32,
+    /// What each layer is past its colour (#1823): a normal map, its own
+    /// roughness, triplanar. All plain, the terrain draws as it always did.
+    pub layer_surfaces: [LayerSurface; 4],
     /// Optional grass rendering configuration
     pub grass: Option<GrassConfig>,
+}
+
+/// A splat layer's surface past its colour (#1823): what lets a skier tell
+/// powder from ice, and keeps a rock band from smearing down a cliff.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayerSurface {
+    /// Its tangent-space normal map (green up, as glTF's), a name the
+    /// project's search finds; empty for none.
+    pub normal: String,
+    /// Its roughness; `None` is the terrain's `roughness`.
+    pub roughness: Option<f32>,
+    /// Sampled from all three world axes, blended by the surface's
+    /// normal, so it doesn't stretch on steep ground.
+    pub triplanar: bool,
+}
+
+impl LayerSurface {
+    /// Whether it asks for nothing: the layer draws through the plain
+    /// shader, byte for byte what it drew before #1823.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for TerrainConfig {
@@ -54,6 +79,7 @@ impl Default for TerrainConfig {
             layer_textures: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
+            layer_surfaces: Default::default(),
             grass: None,
         }
     }
@@ -61,7 +87,7 @@ impl Default for TerrainConfig {
 
 /// The component's keys a recipe also sets (#1697): each with the spec's
 /// place for it, which `flint check` names when the two disagree.
-pub const SPEC_KEYS: [(&str, &str); 11] = [
+pub const SPEC_KEYS: [(&str, &str); 23] = [
     ("width", "[geometry] width"),
     ("depth", "[geometry] depth"),
     ("height_scale", "[geometry] height_scale"),
@@ -73,6 +99,18 @@ pub const SPEC_KEYS: [(&str, &str); 11] = [
     ("layer1_texture", "[textures.layers.layer1] path"),
     ("layer2_texture", "[textures.layers.layer2] path"),
     ("layer3_texture", "[textures.layers.layer3] path"),
+    ("layer0_normal", "[textures.layers.layer0] normal"),
+    ("layer1_normal", "[textures.layers.layer1] normal"),
+    ("layer2_normal", "[textures.layers.layer2] normal"),
+    ("layer3_normal", "[textures.layers.layer3] normal"),
+    ("layer0_roughness", "[textures.layers.layer0] roughness"),
+    ("layer1_roughness", "[textures.layers.layer1] roughness"),
+    ("layer2_roughness", "[textures.layers.layer2] roughness"),
+    ("layer3_roughness", "[textures.layers.layer3] roughness"),
+    ("layer0_triplanar", "[textures.layers.layer0] triplanar"),
+    ("layer1_triplanar", "[textures.layers.layer1] triplanar"),
+    ("layer2_triplanar", "[textures.layers.layer2] triplanar"),
+    ("layer3_triplanar", "[textures.layers.layer3] triplanar"),
 ];
 
 impl TerrainConfig {
@@ -109,6 +147,15 @@ impl TerrainConfig {
             ],
             metallic,
             roughness,
+            layer_surfaces: std::array::from_fn(|i| {
+                let base = &base.layer_surfaces[i];
+                let key = |what: &str| format!("layer{i}_{what}");
+                LayerSurface {
+                    normal: text(&key("normal"), &base.normal),
+                    roughness: view.opt_f32(&key("roughness")).or(base.roughness),
+                    triplanar: view.bool(&key("triplanar"), base.triplanar),
+                }
+            }),
             grass: base.grass,
         }
     }
@@ -129,6 +176,10 @@ impl TerrainConfig {
             }
         };
         let [l0, l1, l2, l3] = spec.layer_paths();
+        let layer_surfaces = spec.layer_surfaces().map(|s| LayerSurface {
+            normal: layer(s.normal.clone()),
+            ..s
+        });
         Self {
             width: geo.width,
             depth: geo.depth,
@@ -138,6 +189,7 @@ impl TerrainConfig {
             layer_textures: [layer(l0), layer(l1), layer(l2), layer(l3)],
             metallic: tex.metallic,
             roughness: tex.roughness,
+            layer_surfaces,
             grass: spec.grass.clone(),
             ..Self::default()
         }
@@ -342,6 +394,7 @@ mod height_grid_tests {
             layer_textures: Default::default(),
             metallic: 0.0,
             roughness: 1.0,
+            layer_surfaces: Default::default(),
             grass: None,
         }
     }
