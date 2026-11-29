@@ -74,6 +74,10 @@ pub struct PlayOptions {
     pub perf: Option<bool>,
     /// The old mix, every sound on kira spatial tracks (`?mix=old`, #138).
     pub old_mix: bool,
+    /// A shading mode or a package's debug view from the first frame
+    /// (`--debug-mode`, `?debug_mode=`, #1770): `physics` draws every
+    /// collider, joint and contact.
+    pub debug_mode: Option<flint_package::debug_view::DebugChoice>,
 }
 
 impl Default for PlayOptions {
@@ -101,6 +105,7 @@ impl Default for PlayOptions {
             frame_rate: None,
             perf: None,
             old_mix: false,
+            debug_mode: None,
         }
     }
 }
@@ -129,6 +134,7 @@ impl PlayOptions {
         launch.pass_knobs = self.pass_knobs;
         launch.hold_at = self.hold_at;
         launch.prewarm = self.prewarm;
+        launch.debug_mode = self.debug_mode;
         if self.procgen_defer {
             launch.procgen_mode = ProcGenMode::Deferred;
         }
@@ -144,6 +150,14 @@ impl PlayOptions {
         if let Some(sound) = app.sound() {
             sound.set_old_mix(self.old_mix);
         }
+    }
+
+    /// Read a `--debug-mode` word: a shading mode, or a debug view a
+    /// package of this run registered. The error lists every name.
+    pub fn read_debug_mode(&mut self, word: &str) -> Result<(), String> {
+        let views = crate::packages::registry().debug_views();
+        self.debug_mode = Some(flint_package::debug_view::choose(word, views)?);
+        Ok(())
     }
 
     /// Read a render scale word over `base` (the host's default: the
@@ -232,6 +246,11 @@ impl PlayOptions {
         if let Some(v) = query.get("touch") {
             if let Err(e) = options.read_touch_controls(v) {
                 said("touch", v, e);
+            }
+        }
+        if let Some(v) = query.get("debug_mode") {
+            if let Err(e) = options.read_debug_mode(v) {
+                said("debug_mode", v, e);
             }
         }
         if let Some(v) = query.get("frame_step") {

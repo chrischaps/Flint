@@ -159,6 +159,7 @@ impl PlayerApp {
         if let Some(knobs) = &self.launch.pass_knobs {
             renderer.set_pass_knobs(Some(knobs.clone()));
         }
+        self.lay_debug_mode(&mut renderer);
         // egui sizes its atlas to the device, as `init_egui` has it
         let max_texture_side = gpu.device.limits().max_texture_dimension_2d as usize;
         self.hud

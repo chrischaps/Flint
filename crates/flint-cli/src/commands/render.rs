@@ -26,6 +26,7 @@ use anyhow::{anyhow, Context, Result};
 use flint_core::components as comp;
 use flint_core::load_report;
 use flint_core::Vec3;
+use flint_package::debug_view::DebugChoice;
 use flint_package::CapturePose;
 use flint_player::{ExpressionTimeline, HeadlessGame, ScriptLook};
 use flint_render::model_loader::{self, ModelLoadConfig};
@@ -800,7 +801,9 @@ fn set_up_capture(
     renderer: &mut SceneRenderer,
     setup: CaptureSetup,
 ) -> Result<()> {
-    if let Some(mode) = args.debug.debug_mode {
+    // A package's view is lines over the frame (`DebugViewRun`), not a
+    // shading mode
+    if let Some(mode) = shading_mode(args) {
         if setup.first
             && matches!(mode, DebugMode::StyleMask | DebugMode::StyleEdges)
             && args.no_postprocess
@@ -889,6 +892,78 @@ fn capture_view_2d(camera: &Camera) -> flint_render::View2d {
         camera_offset: [0.0, 0.0],
         ortho_height: camera.ortho_height,
         aspect_ratio: camera.aspect,
+    }
+}
+
+/// `--debug-mode`'s shading mode, when it names one rather than a view.
+fn shading_mode(args: &RenderArgs) -> Option<DebugMode> {
+    match args.debug.debug_mode? {
+        DebugChoice::Shading(mode) => Some(mode),
+        DebugChoice::View(_) => None,
+    }
+}
+
+/// A package's debug view in a capture (#1770, `--debug-mode physics`). No
+/// game runs, so the view is lent a scratch set of the packages' run
+/// resources, with each package's scene read taken before the models load
+/// (a mesh collider names its model before the loader expands it), and
+/// draws from the world as authored once they have. Its lines are the
+/// frame's world lines.
+pub(super) struct DebugViewRun {
+    view: flint_package::debug_view::DebugView,
+    resources: flint_package::Resources,
+    lines: Vec<flint_core::world_line::WorldLine>,
+}
+
+impl DebugViewRun {
+    /// The view `--debug-mode` names, if it names one, with its resources
+    /// read from `world` before its models load.
+    pub(super) fn before_models(
+        args: &RenderArgs,
+        world: &flint_ecs::FlintWorld,
+        packages: Option<&flint_core::package::InUse>,
+    ) -> Option<Self> {
+        let DebugChoice::View(name) = args.debug.debug_mode? else {
+            return None;
+        };
+        let registry = flint_player::packages::registry();
+        let view = *registry.debug_views()?.named(name)?;
+        let mut resources = flint_package::Resources::new();
+        registry.make_resources(&mut resources);
+        for read in registry.scene_reads_in(packages) {
+            read(world, None, &mut resources);
+        }
+        Some(Self {
+            view,
+            resources,
+            lines: Vec::new(),
+        })
+    }
+
+    /// The view's lines, made once from `world` with its models loaded,
+    /// and what it says it drew.
+    pub(super) fn draw(
+        &mut self,
+        world: &mut flint_ecs::FlintWorld,
+        models: &ModelLoadConfig,
+    ) -> &[flint_core::world_line::WorldLine] {
+        self.lines.clear();
+        let mut cx = flint_package::debug_view::ViewCx {
+            world,
+            resources: &mut self.resources,
+            live: false,
+            models: Some(models),
+            out: &mut self.lines,
+        };
+        if let Some(line) = (self.view.draw)(&mut cx) {
+            say!("{line}");
+        }
+        &self.lines
+    }
+
+    /// The lines the last [`draw`](Self::draw) made.
+    pub(super) fn lines(&self) -> &[flint_core::world_line::WorldLine] {
+        &self.lines
     }
 }
 
