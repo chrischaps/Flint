@@ -1,0 +1,4 @@
+### `set_sound_pitch(handle, pitch[, fade])`: a playing sound's pitch (#1899)
+**Package.** audio
+**What changed.** A script can move the pitch of a sound it started, as `set_sound_volume` moves its volume: `set_sound_pitch(handle, pitch)` sets the playback rate (`play_sound`'s `pitch`: 2 is an octave up, 0.5 one down, held to 1/16..16), and `set_sound_pitch(handle, pitch, fade)` glides there over `fade` seconds. It works on a sound on a bus and a placed one alike, on the desktop and the web. Pitch and speed move together, so a one-shot pitched up ends sooner, and `is_sound_playing` says so when it does.
+**What to do.** Nothing for an existing game. To hear speed as pitch, start a loop with `play_sound(name, #{ looping: true })` and call `set_sound_pitch` on its handle each frame with a short fade. See the book's audio chapter, "Stopping, looping and fading".

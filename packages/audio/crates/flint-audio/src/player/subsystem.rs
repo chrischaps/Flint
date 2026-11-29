@@ -188,6 +188,7 @@ impl Subsystem for AudioSubsystem {
                 | C::PlaySoundAt { .. }
                 | C::StopSound { .. }
                 | C::SetSoundVolume { .. }
+                | C::SetSoundPitch { .. }
                 | C::SetBusVolume { .. }
                 | C::SetBusLowpass { .. }
         ) {
@@ -248,6 +249,14 @@ impl Subsystem for AudioSubsystem {
             } => {
                 let fade = Duration::from_secs_f64(fade.max(0.0));
                 system.engine.set_keyed_volume(*handle, *volume, fade);
+            }
+            C::SetSoundPitch {
+                handle,
+                pitch,
+                fade,
+            } => {
+                let fade = Duration::from_secs_f64(fade.max(0.0));
+                system.engine.set_keyed_pitch(*handle, *pitch, fade);
             }
             // Kept while silent too, so the mixer opens at it (the web's
             // Begin). A name that is no bus is warned about once, by the

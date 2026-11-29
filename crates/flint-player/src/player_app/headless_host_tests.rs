@@ -99,6 +99,11 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             volume: 0.5,
             fade: 0.0,
         },
+        C::SetSoundPitch {
+            handle: 1,
+            pitch: 1.5,
+            fade: 0.0,
+        },
         C::SetBusVolume {
             bus: s("voice"),
             volume: 0.5,
