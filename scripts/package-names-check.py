@@ -88,7 +88,7 @@ EXCEPTIONS = {
     "readers of a sprite's `texture` use (the renderer's texture loads, the player's late "
     "and missing textures, `flint check`'s asset fields) and the packages that read its "
     "size or rect (physics, flipbook). The component and its drawing are the sprite "
-    "package's (#1665)",
+    "package's (#1665); #1852 takes the kernel's reads out",
     ("flint-render", "string", "terrain", "crates/flint-render/src/scene_renderer/render_passes.rs"):
     "the terrain pipeline's name in a frame's description (`MainPipe::Terrain`): the "
     "renderer's GPU half of terrain, which stays in flint-render until Phase 4's "

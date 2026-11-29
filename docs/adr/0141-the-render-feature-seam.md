@@ -798,7 +798,7 @@ so the pass knobs, F2 and RenderDoc name it as before. **The 2D-draw point
 draws after the sprites on its layer or under it and before those over it,
 with group 0 the 2D view; with none added the batches are what they were.
 The overdraw view draws no band place yet, so a replay's overdraw no longer
-counts the 2D batches (a follow-up). Every sprite scene and the kernel's
+counts the 2D batches (#1851). Every sprite scene and the kernel's
 and the sprite package's goldens are byte-identical with a binary built
 before the change (24 renders of the examples' sprite, billboard, 2D UI and
 font scenes and the 2d template, with and without `--scripts`).
