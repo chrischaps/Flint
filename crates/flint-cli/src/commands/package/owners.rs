@@ -585,8 +585,8 @@ fn the_inventory_sees_the_whole_tree() {
     // there exactly when flint-cli was built with it (#1333).
     // 30 with no package at all, since particle (#1622), animation's two (#1620),
     // physics' three (#1617), terrain (#1623), audio and music (#1619), and
-    // panels (#1739) moved out
-    assert!(inv.script_modules.len() >= 30, "{:?}", inv.script_modules);
+    // panels (#1739) moved out; 28 since two more left the base set (#1872)
+    assert!(inv.script_modules.len() >= 28, "{:?}", inv.script_modules);
     for (module, package) in [
         ("living", "living"),
         ("wooze", "living"),
