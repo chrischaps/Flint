@@ -1,4 +1,0 @@
-### `find_path` no longer hitches after a door opens, and bakes new ground about 15 times faster (#1775)
-**Package.** physics
-**What changed.** When a static collider comes, goes, turns sensor (a door opening) or changes shape, the navigation grid bakes again only the columns within the agent's reach of it, not every tile it had. Baking a column is about 15 times cheaper in a scene of a few hundred colliders: the room test no longer checks every collider in the scene. In Cascade's maze (flint-demos), the first search after the door opens fell from 150-245 ms to 1.3-3.2 ms (release). A grid that caught up this way is, to the bit, the grid a fresh bake makes. `NavStats` has a new field, `columns_baked`, which counts every column a grid has baked.
-**What to do.** Nothing. A script that turned its door sensor only while the station is on screen (Cascade) can drop that workaround.
