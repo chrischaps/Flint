@@ -24,6 +24,7 @@
 //! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass | at the place |
 //! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
 //! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
+//! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737) | a frame a host keeps, a replay |
 //! | [`knobs`](RenderFeature::knobs) / [`knob_mut`](RenderFeature::knob_mut) | its F4 rows, as descriptors | the render panel |
 //!
 //! **Every method is required.** None has a default body, so a feature that
@@ -122,6 +123,25 @@ pub trait RenderFeature: Any + Send {
 
     /// Put back what [`capture`](Self::capture) wrote.
     fn restore(&mut self, section: &serde_json::Value);
+
+    /// Its input this frame as data (section 9, #1737): what it read of
+    /// `inputs`, as JSON under its name in a capture's `inputs.json`
+    /// (`frame.features`) and description (`features.<name>.input`). Names
+    /// entities by name (`world`), never by id. `None`: none was lent, or
+    /// nothing a replay needs. Asked only of a frame a host keeps.
+    fn capture_input(
+        &self,
+        inputs: &FeatureInputs<'_>,
+        world: &FlintWorld,
+    ) -> Option<serde_json::Value>;
+
+    /// Its input again (section 9, #1737), owned, for a replay to lend
+    /// through `FrameInputs::features` as its package did: from what
+    /// [`capture_input`](Self::capture_input) wrote, or, from a capture
+    /// made before sections, the core's old fields
+    /// ([`InputSection::Legacy`]). Entities found by name in `world`.
+    /// `None`: it is off for the replayed frame.
+    fn restore_input(&self, section: InputSection<'_>, world: &FlintWorld) -> Option<OwnedInput>;
 
     /// Its knobs (section 10): F4 rows, as descriptors.
     fn knobs(&self) -> &'static [Knob];
@@ -569,6 +589,25 @@ pub struct PassCx<'p, 'e> {
 
 // ── Inputs ────────────────────────────────────────────────────────────
 
+/// A feature's input as a replay holds it: owned, lent to the frame by
+/// [`FeatureInputs::give_owned`].
+pub type OwnedInput = Box<dyn Any + Send + Sync>;
+
+/// Where a replay reads a feature's input from
+/// ([`RenderFeature::restore_input`]).
+#[derive(Clone, Copy, Debug)]
+pub enum InputSection<'a> {
+    /// The section its [`capture_input`](RenderFeature::capture_input)
+    /// wrote.
+    Written(&'a serde_json::Value),
+    /// A capture made before features had sections (its `frame` table has
+    /// no `features`): the frame's inputs as the core's fields held them,
+    /// for a feature that moved out of one (the ocean's `ocean_tint`,
+    /// grass's `grass_time`) to read them from. ADR 0141 section 9 keeps
+    /// it until a version removes it.
+    Legacy(&'a crate::frame_replay::FrameInputsState),
+}
+
 /// How many features' inputs a frame holds.
 pub const MAX_FEATURE_INPUTS: usize = 16;
 
@@ -603,21 +642,28 @@ impl<'a> FeatureInputs<'a> {
     /// (a panic in debug builds); past [`MAX_FEATURE_INPUTS`] it is dropped
     /// with a warning.
     pub fn give<T: Any + Sync>(&mut self, input: &'a T) {
-        let id = TypeId::of::<T>();
+        self.lend(TypeId::of::<T>(), std::any::type_name::<T>(), input);
+    }
+
+    /// Lend an input a replay made ([`RenderFeature::restore_input`]): by
+    /// the type inside the box, as [`give`](Self::give) lends a typed one.
+    pub fn give_owned(&mut self, input: &'a OwnedInput) {
+        let input: &'a (dyn Any + Send + Sync) = &**input;
+        // The type inside, read through the vtable (never the box's own)
+        let id = (input as &dyn Any).type_id();
+        self.lend(id, "a replayed input", input);
+    }
+
+    fn lend(&mut self, id: TypeId, name: &str, input: &'a (dyn Any + Sync)) {
         if let Some(slot) = self.slots.iter_mut().flatten().find(|(t, _)| *t == id) {
-            debug_assert!(
-                false,
-                "a feature input of type {} was given twice",
-                std::any::type_name::<T>()
-            );
+            debug_assert!(false, "a feature input of type {name} was given twice");
             slot.1 = input;
             return;
         }
         match self.slots.iter_mut().find(|s| s.is_none()) {
             Some(slot) => *slot = Some((id, input)),
             None => tracing::warn!(
-                "more than {MAX_FEATURE_INPUTS} feature inputs in a frame: {} dropped",
-                std::any::type_name::<T>()
+                "more than {MAX_FEATURE_INPUTS} feature inputs in a frame: {name} dropped"
             ),
         }
     }
@@ -728,6 +774,16 @@ mod tests {
         // A copy is the same lending
         let copy = inputs;
         assert_eq!(copy.get::<Grass>().map(|g| g.0), Some(7));
+    }
+
+    #[test]
+    fn a_replayed_input_is_found_by_the_type_inside_its_box() {
+        let owned: OwnedInput = Box::new(Ocean(0.25));
+        let mut inputs = FeatureInputs::default();
+        inputs.give_owned(&owned);
+        assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.25));
+        assert!(inputs.get::<OwnedInput>().is_none());
+        assert!(inputs.get::<Grass>().is_none());
     }
 
     #[test]

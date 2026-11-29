@@ -700,7 +700,7 @@ impl Stage {
         self.replay_inputs = self
             .renderer
             .capturing_frame()
-            .then(|| flint_render::frame_replay::FrameInputsState::of(&inputs, self.game.world()));
+            .then(|| self.renderer.frame_inputs_state(&inputs, self.game.world()));
         self.renderer
             .prepare(&ctx.device, &ctx.queue, self.game.world(), &inputs);
 

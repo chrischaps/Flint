@@ -18,7 +18,7 @@ use super::scene_entry::SceneEntry;
 use super::PlayerApp;
 use flint_core::project::{SchemaDirs, SchemaSource};
 use flint_render::frame_capture::FrameDescription;
-use flint_render::frame_replay::{FrameInputsState, ReplayInputs};
+use flint_render::frame_replay::ReplayInputs;
 use flint_render::{FrameInputs, HeadlessContext, RendererConfig, SceneRenderer};
 use std::path::{Path, PathBuf};
 
@@ -127,7 +127,7 @@ fn frame(app: &mut PlayerApp, gpu: &'static HeadlessContext) {
     };
     if app.frame_captures.take_for_frame() {
         app.frame_captures
-            .keep_inputs(FrameInputsState::of(&inputs, &app.core.world));
+            .keep_inputs(renderer.frame_inputs_state(&inputs, &app.core.world));
     }
     renderer.prepare(&gpu.device, &gpu.queue, &app.core.world, &inputs);
 

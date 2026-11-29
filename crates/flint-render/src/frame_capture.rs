@@ -115,6 +115,27 @@ pub struct FrameDescription {
     /// trace-event JSON file in the capture's folder (`trace.json`), when
     /// the player was recording.
     pub trace: Option<String>,
+    /// Each render feature the frame drew with (ADR 0141 section 9,
+    /// #1737), by its package's name: its input and its renderer state as
+    /// its own section, the same JSON the capture's `replay/inputs.json`
+    /// holds. Left out when empty, so a frame with no feature describes
+    /// itself as it did. `flint frame diff` names a section that differs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, FeatureDescription>,
+}
+
+/// One render feature's section of a frame's description (#1737).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeatureDescription {
+    /// What it read of the frame's inputs (`RenderFeature::capture_input`):
+    /// `None` when none was lent, or the frame's inputs weren't kept (a
+    /// description a host armed after `prepare` without asking for them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
+    /// What it held (`RenderFeature::capture`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<serde_json::Value>,
 }
 
 impl Default for FrameDescription {
@@ -141,6 +162,7 @@ impl Default for FrameDescription {
             replay: None,
             notes: Vec::new(),
             trace: None,
+            features: BTreeMap::new(),
         }
     }
 }

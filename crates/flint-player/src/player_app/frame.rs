@@ -1006,11 +1006,9 @@ impl PlayerApp {
         }
         // A frame being captured keeps what it was drawn with (#1086)
         if self.frame_captures.take_for_frame() {
+            // The core's fields and each render feature's section (#1737)
             self.frame_captures
-                .keep_inputs(flint_render::frame_replay::FrameInputsState::of(
-                    &inputs,
-                    &self.core.world,
-                ));
+                .keep_inputs(renderer.frame_inputs_state(&inputs, &self.core.world));
         }
         renderer.prepare(gpu.0, gpu.1, &self.core.world, &inputs);
         // Next frame's scripts cast against what this one draws (ADR 0105).

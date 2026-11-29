@@ -1,7 +1,7 @@
 //! Procgen in the player's asset resolution (#32): **catalog > procgen > file**.
 //!
-//! At scene load every `model.asset` and `material`/`sprite` `texture` name
-//! is resolved in that order. A catalog entry (`ModelLoadConfig::overrides`)
+//! At scene load every `model.asset`, `mesh`/`convex` `collider.model`
+//! (#1768) and `material`/`sprite` `texture` name is resolved in that order. A catalog entry (`ModelLoadConfig::overrides`)
 //! wins outright. A name with a matching `*.procgen.toml` (`meta.name`) is
 //! generated through the [`ProcGenResolver`]'s cache and uploaded under that
 //! name, *before* the file loader runs, so the file loader finds it cached
@@ -169,6 +169,15 @@ pub fn collect_requests_of(
         let model = world.view(id, comp::MODEL);
         if !model.bool("runtime", false) {
             if let Some(name) = model.opt_str("asset") {
+                want(name, AssetKind::Model, position);
+            }
+        }
+        // A `mesh` or `convex` collider's own `model` (#1768): a spec only
+        // a collider names is made as one a model names, for its triangles
+        // (`Recording` keeps them for physics); nothing draws it
+        let collider = world.view(id, comp::COLLIDER);
+        if matches!(collider.opt_str("shape"), Some("mesh" | "convex")) {
+            if let Some(name) = collider.opt_str("model") {
                 want(name, AssetKind::Model, position);
             }
         }

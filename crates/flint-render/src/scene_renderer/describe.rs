@@ -50,6 +50,8 @@ impl SceneRenderer {
         host: &FrameHost<'_>,
     ) -> Option<FrameDescription> {
         let log = *self.frame_log.take()?;
+        // Each render feature's section: its input and its state (#1737)
+        let features = self.describe_features();
         let mut names = Namer {
             world,
             meshes: self.mesh_cache.names_by_buffer(),
@@ -171,6 +173,7 @@ impl SceneRenderer {
             passes,
             panels,
             notes,
+            features,
             ..Default::default()
         };
         self.lay_draw_times(&mut described);
