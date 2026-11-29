@@ -1311,11 +1311,13 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
     }
     // Straight down from 30 m: the ground under the camera is 30 m away,
     // and 25 m out it is 39 m away
-    let mut camera = Camera::default();
-    camera.position = flint_core::Vec3::new(0.0, 30.0, 0.0);
-    camera.target = flint_core::Vec3::new(0.0, 0.0, 0.0);
-    camera.up = flint_core::Vec3::new(0.0, 0.0, -1.0);
-    camera.fov = 90.0;
+    let camera = Camera {
+        position: flint_core::Vec3::new(0.0, 30.0, 0.0),
+        target: flint_core::Vec3::new(0.0, 0.0, 0.0),
+        up: flint_core::Vec3::new(0.0, 0.0, -1.0),
+        fov: 90.0,
+        ..Camera::default()
+    };
     const DENSITY: f32 = 16.0;
     const REACH: f32 = 25.0;
     let thinning = flint_terrain::GrassConfig {
@@ -1437,9 +1439,11 @@ fn tufts_sink_into_the_ground_over_the_fade() {
         return;
     }
     // Standing in the field, looking along it
-    let mut camera = Camera::default();
-    camera.position = flint_core::Vec3::new(0.0, 2.0, 0.0);
-    camera.target = flint_core::Vec3::new(0.0, 1.0, 40.0);
+    let camera = Camera {
+        position: flint_core::Vec3::new(0.0, 2.0, 0.0),
+        target: flint_core::Vec3::new(0.0, 1.0, 40.0),
+        ..Camera::default()
+    };
     let config = flint_terrain::GrassConfig {
         enabled: true,
         density: 8.0,
