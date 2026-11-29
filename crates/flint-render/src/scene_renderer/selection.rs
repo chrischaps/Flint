@@ -214,7 +214,7 @@ impl SceneRenderer {
                         pass.draw_indexed(0..m.index_count, 0, 0..1);
                     }
                     // selection_draws keeps neither
-                    Draw::Echo(_) | Draw::Particles(_) => continue,
+                    Draw::Echo(_) => continue,
                 }
                 draws += 1;
             }
@@ -274,7 +274,7 @@ impl SceneRenderer {
                     {
                         SelectionPipe::Tris
                     }
-                    Draw::Feature(_) | Draw::Echo(_) | Draw::Particles(_) => return None,
+                    Draw::Feature(_) | Draw::Echo(_) => return None,
                 };
                 Some((item, pipe, pipe.pipeline(mask)?))
             })

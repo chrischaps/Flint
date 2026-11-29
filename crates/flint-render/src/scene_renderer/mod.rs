@@ -18,7 +18,6 @@ mod helpers;
 mod lights;
 mod msaa;
 mod overdraw;
-mod particles;
 mod pipelines;
 mod post;
 mod render_passes;
@@ -42,7 +41,6 @@ pub(crate) use features::ItemSink;
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
-pub use particles::load_scene_particle_textures;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
 pub use splines::{load_scene_splines, LoadedSplines, SplineCollider};
@@ -60,7 +58,6 @@ use crate::gpu_mesh::MeshCache;
 use crate::grass_pipeline::{
     GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu, MAX_GRASS_ENTITIES,
 };
-use crate::particle_pipeline::{ParticleBuffers, ParticleDrawCall};
 use crate::pipeline::{MaterialUniforms, SceneLayouts, TransformUniforms};
 use crate::postprocess::{
     PostProcessConfig, PostProcessPipeline, PostProcessResources, HDR_FORMAT,
@@ -647,14 +644,6 @@ pub struct SceneRenderer {
     /// A split view's other side's boil (`prepare_again`), drawn by the
     /// next `encode_again_to` only.
     again_boil: Option<flint_core::field_frame::BoilFrame>,
-    // Particles (ADR 0068): their pipeline is in `pipelines`, and what it
-    // draws from here, so instances uploaded before an MSAA change still draw.
-    particle_buffers: Option<ParticleBuffers>,
-    particle_draws: Vec<ParticleDrawCall>,
-    /// Texture bind groups keyed by texture-cache name ("" = white).
-    particle_texture_bind_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>>,
-    /// Reused CPU staging for the per-frame instance upload.
-    particle_upload_scratch: Vec<crate::particles::ParticleInstance>,
     /// Editor/gizmo line overlay, drawn on top regardless of debug mode.
     debug_overlay_draws: Vec<DrawCall>,
     /// Depth-tested script lines for the next frame (ADR 0083), and the
@@ -826,10 +815,6 @@ impl SceneRenderer {
             &layouts.transform_bind_group_layout,
         );
         let sky = sky::SkyRenderer::new(device, pipelines.sky.as_deref());
-        let particle_buffers = pipelines
-            .particle
-            .as_ref()
-            .map(|p| ParticleBuffers::new(device, p));
 
         // Create post-processing pipeline and resources
         let postprocess_config = PostProcessConfig::default();
@@ -887,12 +872,6 @@ impl SceneRenderer {
             style_dt: 1.0 / 60.0,
             frame_boil: None,
             again_boil: None,
-            // Particles (ADR 0068): no instances until a caller steps a
-            // ParticleSystem, so a scene without one draws none.
-            particle_buffers,
-            particle_draws: Vec::new(),
-            particle_texture_bind_groups: HashMap::new(),
-            particle_upload_scratch: Vec::new(),
             debug_overlay_draws: Vec::new(),
             world_lines: Vec::new(),
             world_line_px_per_point: 1.0,

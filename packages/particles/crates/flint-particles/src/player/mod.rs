@@ -44,8 +44,10 @@ impl Package for ParticlesPackage {
 
     /// The run's system, its builder (every scene has one), its policy
     /// name, its line for a project that leaves it out, its script module,
-    /// the kernel's particles point and its panel at the kernel's point for
-    /// a scene's panels (made only where the player has the debug HUD).
+    /// the kernel's particles point, its render feature (#1738: every host's
+    /// renderer draws particles through it; the command line's points copy
+    /// it from here) and its panel at the kernel's point for a scene's
+    /// panels (made only where the player has the debug HUD).
     fn register(&self, registry: &mut Registry) {
         registry
             .run_resources(put)
@@ -53,6 +55,7 @@ impl Package for ParticlesPackage {
             .policy(POLICY)
             .when_left_out(left_out)
             .script_modules(&[&PARTICLE_MODULE])
+            .render_feature(crate::render::ParticlesFeature::make)
             .insert_point(crate::point());
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
             panels.0.push((PACKAGE_NAME, panel::for_scene));

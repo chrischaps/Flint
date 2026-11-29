@@ -1292,21 +1292,11 @@ pub(crate) struct VeilMesh<'a> {
     pub woozy: bool,
 }
 
-/// The frame's particles, for the veil: the particle pipeline's shared
-/// bind groups and its sorted draws.
-pub(crate) struct VeilParticles<'a> {
-    /// The layouts the veil's own particle pipelines are made against.
-    pub pipeline: &'a crate::particle_pipeline::ParticlePipeline,
-    pub buffers: &'a crate::particle_pipeline::ParticleBuffers,
-    pub draws: &'a [crate::particle_pipeline::ParticleDrawCall],
-}
-
 /// What the veil pass draws this frame.
 pub(crate) struct Veil<'a> {
     /// The light group, whose `material_sampler` the PBR veil samples with.
     pub light_bind_group: &'a wgpu::BindGroup,
     pub meshes: Vec<VeilMesh<'a>>,
-    pub particles: Option<VeilParticles<'a>>,
     /// The render features' items that draw their own coverage (ADR 0141,
     /// `Coverage::Own`), drawn into the veil's pass after the meshes.
     pub own: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
@@ -1314,9 +1304,7 @@ pub(crate) struct Veil<'a> {
 
 impl Veil<'_> {
     pub fn is_empty(&self) -> bool {
-        self.meshes.is_empty()
-            && self.particles.as_ref().is_none_or(|p| p.draws.is_empty())
-            && self.own.is_none()
+        self.meshes.is_empty() && self.own.is_none()
     }
 }
 
@@ -1325,12 +1313,6 @@ impl Veil<'_> {
 struct WoozyVeil {
     static_pipeline: wgpu::RenderPipeline,
     skinned_pipeline: wgpu::RenderPipeline,
-}
-
-/// The veil's particle pipelines: alpha-like modes and additive.
-struct ParticleVeil {
-    alpha: wgpu::RenderPipeline,
-    additive: wgpu::RenderPipeline,
 }
 
 /// A veil pipeline: `module`'s `vs`/`fs`, single-sample, depth-tested
@@ -1436,8 +1418,6 @@ pub struct StyleMaskPass {
     veil_echo: wgpu::RenderPipeline,
     /// Made the first frame a blended draw in front drifts (#1241).
     veil_woozy: Option<WoozyVeil>,
-    /// Made the first frame with particles (the particle pipeline is too).
-    veil_particles: Option<ParticleVeil>,
     draw_bgl: wgpu::BindGroupLayout,
     /// The 4x path (#306), made the first frame the scene draws with MSAA.
     msaa: Option<MsaaMask>,
@@ -1904,7 +1884,6 @@ impl StyleMaskPass {
             veil_skinned,
             veil_echo,
             veil_woozy: None,
-            veil_particles: None,
             draw_bgl,
             msaa: None,
             shader,
@@ -2131,46 +2110,15 @@ impl StyleMaskPass {
     }
 
     /// Clear `veil_view` and draw what's in front into it (#290): each
-    /// transparent mesh and particle, depth-tested against `scene_depth`.
+    /// transparent mesh, then each render feature's own coverage (particles,
+    /// #1738), depth-tested against `scene_depth`.
     fn encode_veil(
         &mut self,
-        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         veil_view: &wgpu::TextureView,
         scene_depth: &wgpu::TextureView,
         veil: &Veil<'_>,
     ) {
-        if let Some(pp) = veil
-            .particles
-            .as_ref()
-            .filter(|p| !p.draws.is_empty() && self.veil_particles.is_none())
-            .map(|p| p.pipeline)
-        {
-            let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Style Veil Particle Shader"),
-                source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::PARTICLE.into()),
-            });
-            let layouts = [
-                &pp.uniform_bind_group_layout,
-                &pp.instance_bind_group_layout,
-                &pp.texture_bind_group_layout,
-            ];
-            let make = |label, fs| {
-                veil_pipeline(
-                    device,
-                    label,
-                    &shader,
-                    ("vs_particle", fs),
-                    &layouts,
-                    &[],
-                    None,
-                )
-            };
-            self.veil_particles = Some(ParticleVeil {
-                alpha: make("Style Veil Particle Pipeline", "fs_veil"),
-                additive: make("Style Veil Additive Particle Pipeline", "fs_veil_additive"),
-            });
-        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Style Veil Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2218,27 +2166,6 @@ impl StyleMaskPass {
         // any order, so after the meshes
         if let Some(own) = veil.own {
             own(&mut pass);
-        }
-        if let (Some(particles), Some(pipelines)) = (&veil.particles, &self.veil_particles) {
-            let pp = particles.buffers;
-            pass.set_index_buffer(pp.quad_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_bind_group(0, &pp.uniform_bind_group, &[]);
-            pass.set_bind_group(1, pp.instance_bind_group(), &[]);
-            let mut additive = None;
-            for d in particles.draws {
-                let is_additive = d.blend == crate::particles::ParticleBlendMode::Additive;
-                if additive != Some(is_additive) {
-                    pass.set_pipeline(if is_additive {
-                        &pipelines.additive
-                    } else {
-                        &pipelines.alpha
-                    });
-                    additive = Some(is_additive);
-                }
-                pass.set_bind_group(2, d.texture_bind_group.as_ref(), &[]);
-                let first = d.first_instance;
-                pass.draw_indexed(0..6, 0, first..first + d.instance_count);
-            }
         }
     }
 
@@ -2305,7 +2232,7 @@ impl StyleMaskPass {
     ) {
         // Only a styled pixel reads the veil: with none, it isn't drawn
         if !draws.is_empty() {
-            self.encode_veil(device, encoder, veil_view, scene_depth, veil);
+            self.encode_veil(encoder, veil_view, scene_depth, veil);
         }
         let slots = mask_slots_for(self.draw_slots, draws.len());
         if slots != self.draw_slots {

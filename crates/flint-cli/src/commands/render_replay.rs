@@ -28,7 +28,7 @@
 
 use super::*;
 use flint_render::frame_capture::{AssetDescription, FrameDescription};
-use flint_render::frame_replay::{OwnedFrameInputs, ReplayInputs, ReplayParticles};
+use flint_render::frame_replay::{OwnedFrameInputs, ReplayInputs};
 use std::path::PathBuf;
 
 /// What a replay leaves out of the frame, by name (#1089).
@@ -145,7 +145,6 @@ pub struct ReplayHost {
     ctx: HeadlessContext,
     stage: Stage,
     inputs: OwnedFrameInputs,
-    particles: ReplayParticles,
     /// The drawn config and quality as captured.
     config: flint_render::PostProcessConfig,
     quality: flint_render::QualitySettings,
@@ -216,7 +215,7 @@ impl ReplayHost {
                     .unwrap_or("an older writer"),
             );
         };
-        let inputs: ReplayInputs = serde_json::from_slice(&read(dir, "replay/inputs.json")?)
+        let mut inputs: ReplayInputs = serde_json::from_slice(&read(dir, "replay/inputs.json")?)
             .context("replay/inputs.json")?;
         if inputs.version > 1 {
             anyhow::bail!(
@@ -238,9 +237,16 @@ impl ReplayHost {
             &dir.join("replay"),
             &inputs.renderer.style_history,
         );
-        let particle_bytes = read(dir, "replay/particles.bin")?;
+        // Each render feature's files, by the names its section gave, or a
+        // capture's from before sections (#1738: particles' `particles.bin`)
+        let feature_files_missing = flint_render::frame_replay::read_feature_files(
+            &dir.join("replay"),
+            &replay.files,
+            &mut inputs,
+        );
 
         let mut notes = history_missing;
+        notes.extend(feature_files_missing);
         let recorded = description.scene.as_ref().map(|s| s.path.clone());
         let scene_path = match (scene, &recorded) {
             (Some(path), _) => path.to_path_buf(),
@@ -373,9 +379,10 @@ impl ReplayHost {
                 .context("replay/world.toml")?;
         notes.extend(lay_world(stage.game.world_mut(), &captured));
 
-        // The particles' textures, when the frame drew any
-        let particles = ReplayParticles::read(&particle_bytes, &inputs.particles);
-        if inputs.frame.particles {
+        // The particles' textures, when the frame drew any: a capture's from
+        // before #1738 says so, and any later with a feature's section may
+        // be particles' (their feature makes them again from it below)
+        if inputs.frame.particles || !inputs.frame.features.is_empty() {
             load_particles(
                 &stage.project,
                 &scene_text,
@@ -402,7 +409,7 @@ impl ReplayHost {
         }
         // The core's fields, and each render feature's input from its
         // section (#1737); a section this build has no feature for is said
-        let owned = stage.renderer.replay_inputs(&inputs.frame, world);
+        let owned = stage.renderer.replay_inputs(&inputs, world);
         for name in &owned.unknown {
             notes.push(format!(
                 "the frame's inputs name {name:?}, which the replay's world has no entity of"
@@ -443,7 +450,6 @@ impl ReplayHost {
             ctx,
             stage,
             inputs: owned,
-            particles,
             config,
             quality,
             scene: scene_text,
@@ -651,9 +657,6 @@ impl ReplayHost {
             ..self.inputs.inputs()
         };
         renderer.prepare(&ctx.device, &ctx.queue, world, &inputs);
-        if self.inputs.state.particles {
-            renderer.update_particles(&ctx.device, &ctx.queue, &self.particles.draws());
-        }
         renderer.render_frame_to(
             &ctx.device,
             &ctx.queue,

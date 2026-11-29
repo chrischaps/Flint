@@ -19,7 +19,7 @@
 //! | `pbr_surface.wgsl` | the PBR material and every fragment stage but the entry | meshes |
 //! | `mesh_vertex.wgsl` | `TransformUniforms` at group 0, `world_of` / `clip_of` / `world_normal_of`, a woozy draw's `drifted` | meshes, terrain, ocean, grass, wireframe, the woozy stages, both masks |
 //! | `skinning.wgsl` | `skin_transform` (each shader binds its own `bone_matrices`) | skinned meshes, shadows, wireframe, the woozy stages, both masks |
-//! | `fog_veil.wgsl` | the fog veil's texel (#513) | meshes, particles |
+//! | `fog_veil.wgsl` | the fog veil's texel (#513) | meshes, and through `wgsl::FOG_VEIL` the particles package (#1738) |
 //!
 //! Before #738 each shader carried its own copy of what it used, and the
 //! copies drifted: #500 (spots lit backwards on meshes, not on terrain),
@@ -123,9 +123,6 @@ pub(crate) const WIRE: &str = wgsl!(
 
 /// The shadow pass's two vertex stages, static and skinned.
 pub(crate) const SHADOW: &str = wgsl!("skinning.wgsl", "shadow_shader.wgsl");
-
-/// Particles, whose fog veil is the meshes' texel.
-pub(crate) const PARTICLE: &str = wgsl!("fog_veil.wgsl", "particle_shader.wgsl");
 
 /// The shadow pass's woozy stages (#215), the plain ones' with the drift:
 /// a caster moves as it does in the main pass.
@@ -241,7 +238,6 @@ mod tests {
         }
         for (name, source) in [
             ("shadow_shader.wgsl", SHADOW),
-            ("particle_shader.wgsl", PARTICLE),
             ("wooze_shadow_shader.wgsl", WOOZE_SHADOW),
         ] {
             module(name, source);
@@ -312,7 +308,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reading the crate's own source tree
     fn the_pieces_are_only_taken_assembled() {
-        const PIECES: [&str; 20] = [
+        const PIECES: [&str; 19] = [
             "lights.wgsl",
             "light_bindings.wgsl",
             "brdf.wgsl",
@@ -331,7 +327,6 @@ mod tests {
             "volumetric_shader.wgsl",
             "skinned_wire_shader.wgsl",
             "shadow_shader.wgsl",
-            "particle_shader.wgsl",
             "wooze_vertex.wgsl",
         ];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

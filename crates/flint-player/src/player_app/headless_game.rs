@@ -452,12 +452,12 @@ impl HeadlessGame {
     /// particles package's system, through the kernel's point (#1622);
     /// `None` in a run without the package. Until
     /// [`Self::set_particles_drawn`], what scripts emit is dropped with a note.
-    pub fn particles(&self) -> Option<&dyn flint_render::ParticleSource> {
+    pub fn particles(&self) -> Option<&dyn flint_package::particles::ParticleSource> {
         let point = crate::packages::registry().point::<flint_package::particles::Particles>()?;
         (point.of)(&self.core.resources)
     }
 
-    pub fn particles_mut(&mut self) -> Option<&mut dyn flint_render::ParticleSource> {
+    pub fn particles_mut(&mut self) -> Option<&mut dyn flint_package::particles::ParticleSource> {
         super::frame::particles_mut(&mut self.core.resources)
     }
 
@@ -466,7 +466,7 @@ impl HeadlessGame {
         &mut self,
     ) -> (
         &mut FlintWorld,
-        Option<&mut dyn flint_render::ParticleSource>,
+        Option<&mut dyn flint_package::particles::ParticleSource>,
     ) {
         (
             &mut self.core.world,

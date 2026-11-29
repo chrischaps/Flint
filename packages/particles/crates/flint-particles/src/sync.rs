@@ -465,22 +465,14 @@ pub fn fnv1a(bytes: &[u8]) -> u32 {
     h
 }
 
-/// One emitter's draw, as the renderer takes it (`FrameInputs::particles`):
-/// the renderer's plain data since #1615, so it links no particle system.
-pub use flint_render::ParticleDraw;
+/// One emitter's draw, borrowed from the packed frame (`crate::frame`).
+pub use crate::frame::ParticleDraw;
+use crate::frame::{FrameDraw, ParticleFrame};
 
 /// The project and scene directory effects are searched from.
 struct EffectSearch {
     project: Project,
     scene_dir: PathBuf,
-}
-
-struct DrawRange {
-    key: InstanceKey,
-    emitter: usize,
-    start: usize,
-    count: usize,
-    sort_key: f32,
 }
 
 /// Manages effect instances, syncing between ECS components and simulation
@@ -490,8 +482,9 @@ pub struct ParticleSync {
     detached: BTreeMap<u64, EffectInstance>,
     budget: usize,
     time: f32,
-    instance_buffer: Vec<ParticleInstance>,
-    ranges: Vec<DrawRange>,
+    /// The last pack: every alive particle and each emitter's draw, what
+    /// the package lends the renderer's frame (#1738).
+    frame: ParticleFrame,
     order_scratch: Vec<usize>,
     warned_missing: HashSet<String>,
     /// Inline emitters whose table didn't resolve when first seen, with the
@@ -562,8 +555,7 @@ impl ParticleSync {
             detached: BTreeMap::new(),
             budget: DEFAULT_BUDGET,
             time: 0.0,
-            instance_buffer: Vec::new(),
-            ranges: Vec::new(),
+            frame: ParticleFrame::default(),
             order_scratch: Vec::new(),
             warned_missing: HashSet::new(),
             rejected: HashMap::new(),
@@ -676,8 +668,7 @@ impl ParticleSync {
         self.states.clear();
         self.detached.clear();
         self.effects.clear();
-        self.instance_buffer.clear();
-        self.ranges.clear();
+        self.frame.clear();
         self.warned_missing.clear();
         self.rejected.clear();
         self.hold.kept.clear();
@@ -690,8 +681,7 @@ impl ParticleSync {
         self.states.clear();
         self.rejected.clear();
         self.detached.clear();
-        self.instance_buffer.clear();
-        self.ranges.clear();
+        self.frame.clear();
         self.time = 0.0;
     }
 
@@ -925,8 +915,10 @@ impl ParticleSync {
     /// `camera_pos` enables back-to-front sorting; call after `update()`.
     pub fn pack_instances(&mut self, camera_pos: Option<[f32; 3]>) {
         flint_core::scope!("particles::pack", self.instance_count());
-        self.instance_buffer.clear();
-        self.ranges.clear();
+        // The draws' slots are filled again in place (their strings' room
+        // kept), so a steady frame allocates nothing
+        self.frame.instances.clear();
+        let mut drawn = 0usize;
 
         let mut scratch = std::mem::take(&mut self.order_scratch);
         let all = self
@@ -990,7 +982,7 @@ impl ParticleSync {
                     _ => {}
                 }
 
-                let start = self.instance_buffer.len();
+                let start = self.frame.instances.len();
                 for &i in &scratch {
                     let p = &alive[i];
                     let mut instance = p.instance(cfg.frames_x, cfg.frames_y, cfg.stretch);
@@ -1007,53 +999,63 @@ impl ParticleSync {
                             v[..3].copy_from_slice(&t);
                         }
                     }
-                    self.instance_buffer.push(instance);
+                    self.frame.instances.push(instance);
                 }
-                self.ranges.push(DrawRange {
-                    key,
-                    emitter: ei,
-                    start,
-                    count,
-                    sort_key,
-                });
-            }
-        }
-        self.order_scratch = scratch;
-    }
-
-    /// Get the packed instance data
-    pub fn instance_data(&self) -> &[ParticleInstance] {
-        &self.instance_buffer
-    }
-
-    /// Draw data for each emitter that has alive particles, in deterministic
-    /// instance order: what a host hands the renderer as
-    /// `FrameInputs::particles` (#1615).
-    pub fn draw_data(&self) -> Vec<ParticleDraw<'_>> {
-        self.ranges
-            .iter()
-            .filter_map(|r| {
-                let inst = self.instance(r.key)?;
-                let cfg = &inst.emitters.get(r.emitter)?.config;
-                Some(ParticleDraw {
-                    entity_id: r.key.entity(),
-                    emitter_index: r.emitter,
-                    emitter_name: &cfg.name,
-                    instances: &self.instance_buffer[r.start..r.start + r.count],
+                let draw = FrameDraw {
+                    entity_id: key.entity(),
+                    emitter_index: ei,
+                    first: start as u32,
+                    count: count as u32,
                     blend_mode: cfg.blend_mode,
-                    texture: &cfg.texture,
                     frames_x: cfg.frames_x,
                     frames_y: cfg.frames_y,
-                    sort_key: r.sort_key,
+                    sort_key,
                     soft_distance: cfg.soft_distance,
                     fade_near: cfg.fade_near,
                     fade_far: cfg.fade_far,
                     lighting: cfg.lighting,
                     fog: cfg.fog,
                     stretch: cfg.stretch,
-                })
-            })
-            .collect()
+                    emitter_name: String::new(),
+                    texture: String::new(),
+                };
+                match self.frame.draws.get_mut(drawn) {
+                    Some(slot) => {
+                        let FrameDraw {
+                            emitter_name,
+                            texture,
+                            ..
+                        } = std::mem::replace(slot, draw);
+                        slot.emitter_name = emitter_name;
+                        slot.texture = texture;
+                    }
+                    None => self.frame.draws.push(draw),
+                }
+                let slot = &mut self.frame.draws[drawn];
+                slot.emitter_name.clone_from(&cfg.name);
+                slot.texture.clone_from(&cfg.texture);
+                drawn += 1;
+            }
+        }
+        self.frame.draws.truncate(drawn);
+        self.order_scratch = scratch;
+    }
+
+    /// Get the packed instance data
+    pub fn instance_data(&self) -> &[ParticleInstance] {
+        &self.frame.instances
+    }
+
+    /// The last pack as one frame: what the package lends the renderer
+    /// (its render feature's input, #1738) and a capture keeps.
+    pub fn frame(&self) -> &ParticleFrame {
+        &self.frame
+    }
+
+    /// Draw data for each emitter that has alive particles, in deterministic
+    /// instance order, borrowed from [`frame`](Self::frame).
+    pub fn draw_data(&self) -> Vec<ParticleDraw<'_>> {
+        self.frame.iter().collect()
     }
 
     // ----- Script / panel controls -----

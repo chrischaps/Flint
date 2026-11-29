@@ -170,6 +170,10 @@ flint-audio = { workspace = true, features = ["player"] }
 # only where the run's launcher lists it, which a build without `procgen`
 # doesn't.
 flint-procgen = { workspace = true, features = ["player"] }
+# The particles package's system, which the prewarm tests read the packed
+# instances of (`scene_prewarm_tests.rs`): they run where the run's launcher
+# lists particles.
+flint-particles = { workspace = true }
 # The living package's player part, named by the living tests, which drive
 # its subsystem through the player (`player_app/living_tests/`): they run
 # where the run's launcher lists living, as the stock one does with `living`.

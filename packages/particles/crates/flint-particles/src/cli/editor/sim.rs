@@ -139,9 +139,9 @@ impl PreviewSim {
         false
     }
 
-    /// Pack this frame's particles and hand them to the renderer with the
-    /// frame's inputs (#739), the post time held at `look_time`
-    /// (`--style-time`) or 0.
+    /// Pack this frame's particles and lend them to the renderer's particles
+    /// feature with the frame's inputs (#739, #1738), the post time held at
+    /// `look_time` (`--style-time`) or 0.
     pub fn upload(
         &mut self,
         renderer: &mut SceneRenderer,
@@ -151,18 +151,13 @@ impl PreviewSim {
         look_time: Option<f64>,
     ) {
         self.system.pack(Some(camera_pos));
-        let draws = self.system.sync.draw_data();
-        renderer.prepare(
-            device,
-            queue,
-            &self.world,
-            &flint_render::FrameInputs {
-                look_time: Some(look_time.unwrap_or(0.0)),
-                grass_time: Some(0.0),
-                particles: Some(&draws),
-                ..Default::default()
-            },
-        );
+        let mut inputs = flint_render::FrameInputs {
+            look_time: Some(look_time.unwrap_or(0.0)),
+            grass_time: Some(0.0),
+            ..Default::default()
+        };
+        inputs.features.give(self.system.sync.frame());
+        renderer.prepare(device, queue, &self.world, &inputs);
     }
 
     /// Load referenced textures by the project's one search
@@ -178,7 +173,7 @@ impl PreviewSim {
         effect_dir: &Path,
     ) {
         let scope = flint_core::project::AssetScope::for_dir(effect_dir);
-        flint_render::load_scene_particle_textures(
+        crate::render::load_scene_particle_textures(
             renderer,
             device,
             queue,
