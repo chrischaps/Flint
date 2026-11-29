@@ -238,6 +238,14 @@ impl RenderFeature for Swatch {
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
     fn grab(&self, _: &mut EncodeCx<'_>) {}
 
     fn draws_at(&self, _: Place) -> bool {

@@ -1855,6 +1855,8 @@ mod tests {
     // A standard package (#1619): in unless a list says `audio = false`
     const AUDIO: &str = "engine/packages/audio/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
+    // A standard package (#1742): in unless a list says `grass = false`
+    const GRASS: &str = "engine/packages/grass/schemas";
     const PANELS: &str = "engine/packages/panels/schemas";
     // A standard package (#1741): in unless a list says `ocean = false`
     const OCEAN: &str = "engine/packages/ocean/schemas";
@@ -1896,6 +1898,7 @@ mod tests {
                 AUDIO,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
                 LIVING,
                 OCEAN,
                 PANELS,
@@ -1923,6 +1926,7 @@ mod tests {
                 AUDIO,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
                 OCEAN,
                 PANELS,
                 PARTICLES,
@@ -1938,6 +1942,7 @@ mod tests {
                 && !k.starts_with(&format!("{AUDIO}/"))
                 && !k.starts_with(&format!("{FIRST_PERSON}/"))
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
+                && !k.starts_with(&format!("{GRASS}/"))
                 && !k.starts_with(&format!("{OCEAN}/"))
                 && !k.starts_with(&format!("{PANELS}/"))
                 && !k.starts_with(&format!("{RIG}/"))
@@ -1957,6 +1962,7 @@ mod tests {
                 && !k.contains("packages/audio/")
                 && !k.contains("packages/first-person/")
                 && !k.contains("packages/flipbook/")
+                && !k.contains("packages/grass/")
                 && !k.contains("packages/ocean/")
                 && !k.contains("packages/panels/")
                 && !k.contains("packages/rig/")
@@ -2034,6 +2040,7 @@ mod tests {
                 AUDIO,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
                 LIVING,
                 MUSIC,
                 OCEAN,

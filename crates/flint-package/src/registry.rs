@@ -86,6 +86,7 @@ pub struct Registry {
     settles: Vec<(&'static str, SettleScene)>,
     makers: Vec<(&'static str, &'static dyn AssetMaker)>,
     binders: Vec<(&'static str, BindScene)>,
+    growers: Vec<(&'static str, crate::bind::GrowOnGround)>,
     ground_readers: Vec<(&'static str, ReadGround)>,
     scene_reads: Vec<(&'static str, SceneRead)>,
     hud: Option<(&'static str, crate::hud::MakeHud)>,
@@ -216,6 +217,14 @@ impl Registry {
     /// host that binds a scene.
     pub fn scene_binder(&mut self, bind: BindScene) -> &mut Self {
         self.binders.push((self.current, bind));
+        self
+    }
+
+    /// What a package grows on the scene's ground (`crate::bind`, #1742):
+    /// run after every scene binder, with the ground they made, in every
+    /// host that binds a scene.
+    pub fn ground_grower(&mut self, grow: crate::bind::GrowOnGround) -> &mut Self {
+        self.growers.push((self.current, grow));
         self
     }
 
@@ -502,7 +511,7 @@ impl Registry {
     /// Every scene binder, each with its package, in the order registered:
     /// what a host without this registry is handed (the scene viewer).
     pub fn scene_binders(&self) -> SceneBinders {
-        SceneBinders(self.binders.clone())
+        SceneBinders(self.binders.clone(), self.growers.clone())
     }
 
     /// Run the scene binders of the packages `packages` lets in on `ctx`
@@ -512,7 +521,12 @@ impl Registry {
         packages: Option<&InUse>,
         ctx: &mut crate::bind::BindCtx,
     ) -> Option<crate::bind::SceneGround> {
-        crate::bind::bind_with(self.binders.iter().copied(), packages, ctx)
+        crate::bind::bind_with(
+            self.binders.iter().copied(),
+            self.growers.iter().copied(),
+            packages,
+            ctx,
+        )
     }
 
     /// Ask the ground readers of the packages `packages` lets in (`None`:

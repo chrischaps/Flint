@@ -708,7 +708,7 @@ impl Stage {
             inputs.boil = self.pinned_boil;
         }
         if !clocked {
-            inputs.grass_time = inputs.grass_time.or(Some(0.0));
+            inputs.sway_time = inputs.sway_time.or(Some(0.0));
         }
         // The particles at this moment, when it draws them, lent to their
         // package's render feature (#1738)

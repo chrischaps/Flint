@@ -82,7 +82,7 @@ fn staged(
 /// The terrain package's binder, as the CLI hands the viewer its packages'
 /// (#1623).
 fn terrain_binder() -> flint_package::bind::SceneBinders {
-    flint_package::bind::SceneBinders(vec![("terrain", flint_terrain::player::bind)])
+    flint_package::bind::SceneBinders(vec![("terrain", flint_terrain::player::bind)], Vec::new())
 }
 
 fn gpu_renderer(device: &wgpu::Device, queue: &wgpu::Queue) -> SceneRenderer {

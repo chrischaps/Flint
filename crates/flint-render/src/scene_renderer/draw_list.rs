@@ -219,12 +219,12 @@ impl DrawItem {
 }
 
 /// The groups the list is kept in, in the order the main pass draws them
-/// (the main pass draws other things between them: grass first, the grid
-/// after the billboards; a feature's kinds and band places at their bands,
-/// such as the terrain package's chunks before the grass, #1740, the ocean
-/// package's water after it, #1741, the rig package's skinned meshes after
-/// the opaque statics, #1744, and the sprite package's 2D batches before the
-/// blended statics, #1665).
+/// (the main pass draws other things between them: the grid after the
+/// billboards; a feature's kinds and band places at their bands, such as
+/// the terrain package's chunks and then the grass package's blades,
+/// #1740, #1742, the ocean package's water after them, #1741, the rig
+/// package's skinned meshes after the opaque statics, #1744, and the
+/// sprite package's 2D batches before the blended statics, #1665).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     OpaqueStatic,
@@ -261,11 +261,9 @@ pub(super) enum Slot {
     Layer(Layer),
     /// A feature kind's items (every feature's kinds, numbered in order).
     Kind(u16),
-    /// The grass (Ground 20), after the terrain package's chunks.
-    Grass,
     /// A feature's draw at a scene band that is no item: the sprite
-    /// package's 2D batches (#1665), the ocean package's water (#1741), and
-    /// ADR 0141's grass once it moves.
+    /// package's 2D batches (#1665), the grass package's blades (#1742)
+    /// and the ocean package's water (#1741).
     Placed {
         feature: u16,
         band: crate::feature::Band,
@@ -289,8 +287,7 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 4] = [
-    (Stage::Ground, Slot::Grass),
+pub(super) const CORE_ORDER: [(Stage, Slot); 3] = [
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
@@ -322,8 +319,6 @@ pub(super) struct DrawList {
 struct Controls {
     hidden: std::collections::HashSet<EntityId>,
     limit: Option<super::DrawLimit>,
-    /// The grass is past the limit.
-    grass_cut: bool,
     /// How many of each listed place's draws are within it (#1665), by
     /// its slot; a place not here draws all of them.
     placed: Vec<(Slot, usize)>,
@@ -356,14 +351,14 @@ impl DrawList {
         &self.order
     }
 
-    /// Whether `slot` comes before the grass in the scene pass's order: the
-    /// ground's casters the shadow pass draws before the grass's blades (the
-    /// terrain package's chunks, #1740), as the scene pass does.
-    pub fn before_grass(&self, slot: Slot) -> bool {
+    /// Whether `slot` draws in the scene pass's ground band: the casters
+    /// the shadow pass draws before the features placed in the shadows (the
+    /// terrain package's chunks before the grass package's blades, #1740,
+    /// #1742), as the scene pass draws them before its ground places.
+    pub fn on_the_ground(&self, slot: Slot) -> bool {
         self.order
             .iter()
-            .take_while(|(_, s)| *s != Slot::Grass)
-            .any(|(_, s)| *s == slot)
+            .any(|(stage, s)| *stage == Stage::Ground && *s == slot)
     }
 
     /// The items a slot holds (none for a draw that is no item).
@@ -371,7 +366,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => &self.layers[layer.index()],
             Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
-            Slot::Grass | Slot::Placed { .. } => &[],
+            Slot::Placed { .. } => &[],
         }
     }
 
@@ -379,7 +374,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
             Slot::Kind(k) => self.kinds.get_mut(k as usize),
-            Slot::Grass | Slot::Placed { .. } => None,
+            Slot::Placed { .. } => None,
         }
     }
 
@@ -395,7 +390,6 @@ impl DrawList {
         self.controls = controls.map(|c| Controls {
             hidden: c.hidden.iter().copied().collect(),
             limit: c.limit,
-            grass_cut: false,
             placed: Vec::new(),
         });
     }
@@ -416,37 +410,30 @@ impl DrawList {
 
     /// Cut the scene pass after the controls' draw limit, once the camera's
     /// culls are made: `counts(item)` is whether the scene pass draws it,
-    /// `grass` whether it draws grass (after the terrain), `listed(slot)`
-    /// how many draws a feature's band place lists (#1665: the sprite
-    /// package's 2D batches, after the billboards), as the frame's
+    /// `listed(slot)` how many draws a feature's band place lists (#1665:
+    /// the sprite package's 2D batches, after the billboards; #1742: the
+    /// grass package's blades, after the terrain), as the frame's
     /// description counts them. Returns nothing; the cut is kept for
-    /// [`grass_cut`](Self::grass_cut) and [`placed_drawn`](Self::placed_drawn).
+    /// [`placed_drawn`](Self::placed_drawn).
     pub fn cut_to_limit(
         &mut self,
         counts: impl Fn(&DrawItem) -> bool,
-        grass: bool,
         listed: impl Fn(Slot) -> usize,
     ) {
         let Some(limit) = self.limit_of(super::SteppedPass::Scene) else {
             return;
         };
         let mut n = 0usize;
-        let mut grass_cut = false;
         let mut placed = Vec::new();
         for i in 0..self.order.len() {
             let slot = self.order[i].1;
             match slot {
-                Slot::Grass if grass => {
-                    n += 1;
-                    grass_cut = n > limit;
-                }
                 Slot::Placed { .. } => {
                     let draws = listed(slot);
                     placed.push((slot, limit.saturating_sub(n).min(draws)));
                     n += draws;
                 }
                 // Not counted: the description lists them as the pass's `also`
-                Slot::Grass => {}
                 Slot::Layer(_) | Slot::Kind(_) => {
                     for item in self.slot_mut(slot).into_iter().flatten() {
                         if item.drawn() && counts(item) {
@@ -458,7 +445,6 @@ impl DrawList {
             }
         }
         if let Some(c) = &mut self.controls {
-            c.grass_cut = grass_cut;
             c.placed = placed;
         }
     }
@@ -500,12 +486,6 @@ impl DrawList {
     pub fn within(&self, item: &DrawItem, pass: super::SteppedPass) -> bool {
         !item.cull.past_pass_limit || self.limit_of(pass).is_none()
     }
-
-    /// Whether a replay's draw limit leaves the grass out of the scene pass.
-    pub fn grass_cut(&self) -> bool {
-        self.controls.as_ref().is_some_and(|c| c.grass_cut)
-    }
-
     /// How many of a feature's band place's listed draws the scene pass
     /// draws (all, without a limit).
     pub fn placed_drawn(&self, slot: Slot) -> usize {
@@ -776,7 +756,7 @@ mod tests {
     fn extraction_leaves_a_features_items_be() {
         let mut list = DrawList::default();
         list.set_kinds(
-            vec![(Stage::Ground, Slot::Kind(0)), (Stage::Ground, Slot::Grass)],
+            vec![(Stage::Ground, Slot::Kind(0))],
             vec![crate::feature::Sort::Kept],
         );
         list.push(feature_item());

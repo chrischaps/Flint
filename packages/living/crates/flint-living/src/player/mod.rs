@@ -4,7 +4,7 @@
 //!
 //! - [`PACKAGE`]: what a launcher lists. It registers the living subsystem's
 //!   builder ([`subsystem::LivingSubsystem`]: the wooze field and its clock,
-//!   the shading boil, shallow wooze, woozy grass, the hand tuning and the
+//!   the shading boil, shallow wooze, the field's beat at the viewer, the hand tuning and the
 //!   A/B), its policy name, script modules and debug keys, the props as a
 //!   run resource, the scene settle of `[living]` / `[wooze]`, and its step
 //!   of procgen's load (the props, [`props::resolve`]). With the debug HUD
@@ -25,7 +25,6 @@ pub mod tuning;
 use flint_core::package::InUse;
 use flint_ecs::FlintWorld;
 use flint_package::{Package, Registry, SceneCtx, Subsystem};
-use flint_render::GrassConfig;
 
 /// A game state pauses the grove's clock by `living: "pause"` (#727). The
 /// kernel keeps the name in a build without the package, so a state that
@@ -201,16 +200,13 @@ fn living_panel(world: &FlintWorld) -> Option<Box<dyn flint_debug_ui::DebugPanel
 /// What a scene that uses living props hears in a project that leaves the
 /// package out: the line to add to `[packages]`.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
-    let grass = ctx.renderer.as_deref().and_then(|r| r.grass_config());
-    left_out_line(ctx.packages?, ctx.world, ctx.tables, grass)
+    left_out_line(ctx.packages?, ctx.world, ctx.tables)
 }
 
 /// What of living props a scene uses, in the order the line names them.
-pub fn uses(
-    world: &FlintWorld,
-    tables: &toml::Table,
-    grass: Option<&GrassConfig>,
-) -> Vec<&'static str> {
+/// Woozy grass is the grass package's to name (#1742): it sways on the
+/// field's beat only where living runs.
+pub fn uses(world: &FlintWorld, tables: &toml::Table) -> Vec<&'static str> {
     let has = |name: &str| !world.entities_with_component(name).is_empty();
     let mut uses = Vec::new();
     if has(crate::components::LIVING_PROP) {
@@ -225,19 +221,11 @@ pub fn uses(
     if has(flint_wooze::components::SHALLOW_WOOZE) {
         uses.push("shallow_wooze meshes");
     }
-    if grass.and_then(GrassConfig::wooze_comb).is_some() {
-        uses.push("woozy grass");
-    }
     uses
 }
 
 /// `flint_package::left_out_line` of living props: what [`uses`] finds
 /// stands still.
-pub fn left_out_line(
-    in_use: &InUse,
-    world: &FlintWorld,
-    tables: &toml::Table,
-    grass: Option<&GrassConfig>,
-) -> Option<String> {
-    flint_package::left_out_line(in_use, "living", &uses(world, tables, grass), "stand still")
+pub fn left_out_line(in_use: &InUse, world: &FlintWorld, tables: &toml::Table) -> Option<String> {
+    flint_package::left_out_line(in_use, "living", &uses(world, tables), "stand still")
 }

@@ -84,8 +84,6 @@ impl SceneRenderer {
     }
 
     pub fn collect_stats(&self) -> crate::render_stats::RenderStats {
-        use crate::grass_pipeline::BLADE_TRIANGLES;
-
         // One walk over the list: what each kind counts as
         let (mut entity_draws, mut skinned_draws) = (0u32, 0u32);
         let (mut blended_draws, mut billboard_draws, mut culled_draws) = (0u32, 0u32, 0u32);
@@ -130,6 +128,7 @@ impl SceneRenderer {
                             name: d.answers.name.to_string(),
                             draws: 1,
                             triangles: t,
+                            instances: 0,
                         }),
                     }
                     // An opaque posed mesh is a skinned draw (rig's, #1744)
@@ -152,10 +151,10 @@ impl SceneRenderer {
             }
         }
         let transparent_draws = blended_draws;
-        let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
 
         // What a feature's band places list (#1665: the sprite package's
-        // batches), a row of `kinds` by what they draw
+        // batches; #1742: the grass package's blades, with its tufts as
+        // `instances`), a row of `kinds` by what they draw
         let mut listed_draws = 0u32;
         for &(_, slot) in self.draws.order() {
             self.features.listed_at(slot, |l| {
@@ -165,11 +164,13 @@ impl SceneRenderer {
                     Some(k) => {
                         k.draws += 1;
                         k.triangles += l.triangles;
+                        k.instances += l.instances;
                     }
                     None => kinds.push(crate::render_stats::KindStats {
                         name: l.what.to_string(),
                         draws: 1,
                         triangles: l.triangles,
+                        instances: l.instances,
                     }),
                 }
             });
@@ -182,13 +183,7 @@ impl SceneRenderer {
             + skinned_draws
             + transparent_draws
             + billboard_draws
-            + listed_draws
-            + grass_draw_calls;
-
-        // Grass: each tuft is its blades (the far ones fold some away in
-        // the vertex shader, which the count doesn't see)
-        let blades = self.grass.config.as_ref().map_or(0, |c| c.blades);
-        triangles += self.grass.instance_count * blades * BLADE_TRIANGLES;
+            + listed_draws;
 
         // Shadow stats: estimate as main pass × the views drawn (the
         // cascades, a spot's, #504, and a point light's six faces, #1112),
@@ -217,8 +212,6 @@ impl SceneRenderer {
             transparent_draws,
             billboard_draws,
             kinds,
-            grass_instances: self.grass.instance_count,
-            grass_draw_calls,
             instanced_batches,
             instanced_copies,
             shadow_draw_calls,

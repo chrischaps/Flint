@@ -1075,6 +1075,14 @@ impl RenderFeature for OceanFeature {
         }
     }
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
     fn draws_at(&self, place: Place) -> bool {
         place == PLACES[0].place && self.any_active()
     }

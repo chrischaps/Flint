@@ -3125,7 +3125,7 @@ impl Editor for PreviewApp {
                 &flint_render::FrameInputs {
                     time: motion_time,
                     look_time: Some(0.0),
-                    grass_time: Some(0.0),
+                    sway_time: Some(0.0),
                     ..Default::default()
                 },
             );

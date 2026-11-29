@@ -750,8 +750,9 @@ fn bind_capture_scene(
         .clone()
         .with_environment(scene_file.environment.as_ref());
     let mut bound = renderer.bind_scene(&ctx.device, &ctx.queue, world, &binding);
-    // The packages' share of the bind (#1615, #1623): the terrain's chunks
-    // and grass, from the scene binders the run's packages registered
+    // The packages' share of the bind (#1615, #1623): the terrain's chunks,
+    // and what grows on its ground (the grass package's, #1742), from the
+    // scene binders and ground growers the run's packages registered
     let terrain = flint_player::packages::registry().bind_scene(
         packages,
         &mut flint_package::bind::BindCtx {
@@ -764,17 +765,6 @@ fn bind_capture_scene(
             bound: &mut bound,
         },
     );
-    if let Some(grass) = bound
-        .grass
-        .as_ref()
-        .filter(|g| g.component == comp::TERRAIN)
-    {
-        say!(
-            "[grass] Enabled: density={}, max_dist={}",
-            grass.config.density,
-            grass.config.max_distance
-        );
-    }
     if let Some(terrain) = &terrain {
         say!(
             "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
@@ -782,13 +772,6 @@ fn bind_capture_scene(
             terrain.heightmap.depth,
             terrain.chunks
         );
-    }
-    if bound
-        .grass
-        .as_ref()
-        .is_some_and(|g| g.component == comp::GRASS_GROUND)
-    {
-        say!("[grass] Enabled on grass_ground");
     }
 
     // CLI overrides win over scene-authored values
@@ -1003,7 +986,7 @@ fn still_inputs<'a>(
 ) -> FrameInputs<'a> {
     let mut inputs = FrameInputs {
         time,
-        grass_time: Some(0.0),
+        sway_time: Some(0.0),
         pixels_per_point: args.out.pixels_per_point.unwrap_or(1.0),
         view_2d: capture_view_2d(camera),
         ..Default::default()

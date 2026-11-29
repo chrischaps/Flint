@@ -22,6 +22,7 @@
 //! | [`prepare`](RenderFeature::prepare) | the frame's input ([`FeatureInputs`]) and the world, into its draw items; it may ask for the refraction grab ([`PrepareCx::ask_grab`]) | `SceneRenderer::prepare` |
 //! | [`camera`](RenderFeature::camera) | a camera's uniforms | each `encode_to` (each comic panel) |
 //! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass ([`draws_at`](RenderFeature::draws_at) says whether an in-pass one draws this frame) | at the place |
+//! | [`records`](RenderFeature::records) / [`casts_into`](RenderFeature::casts_into) / [`listed`](RenderFeature::listed) | whether a place records this frame (and why not), the shadow layers its `InShadows` draw reaches, the draws a scene place lists (#1742) | before the place; the description, a replay's draw limit, the draw timer, the stats |
 //! | [`targets`](RenderFeature::targets) | the textures it writes, by id, for a frame's description and its capture (#1741) | a described or captured frame |
 //! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
 //! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
@@ -139,6 +140,20 @@ pub trait RenderFeature: Any + Send {
     /// [`Place::Scene`]): what it draws there that is no item (grass, the
     /// ocean). Its items are drawn by [`draw_items`](Self::draw_items).
     fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>);
+
+    /// Whether it records at `place` this frame (#1742), asked before the
+    /// place: an encoder place that is [`Records::Idle`] is logged as
+    /// skipped with its reason and opens no timer scope; an in-pass one is
+    /// not called, opens no debug group and isn't listed. A
+    /// [`Records::Once`] encoder place refuses a pass knob's repeats.
+    fn records(&self, place: Place) -> Records;
+
+    /// Whether its [`Place::InShadows`] draw reaches the shadow map layer
+    /// `layer` this frame (#1742): asked before each layer's draw, and by
+    /// the layer's description, whose `also` names it. `from` is how far
+    /// from the camera a sun cascade begins (`None` for the spot's and the
+    /// point light's layers).
+    fn casts_into(&self, layer: usize, from: Option<f32>) -> bool;
 
     /// Record the refraction grab ([`Place::Grab`], #1741) into `cx`'s
     /// encoder, between the scene pass's halves. A shared borrow, as the
@@ -342,8 +357,22 @@ impl Band {
 /// Particles took theirs, `Blended(30)`, with them (#1738), the heightmap
 /// chunks `Ground(10)` (#1740), the 2D sprites `Sprites(10)` (#1665), the
 /// rig its three, `Opaque(10)`, `Blended(10)` and `Blended(20)` (#1744), and
-/// the water `Water(10)` (#1741).
-pub const RESERVED_RANKS: [(Band, &str); 1] = [(Band::Ground(20), "grass")];
+/// the water `Water(10)` (#1741) and the grass `Ground(20)` (#1742): none
+/// is left.
+pub const RESERVED_RANKS: [(Band, &str); 0] = [];
+
+/// Whether a feature records at one of its places this frame
+/// ([`RenderFeature::records`], #1742).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Records {
+    Yes,
+    /// It records, but a second run isn't the same work, and this is why
+    /// (`crate::pass_knobs`' reasons): a `--repeat-pass` of its encoder
+    /// place records it once.
+    Once(&'static str),
+    /// Not this frame, and why (`no grass in the scene`).
+    Idle(&'static str),
+}
 
 /// One place a feature records at, and the label its GPU timer scope (an
 /// encoder place) or debug group (an in-pass place) takes. A label is
@@ -831,6 +860,9 @@ pub struct PrepareCx<'a> {
     /// a debug view's pipelines for the first frame it meets one, as
     /// terrain's are (#1692).
     pub debug: crate::DebugMode,
+    /// The clock what sways in the wind reads this frame (#1742):
+    /// `FrameInputs::sway_time`, a host's hold, else `time`.
+    pub sway_time: f32,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
     pub(crate) grab: &'a mut bool,
     pub(crate) core: crate::scene_renderer::CoreCx<'a>,
@@ -1065,9 +1097,15 @@ pub struct EncodeCx<'a> {
     /// The frame's single-sample depth: the scene's at `AfterScene` and
     /// `Grab`, the surface's at `OverFrame`; `None` before the shadows.
     pub depth: Option<&'a wgpu::TextureView>,
+    /// The camera this `encode_to` draws through (#1742: grass scatters
+    /// its blades for it before the shadows).
+    pub camera: &'a crate::Camera,
     /// The scene's size in pixels: the HDR chain's (render scale applied),
     /// else the surface's.
     pub size: (u32, u32),
+    /// The direction toward the sun when its shadows are drawn this frame
+    /// (#1742: what casts into them reaches past the view by its shadow).
+    pub sun_shadows: Option<[f32; 3]>,
 }
 
 /// A pass a feature draws into: its place's or its items'.
@@ -1081,6 +1119,10 @@ pub struct PassCx<'p, 'e> {
     /// At [`Place::InShadows`]: the shadow map layer (the sun's cascades
     /// 0-2, the spot 3, the point 4).
     pub shadow_layer: Option<usize>,
+    /// At [`Place::InShadows`] (#1742): the frame's queue, for what the
+    /// feature writes for this layer's view before the frame's submission
+    /// (grass's view of a cascade). `None` elsewhere.
+    pub queue: Option<&'p wgpu::Queue>,
     /// At a [`listed`](RenderFeature::listed) place: how many of its listed
     /// draws to draw. All (`usize::MAX`) but under a replay's draw limit.
     pub listed_limit: usize,
@@ -1409,21 +1451,21 @@ mod tests {
     use super::*;
 
     struct Ocean(f32);
-    struct Grass(u32);
+    struct Blades(u32);
 
     #[test]
     fn inputs_are_found_by_type_and_absent_ones_are_none() {
-        let (ocean, grass) = (Ocean(0.5), Grass(7));
+        let (ocean, blades) = (Ocean(0.5), Blades(7));
         let mut inputs = FeatureInputs::default();
         assert!(inputs.get::<Ocean>().is_none());
         inputs.give(&ocean);
-        inputs.give(&grass);
+        inputs.give(&blades);
         assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.5));
-        assert_eq!(inputs.get::<Grass>().map(|g| g.0), Some(7));
+        assert_eq!(inputs.get::<Blades>().map(|g| g.0), Some(7));
         assert_eq!(inputs.len(), 2);
         // A copy is the same lending
         let copy = inputs;
-        assert_eq!(copy.get::<Grass>().map(|g| g.0), Some(7));
+        assert_eq!(copy.get::<Blades>().map(|g| g.0), Some(7));
     }
 
     #[test]
@@ -1433,7 +1475,7 @@ mod tests {
         inputs.give_owned(&owned);
         assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.25));
         assert!(inputs.get::<OwnedInput>().is_none());
-        assert!(inputs.get::<Grass>().is_none());
+        assert!(inputs.get::<Blades>().is_none());
     }
 
     /// A feature's files are their names in `inputs.json`; the bytes come

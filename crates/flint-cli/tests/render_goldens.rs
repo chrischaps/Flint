@@ -229,8 +229,9 @@ fn style_flag_rejects_what_it_cannot_do() {
 /// on CI's WARP each frame is about 1.3 s beside the suite's own (#961).
 #[test]
 fn a_sequence_case_fails_when_the_history_stops_holding() {
-    let manifest_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stylize.goldens.toml");
+    // The grass package's list since #1742: the bench has a `grass_ground`
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/grass/goldens/grass.goldens.toml");
     let manifest: toml::Table =
         toml::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
     let mut case = manifest["case"]
@@ -238,7 +239,7 @@ fn a_sequence_case_fails_when_the_history_stops_holding() {
         .unwrap()
         .iter()
         .find(|c| c["name"].as_str() == Some("ascii-motion-tone"))
-        .expect("the stylize suite's ascii-motion-tone case")
+        .expect("the grass suite's ascii-motion-tone case")
         .as_table()
         .unwrap()
         .clone();

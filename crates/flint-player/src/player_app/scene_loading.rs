@@ -8,7 +8,6 @@ use flint_core::vfs;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_render::model_loader::ModelLoadConfig;
-use flint_render::SceneRenderer;
 use flint_script::ScriptSystem;
 use std::path::Path;
 
@@ -70,15 +69,6 @@ pub fn scene_post_process_in(
     }
 }
 
-/// The grass a scene loaded, for its debug panel. The fields are only read
-/// by the `debug-hud` grass panel construction.
-pub(super) struct LoadedGrassInfo {
-    pub config: flint_render::GrassConfig,
-    pub terrain_entity_name: String,
-    /// The component holding the `grass.*` fields: `terrain` or `grass_ground`.
-    pub component: &'static str,
-}
-
 /// The surface of the ground a scene binder made (the terrain package's,
 /// #1623): its drawn vertex grid where its transform puts it, which the
 /// physics package makes a heightfield collider of (#1219, #1617), the same
@@ -88,21 +78,6 @@ pub(super) fn terrain_surface(
     ground: &flint_geometry::ground::SceneGround,
 ) -> flint_package::surfaces::SurfaceGrid {
     flint_package::surfaces::SurfaceGrid::of_ground(ground)
-}
-
-/// Load a scene's `grass_ground` into `scene_renderer`, as the player does
-/// (ADR 0089). Returns whether grass was set. Kept for games and
-/// `flint render`; the loader is `flint_render::load_scene_grass_ground`,
-/// which the scene viewer shares (#332).
-pub fn load_scene_grass_ground(
-    world: &FlintWorld,
-    scene_path: &str,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    scene_renderer: &mut SceneRenderer,
-) -> bool {
-    flint_render::load_scene_grass_ground(world, scene_path, device, queue, scene_renderer)
-        .is_some()
 }
 
 /// What a model's not-found warning says was asked before its files when

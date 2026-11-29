@@ -702,6 +702,8 @@ It covers the entity and everything below it, so a bench built from boards, or a
 
 ### Woozy grass
 
+> **Package:** `grass`, on `living`'s field: the grass package's `[with.living]` part (#1742).
+
 Grass sways on the wall clock, so beside trees that hold and glide it moves like something from another film. `grass.wooze` on a [terrain](terrain.md#grass) or [`grass_ground`](grass-ground.md) puts it on the field instead:
 
 ```toml

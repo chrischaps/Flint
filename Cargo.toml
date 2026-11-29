@@ -245,6 +245,9 @@ flint-terrain = { path = "packages/terrain/crates/flint-terrain", default-featur
 # The panels package (#1739): comic panels, the kernel's view composer;
 # `player` registers it with the subsystem and the `panels` module
 flint-panels = { path = "packages/panels/crates/flint-panels", default-features = false }
+# The grass package (#1742): `render` its feature, `player` its registration,
+# `terrain` and `living` its parts with those packages
+flint-grass = { path = "packages/grass/crates/flint-grass", default-features = false }
 # The ocean package (#1741): the sea and water bodies; `render` its render
 # feature, `player` registers it with the subsystem and the `ocean` module,
 # `physics` the hulls' solver velocities

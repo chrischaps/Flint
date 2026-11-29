@@ -197,6 +197,7 @@ impl Template {
                 "rig = false            # skeletons, node clips, IK: delete for a skinned model\n",
                 "particles = false      # emitters and effects: delete to get particles back\n",
                 "terrain = false        # heightmap ground: delete to get terrain back\n",
+                "grass = false          # compute grass on a ground: delete to get grass back\n",
                 "panels = false         # comic panels, the frame as a page of views: delete to get panels back\n",
                 "ocean = false          # the sea, lakes and rivers: delete to get water back\n",
                 "sprite = \"*\"           # sprites, their 2D text and fills: the scene draws with it\n",
@@ -731,13 +732,13 @@ mod tests {
     }
 
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
-    /// first-person, rig, particles, terrain and panels, each a standard
+    /// first-person, rig, particles, terrain, grass (#1742), panels and ocean, each a standard
     /// package of the engine's manifests, and lists sprite (#1665); walk
     /// and blank list nothing, so every standard package is in. CI's
     /// `kernel 2d` job builds and plays the 2d project with the rest of the
     /// tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_six_standard_packages() {
+    fn the_2d_template_leaves_out_seven_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -758,6 +759,7 @@ mod tests {
             off,
             [
                 "first-person",
+                "grass",
                 "ocean",
                 "panels",
                 "particles",
@@ -766,7 +768,7 @@ mod tests {
                 "terrain"
             ]
         );
-        assert_eq!(two_d.len(), 8, "{two_d:?}");
+        assert_eq!(two_d.len(), 9, "{two_d:?}");
         assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {

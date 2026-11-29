@@ -15,7 +15,6 @@ fn scene<'a>(
     HudScene {
         world,
         scene_path: "panels_test.scene.toml",
-        grass: None,
         authored,
         assets: flint_core::project::AssetScope::new(project, env!("CARGO_MANIFEST_DIR")),
         looks: Vec::new(),

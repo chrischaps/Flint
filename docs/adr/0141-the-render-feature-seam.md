@@ -694,6 +694,53 @@ Debug panel stays debug-hud's, over flint-geometry's wave model, since a
 The waves (`flint_geometry::ocean`) and a water body's mesh
 (`flint_geometry::water_body`, re-exported by flint-player for a release)
 stay plain data in flint-geometry.
+**As built (#1742): grass, the first feature of places and no kind.**
+`flint_grass::render::GrassFeature` (the new standard package `grass`,
+`packages/grass`) records at `BeforeShadows` (the compute), `InShadows`
+and `Scene(Ground(20))` (the core's old rank, freed), all labelled
+`Grass`, and reads its `grass_ground` at `bind_scene`. Every golden is
+byte-identical (135 cases, the one drift `terrain-forest`'s on main's
+binary too), and 35 of 35 A/B images against main's binary (terrain
+grass, its shadows near and none, MSAA 4, every debug view, ASCII and
+pencil, a grass ground, woozy grass at five `--time` moments, the grove).
+The kernel's eleven stylize cases whose scenes have a `grass_ground` moved
+to `packages/grass/goldens/`. What the move needed:
+
+1. **A place says whether it records** (`records(place) -> Records`:
+   `Yes`, `Once(why)`, `Idle(why)`): an idle encoder place is the
+   description's skip with its reason and opens no timer scope, an idle
+   in-pass place no debug group; `Once` is a pass knob's refusal
+   (`ADDS_INTO_ITS_TARGET`). The ocean's `draws_at` (#1741) is this
+   question for in-pass places.
+2. **Which shadow layers an `InShadows` draw reaches**
+   (`casts_into(layer, from)`, `from` where a sun cascade begins), asked
+   once a layer, so the layer's `also` is what drew; `PassCx::queue` there
+   for the view the feature writes.
+3. **A scene place's listed draw**, through the sprites' `listed(place,
+   list)` (#1665, which landed first; this branch had built a one-draw
+   `Option<Listed>` and merged onto it): one `Grass` draw of its tufts,
+   none while it draws none, its scene draw skipped at a
+   `PassCx::listed_limit` of 0 and wrapped in `PassCx::timed`. The stats'
+   row gained `KindStats::instances`, where `grass_instances` was.
+4. **The camera at encoder places** (`EncodeCx::camera`, `size`,
+   `sun_shadows`): the compute scatters for the view before the shadows,
+   culled past the sun's reach.
+5. **The hosts' clock hold stays the core's**, renamed `sway_time`
+   (`PrepareCx::sway_time`): a still's rest and a sequence's clock are
+   kernel hosts', which can't lend a package's type. `GrassInput { time,
+   comb, benders }` holds woozy grass's clock and the comb (from living's
+   `ViewerBeat`, read by the `[with.living]` part, so living names no
+   grass) and the player's camera as the bender.
+6. **What grows on the ground** (`Registry::ground_grower`, run after
+   every scene binder with the ground they made): the `[with.terrain]`
+   part grows a terrain's grass on the `SceneGround` (heights, size, splat
+   weights) rather than in terrain's binder, so neither package's binder
+   runs before the other's. `BoundScene` is empty.
+
+`GrassConfig` stays flint-geometry's plain data: a terrain's recipe and
+component carry the `grass.*` keys and terrain must read them without
+requiring grass. The grass panel is the package's, at `ScenePanels`, and
+`PanelCtx::scene_path` is its commit's file.
 
 ### 10. Quality keys, F4 rows and GPU timer scopes
 

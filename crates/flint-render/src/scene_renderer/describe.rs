@@ -323,18 +323,9 @@ impl SceneRenderer {
             }
             // What the main pass draws between the list's layers
             match slot {
-                Slot::Grass if self.grass.drawing && self.pipelines.grass.is_some() => {
-                    let grass = self.extra_draw("Grass", "grass", self.grass.instance_count);
-                    if self.draws.grass_cut() {
-                        let mut grass = grass;
-                        grass.draw.culled = Some("past the draw limit".into());
-                        pass.culled.push(grass);
-                    } else {
-                        pass.draws.push(grass);
-                    }
-                }
                 // A feature's draws at a band that lists them (#1665: the
-                // sprite package's batches), each a draw of the pass
+                // sprite package's batches; #1742: the grass package's
+                // blades), each a draw of the pass
                 Slot::Placed { .. } if self.features.lists(slot) => {
                     let drawn = self.draws.placed_drawn(slot);
                     let mut i = 0;
@@ -350,10 +341,16 @@ impl SceneRenderer {
                         i += 1;
                     });
                 }
-                // A feature's draw at a band that is no item: the pass's `also`
+                // A feature's draw at a band that is no item and lists none:
+                // the pass's `also`; nothing for a place idle this frame
+                // (#1742)
                 Slot::Placed { feature, band } => {
                     let place = crate::feature::Place::Scene(band);
-                    if self.features.list[feature as usize].draws_at(place) {
+                    let f = &self.features.list[feature as usize];
+                    if matches!(f.records(place), crate::feature::Records::Idle(_)) {
+                        continue;
+                    }
+                    if f.draws_at(place) {
                         placed.extend(
                             self.features
                                 .places
@@ -363,7 +360,7 @@ impl SceneRenderer {
                         );
                     }
                 }
-                Slot::Grass | Slot::Layer(_) | Slot::Kind(_) => {}
+                Slot::Layer(_) | Slot::Kind(_) => {}
             }
         }
         let mut also = vec!["Sky"];
@@ -476,7 +473,7 @@ impl SceneRenderer {
         }
     }
 
-    /// A draw that isn't a list item (grass, a feature's listed draw).
+    /// A draw that isn't a list item (a feature's listed draw).
     fn extra_draw(&self, kind: &str, pipeline: &str, instances: u32) -> LoggedDraw {
         LoggedDraw {
             entity: None,

@@ -153,7 +153,7 @@ impl PreviewSim {
         self.system.pack(Some(camera_pos));
         let mut inputs = flint_render::FrameInputs {
             look_time: Some(look_time.unwrap_or(0.0)),
-            grass_time: Some(0.0),
+            sway_time: Some(0.0),
             ..Default::default()
         };
         inputs.features.give(self.system.sync.frame());

@@ -1,14 +1,33 @@
-// crates/flint-render/src/grass_pipeline.rs
-//! GPU-instanced grass rendering pipeline
+//! GPU-instanced grass rendering pipeline (flint-render's
+//! `grass_pipeline.rs` until #1742).
 //!
 //! Two-pass system: a compute shader places the tufts, and the render pass
 //! draws each as a handful of slim curved blades (#1788).
 
-use crate::gpu_counts::CountedDevice;
-use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::TrustedShader;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+
+/// The blades' module (#1742): shallow wooze's noise first, for the comb of
+/// woozy grass (#252: grass and a bench standing in it are moved by one
+/// field), then the core's lighting and vertex side (lanterns reach the
+/// blades through `local_lights.wgsl`, #1048), then the blades' own stages.
+/// The bytes flint-render's `wgsl_sources::GRASS` made, piece for piece.
+pub fn render_source() -> String {
+    use flint_render::wgsl::*;
+    compose(&[
+        WOOZE_NOISE,
+        LIGHTS,
+        LIGHT_BINDINGS,
+        BRDF,
+        SHADOWS,
+        LOCAL_LIGHTS,
+        MESH_VERTEX,
+        include_str!("grass_render.wgsl"),
+    ])
+}
 
 /// One tuft, written by the compute shader and read by the vertex shader.
 /// 32 bytes — must match WGSL `GrassInstance` stride (vec3<f32> forces 16-byte alignment).
@@ -195,7 +214,7 @@ pub fn grass_cull_padding(max_blade_height: f32, sun_direction: Option<[f32; 3]>
 /// The camera frustum's planes, each pushed out by `padding` world units,
 /// for the grass compute pass (ADR 0092).
 pub fn grass_cull_planes(view_proj: &[[f32; 4]; 4], padding: f32) -> [[f32; 4]; 6] {
-    let mut planes = crate::frustum::Frustum::from_view_projection(view_proj).planes;
+    let mut planes = flint_render::Frustum::from_view_projection(view_proj).planes;
     for plane in &mut planes {
         plane[3] += padding;
     }
@@ -210,7 +229,7 @@ pub fn grass_cull_planes(view_proj: &[[f32; 4]; 4], padding: f32) -> [[f32; 4]; 
 /// submit [`start_map`](Self::start_map) maps it. [`poll`](Self::poll)
 /// picks the value up once the map has finished.
 ///
-/// [`RenderStats`]: crate::RenderStats
+/// [`RenderStats`]: flint_render::RenderStats
 pub struct GrassCountReadback {
     buffer: wgpu::Buffer,
     /// A copy was recorded and hasn't been mapped yet
@@ -488,7 +507,7 @@ pub struct GrassRenderUniforms {
 
 /// Entity position for bend-on-contact (max 8).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct GrassEntityPosition {
     pub position: [f32; 3],
     pub _pad: f32,
@@ -636,7 +655,7 @@ impl GrassPipeline {
             label: Some("Grass Render Shader"),
             // The comb (#252) is shallow wooze's noise, so grass and a bench
             // standing in it are moved by one field.
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::GRASS.into()),
+            source: wgpu::ShaderSource::Wgsl(render_source().into()),
         });
 
         // --- Compute bind group layouts ---
@@ -1028,9 +1047,9 @@ mod tests {
 
     #[test]
     fn cull_planes_are_the_frustum_pushed_out() {
-        let camera = crate::Camera::new();
+        let camera = flint_render::Camera::new();
         let view_proj = camera.view_projection_matrix();
-        let plain = crate::frustum::Frustum::from_view_projection(&view_proj).planes;
+        let plain = flint_render::Frustum::from_view_projection(&view_proj).planes;
         let padded = grass_cull_planes(&view_proj, 2.0);
         for (p, q) in plain.iter().zip(&padded) {
             assert_eq!(p[..3], q[..3]);
@@ -1216,5 +1235,57 @@ mod tests {
         assert!(check_grass_mask_patch(8, 4, 0, 0, 2, 2, 5).is_err());
         // No overflow past u32.
         assert!(check_grass_mask_patch(8, 4, u32::MAX, 0, 2, 1, 2).is_err());
+    }
+
+    #[test]
+    fn grass_compute_shader_wgsl_parses() {
+        let source = include_str!("grass_compute.wgsl");
+        let module =
+            naga::front::wgsl::parse_str(source).expect("grass_compute.wgsl failed to parse");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect("grass_compute.wgsl failed validation");
+
+        // The uniforms the Rust side writes must match the shader's struct
+        let span = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("GrassComputeUniforms"))
+            .map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { span, .. } => *span,
+                _ => panic!("GrassComputeUniforms is not a struct"),
+            })
+            .expect("GrassComputeUniforms in grass_compute.wgsl");
+        assert_eq!(span as usize, std::mem::size_of::<GrassComputeUniforms>());
+    }
+
+    #[test]
+    fn grass_render_shader_wgsl_parses() {
+        // As grass_pipeline.rs builds it: shallow wooze's noise first, for the
+        // comb of woozy grass (#252).
+        let source = &render_source();
+        let module =
+            naga::front::wgsl::parse_str(source).expect("grass_render.wgsl failed to parse");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect("grass_render.wgsl failed validation");
+
+        // The uniforms the Rust side writes must match the shader's struct
+        let span = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("GrassRenderUniforms"))
+            .map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { span, .. } => *span,
+                _ => panic!("GrassRenderUniforms is not a struct"),
+            })
+            .expect("GrassRenderUniforms in grass_render.wgsl");
+        assert_eq!(span as usize, std::mem::size_of::<GrassRenderUniforms>());
     }
 }

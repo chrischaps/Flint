@@ -217,27 +217,6 @@ args = ["--no-grid", "--style", "ascii:scope=entities,normalize=1,exposure=0.5"]
 # A budget is a deliberate number: raise one only with the reason, and the
 # new measurement, here.
 
-# The tone glyphs alone (#277): the history removes their shimmer completely
-[[case]]
-name = "ascii-motion-tone"
-scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
-args = ["--no-grid", "--style", "ascii:edges=0"]
-frames = 30
-orbit = 6.8755
-max_reversals = 0.5
-max_flips = 15.0
-
-# With the edge glyphs, which keep a history of their own since #477
-# (38.2 reversals a frame before it, at 1280x720)
-[[case]]
-name = "ascii-motion-edges"
-scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
-args = ["--no-grid"]
-frames = 30
-orbit = 6.8755
-max_reversals = 1.0
-max_flips = 30.0
-
 # --- per-entity ASCII -----------------------------------------------------
 
 # The entity style mask (#263) the per-entity styles read: one hue a style
@@ -335,13 +314,6 @@ args = ["--no-grid", "--style", "ascii:scope=screen"]
 name = "ascii-style-object"
 scene = "tests/fixtures/scenes/stylize_props_ascii.scene.toml"
 args = ["--no-grid", "--style", "ascii:scope=entities,grid=object"]
-
-# Whole-cell silhouettes (#338): every edge cell of the glyph props is drawn
-# whole or shows the scene, on the screen grid and on object grids
-[[case]]
-name = "ascii-silhouette-cell"
-scene = "tests/fixtures/scenes/ascii_entities.scene.toml"
-args = ["--no-grid", "--style", "ascii:silhouette=cell"]
 
 [[case]]
 name = "ascii-silhouette-cell-object"
@@ -688,22 +660,6 @@ scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "watercolor:layers=3"]
 tolerance = { level = 8, share = 0.005, mean = 0.3 }
 
-# Per entity, as authored: a static mesh, a skinned one (by style_mask), two
-# variants of their own, an inherited one and an opt-out, the meadow and
-# grass left as they are
-[[case]]
-name = "watercolor-entities"
-scene = "tests/fixtures/scenes/watercolor.scene.toml"
-args = ["--no-grid"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
-
-# Three props on three paper images in one frame (#547)
-[[case]]
-name = "watercolor-papers"
-scene = "tests/fixtures/scenes/watercolor_papers.scene.toml"
-args = ["--no-grid"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
-
 # --- user-authored styles (#274, #417) ---------------------------------------
 #
 # Styles a game writes (tests/fixtures/scenes/styles/*.shader.toml + WGSL), loaded at run time
@@ -712,44 +668,9 @@ tolerance = { level = 8, share = 0.005, mean = 0.3 }
 # function: the prelude's sRGB round trip at the display stage (each reads a
 # display colour and returns one), the `params` layout, and the depth and
 # mask bindings. All three draw over the scene as authored, hologram on.
-
-# Hologram on the barrel and YBot, as the scene authors it: the mask
-# binding and `flint_style_blend`. The two props are about a twentieth of
-# the frame, so the share is a quarter of the glyph styles': with the
-# params uploaded one slot off, the hologram's own pixels move by up to
-# 181 levels yet only 1.25% of the frame passes 48, which 2% let through
-[[case]]
-name = "user-styles"
-scene = "tests/fixtures/scenes/user_styles.scene.toml"
-args = ["--no-grid"]
-tolerance = { share = 0.005 }
-
-# Risograph over the whole frame: halftone dots by `params.dot`, two inks
-# and the paper from nine more params, so a shifted layout moves the inks.
-# The YBot and barrel are hologram's, so risograph leaves them (#384)
-[[case]]
-name = "user-style-risograph"
-scene = "tests/fixtures/scenes/user_styles.scene.toml"
-args = ["--no-grid", "--style", "risograph"]
-
-# Contour map: lines of equal distance from `flint_view_depth`, the depth binding
-# (named `contour` until #599 gave the name to the built-in ink)
-[[case]]
-name = "user-style-contour-map"
-scene = "tests/fixtures/scenes/user_styles.scene.toml"
-args = ["--no-grid", "--style", "contour_map"]
-
-# Darkroom: a user style that reads images (#413), the one case that does.
-# Its LUT (`[options.grade]`, read by `flint_lut_grade`) is the default
-# warm print; its paper is an image option picked from the folder's
-# discovered choices, kraft, tiled with mips; gloss is a choice option.
-# From #759 to #984 the fixtures' copy borrowed its images by a `../` path
-# an image option refuses, so `--style darkroom` was an unknown style and
-# no case noticed (#1056)
-[[case]]
-name = "user-style-darkroom"
-scene = "tests/fixtures/scenes/user_styles.scene.toml"
-args = ["--no-grid", "--style", "darkroom:paper=papers/kraft.png,finish=gloss"]
+# Those over tests/fixtures/scenes/user_styles.scene.toml, whose meadow is a
+# grass_ground, are the grass package's list's since #1742
+# (packages/grass/goldens/grass.goldens.toml).
 
 # A style whose WGSL fails (tests/golden/fixtures/styles/broken.*) must draw
 # its input unchanged and say where it failed. The passthrough runs the
@@ -872,22 +793,6 @@ name = "look-rotoscope-light-entities-msaa4"
 scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
 args = ["--no-grid", "--msaa", "4", "--look", "rotoscope", "--style", "pencil:scope=entities,tone=light,brightness=0"]
 
-# A meadow under rotoscope (#883): grass at density 40 out to 70 m, every
-# blade a depth step against the ground behind it. clutter = 1 (the look's)
-# fades a line where the lines round it already cover most of a disc, near
-# and wide, so the meadow is a sheet with its near edge and its horizon
-# line, and the bench, barrel, crate and lantern keep their outlines
-[[case]]
-name = "look-rotoscope-meadow"
-scene = "tests/fixtures/scenes/pencil_meadow.scene.toml"
-args = ["--no-grid", "--look", "rotoscope"]
-
-# The same with clutter off: the band #883 was filed for, every blade inked
-# and merged into one black fill from the near edge to the horizon
-[[case]]
-name = "look-rotoscope-meadow-clutter-off"
-scene = "tests/fixtures/scenes/pencil_meadow.scene.toml"
-args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:clutter=0"]
 # Nothing drawn reads as paper (#890): under a dark sky, tone = "light" (the
 # look's own) leaves the sky blank, as a traced drawing does, while the
 # YBot's shadow side is still hatched. Before #890 the sky kept the

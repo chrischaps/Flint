@@ -3,8 +3,9 @@
 //!
 //! [`DrawControls::overdraw`](super::DrawControls) draws the scene pass a
 //! second time after it, into targets of its own: every draw the frame's
-//! description lists (the list's items through the main pass's selector,
-//! grass; not yet a feature's listed draws, #1665) through its pipeline's twin
+//! description lists (the list's items through the main pass's selector;
+//! not yet a feature's listed draws: the sprites' #1665, the grass's #1742,
+//! #1817) through its pipeline's twin
 //! ([`crate::pipeline_twins`]), which keeps the vertex stage and the depth
 //! test and adds one to an `R16Float` count instead of shading. Depth is
 //! written as the draw writes it, so a draw hidden behind an earlier one
@@ -296,7 +297,8 @@ impl super::SceneRenderer {
             .postprocess_resources
             .as_ref()
             .map_or(self.surface_size, |r| (r.width, r.height));
-        // What this frame binds: the list's items, the grass
+        // What this frame binds: the list's items (a feature's place draws
+        // through its own pipeline, and is left out until #1817)
         let mut counted: Vec<wgpu::RenderPipeline> = Vec::new();
         for item in self.draws.iter().filter(|i| i.drawn()) {
             if self.main_pass_draws(item) {
@@ -306,9 +308,6 @@ impl super::SceneRenderer {
                     }
                 }
             }
-        }
-        if let Some(g) = &self.pipelines.grass {
-            counted.push(g.render_pipeline.clone());
         }
         self.overdraw.ensure_twins(device, &counted);
         self.overdraw.ensure_targets(device, size);

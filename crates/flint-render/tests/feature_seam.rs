@@ -532,6 +532,14 @@ impl RenderFeature for Toy {
         self.log().places.push(format!("{place:?}{layer}"));
     }
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        true
+    }
+
     fn grab(&self, _: &mut EncodeCx<'_>) {
         self.log().places.push("Grab".into());
     }
@@ -1517,6 +1525,12 @@ impl RenderFeature for Grabber {
     }
     fn draw(&self, place: Place, _: &mut PassCx<'_, '_>) {
         self.log.lock().unwrap().push(format!("{place:?}"));
+    }
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
     }
     fn draws_at(&self, _: Place) -> bool {
         self.asked

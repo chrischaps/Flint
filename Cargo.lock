@@ -1905,6 +1905,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-grass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "flint-core",
+ "flint-ecs",
+ "flint-geometry",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "flint-terrain",
+ "flint-widgets",
+ "flint-wooze",
+ "image",
+ "naga",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-import"
 version = "0.1.0"
 dependencies = [
@@ -2137,6 +2161,7 @@ dependencies = [
  "flint-first-person",
  "flint-flipbook",
  "flint-geometry",
+ "flint-grass",
  "flint-import",
  "flint-living",
  "flint-music",
@@ -2282,6 +2307,7 @@ dependencies = [
  "flint-core",
  "flint-ecs",
  "flint-geometry",
+ "flint-grass",
  "flint-import",
  "flint-particles",
  "flint-pixels",

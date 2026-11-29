@@ -38,7 +38,7 @@ pub use capture_args::FrameCaptureArgs;
 pub use extension::{ExtensionCtx, ExtensionGpu, KeyInput, MeshOptions, PlayerExtension, Stage};
 pub use flint_core::quality::{GpuInfo, QualitySettings, QualityValue};
 pub use flint_geometry::ray_mesh::{RayHit, RayMesh, RayScene};
-pub use flint_render::{GrassGround, GrassHeight, GroundFog};
+pub use flint_render::GroundFog;
 // A water body's mesh (ADR 0094): flint-geometry's plain data since #1741,
 // which the ocean package draws; here at its old paths for a release
 pub use flint_geometry::water_body::{
@@ -74,9 +74,7 @@ pub use player_app::playtest::{
 };
 pub use player_app::playtest_warnings::warning_layer as playtest_warning_layer;
 pub use player_app::render_scale::{RenderScaleSetting, WEB_DPR_CAP};
-pub use player_app::scene_loading::{
-    load_scene_grass_ground, load_user_styles, post_process_config_from_def,
-};
+pub use player_app::scene_loading::{load_user_styles, post_process_config_from_def};
 pub use player_app::script_commands::apply_camera_overrides;
 pub use player_app::style_commands::{
     reset_post_style, set_post_style, set_post_style_param, Easing, SceneStyles, StyleApplied,

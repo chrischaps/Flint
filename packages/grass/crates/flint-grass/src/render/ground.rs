@@ -2,8 +2,8 @@
 //! `flint render` and the scene viewer all use (#332: the viewer had none,
 //! so a meadow was bare in `flint edit` and full in `flint render`).
 
-use super::SceneRenderer;
-use crate::grass_pipeline::{GrassGround, GrassHeight};
+use super::pipeline::{GrassGround, GrassHeight};
+use super::GrassFeature;
 use flint_core::components as comp;
 use flint_core::project::Project;
 use flint_ecs::FlintWorld;
@@ -16,7 +16,7 @@ pub struct LoadedGrassGround {
     pub entity_name: String,
 }
 
-/// Load a scene's `grass_ground` into `renderer`, finding the project from
+/// Load a scene's `grass_ground` into the grass feature `renderer`, finding the project from
 /// the scene's path. Returns what was set, or `None` when the scene has no
 /// enabled `grass_ground` or its mask can't be read (warned).
 pub fn load_scene_grass_ground(
@@ -24,7 +24,7 @@ pub fn load_scene_grass_ground(
     scene_path: &str,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    renderer: &mut SceneRenderer,
+    renderer: &mut GrassFeature,
 ) -> Option<LoadedGrassGround> {
     let scene_dir = Path::new(scene_path)
         .parent()
@@ -43,7 +43,7 @@ pub fn load_grass_ground_in(
     scene_dir: &Path,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    renderer: &mut SceneRenderer,
+    renderer: &mut GrassFeature,
 ) -> Option<LoadedGrassGround> {
     for entity in world.all_entities() {
         // Through the typed view (ADR 0115): a wrong type is reported once
@@ -61,7 +61,7 @@ pub fn load_grass_ground_in(
             return None;
         }
         let mask_path = project.file_or_beside("grass_ground mask", mask_rel, scene_dir);
-        let mask = match crate::open_image(&mask_path) {
+        let mask = match flint_render::open_image(&mask_path) {
             Ok(img) => img.to_luma8(),
             Err(e) => {
                 tracing::warn!(

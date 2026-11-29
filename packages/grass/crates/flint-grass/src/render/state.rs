@@ -1,20 +1,22 @@
-//! Grass (ADR 0089, 0092), owned by [`GrassRenderer`] (ADR 0118, #736):
-//! the compute pass that scatters each camera's blades into an instance
-//! buffer and counts them into indirect draw arguments, the draw's own
-//! uniforms, the ground it grows on (a terrain's splat map or a game's
-//! ground and mask), and the count read back for stats a frame or so late.
-//! The methods that build and drive it stay `SceneRenderer`'s (they read
-//! its pipelines, layouts and shadow pass), here as an `impl` block with
-//! their bodies as written. The host's clock comes in as `grass_time`, and
-//! the woozy comb as `grass_wooze` (#739). Both are grass's inputs, not the
-//! wooze vertex stage's, and leave with grass (#1742).
+//! Grass (ADR 0089, 0092), held in [`GrassRenderer`] (ADR 0118, #736): the
+//! compute pass that scatters each camera's blades into an instance buffer
+//! and counts them into indirect draw arguments, the draw's own uniforms,
+//! the ground it grows on (a terrain's splat map or a game's ground and
+//! mask), and the count read back for stats a frame or so late. The
+//! methods that build and drive it were `SceneRenderer`'s until #1742 and
+//! are the feature's now, their bodies as written: the clock and the comb
+//! come with the frame ([`GrassFeature::prepare`]), the camera, the scene's
+//! size and the sun with the compute's place.
 
-use super::*;
-use crate::grass_pipeline::{
+use super::pipeline::{
     check_grass_mask_patch, grass_cull_padding, grass_cull_planes, grass_dispatch_window,
     shadow_blades, GrassComputeUniforms, GrassCountReadback, GrassDrawArgs, GrassDrawArgsPair,
     GrassRenderUniforms,
 };
+use super::*;
+use flint_render::feature::TransformUniforms;
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::Camera;
 
 /// What the grass draws from: every field the renderer had as `grass_*`.
 #[derive(Default)]
@@ -65,10 +67,10 @@ pub(crate) struct GrassRenderer {
     pub(crate) transform_bind_group: Option<wgpu::BindGroup>,
 }
 
-impl SceneRenderer {
-    /// Initialize grass GPU resources for the loaded terrain.
-    /// The terrain package's binder calls it after loading the terrain,
-    /// when grass is enabled.
+impl GrassFeature {
+    /// Grow grass on a heightmap ground: its heights and splat map (the
+    /// terrain's, which this package's `[with.terrain]` part hands over
+    /// from the scene's ground, #1742).
     #[allow(clippy::too_many_arguments)]
     pub fn load_grass(
         &mut self,
@@ -86,7 +88,7 @@ impl SceneRenderer {
         terrain_depth: f32,
         height_scale: f32,
     ) {
-        if self.pipelines.grass.is_none() {
+        if self.pipeline.is_none() {
             return;
         }
         let (_, hm_view) = upload_grass_texture(
@@ -138,7 +140,7 @@ impl SceneRenderer {
         ground: &GrassGround,
     ) -> Result<(), String> {
         ground.validate()?;
-        if self.pipelines.grass.is_none() {
+        if self.pipeline.is_none() {
             return Ok(());
         }
         let flat;
@@ -185,7 +187,7 @@ impl SceneRenderer {
             1.0,
             Some(ground.scale_by_mask),
         );
-        self.grass.mask = Some((mask, ground.mask_width, ground.mask_height));
+        self.state.mask = Some((mask, ground.mask_width, ground.mask_height));
         Ok(())
     }
 
@@ -207,10 +209,10 @@ impl SceneRenderer {
         height: u32,
         bytes: &[u8],
     ) -> Result<(), String> {
-        if self.pipelines.grass.is_none() {
+        if self.pipeline.is_none() {
             return Ok(());
         }
-        let Some((mask, mask_width, mask_height)) = &self.grass.mask else {
+        let Some((mask, mask_width, mask_height)) = &self.state.mask else {
             return Err("no grass ground to repaint: set one with set_grass_ground".into());
         };
         check_grass_mask_patch(*mask_width, *mask_height, x, y, width, height, bytes.len())?;
@@ -241,7 +243,7 @@ impl SceneRenderer {
 
     /// Whether this device runs the compute grass at all.
     pub fn has_grass_pipeline(&self) -> bool {
-        self.pipelines.grass.is_some()
+        self.pipeline.is_some()
     }
 
     /// Build the grass buffers and bind groups over ground textures already
@@ -260,9 +262,12 @@ impl SceneRenderer {
         height_scale: f32,
         ground: Option<bool>,
     ) {
-        let grass_pipeline = match &self.pipelines.grass {
-            Some(p) => p,
+        let grass_pipeline = match &self.pipeline {
+            Some(p) => p.clone(),
             None => return,
+        };
+        let Some(transform_layout) = self.transform_layout.clone() else {
+            return;
         };
 
         let max_instances = config.instance_capacity(terrain_width, terrain_depth);
@@ -380,31 +385,31 @@ impl SceneRenderer {
             });
 
         // Store everything
-        self.grass.instance_buffer = Some(instance_buffer);
-        self.grass.instance_count = 0;
-        self.grass.max_instances = max_instances;
-        self.grass.draw_args_buffer = Some(counter_buffer);
-        self.grass.count_readback = Some(GrassCountReadback::new(device));
-        self.grass.compute_uniform_buffer = Some(compute_uniform_buffer);
-        self.grass.compute_uniform_bind_group = Some(compute_uniform_bind_group);
-        self.grass.compute_texture_bind_group = Some(compute_texture_bind_group);
+        self.state.instance_buffer = Some(instance_buffer);
+        self.state.instance_count = 0;
+        self.state.max_instances = max_instances;
+        self.state.draw_args_buffer = Some(counter_buffer);
+        self.state.count_readback = Some(GrassCountReadback::new(device));
+        self.state.compute_uniform_buffer = Some(compute_uniform_buffer);
+        self.state.compute_uniform_bind_group = Some(compute_uniform_bind_group);
+        self.state.compute_texture_bind_group = Some(compute_texture_bind_group);
         // Made by the first dispatch, which knows how many workgroups it runs
-        self.grass.compute_storage_bind_group = None;
-        self.grass.group_slots = None;
-        self.grass.render_uniform_buffer = Some(render_uniform_buffer);
-        self.grass.render_uniform_bind_group = Some(render_uniform_bind_group);
-        self.grass.render_instance_bind_group = Some(render_instance_bind_group);
-        self.grass.entity_buffer = Some(entity_buffer);
-        self.grass.config = Some(config.clone());
-        self.grass.terrain_offset = terrain_offset;
-        self.grass.terrain_width = terrain_width;
-        self.grass.terrain_depth = terrain_depth;
-        self.grass.terrain_height_scale = height_scale;
-        self.grass.on_ground = ground.is_some();
-        self.grass.scale_by_density = ground.unwrap_or(false);
-        self.grass.mask = None;
-        self.grass.needs_realloc = false;
-        if self.grass.transform_bind_group.is_none() {
+        self.state.compute_storage_bind_group = None;
+        self.state.group_slots = None;
+        self.state.render_uniform_buffer = Some(render_uniform_buffer);
+        self.state.render_uniform_bind_group = Some(render_uniform_bind_group);
+        self.state.render_instance_bind_group = Some(render_instance_bind_group);
+        self.state.entity_buffer = Some(entity_buffer);
+        self.state.config = Some(config.clone());
+        self.state.terrain_offset = terrain_offset;
+        self.state.terrain_width = terrain_width;
+        self.state.terrain_depth = terrain_depth;
+        self.state.terrain_height_scale = height_scale;
+        self.state.on_ground = ground.is_some();
+        self.state.scale_by_density = ground.unwrap_or(false);
+        self.state.mask = None;
+        self.state.needs_realloc = false;
+        if self.state.transform_bind_group.is_none() {
             let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
                 label: Some("Grass Transform Buffer"),
                 size: std::mem::size_of::<TransformUniforms>() as u64,
@@ -412,15 +417,34 @@ impl SceneRenderer {
                 mapped_at_creation: false,
             });
             let bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                layout: &self.layouts.transform_bind_group_layout,
+                layout: &transform_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: buffer.as_entire_binding(),
                 }],
                 label: Some("Grass Transform Bind Group"),
             });
-            self.grass.transform_buffer = Some(buffer);
-            self.grass.transform_bind_group = Some(bind_group);
+            self.state.transform_buffer = Some(buffer);
+            self.state.transform_bind_group = Some(bind_group);
+        }
+        // Its view of the nearest shadow cascades, each written as it is
+        // drawn into (#139: kept across frames)
+        while self.state.shadow_binds.len() < GRASS_SHADOW_CASCADES {
+            let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+                label: Some("Grass Shadow Transform"),
+                size: std::mem::size_of::<TransformUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                layout: &transform_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+                label: Some("Grass Shadow Transform Bind Group"),
+            });
+            self.state.shadow_binds.push((buffer, bind));
         }
 
         tracing::info!(
@@ -432,26 +456,26 @@ impl SceneRenderer {
 
     /// Clear all grass GPU resources.
     pub fn unload_grass(&mut self) {
-        self.grass.instance_buffer = None;
-        self.grass.instance_count = 0;
-        self.grass.max_instances = 0;
-        self.grass.draw_args_buffer = None;
-        self.grass.count_readback = None;
-        self.grass.compute_uniform_buffer = None;
-        self.grass.compute_uniform_bind_group = None;
-        self.grass.compute_texture_bind_group = None;
-        self.grass.compute_storage_bind_group = None;
-        self.grass.group_slots = None;
-        self.grass.render_uniform_buffer = None;
-        self.grass.render_uniform_bind_group = None;
-        self.grass.render_instance_bind_group = None;
-        self.grass.entity_buffer = None;
-        self.grass.entity_count = 0;
-        self.grass.config = None;
-        self.grass.on_ground = false;
-        self.grass.scale_by_density = false;
-        self.grass.mask = None;
-        self.grass.needs_realloc = false;
+        self.state.instance_buffer = None;
+        self.state.instance_count = 0;
+        self.state.max_instances = 0;
+        self.state.draw_args_buffer = None;
+        self.state.count_readback = None;
+        self.state.compute_uniform_buffer = None;
+        self.state.compute_uniform_bind_group = None;
+        self.state.compute_texture_bind_group = None;
+        self.state.compute_storage_bind_group = None;
+        self.state.group_slots = None;
+        self.state.render_uniform_buffer = None;
+        self.state.render_uniform_bind_group = None;
+        self.state.render_instance_bind_group = None;
+        self.state.entity_buffer = None;
+        self.state.entity_count = 0;
+        self.state.config = None;
+        self.state.on_ground = false;
+        self.state.scale_by_density = false;
+        self.state.mask = None;
+        self.state.needs_realloc = false;
     }
 
     /// The blades the grass's last compute pass kept, read back from the
@@ -463,7 +487,7 @@ impl SceneRenderer {
         queue: &wgpu::Queue,
     ) -> Vec<GrassInstanceGpu> {
         let (Some(instances), Some(args)) =
-            (&self.grass.instance_buffer, &self.grass.draw_args_buffer)
+            (&self.state.instance_buffer, &self.state.draw_args_buffer)
         else {
             return Vec::new();
         };
@@ -480,7 +504,7 @@ impl SceneRenderer {
             encoder.copy_buffer_to_buffer(buffer, offset, &staging, 0, size);
             queue.submit([encoder.finish()]);
             staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-            let _ = crate::wait_for_gpu(device);
+            let _ = flint_render::wait_for_gpu(device);
             let bytes = staging
                 .slice(..)
                 .get_mapped_range()
@@ -491,7 +515,7 @@ impl SceneRenderer {
         };
         let count = read(args, GrassDrawArgs::INSTANCE_COUNT_OFFSET, 4);
         let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]])
-            .min(self.grass.max_instances);
+            .min(self.state.max_instances);
         if count == 0 {
             return Vec::new();
         }
@@ -509,11 +533,11 @@ impl SceneRenderer {
     /// higher density or a longer `max_distance`), the buffer is
     /// reallocated before the next dispatch.
     pub fn set_grass_config(&mut self, config: flint_geometry::grass::GrassConfig) {
-        let capacity = config.instance_capacity(self.grass.terrain_width, self.grass.terrain_depth);
-        if self.grass.instance_buffer.is_some() && capacity > self.grass.max_instances {
-            self.grass.needs_realloc = true;
+        let capacity = config.instance_capacity(self.state.terrain_width, self.state.terrain_depth);
+        if self.state.instance_buffer.is_some() && capacity > self.state.max_instances {
+            self.state.needs_realloc = true;
         }
-        self.grass.config = Some(config);
+        self.state.config = Some(config);
     }
 
     /// Reallocate the grass instance buffer for a new density value,
@@ -524,13 +548,13 @@ impl SceneRenderer {
         device: &wgpu::Device,
         config: flint_geometry::grass::GrassConfig,
     ) {
-        let grass_pipeline = match &self.pipelines.grass {
-            Some(p) => p,
+        let grass_pipeline = match &self.pipeline {
+            Some(p) => p.clone(),
             None => return,
         };
 
         let max_instances =
-            config.instance_capacity(self.grass.terrain_width, self.grass.terrain_depth);
+            config.instance_capacity(self.state.terrain_width, self.state.terrain_depth);
         let instance_buffer_size =
             (max_instances as u64) * std::mem::size_of::<GrassInstanceGpu>() as u64;
 
@@ -547,7 +571,7 @@ impl SceneRenderer {
 
         // Recreate render instance bind group (binds instance buffer at binding 0)
         let entity_buffer = self
-            .grass
+            .state
             .entity_buffer
             .as_ref()
             .expect("grass entity buffer");
@@ -571,16 +595,16 @@ impl SceneRenderer {
         // Note: grass_compute_texture_bind_group, compute_uniform_bind_group,
         // render_uniform_bind_group, and entity_buffer are intentionally NOT
         // recreated — they don't reference the instance buffer.
-        self.grass.instance_buffer = Some(instance_buffer);
-        self.grass.instance_count = 0;
-        self.grass.max_instances = max_instances;
-        self.grass.draw_args_buffer = Some(counter_buffer);
-        self.grass.count_readback = Some(GrassCountReadback::new(device));
+        self.state.instance_buffer = Some(instance_buffer);
+        self.state.instance_count = 0;
+        self.state.max_instances = max_instances;
+        self.state.draw_args_buffer = Some(counter_buffer);
+        self.state.count_readback = Some(GrassCountReadback::new(device));
         // The next dispatch binds the new buffers
-        self.grass.compute_storage_bind_group = None;
-        self.grass.render_instance_bind_group = Some(render_instance_bind_group);
-        self.grass.config = Some(config);
-        self.grass.needs_realloc = false;
+        self.state.compute_storage_bind_group = None;
+        self.state.render_instance_bind_group = Some(render_instance_bind_group);
+        self.state.config = Some(config);
+        self.state.needs_realloc = false;
 
         tracing::info!(
             "Grass reloaded: max {} instances, {:.1}MB buffer",
@@ -596,17 +620,17 @@ impl SceneRenderer {
     fn ensure_grass_group_slots(&mut self, device: &wgpu::Device, groups: u32) {
         let groups = groups.max(1);
         let fits = self
-            .grass
+            .state
             .group_slots
             .as_ref()
             .is_some_and(|(_, capacity)| *capacity >= groups);
-        if fits && self.grass.compute_storage_bind_group.is_some() {
+        if fits && self.state.compute_storage_bind_group.is_some() {
             return;
         }
         let (Some(grass_pipeline), Some(instances), Some(draw_args)) = (
-            &self.pipelines.grass,
-            &self.grass.instance_buffer,
-            &self.grass.draw_args_buffer,
+            &self.pipeline,
+            &self.state.instance_buffer,
+            &self.state.draw_args_buffer,
         ) else {
             return;
         };
@@ -618,10 +642,10 @@ impl SceneRenderer {
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             });
-            self.grass.group_slots = Some((buffer, capacity));
+            self.state.group_slots = Some((buffer, capacity));
         }
-        let (slots, _) = self.grass.group_slots.as_ref().expect("grass group slots");
-        self.grass.compute_storage_bind_group = Some(device.create_bind_group_counted(
+        let (slots, _) = self.state.group_slots.as_ref().expect("grass group slots");
+        self.state.compute_storage_bind_group = Some(device.create_bind_group_counted(
             &wgpu::BindGroupDescriptor {
                 layout: &grass_pipeline.compute_storage_layout,
                 entries: &[
@@ -645,25 +669,25 @@ impl SceneRenderer {
 
     /// Read-only access to the current grass config (if loaded).
     pub fn grass_config(&self) -> Option<&flint_geometry::grass::GrassConfig> {
-        self.grass.config.as_ref()
+        self.state.config.as_ref()
     }
 
     /// Update entity positions for grass bend-on-contact.
     /// Also updates entity_count in the render uniform buffer.
-    pub(crate) fn update_grass_entities(
+    pub(super) fn update_grass_entities(
         &mut self,
         queue: &wgpu::Queue,
         positions: &[GrassEntityPosition],
     ) {
         let count = positions.len().min(MAX_GRASS_ENTITIES);
-        self.grass.entity_count = count as u32;
-        if let Some(buf) = &self.grass.entity_buffer {
+        self.state.entity_count = count as u32;
+        if let Some(buf) = &self.state.entity_buffer {
             if count > 0 {
                 queue.write_buffer_counted(buf, 0, bytemuck::cast_slice(&positions[..count]));
             }
         }
         // Note: entity_count is written to the render uniform buffer in dispatch_grass_compute,
-        // which uses self.grass.entity_count to preserve the value set here.
+        // which uses self.state.entity_count to preserve the value set here.
     }
 
     /// Dispatch the grass compute shader to scatter this camera's blades,
@@ -671,36 +695,39 @@ impl SceneRenderer {
     /// (ADR 0092). Call before the shadow and main passes, and call
     /// [`GrassCountReadback::start_map`] after submitting `encoder`.
     ///
-    /// [`GrassCountReadback::start_map`]: crate::grass_pipeline::GrassCountReadback::start_map
-    pub fn dispatch_grass_compute(
+    /// [`GrassCountReadback::start_map`]: pipeline::GrassCountReadback::start_map
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_grass_compute(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         camera: &Camera,
         time: f32,
+        sun_shadows: Option<[f32; 3]>,
+        scene_size: (u32, u32),
     ) {
         flint_core::scope!("grass_compute");
-        let config = match &self.grass.config {
+        let config = match &self.state.config {
             Some(c) if c.enabled => c.clone(),
             _ => return,
         };
 
         // The last count that has come back, for stats
         if let Some(count) = self
-            .grass
+            .state
             .count_readback
             .as_mut()
             .and_then(|readback| readback.poll(device))
         {
-            self.grass.instance_count = count.min(self.grass.max_instances);
+            self.state.instance_count = count.min(self.state.max_instances);
         }
 
         // Only the cells within reach of the camera are dispatched (ADR 0089)
         let spacing = 1.0 / config.density.sqrt();
         let window = grass_dispatch_window(
-            [self.grass.terrain_offset[0], self.grass.terrain_offset[2]],
-            [self.grass.terrain_width, self.grass.terrain_depth],
+            [self.state.terrain_offset[0], self.state.terrain_offset[2]],
+            [self.state.terrain_width, self.state.terrain_depth],
             spacing,
             [camera.position.x, camera.position.z],
             config.max_distance,
@@ -711,26 +738,26 @@ impl SceneRenderer {
         let group_count = workgroups_x * workgroups_z;
         self.ensure_grass_group_slots(device, group_count);
 
-        let grass_pipeline = match &self.pipelines.grass {
-            Some(p) => p,
+        let grass_pipeline = match &self.pipeline {
+            Some(p) => p.clone(),
             None => return,
         };
 
-        let compute_uniform_bg = match &self.grass.compute_uniform_bind_group {
+        let compute_uniform_bg = match &self.state.compute_uniform_bind_group {
             Some(bg) => bg,
             None => return,
         };
-        let compute_texture_bg = match &self.grass.compute_texture_bind_group {
+        let compute_texture_bg = match &self.state.compute_texture_bind_group {
             Some(bg) => bg,
             None => return,
         };
-        let compute_storage_bg = match &self.grass.compute_storage_bind_group {
+        let compute_storage_bg = match &self.state.compute_storage_bind_group {
             Some(bg) => bg,
             None => return,
         };
 
         // Reset the draw arguments to no blades; the scan pass counts them in
-        let Some(draw_args) = &self.grass.draw_args_buffer else {
+        let Some(draw_args) = &self.state.draw_args_buffer else {
             return;
         };
         queue.write_buffer_counted(
@@ -742,9 +769,7 @@ impl SceneRenderer {
         // Only the blades in view are drawn. The planes are pushed out by the
         // tallest blade, and with shadows on by how far its shadow reaches,
         // so nothing that leans or casts into the view is lost at its edges.
-        let sun = self
-            .shadows_drawn()
-            .then(|| self.lights.uniforms.directional_lights[0].direction);
+        let sun = sun_shadows;
         let tallest = config.blade_height * (1.0 + config.height_variation.max(0.0));
         let frustum_planes = grass_cull_planes(
             &camera.view_projection_matrix(),
@@ -755,28 +780,28 @@ impl SceneRenderer {
         let uniforms = GrassComputeUniforms {
             camera_pos: [camera.position.x, camera.position.y, camera.position.z],
             time,
-            terrain_offset: self.grass.terrain_offset,
+            terrain_offset: self.state.terrain_offset,
             density: config.density,
-            terrain_width: self.grass.terrain_width,
-            terrain_depth: self.grass.terrain_depth,
-            height_scale: self.grass.terrain_height_scale,
+            terrain_width: self.state.terrain_width,
+            terrain_depth: self.state.terrain_depth,
+            height_scale: self.state.terrain_height_scale,
             max_distance: config.max_distance,
             fade_start: config.fade_start,
             density_threshold: config.density_threshold,
             // A ground's mask is a single channel
-            density_layer: if self.grass.on_ground {
+            density_layer: if self.state.on_ground {
                 0
             } else {
                 config.density_layer
             },
             blade_height: config.blade_height,
             height_variation: config.height_variation,
-            scale_by_density: self.grass.scale_by_density as u32,
+            scale_by_density: self.state.scale_by_density as u32,
             grid_start_x: start_x,
             grid_start_z: start_z,
             // A terrain's samples sit on its mesh's vertices; a game's
             // ground map's in its cells (ADR 0098)
-            height_at_corners: !self.grass.on_ground as u32,
+            height_at_corners: !self.state.on_ground as u32,
             group_count,
             lod_distance: config.lod_distance,
             lod_falloff: flint_geometry::grass::LOD_FALLOFF,
@@ -787,7 +812,7 @@ impl SceneRenderer {
             frustum_planes,
         };
 
-        if let Some(buf) = &self.grass.compute_uniform_buffer {
+        if let Some(buf) = &self.state.compute_uniform_buffer {
             queue.write_buffer_counted(buf, 0, bytemuck::cast_slice(&[uniforms]));
         }
 
@@ -804,16 +829,16 @@ impl SceneRenderer {
         let pixel_size = if camera.orthographic {
             0.0
         } else {
-            let pixels_high = self.scene_size().1.max(1) as f32;
+            let pixels_high = scene_size.1.max(1) as f32;
             2.0 * (camera.fov.to_radians() * 0.5).tan() / pixels_high
         };
 
         // A comb with no swing is none at all, and the shader skips it.
-        let wooze = self
-            .grass_wooze
+        let [wooze_leaving, wooze_arriving, wooze_params] = self
+            .comb
             .filter(|draw| draw.amplitude > 0.0)
-            .map(|draw| draw.uniforms())
-            .unwrap_or_else(bytemuck::Zeroable::zeroed);
+            .map(|draw| flint_render::drift_words(&draw))
+            .unwrap_or_default();
         let render_uniforms = GrassRenderUniforms {
             wind_direction: wind_dir,
             wind_speed: config.wind_speed,
@@ -827,7 +852,7 @@ impl SceneRenderer {
             blade_height: config.blade_height,
             color_dry: config.color_dry,
             dry_amount: config.dry_amount,
-            entity_count: self.grass.entity_count,
+            entity_count: self.state.entity_count,
             blades: config.blades as f32,
             // A share of the room between tufts, in metres
             tuft_radius: config.spread * spacing * 0.62,
@@ -846,12 +871,12 @@ impl SceneRenderer {
             tone_variation: config.tone_variation,
             shadow_blades: shadow_blades(config.blades) as f32,
             _pad2: 0.0,
-            wooze_leaving: wooze.leaving,
-            wooze_arriving: wooze.arriving,
-            wooze_params: wooze.params,
+            wooze_leaving,
+            wooze_arriving,
+            wooze_params,
         };
 
-        if let Some(buf) = &self.grass.render_uniform_buffer {
+        if let Some(buf) = &self.state.render_uniform_buffer {
             queue.write_buffer_counted(buf, 0, bytemuck::cast_slice(&[render_uniforms]));
         }
 
@@ -877,10 +902,10 @@ impl SceneRenderer {
         }
 
         // Copy the count out for stats, unless the last copy is still coming back
-        if let Some(readback) = &mut self.grass.count_readback {
+        if let Some(readback) = &mut self.state.count_readback {
             readback.record_copy(encoder, draw_args);
         }
-        self.grass.drawing = true;
+        self.state.drawing = true;
     }
 }
 

@@ -435,7 +435,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.trim_end().ends_with("19 packages in ") || text.contains("19 packages in "),
+            text.trim_end().ends_with("20 packages in ") || text.contains("20 packages in "),
             "{text}"
         );
     }

@@ -73,9 +73,9 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 # between the markers: add or delete a package folder and run the script.
 # package-sync:features
 packages = [
-    "ai", "animation", "audio", "debug-hud", "first-person", "flipbook", "living", "music",
-    "ocean", "panels", "particles", "physics", "procgen", "rhythm", "rig", "sprite",
-    "terrain", "vehicle",
+    "ai", "animation", "audio", "debug-hud", "first-person", "flipbook", "grass", "living",
+    "music", "ocean", "panels", "particles", "physics", "procgen", "rhythm", "rig",
+    "sprite", "terrain", "vehicle",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -86,6 +86,7 @@ audio = ["flint-player/audio"]
 debug-hud = ["flint-player/debug-hud"]
 first-person = ["physics", "flint-player/first-person"]
 flipbook = ["animation", "sprite", "flint-player/flipbook"]
+grass = ["flint-player/grass"]
 living = ["procgen", "flint-player/living", "dep:flint-living", "flint-living?/cli"]
 music = ["audio", "flint-player/music", "dep:flint-music", "flint-music?/cli"]
 ocean = ["flint-player/ocean"]
