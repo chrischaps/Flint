@@ -1,0 +1,4 @@
+### `flint export web --home <url>`: a site's own front page takes over the player's list (#1813)
+**Package.** engine
+**What changed.** `flint export web` takes `--home <url>`, a path from the export folder (`../`) or an http(s) URL, and writes it to `games.json` as `home`. Later exports without the flag keep it, and `--home ""` removes it. When `games.json` lists several games and the address names none, the player's page now goes to `home` instead of drawing its own list, and a script's `quit_game()` returns there. An `?embed=1` iframe keeps the player's own list. Without `home`, nothing changes. play.chaps.dev now builds from its own repo, chrischaps/play.chaps.dev: `tools/play-site/games.toml` and `build.py` moved there, and Flint's `play.yml` only builds the player and exports Sun Prints as a trial.
+**What to do.** Nothing, unless your site has its own front page: export the player into a subfolder and pass `--home ../`.

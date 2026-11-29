@@ -17,8 +17,8 @@
 //! `flint_player::PlayOptions::from_query` (#1142), with the desktop's
 //! readers; a value that doesn't read is a console warning and the default
 //! plays:
-//!   game=<id>       a game on play.chaps.dev (#103): the bundle at
-//!                   games/<id>/<id>.flintpack, which the site's deploy packs
+//!   game=<id>       a game `flint export web` packed (#103, #106): the bundle
+//!                   at games/<id>/<id>.flintpack
 //!   bundle=<url>    a .flintpack, relative to the page (wins over game)
 //!   scene=<path>    with bundle: a scene inside it instead of the manifest's;
 //!                   without: a scene TOML fetched from <url> (default: the
@@ -173,8 +173,8 @@ mod web {
         }
     }
 
-    /// Where play.chaps.dev keeps a game's bundle (`tools/play-site/build.py`
-    /// packs each one there). An id is a bundle name: lowercase letters,
+    /// Where `flint export web` keeps a game's bundle (#106; play.chaps.dev's
+    /// build, chrischaps/play.chaps.dev, packs each one there). An id is a bundle name: lowercase letters,
     /// digits, `-` and `_`, so a query can't point outside `games/`.
     fn game_bundle(id: &str) -> Option<String> {
         let ok = !id.is_empty()
