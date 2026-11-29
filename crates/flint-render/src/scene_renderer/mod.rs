@@ -15,6 +15,7 @@ mod frame;
 mod grass;
 mod grass_ground;
 mod helpers;
+mod instancing;
 mod lights;
 mod msaa;
 mod overdraw;
@@ -127,6 +128,11 @@ pub(super) struct DrawCall {
     /// Drawn with no face culled, in the scene and shadow passes: its
     /// material is glTF `doubleSided` (#623).
     double_sided: bool,
+    /// One of a `model`'s meshes (imported, made by a spec, or a runtime
+    /// mesh): what may join an instanced batch (#1824). A procedural box
+    /// draws alone: blockout boxes lie flush on each other (a kerb on a
+    /// road), and a batch would change which wins their depth ties.
+    model_mesh: bool,
 }
 
 /// A draw's level of detail in world space: the band of camera distances it
@@ -458,6 +464,8 @@ pub struct SceneRenderer {
     /// Per-(entity, sub-mesh) transform/material resources reused across
     /// frames; see `CachedDrawBinds`.
     draw_bind_cache: DrawBindCache,
+    /// The frame's instanced batches of opaque statics (#1824).
+    instancing: instancing::Instancing,
     /// Uploaded procedural boxes keyed by size/colour/wireframe.
     box_mesh_cache: HashMap<u64, CachedBoxMesh>,
     /// Bumped once per `update_from_world`; stamps cache entries.
@@ -740,6 +748,7 @@ impl SceneRenderer {
             archetype_visuals,
             mesh_cache: MeshCache::new(),
             draw_bind_cache: DrawBindCache::default(),
+            instancing: instancing::Instancing::default(),
             box_mesh_cache: HashMap::new(),
             extract_frame: 0,
             ray_meshes: HashMap::new(),
@@ -1333,6 +1342,21 @@ impl SceneRenderer {
         {
             flint_core::scope!("extract::shallow_wooze");
             self.apply_shallow_wooze(device);
+        }
+
+        // The opaque statics that share a mesh and a material, as batches
+        // (#1824), after shallow wooze has marked its own; their pipelines
+        // the first frame a scene has one
+        let selected = self.selection_set();
+        let styled = &self.style_mask.by_entity;
+        self.instancing.group(&mut self.draws, |id| {
+            styled.contains_key(&id) || selected.contains(&id)
+        });
+        if self.instancing.any() {
+            self.pipelines.ensure_instanced(device, &self.layouts);
+            if let Some(sp) = &mut self.shadow_pass {
+                sp.ensure_instanced(device);
+            }
         }
 
         // A debug view of a terrain (#1692): its pipelines and, for the two

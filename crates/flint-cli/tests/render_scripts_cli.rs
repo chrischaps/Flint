@@ -1540,3 +1540,282 @@ fn ui_focus_shows_a_text_inputs_caret() {
     );
     assert_eq!(at("focused.png", 30), [0, 0, 0], "and only there");
 }
+
+/// #1731: `terrain_height` reads the ground in a capture, as in the player.
+/// The `terrain_grass` fixture's terrain, placed at `[-32, 0, -32]`, with a
+/// script that asks for the ground under (0, 0): `flint-player` reads 5.2
+/// there (the issue's run), and so must `flint render --scripts` and
+/// `flint playtest` (the player's own frames with no window, #1343). The
+/// capture used to drop the ground its bind made, and its scripts read 0.
+#[test]
+fn terrain_height_in_a_capture_reads_the_ground_the_player_reads() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("render_scripts_cli")
+        .join("terrain_height");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("terrain")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scenes");
+    std::fs::copy(
+        fixture.join("terrain/heightmap.png"),
+        dir.join("terrain/heightmap.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Probe\"\n\n\
+         [camera]\nposition = [3.0, 12.0, 24.0]\ntarget = [0.0, 4.0, 0.0]\n\n\
+         [entities.ground]\narchetype = \"terrain\"\n\
+         [entities.ground.transform]\nposition = [-32.0, 0.0, -32.0]\n\
+         [entities.ground.terrain]\nheightmap = \"./terrain/heightmap.png\"\n\
+         width = 64.0\ndepth = 64.0\nheight_scale = 6.0\nchunk_resolution = 64\n\n\
+         [entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let g = terrain_height(0.0, 0.0);\n\
+         \x20   print(`ground under the probe ${g}`);\n\
+         \x20   test_log(\"ground\", g);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("idle.txt"), "").unwrap();
+    let schemas = schemas();
+
+    // The capture: the last value its scripts printed
+    let o = std::process::Command::new(FLINT)
+        .arg("render")
+        .arg(dir.join("game.scene.toml"))
+        .arg("--schemas")
+        .arg(&schemas)
+        .args([
+            "--scripts",
+            "--time",
+            "1",
+            "--width",
+            "64",
+            "--height",
+            "48",
+        ])
+        .arg("-o")
+        .arg(dir.join("probe.png"))
+        .output()
+        .expect("run flint");
+    if no_gpu(&o) {
+        return;
+    }
+    ok(&o);
+    let err = plain(&stderr(&o));
+    let rendered: f64 = err
+        .lines()
+        .filter_map(|l| l.split("ground under the probe ").nth(1))
+        .filter_map(|v| v.split_whitespace().next()?.parse().ok())
+        .last()
+        .unwrap_or_else(|| panic!("the probe never printed: {err}"));
+
+    // The playtest: the value it logged
+    let o = std::process::Command::new(FLINT)
+        .current_dir(&dir)
+        .arg("--json")
+        .arg("playtest")
+        .arg("game.scene.toml")
+        .args(["--input-script", "idle.txt", "--exit-after", "1"])
+        .arg("--schemas")
+        .arg(&schemas)
+        .output()
+        .expect("run flint");
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("one JSON report ({e}): {}", stderr(&o)));
+    assert!(o.status.success(), "{report:#}");
+    let played = report["log"]["ground"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no ground logged: {report:#}"));
+
+    assert!(
+        (rendered - 5.2).abs() < 0.01,
+        "flint render --scripts read {rendered} where flint-player reads 5.2"
+    );
+    assert!(
+        (played - 5.2).abs() < 0.01,
+        "flint playtest read {played} where flint-player reads 5.2"
+    );
+    assert_eq!(
+        rendered, played,
+        "one ground for the capture and the playtest"
+    );
+}
+
+/// #1819: what the ground is at a point, the same in every host. A ramp
+/// rising 1.999 m every 2 m along +x (a 16-bit step of 2047 a texel) with a
+/// splat map painting layer 0 on its low half and layer 2 on its high half.
+/// `flint render --scripts` (the capture keeps the bind's ground, #1731),
+/// `flint playtest` (the ground reader, no GPU, #1343) and
+/// `flint playtest --render` (the player's own bind) read one normal, one
+/// slope and one surface.
+#[test]
+fn terrain_normal_slope_and_surface_are_one_answer_in_every_host() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("render_scripts_cli")
+        .join("terrain_surface");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("terrain")).unwrap();
+    image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_fn(33, 33, |x, _| {
+        image::Luma([x as u16 * 2047])
+    })
+    .save(dir.join("terrain/ramp.png"))
+    .unwrap();
+    image::RgbaImage::from_fn(4, 4, |x, _| {
+        image::Rgba(if x < 2 {
+            [255, 0, 0, 0]
+        } else {
+            [0, 0, 255, 0]
+        })
+    })
+    .save(dir.join("terrain/splat.png"))
+    .unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Ramp\"\n\n\
+         [camera]\nposition = [0.0, 60.0, 70.0]\ntarget = [0.0, 30.0, 0.0]\n\n\
+         [entities.ground]\narchetype = \"terrain\"\n\
+         [entities.ground.transform]\nposition = [-32.0, 0.0, -32.0]\n\
+         [entities.ground.terrain]\nheightmap = \"./terrain/ramp.png\"\n\
+         splat_map = \"./terrain/splat.png\"\n\
+         width = 64.0\ndepth = 64.0\nheight_scale = 64.0\nchunk_resolution = 16\n\n\
+         [entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let n = terrain_normal(-20.0, 5.0);\n\
+         \x20   let s = terrain_slope(-20.0, 5.0);\n\
+         \x20   let a = terrain_surface(-20.0, 5.0);\n\
+         \x20   let b = terrain_surface(2.0, -3.0);\n\
+         \x20   print(`surface ${n.x} ${n.y} ${n.z} ${s} ${a.layer} ${a.weights[0]} ${b.layer} ${b.weights[0]} ${b.weights[2]}`);\n\
+         \x20   test_log(\"nx\", n.x);\n\
+         \x20   test_log(\"ny\", n.y);\n\
+         \x20   test_log(\"nz\", n.z);\n\
+         \x20   test_log(\"slope\", s);\n\
+         \x20   test_log(\"a_layer\", a.layer);\n\
+         \x20   test_log(\"a_w0\", a.weights[0]);\n\
+         \x20   test_log(\"b_layer\", b.layer);\n\
+         \x20   test_log(\"b_w0\", b.weights[0]);\n\
+         \x20   test_log(\"b_w2\", b.weights[2]);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("idle.txt"), "").unwrap();
+    let schemas = schemas();
+    const KEYS: [&str; 9] = [
+        "nx", "ny", "nz", "slope", "a_layer", "a_w0", "b_layer", "b_w0", "b_w2",
+    ];
+
+    // What the ramp is: a gradient of 2047 / 65535 * 64 m every 2 m
+    let g = 2047.0 / 65535.0 * 64.0 / 2.0;
+    let len = (1.0f64 + g * g).sqrt();
+    let want = [
+        -g / len,
+        1.0 / len,
+        0.0,
+        g.atan().to_degrees(),
+        0.0,
+        1.0,
+        2.0,
+        0.375,
+        0.625,
+    ];
+
+    // The playtests: what each logged
+    let playtest = |extra: &[&str]| -> Option<Vec<f64>> {
+        let o = std::process::Command::new(FLINT)
+            .current_dir(&dir)
+            .arg("--json")
+            .arg("playtest")
+            .arg("game.scene.toml")
+            .args(["--input-script", "idle.txt", "--exit-after", "1"])
+            .args(extra)
+            .arg("--schemas")
+            .arg(&schemas)
+            .output()
+            .expect("run flint");
+        let report: serde_json::Value = serde_json::from_slice(&o.stdout)
+            .unwrap_or_else(|e| panic!("one JSON report ({e}): {}", stderr(&o)));
+        let no_gpu = report["failures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| {
+                f["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("no GPU to draw on")
+            });
+        if no_gpu {
+            return None;
+        }
+        assert!(o.status.success(), "{report:#}");
+        Some(
+            KEYS.iter()
+                .map(|k| {
+                    report["log"][k]
+                        .as_f64()
+                        .unwrap_or_else(|| panic!("no {k} logged: {report:#}"))
+                })
+                .collect(),
+        )
+    };
+    let played = playtest(&[]).expect("a playtest with no render needs no GPU");
+    for (k, (got, want)) in KEYS.iter().zip(played.iter().zip(want)) {
+        assert!(
+            (got - want).abs() < 1e-4,
+            "flint playtest read {k} = {got}, the ramp's is {want}"
+        );
+    }
+
+    // The player's own bind, drawn
+    if let Some(drawn) = playtest(&["--render", "--width", "64", "--height", "48"]) {
+        assert_eq!(drawn, played, "the bind's ground and the reader's are one");
+    }
+
+    // The capture: the last line its scripts printed
+    let o = std::process::Command::new(FLINT)
+        .arg("render")
+        .arg(dir.join("game.scene.toml"))
+        .arg("--schemas")
+        .arg(&schemas)
+        .args([
+            "--scripts",
+            "--time",
+            "1",
+            "--width",
+            "64",
+            "--height",
+            "48",
+        ])
+        .arg("-o")
+        .arg(dir.join("ramp.png"))
+        .output()
+        .expect("run flint");
+    if no_gpu(&o) {
+        return;
+    }
+    ok(&o);
+    let err = plain(&stderr(&o));
+    let rendered: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.split("surface ").nth(1))
+        .last()
+        .unwrap_or_else(|| panic!("the probe never printed: {err}"))
+        .split_whitespace()
+        .take(KEYS.len())
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert_eq!(
+        rendered, played,
+        "one ground for the capture and the playtest"
+    );
+}

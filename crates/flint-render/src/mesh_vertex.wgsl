@@ -47,3 +47,26 @@ fn world_normal_of(local: vec3<f32>) -> vec3<f32> {
 //FLINT_WOOZE fn drifted(rest: vec4<f32>) -> vec4<f32> {
 //FLINT_WOOZE     return vec4<f32>(rest.xyz + wooze_offset(rest.xyz, transform.wooze), 1.0);
 //FLINT_WOOZE }
+
+// An instanced draw (#1824) is one draw of many copies of a mesh: each
+// copy's matrices are a slot of `instances` (`instancing::InstanceGpu`),
+// and `transform` holds only the camera's. An instanced module is built
+// with the `//FLINT_INSTANCE ` prefix cut from every line
+// (`wgsl_sources::instanced`); the products are `world_of`'s and
+// `world_normal_of`'s, in the same order, so a copy lands on the same
+// depth as the same mesh drawn alone.
+//FLINT_INSTANCE struct InstanceTransform {
+//FLINT_INSTANCE     model: mat4x4<f32>,
+//FLINT_INSTANCE     model_inv_transpose: mat4x4<f32>,
+//FLINT_INSTANCE };
+//FLINT_INSTANCE
+//FLINT_INSTANCE @group(0) @binding(1)
+//FLINT_INSTANCE var<storage, read> instances: array<InstanceTransform>;
+//FLINT_INSTANCE
+//FLINT_INSTANCE fn instance_world_of(slot: u32, local: vec4<f32>) -> vec4<f32> {
+//FLINT_INSTANCE     return instances[slot].model * local;
+//FLINT_INSTANCE }
+//FLINT_INSTANCE
+//FLINT_INSTANCE fn instance_world_normal_of(slot: u32, local: vec3<f32>) -> vec3<f32> {
+//FLINT_INSTANCE     return normalize((instances[slot].model_inv_transpose * vec4<f32>(local, 0.0)).xyz);
+//FLINT_INSTANCE }

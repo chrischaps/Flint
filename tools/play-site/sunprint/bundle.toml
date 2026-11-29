@@ -1,9 +1,9 @@
 # Sun Prints, play.chaps.dev's user-style game (#430): a garden printed in
 # sunlight by a cyanotype the game writes itself (styles/cyanotype.*), with
-# no engine code naming it. It lives in the Flint repo, so the site builds
-# it from the same checkout as the player (games.toml's `path`), and every
-# deploy plays the user-style path in the browser at the engine's own
-# commit.
+# no engine code naming it. It lives in the Flint repo, so play.chaps.dev
+# (chrischaps/play.chaps.dev, #1813) packs it from the same Flint checkout
+# as the player (its games.toml's `path`), and this repo's "Web trial"
+# workflow (.github/workflows/play.yml) exports it at every engine commit.
 #
 #   flint export web tools/play-site/sunprint      # tools/play-site/sunprint/dist/web
 #   python -m http.server -d tools/play-site/sunprint/dist/web
@@ -11,7 +11,7 @@
 name = "sunprint"
 scene = "sun_prints.scene.toml"
 schemas = ["engine/schemas"]
-# The chooser's poster (games.toml copies it beside the bundle), not a game file
+# The card's poster (export copies it beside the bundle), not a game file
 exclude = ["web/**"]
 
 # No engine subtree: the schemas are the repo's.

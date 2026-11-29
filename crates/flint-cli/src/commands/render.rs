@@ -715,16 +715,18 @@ fn pose_still(world: &mut flint_ecs::FlintWorld) {
 /// The renderer's share of a capture's scene, the same for the one-renderer
 /// path and every stage (#739): the scene bound (its project and folder,
 /// nothing of a last scene, its `[environment]` levers, its terrain and
-/// grass), with the CLI's levers over them.
+/// grass), with the CLI's levers over them. Returns the ground the
+/// packages' bind made, which a stage's game keeps for its scripts'
+/// `terrain_height`, as the player does (#1731).
 fn bind_capture_scene(
     args: &RenderArgs,
     ctx: &HeadlessContext,
     renderer: &mut SceneRenderer,
-    world: &flint_ecs::FlintWorld,
+    world: &mut flint_ecs::FlintWorld,
     scene_file: &flint_scene::SceneFile,
     binding: &flint_render::SceneBinding,
     packages: Option<&flint_core::package::InUse>,
-) {
+) -> Option<flint_package::bind::SceneGround> {
     let binding = binding
         .clone()
         .with_environment(scene_file.environment.as_ref());
@@ -777,6 +779,7 @@ fn bind_capture_scene(
     if let Some(strength) = args.shading.sheen_strength {
         renderer.set_sheen(args.shading.sheen_color.unwrap_or([1.0; 3]), strength);
     }
+    terrain
 }
 
 /// What [`set_up_capture`] sets beyond the flags.

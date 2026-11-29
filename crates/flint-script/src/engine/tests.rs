@@ -332,7 +332,11 @@ fn test_collision_event_routing() {
 
     engine.add_script(entity_a, ast, "test.rhai".into());
 
-    let events = vec![GameEvent::CollisionStarted { entity_a, entity_b }];
+    let events = vec![GameEvent::CollisionStarted {
+        entity_a,
+        entity_b,
+        contact: None,
+    }];
     engine.process_events(&events, &mut world);
 
     let count = world

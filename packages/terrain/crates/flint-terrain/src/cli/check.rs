@@ -64,6 +64,7 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                     )),
             );
         }
+        out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
         let spec = TerrainConfig::from_spec(&source, scene_dir);
         // The recipe as the scene names it, not the path the search made
         let shown = view.str("spec", "").to_string();
@@ -111,6 +112,52 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                     .hint(format!("leave `{key}` out to draw what the recipe bakes")),
                 );
             }
+        }
+    }
+    out
+}
+
+/// Each model a `[[scatter]]` rule names that the scene's search finds
+/// neither as a model file nor as a procgen spec's name (#1825): a
+/// `missing-asset` error on the recipe, at the rule, with the paths tried.
+/// Each name once, however many rules name it.
+fn missing_models(
+    source: &SpecSource,
+    recipe: &Path,
+    terrain: &str,
+    at: &TableCheck,
+    scene_dir: &Path,
+) -> Vec<Diagnostic> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, rule) in source.spec.scatter.iter().enumerate() {
+        for (name, _) in rule.choices() {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            let model = at.project.explain(AssetKind::Models, name, scene_dir);
+            if model.found.is_some()
+                || at
+                    .project
+                    .explain(AssetKind::Specs, name, scene_dir)
+                    .found
+                    .is_some()
+            {
+                continue;
+            }
+            out.push(
+                Diagnostic::error(
+                    codes::MISSING_ASSET,
+                    format!("scatter rule '{}' names model '{name}', which isn't found", rule.name),
+                )
+                .file(recipe)
+                .field(format!("scatter[{i}].model"))
+                .hint(format!(
+                    "the recipe of entity '{terrain}' in {}: neither a model file nor a procgen spec's name; its placements draw nothing",
+                    flint_core::project::shown(at.scene),
+                ))
+                .tried(model.tried),
+            );
         }
     }
     out

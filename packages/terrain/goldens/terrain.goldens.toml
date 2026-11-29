@@ -53,3 +53,11 @@ args = ["--no-grid", "--debug-mode", "wireframe"]
 name = "terrain-normals"
 scene = "packages/terrain/goldens/scenes/terrain_debug.scene.toml"
 args = ["--no-grid", "--debug-mode", "normals"]
+
+# A forest the recipe places (#1825): pines from `[[scatter]]`, thick on the
+# valley's meadow, thinning up the dirt toward the ridge and none on its
+# top band, kept off the steeps. No entity in the scene names a tree.
+[[case]]
+name = "terrain-forest"
+scene = "packages/terrain/goldens/scenes/forest.scene.toml"
+args = ["--no-grid"]

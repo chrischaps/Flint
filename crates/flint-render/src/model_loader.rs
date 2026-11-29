@@ -42,6 +42,7 @@ pub struct ModelLoadResult {
 /// Where a scene's models and textures are found: the project's one asset
 /// search (ADR 0114) from the scene's directory, after anything a host
 /// resolved by other means.
+#[derive(Clone)]
 pub struct ModelLoadConfig {
     /// The project the scene belongs to. Its resolver does the file search.
     pub project: Project,

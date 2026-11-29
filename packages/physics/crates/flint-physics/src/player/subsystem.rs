@@ -3,7 +3,7 @@
 //! physics for by name until then, in the same order (the module's table,
 //! `super`).
 
-use super::colliders::{self, Colliders};
+use super::colliders::Colliders;
 use super::module::{BodyPush, SetGravity, PHYSICS, PHYSICS_2D};
 use super::nav_module::NAV;
 use crate::{of_mut, CollisionLayers, PhysicsSystem, StaticHeightfield};
@@ -77,7 +77,7 @@ fn enter_scene(ctx: &mut SceneCtx) {
     }
     // The project's collision layers and the mesh colliders' triangles,
     // before physics makes the scene's bodies (each a frame note, #1092)
-    frame_notes::timed(NoteKind::PhysicsBuild, String::new, || prepare(ctx));
+    frame_notes::timed(NoteKind::PhysicsBuild, String::new, || prepare(ctx, true));
     // The scene's gravity, over the project's, over Earth's (#1774): at the
     // entry only, so a chunk's load keeps what a script set since
     let project = ctx.project.physics_gravity.map(|g| g.get());
@@ -95,8 +95,10 @@ fn enter_scene(ctx: &mut SceneCtx) {
 
 /// The project's layers, then the triangles of the mesh colliders the last
 /// `scene_read` found: a made mesh's, else its model file's. A model a
-/// maker is still making waits quietly for its triangles.
-fn prepare(ctx: &mut SceneCtx) {
+/// maker is still making waits quietly for its triangles. The search is
+/// kept for what spawns later (#1777); a scene's entry (`entering`) forgets
+/// the last scene's files.
+fn prepare(ctx: &mut SceneCtx, entering: bool) {
     let layers = CollisionLayers::new(&ctx.project.physics_layers).unwrap_or_else(|e| {
         // The manifest's reader refuses these first; a project made in
         // code might not have been
@@ -111,13 +113,11 @@ fn prepare(ctx: &mut SceneCtx) {
     // for the runtime meshes the renderer already holds
     let colliders = ctx.resources.get_or_insert_with(Colliders::default);
     colliders.walk_again();
+    colliders.keep_search(ctx.model_config, entering);
     let requests = std::mem::take(&mut colliders.requests);
-    if requests.is_empty() {
+    if requests.is_empty() || ctx.model_config.is_none() {
         return;
     }
-    let Some(config) = ctx.model_config else {
-        return;
-    };
     // A model still being made (procgen's queue, `ProcGenMode::Deferred`)
     // has no triangles yet: they come when it's made
     let (queued, requests): (Vec<_>, Vec<_>) = {
@@ -128,11 +128,11 @@ fn prepare(ctx: &mut SceneCtx) {
             .partition(|(_, asset)| makers.iter().any(|maker| maker.pending(resources, asset)))
     };
     let made = ctx.resources.remove::<MadeTriangles>().unwrap_or_default();
-    if let Some(physics) = of_mut(ctx.resources) {
+    if let Some((colliders, physics)) = ctx.resources.get_two_mut::<Colliders, PhysicsSystem>() {
         for (entity, _) in &queued {
             physics.expect_collider_mesh(*entity);
         }
-        colliders::hand_over(physics, &requests, config, &made);
+        colliders.hand_over(physics, &requests, &made);
     }
     ctx.resources.insert(made);
 }
@@ -149,6 +149,11 @@ impl PhysicsSubsystem {
         let Some(physics) = of_mut(ctx.resources) else {
             return;
         };
+        // What the change despawned (a rebake's old scatter, #1825); its
+        // new entities' bodies are made at the next sync, as a spawn's are
+        for id in &surfaces.gone {
+            physics.remove_entity(*id);
+        }
         for grid in surfaces.grids {
             physics.remove_entity(grid.entity);
             let field = StaticHeightfield {
@@ -290,7 +295,7 @@ impl Subsystem for PhysicsSubsystem {
         if self.capture {
             return;
         }
-        prepare(ctx);
+        prepare(ctx, false);
         if let Some(physics) = of_mut(ctx.resources) {
             physics.sync_new_entities(ctx.world, spawned);
         }

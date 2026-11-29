@@ -42,7 +42,7 @@ CLAUDE.md asks.
 | **The showcase film** | | | |
 | `flint-examples/film/` | Not here: the film's scenes, shot list, score (`music.py`, `score.py`, `synth.py`) and editor (`cut.py`, `check_cut.py`) are flint-examples' (#984, #1195; its `CLAUDE.md`) | `flint capture`, `flint music render` | numpy, scipy, Pillow, ffmpeg |
 | **The web player** | | | |
-| `play-site/build.py` | Assembles play.chaps.dev from `play-site/games.toml` (#103) | `flint export web` | flint, a trunk build of the player |
+| `play-site/sunprint/` | Sun Prints, the user-style game play.chaps.dev packs from Flint's own tree and the "Web trial" workflow exports at every commit (#430). The site itself is [chrischaps/play.chaps.dev](https://github.com/chrischaps/play.chaps.dev) (#1813) | `flint export web` | flint, a trunk build of the player |
 | `web-touch/ipad.mjs` | Plays a game on an emulated iPad over CDP and reports FROZEN or LIVE (docs/design/web.md) | | Node 22+, Chrome |
 | `web-perf/run.mjs` | The web player's `?perf=1` readout in desktop Chrome, page by page: a JSON and a screenshot per page and a table over them (#381); see its README | `flint export web` (or any site) | Node 22+, Chrome |
 | `phone-perf/` | The web player's frame times on the Pixel 8 Pro (#378); see its README | `flint bundle`, trunk | Node 22+, adb, Chrome on the phone |

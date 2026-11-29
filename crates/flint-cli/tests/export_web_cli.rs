@@ -133,10 +133,13 @@ fn games_export_into_one_site() {
         "line=Out at sea.",
         "--meta",
         "orientation=landscape",
+        "--home",
+        "../",
     ]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(site.join("games/raft/poster.jpg").is_file());
     let games = listing(&site);
+    assert_eq!(games["home"], "../", "a site's front page (#1813)");
     assert_eq!(games["games"].as_array().unwrap().len(), 2);
     assert_eq!(
         games["games"][0]["id"], "lantern-walk",

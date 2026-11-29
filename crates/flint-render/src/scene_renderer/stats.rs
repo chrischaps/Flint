@@ -163,7 +163,10 @@ impl SceneRenderer {
         let sprite_batches = self.sprite2d_batches.len() as u32;
         let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
 
-        let draw_calls = entity_draws
+        // A batch's copies are one draw (#1824)
+        let (instanced_batches, instanced_copies) = self.instancing.scene_drawn;
+        let draw_calls = (entity_draws - instanced_copies.min(entity_draws))
+            + instanced_batches
             + skinned_draws
             + terrain_draws
             + transparent_draws
@@ -184,7 +187,10 @@ impl SceneRenderer {
         // counting only the draws that cast (ADR 0100)
         let cascade_count = self.shadow_views_drawn();
         let shadow_entity_draws = shadow_casters + terrain_draws;
-        let shadow_draw_calls = shadow_entity_draws * cascade_count;
+        // less the batched copies the views drew, plus their batch draws (#1824)
+        let (shadow_batches, shadow_copies) = self.instancing.shadow_drawn;
+        let shadow_draw_calls =
+            (shadow_entity_draws * cascade_count).saturating_sub(shadow_copies) + shadow_batches;
         let shadow_triangles = shadow_caster_triangles * cascade_count;
 
         let style_memory = self.style_target_summary();
@@ -208,6 +214,8 @@ impl SceneRenderer {
             sprite_batches,
             grass_instances: self.grass.instance_count,
             grass_draw_calls,
+            instanced_batches,
+            instanced_copies,
             shadow_draw_calls,
             shadow_triangles,
             gpu_passes: self

@@ -12,6 +12,7 @@
 
 use crate::billboard_pipeline::BillboardPipeline;
 use crate::grass_pipeline::GrassPipeline;
+use crate::instanced_pipeline::InstancedPipelines;
 use crate::ocean_pipeline::OceanPipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::{shared, shared_some};
@@ -28,6 +29,8 @@ use std::sync::Arc;
 /// build on this GPU (their buffers are only made when they did).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present {
+    /// The instanced static draws' (#1824): built on the first batch.
+    pub instanced: bool,
     pub wooze_standard: bool,
     pub terrain_debug: bool,
     pub grass: bool,
@@ -38,6 +41,7 @@ pub(crate) struct Present {
 impl Present {
     /// What a new renderer builds: everything but what waits to be needed.
     pub const NEW: Self = Self {
+        instanced: false,
         wooze_standard: false,
         terrain_debug: false,
         grass: true,
@@ -60,6 +64,9 @@ pub(crate) struct ScenePipelines {
     samples: u32,
     format: wgpu::TextureFormat,
     pub main: Arc<RenderPipeline>,
+    /// Instanced static draws (#1824): built the first frame a scene has
+    /// a batch.
+    pub instanced: Option<Arc<InstancedPipelines>>,
     /// Shallow wooze (#215): built the first frame a draw needs them.
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
@@ -109,6 +116,9 @@ impl ScenePipelines {
         let main = shared(device, "scene: PBR", key, || {
             RenderPipeline::new(device, format, samples, layouts)
         });
+        let instanced = present
+            .instanced
+            .then(|| instanced(device, format, samples, layouts));
         let wooze_standard = present
             .wooze_standard
             .then(|| wooze_standard(device, &main, format, samples));
@@ -194,6 +204,7 @@ impl ScenePipelines {
                 SkyboxPipeline::new(device, format, samples)
             })),
             main,
+            instanced,
             wooze_standard,
             grass,
             ocean,
@@ -232,6 +243,7 @@ impl ScenePipelines {
             samples: _,
             format: _,
             main: _,
+            instanced,
             wooze_standard,
             billboard: _,
             terrain: _,
@@ -243,6 +255,7 @@ impl ScenePipelines {
             skybox: _,
         } = self;
         Present {
+            instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
             terrain_debug: terrain_debug.is_some(),
             grass: grass.is_some(),
@@ -265,6 +278,13 @@ impl ScenePipelines {
         }
     }
 
+    /// Build the instanced static draws' pipelines if not built yet (#1824).
+    pub fn ensure_instanced(&mut self, device: &wgpu::Device, layouts: &SceneLayouts) {
+        if self.instanced.is_none() {
+            self.instanced = Some(instanced(device, self.format, self.samples, layouts));
+        }
+    }
+
     /// Build the terrain's debug views' pipelines if not built yet (#1692).
     pub fn ensure_terrain_debug(&mut self, device: &wgpu::Device) {
         if self.terrain_debug.is_none() {
@@ -274,6 +294,18 @@ impl ScenePipelines {
             }
         }
     }
+}
+
+/// The instanced static draws' pair (#1824), keyed as the PBR set is.
+fn instanced(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    layouts: &SceneLayouts,
+) -> Arc<InstancedPipelines> {
+    shared(device, "scene: PBR instanced", (format, samples), || {
+        InstancedPipelines::new(device, format, samples, layouts)
+    })
 }
 
 /// The terrain's debug views over `terrain`, keyed as it is.

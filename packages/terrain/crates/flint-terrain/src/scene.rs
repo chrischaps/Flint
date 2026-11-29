@@ -21,6 +21,7 @@ use crate::{GrassConfig, Heightmap, Terrain, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_ecs::FlintWorld;
+use flint_geometry::ground::SplatWeights;
 use flint_render::{BoundGrass, BoundScene, SceneRenderer, TerrainSplat};
 use std::path::PathBuf;
 
@@ -39,14 +40,21 @@ pub struct LoadedTerrain {
     /// The recipe it was made from (#1697), as the project's search found
     /// it: what the player's subsystem watches.
     pub spec: Option<PathBuf>,
+    /// Its splat map's weights (#1819), which the ground carries.
+    pub splat: Option<SplatWeights>,
 }
 
 impl LoadedTerrain {
     /// The kernel's ground (#1623): what the host is handed, for physics'
     /// heightfield, `terrain_height` and what `flint render` says.
     pub fn ground(&self) -> flint_geometry::ground::SceneGround {
-        self.terrain
-            .ground(self.entity, &self.name, &self.config, self.offset)
+        self.terrain.ground(
+            self.entity,
+            &self.name,
+            &self.config,
+            self.offset,
+            self.splat.clone(),
+        )
     }
 }
 
@@ -80,12 +88,15 @@ fn first_terrain(
 /// scene on (`flint playtest` without `--render`): physics' heightfield and
 /// `terrain_height` are then the player's to the vertex.
 pub fn read_ground(
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
 ) -> Option<flint_geometry::ground::SceneGround> {
     flint_core::scope!("read_terrain_ground");
     let (entity, name, made) = first_terrain(world, project, scene_dir)?;
+    // What grows on it, as the bind spawns it (#1825): its trunks stand in
+    // a playtest as in a window
+    scatter(world, entity, &name, &made);
     let terrain = Terrain::generate(&made.heightmap, &made.config);
     // Only the position: a terrain is never rotated or scaled
     let pos = world
@@ -96,7 +107,45 @@ pub fn read_ground(
         made.heightmap.width,
         made.heightmap.depth,
     );
-    Some(terrain.ground(entity, &name, &made.config, pos))
+    let splat = made.splat.weights(project, scene_dir).unwrap_or_else(|e| {
+        tracing::warn!("terrain splat map: {e}");
+        None
+    });
+    Some(terrain.ground(entity, &name, &made.config, pos, splat))
+}
+
+/// A terrain's `[[scatter]]` placed and spawned as its children
+/// ([`crate::scatter`]), and said: a line with each rule's count, a warning
+/// for a rule capped and for names already taken. Nothing for a terrain
+/// with no recipe or no rule. Returns the ids spawned.
+pub fn scatter(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+) -> Vec<EntityId> {
+    let (Some(report), Some(recipe)) = (
+        crate::scatter::scatter_made(world, entity, name, made),
+        &made.recipe,
+    ) else {
+        return Vec::new();
+    };
+    for capped in report.scattered.capped.iter().filter(|c| c.by_limit) {
+        tracing::warn!(
+            "Terrain '{name}': scatter rule '{}' stopped at {} placements: a terrain places at most {}",
+            capped.rule,
+            capped.kept,
+            crate::scatter::SCATTER_LIMIT
+        );
+    }
+    if let Some(first) = report.spawned.taken_names.first() {
+        tracing::warn!(
+            "Terrain '{name}': {} scatter placements left out, their names taken (the first: {first})",
+            report.spawned.taken_names.len()
+        );
+    }
+    tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
+    report.spawned.ids
 }
 
 /// Load the first `terrain` entity of `world` into `renderer`: its chunks,
@@ -114,12 +163,15 @@ pub fn bind_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     bound: &mut BoundScene,
 ) -> Option<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
+    // What grows on it (#1825): spawned before the host loads the scene's
+    // models, so they draw, and before physics builds, so they stand
+    scatter(world, entity, &name, &made);
     if let Some(ground) = &bound.grass {
         if made.grass.enabled {
             tracing::warn!(
@@ -198,13 +250,13 @@ pub fn build_terrain(
     // A style_mask on the terrain entity masks its chunks (#310)
     renderer.set_terrain_entity(Some(entity));
 
+    // The weights the ground carries (#1819) and the grass grows over
+    let weights = splat_pixels(&splat, project, scene_dir, grass_free && grass.enabled);
     let mut bound_grass = None;
     if grass_free {
         if grass.enabled {
-            if let Some((rgba, sw, sh)) = splat_pixels(&splat, project, scene_dir) {
-                load_terrain_grass(
-                    renderer, device, queue, &grass, &heightmap, &config, pos, &rgba, sw, sh,
-                );
+            if let Some(w) = &weights {
+                load_terrain_grass(renderer, device, queue, &grass, &heightmap, &config, pos, w);
             }
             // The terrain's grass is in only when its splat map loaded
             if renderer.grass_config().is_some() {
@@ -241,6 +293,7 @@ pub fn build_terrain(
         config,
         offset: pos,
         spec: recipe.map(|r| r.source.path),
+        splat: weights,
     };
     (loaded, bound_grass)
 }
@@ -289,40 +342,35 @@ pub fn grow_terrain_grass(
     let pos = world
         .view(entity, comp::TRANSFORM)
         .vec3("position", [0.0; 3]);
-    let Some((rgba, sw, sh)) = splat_pixels(&splat, &scope.project, scene_dir) else {
+    let Some(weights) = splat_pixels(&splat, &scope.project, scene_dir, true) else {
         return false;
     };
     load_terrain_grass(
-        renderer, device, queue, grass, heightmap, &config, pos, &rgba, sw, sh,
+        renderer, device, queue, grass, heightmap, &config, pos, &weights,
     );
     renderer.grass_config().is_some()
 }
 
-/// The splat map's RGBA8 weights and size, which the grass grows over: the
-/// bake's, or the file's (warned when it doesn't read, and then none).
+/// The splat map's weights: the bake's, or the file's. When the grass
+/// `needs` them, one that doesn't read, or isn't there, is warned.
 fn splat_pixels(
     splat: &SplatMap,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-) -> Option<(Vec<u8>, u32, u32)> {
-    match splat {
-        SplatMap::Baked(maps) => Some((maps.splat.clone(), maps.resolution, maps.resolution)),
-        SplatMap::File(name) => {
-            let path = project.file_or_beside("terrain splat map", name, scene_dir);
-            match flint_render::open_image(&path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    Some((rgba.into_raw(), w, h))
-                }
-                Err(_) => {
-                    tracing::warn!("Grass enabled but splat map not found at {path:?}");
-                    None
-                }
+    needs: bool,
+) -> Option<SplatWeights> {
+    match splat.weights(project, scene_dir) {
+        Ok(Some(weights)) => Some(weights),
+        Ok(None) => {
+            if needs {
+                tracing::warn!("Grass enabled but the terrain has no splat map");
             }
+            None
         }
-        SplatMap::None => {
-            tracing::warn!("Grass enabled but the terrain has no splat map");
+        Err(e) => {
+            if needs {
+                tracing::warn!("Grass enabled but the splat map didn't read: {e}");
+            }
             None
         }
     }
@@ -338,9 +386,7 @@ fn load_terrain_grass(
     heightmap: &Heightmap,
     config: &TerrainConfig,
     pos: [f32; 3],
-    splat_rgba: &[u8],
-    sw: u32,
-    sh: u32,
+    splat: &SplatWeights,
 ) {
     renderer.load_grass(
         device,
@@ -349,9 +395,9 @@ fn load_terrain_grass(
         &heightmap.clone_heights(),
         heightmap.width,
         heightmap.depth,
-        splat_rgba,
-        sw,
-        sh,
+        &splat.rgba,
+        splat.width,
+        splat.height,
         pos,
         config.width,
         config.depth,

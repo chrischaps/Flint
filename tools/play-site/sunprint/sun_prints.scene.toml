@@ -13,7 +13,7 @@
 #   flint render tools/play-site/sunprint/sun_prints.scene.toml --output print.png
 #   flint render tools/play-site/sunprint/sun_prints.scene.toml --style cyanotype:strength=0
 #   cargo run --bin flint -- play tools/play-site/sunprint/sun_prints.scene.toml
-#   flint export web tools/play-site/sunprint     # the site's build: tools/play-site/games.toml
+#   flint export web tools/play-site/sunprint     # what play.yml's web trial runs, and play.chaps.dev's build
 
 [scene]
 name = "Sun Prints"

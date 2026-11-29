@@ -13,6 +13,11 @@
 //! [`ShadowDrawUniforms`](crate::shadow::ShadowDrawUniforms) in the shadow pass's.
 //! Normals aren't bent: at a few centimetres over a metre, it's about a degree or
 //! two of shading for three times the noise.
+//!
+//! It stays in the core, not in the living package (ADR 0141 decision 4, #1743).
+//! A woozy draw is a vertex stage under the core's own kinds, and every
+//! depth-matched pass (shadow, style mask, veils, selection) needs the stage the
+//! scene drew with. So it takes only plain data from `flint_core::field_frame`.
 
 use crate::gpu_counts::CountedDevice;
 use crate::TrustedShader;

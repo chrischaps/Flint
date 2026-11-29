@@ -133,6 +133,11 @@ pub(super) struct DrawItem {
     /// skinned mesh casts only when it is translucent for its soft edge).
     pub casts_shadow: bool,
     cull: Cull,
+    /// Its place in an instanced batch (#1824), set after each extraction
+    /// (`Instancing::group`): an opaque static that shares its mesh and
+    /// material with another. The item still answers every pass as itself;
+    /// the main and shadow passes draw its batch once in its place.
+    pub instance: Option<super::instancing::Member>,
     pub draw: Draw,
 }
 
@@ -144,6 +149,7 @@ impl DrawItem {
             vertex: VertexStage::Plain,
             casts_shadow,
             cull: Cull::default(),
+            instance: None,
             draw,
         }
     }
@@ -463,6 +469,11 @@ impl DrawList {
         }
     }
 
+    /// Whether a frame debugger's controls are on this frame (#1089).
+    pub fn has_controls(&self) -> bool {
+        self.controls.is_some()
+    }
+
     /// The controls' draw limit, when it is `pass`'s (#1204).
     pub fn limit_of(&self, pass: super::SteppedPass) -> Option<usize> {
         let l = self.controls.as_ref()?.limit?;
@@ -546,6 +557,25 @@ impl DrawList {
         }
     }
 
+    /// Mark an instanced batch's draw (#1824) by the member it is drawn
+    /// at and its copies (`tree_0012 · Instanced x412`).
+    pub fn mark_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        label: &mut crate::gpu_labels::DrawLabel,
+        lead: &DrawItem,
+        copies: usize,
+    ) {
+        let name = lead.entity.and_then(|id| self.names.get(&id));
+        let id = lead.entity.map(|id| id.0);
+        let who: &dyn std::fmt::Display = match (&name, &id) {
+            (Some(name), _) => name,
+            (None, Some(id)) => id,
+            (None, None) => &"(no entity)",
+        };
+        label.mark(pass, format_args!("{who} · Instanced x{copies}"));
+    }
+
     /// Empty the layers extraction fills, keeping their allocations.
     pub fn clear_extracted(&mut self) {
         for layer in Layer::ALL.into_iter().filter(|l| l.extracted()) {
@@ -561,6 +591,10 @@ impl DrawList {
 
     pub fn layer(&self, layer: Layer) -> &[DrawItem] {
         &self.layers[layer.index()]
+    }
+
+    pub fn layer_mut(&mut self, layer: Layer) -> &mut Vec<DrawItem> {
+        &mut self.layers[layer.index()]
     }
 
     /// How many items there are, in every layer and kind.
