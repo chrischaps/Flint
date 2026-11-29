@@ -271,6 +271,7 @@ impl TerrainEditApp {
             texture_tile: self.spec.textures.texture_tile,
             splat_map_path: String::new(),
             layer_textures: self.spec.layer_paths(),
+            layer_surfaces: Default::default(),
             metallic: self.spec.textures.metallic,
             roughness: self.spec.textures.roughness,
             grass: None,
@@ -301,6 +302,7 @@ impl TerrainEditApp {
                 &splat_data,
                 resolution,
                 &layer_paths,
+                &self.spec.layer_surfaces(),
                 &spec_dir,
             );
         }
@@ -320,6 +322,7 @@ impl TerrainEditApp {
             texture_tile: self.spec.textures.texture_tile,
             splat_map_path: String::new(),
             layer_textures: self.spec.layer_paths(),
+            layer_surfaces: Default::default(),
             metallic: self.spec.textures.metallic,
             roughness: self.spec.textures.roughness,
             grass: None,
@@ -1608,8 +1611,8 @@ fn render_texture_layer_ui(
             }
         } else if ui.small_button("+").clicked() {
             *layer = Some(crate::spec::TextureLayer {
-                path: String::new(),
                 label: format!("Layer {idx}"),
+                ..Default::default()
             });
             dirty = true;
         }

@@ -18,6 +18,11 @@ struct TerrainUniforms {
     // Chunks along x and z, so `fs_wire` can find a chunk's border in the
     // terrain-wide UV.
     chunks: vec2<f32>,
+    // Each layer's surface past its colour (#1823), read by the layered
+    // stages alone: its roughness (its own, else the terrain's) and its
+    // LAYER_NORMAL / LAYER_TRIPLANAR bits.
+    layer_roughness: vec4<f32>,
+    layer_flags: vec4<u32>,
 };
 
 // Bind group 1: Terrain material
@@ -48,6 +53,20 @@ var layer2_sampler: sampler;
 var layer3_texture: texture_2d<f32>;
 @group(1) @binding(10)
 var layer3_sampler: sampler;
+
+// The layers' normal maps (#1823), linear, sharing one repeating sampler.
+// Bound for every terrain (a missing one flat); sampled only by the layered
+// stages, and only for a layer whose LAYER_NORMAL bit is set.
+@group(1) @binding(11)
+var layer0_normal: texture_2d<f32>;
+@group(1) @binding(12)
+var layer1_normal: texture_2d<f32>;
+@group(1) @binding(13)
+var layer2_normal: texture_2d<f32>;
+@group(1) @binding(14)
+var layer3_normal: texture_2d<f32>;
+@group(1) @binding(15)
+var normal_sampler: sampler;
 
 // Bind group 2: Lights + shadows (light_bindings.wgsl)
 
@@ -190,4 +209,155 @@ fn fs_wire(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0, 0.45, 0.08, 1.0);
     }
     return vec4<f32>(0.015, 0.02, 0.03, 0.6);
+}
+
+// --- Layered surfaces (#1823) ----------------------------------------------
+//
+// A terrain whose layers ask for more than a colour (a normal map, a
+// roughness of its own, triplanar) draws through `fs_layered` and, in the
+// debug views, `fs_debug_layered` (`TerrainFeature` picks them by
+// `TerrainRenderer::layered`). Every other terrain draws through `fs_main`
+// above, untouched, so its pixels are the ones it always had.
+//
+// Each layer's texture is sampled at the world position times
+// `texture_tile / 100`, as `fs_main` samples it: from above (x, z), or, with
+// LAYER_TRIPLANAR, from all three axes blended by the surface's normal, the
+// top plane's coordinates the planar ones, so a triplanar layer on flat
+// ground draws what a planar one does. On the side planes the image's up is
+// the world's up. A normal map is green up (OpenGL's, glTF's): its x leans
+// the surface toward +u, its y toward the image's top, and the lean is laid
+// on the geometric normal (UDN: the map's x and y added in the plane's own
+// axes), weighted by the splat as the colours are, then normalized.
+
+const LAYER_NORMAL: u32 = 1u;
+const LAYER_TRIPLANAR: u32 = 2u;
+
+// How much each axis's plane counts at a surface of normal N: sharpened, so
+// a slope takes the top plane and a cliff its side plane, with a short
+// blend at the turn.
+fn triplanar_weights(N: vec3<f32>) -> vec3<f32> {
+    let w = pow(abs(N), vec3<f32>(4.0));
+    return w / (w.x + w.y + w.z);
+}
+
+// A layer's colour at tiled position `p`.
+fn layer_color(t: texture_2d<f32>, s: sampler, flags: u32, p: vec3<f32>, w: vec3<f32>) -> vec3<f32> {
+    if ((flags & LAYER_TRIPLANAR) != 0u) {
+        let x = textureSample(t, s, vec2<f32>(p.z, -p.y)).rgb;
+        let y = textureSample(t, s, p.xz).rgb;
+        let z = textureSample(t, s, vec2<f32>(p.x, -p.y)).rgb;
+        return x * w.x + y * w.y + z * w.z;
+    }
+    return textureSample(t, s, p.xz).rgb;
+}
+
+// The map's lean at `uv`, in the plane whose u runs along `T` and v along
+// `B` (world directions): green up is toward -v, the image's top.
+fn map_lean(t: texture_2d<f32>, uv: vec2<f32>, T: vec3<f32>, B: vec3<f32>) -> vec3<f32> {
+    let m = textureSample(t, normal_sampler, uv).xy * 2.0 - 1.0;
+    return m.x * T - m.y * B;
+}
+
+// A layer's lean of the geometric normal, zero without a normal map.
+fn layer_lean(t: texture_2d<f32>, flags: u32, p: vec3<f32>, w: vec3<f32>) -> vec3<f32> {
+    if ((flags & LAYER_NORMAL) == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let X = vec3<f32>(1.0, 0.0, 0.0);
+    let Y = vec3<f32>(0.0, 1.0, 0.0);
+    let Z = vec3<f32>(0.0, 0.0, 1.0);
+    // The top plane: u along +x, v along +z
+    let top = map_lean(t, p.xz, X, Z);
+    if ((flags & LAYER_TRIPLANAR) != 0u) {
+        // The side planes: u along +z or +x, v down the world's y
+        let side_x = map_lean(t, vec2<f32>(p.z, -p.y), Z, -Y);
+        let side_z = map_lean(t, vec2<f32>(p.x, -p.y), X, -Y);
+        return side_x * w.x + top * w.y + side_z * w.z;
+    }
+    return top;
+}
+
+// What a layered terrain is at a fragment: the splat's blend of the layers'
+// colours, normals and roughness.
+struct LayeredSurface {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+};
+
+fn layered_surface(in: VertexOutput, N: vec3<f32>) -> LayeredSurface {
+    let splat = textureSample(splat_texture, splat_sampler, in.uv);
+    let total = max(splat.r + splat.g + splat.b + splat.a, 0.001);
+    let p = in.world_pos * terrain.texture_tile / 100.0;
+    let w = triplanar_weights(N);
+    let f = terrain.layer_flags;
+
+    let c0 = layer_color(layer0_texture, layer0_sampler, f.x, p, w);
+    let c1 = layer_color(layer1_texture, layer1_sampler, f.y, p, w);
+    let c2 = layer_color(layer2_texture, layer2_sampler, f.z, p, w);
+    let c3 = layer_color(layer3_texture, layer3_sampler, f.w, p, w);
+
+    let lean = layer_lean(layer0_normal, f.x, p, w) * splat.r
+        + layer_lean(layer1_normal, f.y, p, w) * splat.g
+        + layer_lean(layer2_normal, f.z, p, w) * splat.b
+        + layer_lean(layer3_normal, f.w, p, w) * splat.a;
+
+    var out: LayeredSurface;
+    out.albedo = (c0 * splat.r + c1 * splat.g + c2 * splat.b + c3 * splat.a) / total;
+    out.normal = normalize(N + lean / total);
+    out.roughness = max(dot(splat, terrain.layer_roughness) / total, 0.04);
+    return out;
+}
+
+@fragment
+fn fs_layered(in: VertexOutput) -> @location(0) vec4<f32> {
+    let geo = normalize(in.normal);
+    let surface = layered_surface(in, geo);
+    let N = surface.normal;
+    let V = normalize(transform.camera_pos - in.world_pos);
+    let n_dot_v = max(dot(N, V), 0.0);
+    let albedo = surface.albedo;
+    let metallic = terrain.metallic;
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let view_depth = length(transform.camera_pos - in.world_pos);
+
+    // The geometric normal for the shadows' offset, the mapped one to shade
+    var color = direct_light(in.world_pos, geo, N, V, albedo, f0, metallic, surface.roughness,
+        n_dot_v, view_depth, in.clip_position.xy);
+
+    let sky_weight = dot(N, vec3<f32>(0.0, 1.0, 0.0)) * 0.5 + 0.5;
+    let ambient = mix(lights.ambient_ground.rgb, lights.ambient_sky.rgb, sky_weight) * albedo;
+    color = color + ambient;
+
+    if (terrain.enable_tonemapping == 1u) {
+        color = aces_filmic(color);
+    }
+    return vec4<f32>(color, 1.0);
+}
+
+// `fs_debug` for a layered terrain: the normals view shows the mapped
+// normal, metal/rough the layers' roughness, unlit the layered colour.
+@fragment
+fn fs_debug_layered(in: VertexOutput) -> @location(0) vec4<f32> {
+    let dm = terrain.debug_mode;
+    let surface = layered_surface(in, normalize(in.normal));
+    if (dm == 1u) {
+        return vec4<f32>(surface.normal * 0.5 + 0.5, 1.0);
+    }
+    if (dm == 2u) {
+        let linear = pow(in.clip_position.z, 0.4);
+        return vec4<f32>(vec3<f32>(linear), 1.0);
+    }
+    if (dm == 3u) {
+        let freq = 8.0;
+        let cx = floor(in.uv.x * freq);
+        let cy = floor(in.uv.y * freq);
+        let checker = ((cx + cy) % 2.0 + 2.0) % 2.0;
+        let col = mix(vec3<f32>(0.15, 0.15, 0.15), vec3<f32>(0.95, 0.55, 0.95), checker);
+        return vec4<f32>(col, 1.0);
+    }
+    if (dm == 5u) {
+        return vec4<f32>(terrain.metallic, surface.roughness, 0.0, 1.0);
+    }
+    return vec4<f32>(surface.albedo, 1.0);
 }

@@ -2555,6 +2555,7 @@ fn a_sculpted_terrain_reloads_its_chunks() {
         texture_tile: 1.0,
         splat_map_path: String::new(),
         layer_textures: Default::default(),
+        layer_surfaces: Default::default(),
         metallic: 0.0,
         roughness: 0.8,
         grass: None,
@@ -2616,6 +2617,7 @@ fn a_sculpted_terrain_reloads_its_chunks() {
             &[255, 0, 0, 255],
             1,
             &config.layer_textures,
+            &config.layer_surfaces,
             std::path::Path::new("."),
         );
     };

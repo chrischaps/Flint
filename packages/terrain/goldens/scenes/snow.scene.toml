@@ -1,0 +1,66 @@
+# Snow you can read (#1823): powder and ice side by side under one low
+# sun, wind ripples on the powder, and a rock cliff of about 60 degrees
+# along the slope's right side, drawn triplanar, so its strata stand up
+# instead of smearing down it.
+# The maps and textures are tests/fixtures/scenes/terrain/snow/, which
+# make_snow.py there makes.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/snow.scene.toml --output snow.png --no-grid
+#   ... --pitch 0 --distance 40 --yaw 0     (the cliff face on)
+#
+# Layer 0 is the powder (rough, rippled), 1 the ice (glossy: it takes the
+# sun's sheen where the powder only brightens), 2 the cliff's rock.
+
+[scene]
+name = "Snow You Can Read"
+version = "1.0"
+description = "Powder, an ice chute and a triplanar cliff under a low sun (#1823)"
+
+[camera]
+position = [12.0, 18.0, -64.0]
+target = [-6.0, 10.0, 10.0]
+fov = 55.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.70, 0.78, 0.90]
+fog_density = 0.0018
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.26, 0.58, 1.0]
+horizon_color = [0.66, 0.76, 0.90, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+# Low and ahead, a little right, about 24 degrees up: it rakes the ripples,
+# lights the cliff's face (to the left, facing -x) and lies where the view
+# reflects off the ice chute, so the ice glints and the powder beside it
+# only brightens
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.35, 0.40, 0.85]
+color = [1.0, 0.93, 0.84]
+intensity = 3.0
+
+[entities.slope]
+archetype = "terrain"
+[entities.slope.transform]
+position = [-60, 0, -60]
+[entities.slope.terrain]
+heightmap = "../../../../tests/fixtures/scenes/terrain/snow/height.png"
+splat_map = "../../../../tests/fixtures/scenes/terrain/snow/splat.png"
+width = 120.0
+depth = 120.0
+height_scale = 40.0
+chunk_resolution = 32
+texture_tile = 12.0
+roughness = 0.9
+layer0_texture = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+layer0_normal = "../../../../tests/fixtures/scenes/terrain/snow/ripples_normal.png"
+layer0_roughness = 0.95
+layer1_texture = "../../../../tests/fixtures/scenes/terrain/snow/ice.png"
+layer1_roughness = 0.18
+layer2_texture = "../../../../tests/fixtures/scenes/terrain/snow/strata.png"
+layer2_triplanar = true

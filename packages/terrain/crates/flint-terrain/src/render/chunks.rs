@@ -10,7 +10,11 @@
 //! three, the brush-sculpt `reload_terrain_geometry` too, make the chunk
 //! draws in [`TerrainRenderer::upload_chunks`] (#918).
 
-use super::pipeline::{TerrainDrawCall, TerrainFrameFlags, TerrainPipeline, TerrainUniforms};
+use super::pipeline::{
+    normal_binding, TerrainDrawCall, TerrainFrameFlags, TerrainLayerUniforms, TerrainPipeline,
+    TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR, NORMAL_SAMPLER,
+};
+use crate::terrain::LayerSurface;
 use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
@@ -43,6 +47,14 @@ const LAYERS: [&str; 4] = [
     "terrain_layer2",
     "terrain_layer3",
 ];
+/// The texture cache's names for the layers' normal maps (#1823). Each
+/// says `normal`, so the cache loads it linear (`is_data_map_name`).
+const NORMALS: [&str; 4] = [
+    "terrain_layer0_normal",
+    "terrain_layer1_normal",
+    "terrain_layer2_normal",
+    "terrain_layer3_normal",
+];
 
 /// The terrain's chunk draws, the material they share, and the entity it
 /// belongs to. Empty until a loader runs; `clear` empties it again.
@@ -70,6 +82,12 @@ pub(crate) struct TerrainRenderer {
     /// Chunks along x and z (`TerrainChunk::grid_pos`'s extent), which the
     /// wire's chunk borders read.
     pub(crate) grid: [f32; 2],
+    /// Whether a layer asks for more than its colour (#1823): the chunks
+    /// then draw through `fs_layered`, else through `fs_main` as before.
+    pub(crate) layered: bool,
+    /// Each layer's own roughness, `None` the terrain's: what a run-time
+    /// material change lays the terrain's under (`set_material`).
+    pub(crate) layer_roughness: [Option<f32>; 4],
 }
 
 /// One triangle list the terrain's chunks are drawn with, and its edges.
@@ -98,12 +116,13 @@ impl TerrainRenderer {
         roughness: f32,
         splat: TerrainSplat<'_>,
         layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
     ) {
         // A terrain loaded again (its recipe rebaked, #1697, or another
         // scene's) takes its own maps, not the cache's last ones
         tc.remove_texture(SPLAT);
-        for name in LAYERS {
+        for name in LAYERS.into_iter().chain(NORMALS) {
             tc.remove_texture(name);
         }
 
@@ -138,8 +157,19 @@ impl TerrainRenderer {
                 }
             }
         }
+        // The normal maps with their mips: ripples seen down a long slope
+        // would sparkle from a single level
+        for (name, surface) in NORMALS.iter().zip(surfaces) {
+            if !surface.normal.is_empty() {
+                if let Some(path) = find("terrain layer normal map", &surface.normal) {
+                    if let Err(e) = tc.load_file_mipmapped(device, queue, name, &path) {
+                        tracing::warn!("terrain layer normal map: {e}");
+                    }
+                }
+            }
+        }
 
-        self.upload_material(device, tp, tc, texture_tile, metallic, roughness);
+        self.upload_material(device, tp, tc, texture_tile, metallic, roughness, surfaces);
         self.total_chunks = chunks.len() as u32;
         self.upload_chunks(device, transform_layout, chunks, transform);
 
@@ -168,6 +198,7 @@ impl TerrainRenderer {
         splat_data: &[u8],
         splat_res: u32,
         layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
         spec_dir: &Path,
     ) {
         tc.remove_texture(SPLAT);
@@ -183,8 +214,17 @@ impl TerrainRenderer {
                 }
             }
         }
+        for (name, surface) in NORMALS.iter().zip(surfaces) {
+            tc.remove_texture(name);
+            if !surface.normal.is_empty() {
+                let path = spec_dir.join(&surface.normal);
+                if vfs::exists(&path) {
+                    let _ = tc.load_file_mipmapped(device, queue, name, &path);
+                }
+            }
+        }
 
-        self.upload_material(device, tp, tc, texture_tile, metallic, roughness);
+        self.upload_material(device, tp, tc, texture_tile, metallic, roughness, surfaces);
         self.total_chunks = chunks.len() as u32;
         self.upload_chunks(device, transform_layout, chunks, transform);
     }
@@ -203,7 +243,9 @@ impl TerrainRenderer {
 
     /// The material every chunk shares: the terrain uniforms and the splat
     /// and layer textures as the cache holds them, a missing one drawn
-    /// white. Replaces the material buffer and bind group.
+    /// white (a missing normal map flat, and its flag left off). Replaces
+    /// the material buffer and bind group.
+    #[allow(clippy::too_many_arguments)]
     fn upload_material(
         &mut self,
         device: &wgpu::Device,
@@ -212,13 +254,29 @@ impl TerrainRenderer {
         texture_tile: f32,
         metallic: f32,
         roughness: f32,
+        surfaces: &[LayerSurface; 4],
     ) {
+        self.layered = surfaces.iter().any(|s| !s.is_plain());
+        self.layer_roughness = surfaces.each_ref().map(|s| s.roughness);
+        let flags = std::array::from_fn(|i| {
+            let normal = textures.get(NORMALS[i]).is_some();
+            (if normal { LAYER_NORMAL } else { 0 })
+                | (if surfaces[i].triplanar {
+                    LAYER_TRIPLANAR
+                } else {
+                    0
+                })
+        });
         let uniforms = TerrainUniforms {
             texture_tile,
             metallic,
             roughness,
             // Tonemapping, the debug view and the chunk grid: written each frame
             frame: TerrainFrameFlags::default(),
+            layers: TerrainLayerUniforms {
+                roughness: self.layer_roughness(roughness),
+                flags,
+            },
         };
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Terrain Uniform Buffer"),
@@ -248,6 +306,23 @@ impl TerrainRenderer {
                 resource: wgpu::BindingResource::Sampler(&tex.sampler),
             });
         }
+        // The normal maps (#1823), a missing one flat; their one sampler is
+        // the first loaded one's (each is made alike: repeating, mipmapped)
+        let normal = |name| textures.get(name).unwrap_or(&textures.default_normal);
+        for (i, name) in NORMALS.into_iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: normal_binding(i as u32),
+                resource: wgpu::BindingResource::TextureView(&normal(name).view),
+            });
+        }
+        let sampler = NORMALS
+            .into_iter()
+            .find_map(|name| textures.get(name))
+            .unwrap_or(&textures.default_normal);
+        entries.push(wgpu::BindGroupEntry {
+            binding: NORMAL_SAMPLER,
+            resource: wgpu::BindingResource::Sampler(&sampler.sampler),
+        });
         let bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
             layout: &pipeline.material_bind_group_layout,
             entries: &entries,
@@ -256,6 +331,12 @@ impl TerrainRenderer {
 
         self.material_buffer = Some(buffer);
         self.material_bind_group = Some(bind_group);
+    }
+
+    /// Each layer's roughness with the terrain's at `roughness`: a layer's
+    /// own where it has one.
+    pub(crate) fn layer_roughness(&self, roughness: f32) -> [f32; 4] {
+        self.layer_roughness.map(|r| r.unwrap_or(roughness))
     }
 
     /// One draw per chunk, placed by `transform`: its vertex, index and
@@ -389,6 +470,8 @@ impl TerrainRenderer {
         self.entity = None;
         self.material_bind_group = None;
         self.material_buffer = None;
+        self.layered = false;
+        self.layer_roughness = [None; 4];
     }
 }
 
