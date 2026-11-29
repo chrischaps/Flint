@@ -29,7 +29,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     styled: false,
     selectable: true,
     wooze: false,
-    wires: false,
+    wireframe: Lines::None,
 }];
 
 const WGSL: &str = r#"

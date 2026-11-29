@@ -61,7 +61,6 @@ pub(crate) struct FeatureSet {
 /// The core's own parts at a band's ranks, in the scene pass's order.
 fn reserved(band: Band) -> Option<Slot> {
     Some(match band {
-        Band::Ground(10) => Slot::Layer(Layer::Terrain),
         Band::Ground(20) => Slot::Grass,
         Band::Water(10) => Slot::Water,
         Band::Sprites(10) => Slot::Sprites,
@@ -605,7 +604,7 @@ impl super::SceneRenderer {
                 queue,
                 layouts: FeatureSet::layouts(layouts),
                 meshes: mesh_cache,
-                debug_mode: debug_state.mode,
+                debug: debug_state.mode,
                 sink: ItemSink {
                     kinds: items,
                     answers: &kinds[range.clone()],
@@ -1030,7 +1029,7 @@ mod tests {
             styled: false,
             selectable: false,
             wooze: false,
-            wires: false,
+            wireframe: Lines::None,
         }
     }
 
@@ -1067,7 +1066,6 @@ mod tests {
         assert_eq!(
             slots,
             [
-                Slot::Layer(L::Terrain),
                 Slot::Kind(0),
                 Slot::Grass,
                 Slot::Water,
@@ -1088,14 +1086,14 @@ mod tests {
 
     #[test]
     fn a_taken_rank_or_label_leaves_the_feature_out() {
-        static ON_TERRAIN: [KindAnswers; 1] = [kind("mine", Band::Ground(10))];
+        static ON_GRASS: [KindAnswers; 1] = [kind("mine", Band::Ground(20))];
         static FIRST: [KindAnswers; 1] = [kind("first", Band::Opaque(50))];
         static SECOND: [KindAnswers; 1] = [kind("second", Band::Opaque(50))];
         static SAME_LABEL: [KindAnswers; 1] = [kind("First", Band::Opaque(60))];
         let set = FeatureSet::new(vec![
             Box::new(Ranked {
-                name: "on terrain",
-                kinds: &ON_TERRAIN,
+                name: "on grass",
+                kinds: &ON_GRASS,
                 places: &[],
             }),
             Box::new(Ranked {

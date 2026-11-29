@@ -143,13 +143,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
     use crate::pipeline::BlendMode;
     let bools = [false, true];
     let modes = [BlendMode::Alpha, BlendMode::Additive, BlendMode::Multiply];
-    let mut main = vec![
-        MainPipe::Terrain,
-        MainPipe::TerrainDebug,
-        MainPipe::TerrainUnderLines,
-        MainPipe::Line,
-        MainPipe::Billboard,
-    ];
+    let mut main = vec![MainPipe::Line, MainPipe::Billboard];
     for woozy in bools {
         for double_sided in bools {
             main.push(MainPipe::Mesh {
@@ -191,8 +185,8 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    // The particles' four are their feature's since #1738; #1824 added the
-    // instanced pair to each pass; the skinned meshes' and echoes' thirteen
-    // are the rig's since #1744
-    assert_eq!(names.len(), 17 + 10);
+    // The particles' four are their feature's since #1738, the terrain's
+    // three since #1740, the skinned meshes' and echoes' thirteen the rig's
+    // since #1744; #1824 added the instanced pair to each pass
+    assert_eq!(names.len(), 14 + 10);
 }

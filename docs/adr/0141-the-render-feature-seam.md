@@ -372,9 +372,14 @@ the move needed:
    the drift into its kept transform slot, and redraws it woozy in every
    pass. `WoozePipelineSet::skinned` is public so rig builds its woozy set
    over the core's `vs_skinned_wooze`.
-5. **`KindAnswers::wires`** and **`PassKind::Wires`**: the wireframe views
-   (overlay and wireframe-only) hand such a kind's items to its feature for
-   their posed edges.
+5. **`Lines::Meshes`**, a third answer to #1740's `KindAnswers::wireframe`:
+   the wireframe views (overlay and wireframe-only) hand such a kind's items
+   to its feature for their posed edges through `PassKind::Wireframe`
+   (`depth_first` false), every item, drawn or not, where the core drew its
+   skinned edges: right after the meshes' lines in both views, so before an
+   `Own` kind's in the overlay and last in the wireframe-only view. `Own`
+   (terrain's) draws first there, so rig answering it would have reordered
+   the lines.
 6. **The model material and bind cache, lent** (`feature::mesh`,
    `PrepareCx::model_material`, `mesh_binds`, `shared_material`,
    `MeshRef::kept`): a feature that draws a model's meshes reads a
@@ -615,6 +620,24 @@ golden is byte-identical. Four amendments, each the least the move needed:
 What it doesn't do yet, filed for this epic: a feature kind's scene draws
 are untimed by `--draw-times` and left out of the overdraw view
 (`draw_kind` skips both), which the core's particle layer had.
+
+**As built (#1740): terrain, the first `AsMesh` kind.**
+`flint_terrain::render::TerrainFeature` is one kind, `Terrain` at
+`Ground(10)` (the core's old rank, freed in `RESERVED_RANKS`): an item a
+chunk, `Cull::Bounds`, `shadow` and `geometry` `AsMesh` through its
+`MeshRef`, styled, selectable, no input (the binder loads it through
+`feature_mut`). Its WGSL composes the prelude into the bytes `wgsl!` made.
+Every golden is byte-identical (134 cases), and 44 of 44 A/B images
+against main's binary. Two amendments:
+
+1. **A kind's lines** (`KindAnswers::wireframe: Lines`, `None | Own`):
+   the wireframe views hand an `Own` kind its drawn items through
+   `draw_items(PassKind::Wireframe { depth_first }, ..)` (terrain's chunk
+   edges, #1692).
+2. **The debug view in the contexts** (`PrepareCx::debug`,
+   `CameraCx::debug`): terrain builds its debug views at `prepare` the
+   first frame one meets it and picks them at its draw. (`debug_mode`'s
+   `as_u32` is 0 for the wireframe views, so the enum is lent.)
 
 ### 10. Quality keys, F4 rows and GPU timer scopes
 

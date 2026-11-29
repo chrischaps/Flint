@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::render::TerrainFeature;
 use crate::spec::{
     BlendMode, ErosionKind, ErosionLayer, FalloffBlend, FalloffLayer, FalloffShape, FlattenLayer,
     FlattenMode, HeightLayer, NoiseLayer, NoiseType, SeedMode, SplatFallback, SplatRule,
@@ -96,6 +97,7 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
         window: None,
         render_context: None,
         scene_renderer: None,
+        world: flint_ecs::FlintWorld::new(),
         camera: Camera::new(),
 
         // Input
@@ -156,6 +158,8 @@ pub struct TerrainEditApp {
     /// The host's GPU (#712)
     render_context: Option<Gpu>,
     scene_renderer: Option<SceneRenderer>,
+    /// The renderer's world: nothing, the terrain being its feature's
+    world: flint_ecs::FlintWorld,
     camera: Camera,
 
     // Input
@@ -200,6 +204,11 @@ fn spec_issues(path: &std::path::Path) -> Vec<String> {
 
 // ─── Initialization ─────────────────────────────────────────────────────────
 
+/// The renderer's terrain feature, which every upload goes into (#1740).
+fn terrain_of(renderer: &mut SceneRenderer) -> Option<&mut TerrainFeature> {
+    renderer.feature_mut::<TerrainFeature>()
+}
+
 impl TerrainEditApp {
     /// The window's or the still's GPU is here (#712): the camera over the
     /// terrain's middle, and the first generation drawn.
@@ -207,8 +216,11 @@ impl TerrainEditApp {
         let context = cx.gpu.clone();
         self.camera.aspect = context.aspect();
         self.frame_terrain();
+        // Its own terrain feature (#1740): the terrain is no longer the
+        // renderer's own, and this window is lent no package's features
         self.scene_renderer = Some(context.scene_renderer(RendererConfig {
             show_grid: !self.args.no_grid,
+            features: vec![Box::new(TerrainFeature::new())],
             ..Default::default()
         }));
         self.egui_ctx = cx.egui.clone();
@@ -276,8 +288,9 @@ impl TerrainEditApp {
         let layer_paths = self.spec.layer_paths();
         let resolution = geo.resolution;
 
-        if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
-            renderer.load_terrain_from_data(
+        let feature = self.scene_renderer.as_mut().and_then(terrain_of);
+        if let (Some(context), Some(feature)) = (&self.render_context, feature) {
+            feature.load_from_data(
                 &context.device,
                 &context.queue,
                 &terrain.chunks,
@@ -313,19 +326,16 @@ impl TerrainEditApp {
         };
         let terrain = Terrain::generate(&hm, &config);
 
-        if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
-            renderer.reload_terrain_geometry(
-                &context.device,
-                &terrain.chunks,
-                &Transform::default(),
-            );
+        let feature = self.scene_renderer.as_mut().and_then(terrain_of);
+        if let (Some(context), Some(feature)) = (&self.render_context, feature) {
+            feature.reload_geometry(&context.device, &terrain.chunks, &Transform::default());
         }
     }
 
     fn upload_splat_only(&mut self) {
         if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
-            if let Some(tc) = renderer.texture_cache() {
-                let _ = tc.update_rgba(&context.queue, "terrain_splat", &self.splat_data);
+            if let Some(feature) = renderer.feature::<TerrainFeature>() {
+                let _ = feature.update_splat(&context.queue, &self.splat_data);
             }
         }
     }
@@ -1187,6 +1197,10 @@ impl Editor for TerrainEditApp {
 
     fn draw(&mut self, target: &Target) {
         if let Some(renderer) = &mut self.scene_renderer {
+            // The chunks are the terrain feature's items, pushed at each
+            // `prepare` (#1740): a frame of an empty world, then the draw
+            let (device, queue) = (&target.gpu.device, &target.gpu.queue);
+            renderer.prepare(device, queue, &self.world, &Default::default());
             target.render(renderer, &self.camera);
         }
     }

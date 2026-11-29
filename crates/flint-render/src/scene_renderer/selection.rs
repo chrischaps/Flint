@@ -159,19 +159,6 @@ impl SceneRenderer {
                         );
                         pass.draw_indexed(0..draw.index_count, 0, 0..1);
                     }
-                    Draw::Terrain(n) => {
-                        let Some(draw) = self.terrain.draws.get(*n as usize) else {
-                            continue;
-                        };
-                        pass.set_bind_group(1, &depth_bind, &[]);
-                        pass.set_bind_group(0, &draw.transform_bind_group, &[]);
-                        pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            draw.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..draw.index_count, 0, 0..1);
-                    }
                     Draw::Billboard(draw) => {
                         // selection_draws kept it only with the quad
                         let Some(bp) = &self.pipelines.billboard else {
@@ -217,7 +204,7 @@ impl SceneRenderer {
     /// The selection mask's draws (#602, #1151): every item of `selection`
     /// this camera draws, with what it's drawn as and the mask pipeline
     /// that is: meshes (wireframes as lines, woozy ones through their own
-    /// stage), terrain chunks in view, skinned meshes as posed, billboards
+    /// stage), a feature's meshes in view, skinned meshes as posed, billboards
     /// cut out by their alpha. A translucent copy or a particle isn't the
     /// thing picked. The encode and the description both walk this.
     fn selection_draws<'a>(
@@ -226,7 +213,6 @@ impl SceneRenderer {
         selection: &'a HashSet<EntityId>,
     ) -> impl Iterator<Item = (&'a super::DrawItem, SelectionPipe, &'a wgpu::RenderPipeline)> + 'a
     {
-        let frustum = self.camera_frustum.as_ref();
         self.draws
             .drawn()
             .filter(|i| i.entity.is_some_and(|id| selection.contains(&id)))
@@ -239,13 +225,6 @@ impl SceneRenderer {
                         SelectionPipe::WoozyTris
                     }
                     Draw::Static(_) => SelectionPipe::Tris,
-                    Draw::Terrain(n) => {
-                        let d = self.terrain.draws.get(*n as usize)?;
-                        if frustum.is_some_and(|f| !f.aabb_visible(d.aabb_min, d.aabb_max)) {
-                            return None;
-                        }
-                        SelectionPipe::Tris
-                    }
                     Draw::Billboard(_) => {
                         self.pipelines.billboard.as_ref()?;
                         SelectionPipe::Billboard

@@ -65,6 +65,8 @@ fn gpu() -> Option<Gpu> {
 }
 
 impl Gpu {
+    /// A renderer with the terrain package's feature (#1740), which draws
+    /// the terrain the package's binder builds, as every host's does.
     fn renderer(&self) -> SceneRenderer {
         SceneRenderer::new_headless(
             self.device,
@@ -72,7 +74,10 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            RendererConfig {
+                features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+                ..Default::default()
+            },
         )
     }
 

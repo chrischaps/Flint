@@ -57,6 +57,14 @@ pub use crate::pipeline::TransformUniforms;
 pub use crate::primitives::{SkinnedVertex, Vertex};
 pub use crate::scene_renderer::Blend;
 
+/// The inverse transpose of a model matrix's upper 3x3, embedded in a 4x4,
+/// as the core's own draws compute [`TransformUniforms::model_inv_transpose`]
+/// (#1740): a feature's mesh that writes its own transform takes the same
+/// bits.
+pub fn inverse_transpose(model: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    crate::scene_renderer::mat4_inv_transpose(model)
+}
+
 /// One package's render half (ADR 0141 section 1).
 pub trait RenderFeature: Any + Send {
     /// The package's name: its capture section's key, its F4 section's
@@ -269,10 +277,10 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-/// Particles took theirs, `Blended(30)`, with them (#1738), and the rig its
-/// three, `Opaque(10)`, `Blended(10)` and `Blended(20)` (#1744).
-pub const RESERVED_RANKS: [(Band, &str); 4] = [
-    (Band::Ground(10), "heightmap chunks"),
+/// Particles took theirs, `Blended(30)`, with them (#1738), the heightmap
+/// chunks `Ground(10)` (#1740), and the rig its three, `Opaque(10)`,
+/// `Blended(10)` and `Blended(20)` (#1744).
+pub const RESERVED_RANKS: [(Band, &str); 3] = [
     (Band::Ground(20), "grass"),
     (Band::Water(10), "the ocean"),
     (Band::Sprites(10), "2D sprites"),
@@ -330,10 +338,29 @@ pub struct KindAnswers {
     /// a mesh draws it woozy too. Only a kind whose meshes take the core's
     /// vertex stage (`AsMesh`, `AsSkinned`) may say yes.
     pub wooze: bool,
-    /// The wireframe views draw its edges: the overlay and the
-    /// wireframe-only mode call [`draw_items`](RenderFeature::draw_items)
-    /// with [`PassKind::Wires`] (#1744: a skinned mesh's posed edges).
-    pub wires: bool,
+    /// What the wireframe views draw it as (#1740): the overlay over the
+    /// lit scene, and the wireframe-only view.
+    pub wireframe: Lines,
+}
+
+/// What the wireframe views draw a kind's items as (#1740).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lines {
+    /// Nothing: it has no lines of its own.
+    None,
+    /// The feature draws them through
+    /// [`draw_items`](RenderFeature::draw_items) with
+    /// [`PassKind::Wireframe`], its items the camera draws, in the list's
+    /// order (terrain's chunk edges, #1692).
+    Own,
+    /// Drawn as the core's meshes' lines are (#1744: rig's skinned meshes,
+    /// posed by their bones): through
+    /// [`draw_items`](RenderFeature::draw_items) with
+    /// [`PassKind::Wireframe`] (`depth_first` false), every item, drawn or
+    /// not, as the core's own skinned edges were, right after the core's
+    /// mesh lines in both views (so before an `Own` kind's in the overlay,
+    /// and last in the wireframe-only view).
+    Meshes,
 }
 
 /// How a kind's items are ordered for each camera.
@@ -545,11 +572,15 @@ pub enum PassKind {
     /// The style veil ([`targets::style_veil`]): single-sample, the scene's
     /// depth read-only.
     StyleVeil,
-    /// The wireframe views' lines, for a kind that answered
-    /// [`KindAnswers::wires`]: the overlay over the lit scene and the
-    /// wireframe-only mode, in the scene's pass (its format and sample
-    /// count; [`PipelineCx::scene_depth`] and `LessEqual`).
-    Wires,
+    /// A wireframe view's lines (#1740), for a kind whose
+    /// [`wireframe`](KindAnswers::wireframe) is `Own`: in the scene pass
+    /// (its targets and sample count), after the meshes' overlay lines, or
+    /// first in the wireframe-only view, where `depth_first` asks for the
+    /// items' depth before their lines (so a hill hides what is behind
+    /// it). The lights are bound at group 2. A
+    /// [`Lines::Meshes`] kind's come with the meshes' lines in both
+    /// views, `depth_first` false (#1744).
+    Wireframe { depth_first: bool },
 }
 
 /// The core's three shared layouts a feature's pipelines take groups 0 and
@@ -654,8 +685,10 @@ pub struct PrepareCx<'a> {
     /// The core's meshes: a skinned model's sub-meshes, by its asset name
     /// ([`MeshCache::get_skinned`](crate::MeshCache::get_skinned), #1744).
     pub meshes: &'a crate::MeshCache,
-    /// The debug view this frame ([`crate::DebugMode::Pbr`]: lit).
-    pub debug_mode: crate::DebugMode,
+    /// The debug view the frame is drawn in (#1740): what a feature builds
+    /// a debug view's pipelines for the first frame it meets one, as
+    /// terrain's are (#1692).
+    pub debug: crate::DebugMode,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
     pub(crate) core: crate::scene_renderer::CoreCx<'a>,
 }
@@ -675,7 +708,7 @@ impl PrepareCx<'_> {
     /// its edges then.
     pub fn wireframes(&self) -> bool {
         matches!(
-            self.debug_mode,
+            self.debug,
             crate::DebugMode::WireframeOverlay | crate::DebugMode::WireframeOnly
         )
     }
@@ -776,6 +809,8 @@ pub struct CameraCx<'a> {
     pub up: [f32; 3],
     /// The debug view (`DebugMode::as_u32`): 0 lit.
     pub debug_mode: u32,
+    /// The debug view itself (#1740): the wireframe views are 0 above.
+    pub debug: crate::DebugMode,
     /// Whether a shader tonemaps itself (1: no HDR chain).
     pub tonemapping: u32,
 }

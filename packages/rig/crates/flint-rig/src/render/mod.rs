@@ -68,7 +68,7 @@ static KINDS: [KindAnswers; 3] = [
         styled: true,
         selectable: true,
         wooze: true,
-        wires: true,
+        wireframe: Lines::Meshes,
     },
     KindAnswers {
         name: "Blended skinned",
@@ -84,7 +84,7 @@ static KINDS: [KindAnswers; 3] = [
         styled: true,
         selectable: true,
         wooze: true,
-        wires: true,
+        wireframe: Lines::Meshes,
     },
     KindAnswers {
         name: "Echoes",
@@ -102,7 +102,7 @@ static KINDS: [KindAnswers; 3] = [
         styled: false,
         selectable: false,
         wooze: false,
-        wires: false,
+        wireframe: Lines::None,
     },
 ];
 
@@ -357,7 +357,7 @@ impl RigFeature {
             return;
         };
         let inv_transpose = mesh::inverse_transpose(&model_matrix);
-        let pbr = cx.debug_mode == flint_render::DebugMode::Pbr;
+        let pbr = cx.debug == flint_render::DebugMode::Pbr;
         // All of an entity's echoes read the transform of its first part, as
         // every part's holds the same matrices.
         let mut echo_transform: Option<Arc<wgpu::BindGroup>> = None;
@@ -855,8 +855,8 @@ impl RenderFeature for RigFeature {
                     cx.pass.draw_indexed(0..d.index_count, 0, 0..1);
                 }
             }
-            // The wireframe views: each mesh's edges, posed
-            PassKind::Wires => {
+            // The wireframe views (`Lines::Meshes`): each mesh's edges, posed
+            PassKind::Wireframe { .. } => {
                 cx.pass.set_pipeline(&sp.wire_line_pipeline);
                 for item in items {
                     let Some(d) = self.draws.get(item.index as usize) else {
@@ -866,6 +866,12 @@ impl RenderFeature for RigFeature {
                         continue;
                     };
                     cx.pass.set_bind_group(0, &*d.transform, &[]);
+                    // Its own material at group 1, which the line pipeline's
+                    // layout names and its shader never reads: what the
+                    // pass's last draw left there may be another layout's
+                    // (terrain's lines, drawn first in the wireframe-only
+                    // view since #1740, crashed main with both on screen)
+                    cx.pass.set_bind_group(1, &*d.material, &[]);
                     cx.pass.set_bind_group(3, &*d.bones, &[]);
                     cx.pass.set_vertex_buffer(0, d.vertex.slice(..));
                     cx.pass

@@ -85,12 +85,14 @@ TREE_BYTES = 107 * MB
 # its own repository since #1753; what is left of it here is a package's
 # pages (packages/<name>/docs/, #1563) and docs/' notes and ADRs.
 AREAS = [
-    ("book", ("docs/",), 11 * MB),  # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages)
+    # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages); 11.0 at #1842,
+    # with room for Phase 4a's pages and their images (#1734)
+    ("book", ("docs/",), 14 * MB),
     ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
-    # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it.
-    # All source: crates, schemas, styles, scripts, tools
-    ("engine", ("",), 25 * MB),
+    # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it;
+    # 25.2 at #1842. All source: crates, schemas, styles, scripts, tools
+    ("engine", ("",), 28 * MB),
 ]
 
 BINARY = {

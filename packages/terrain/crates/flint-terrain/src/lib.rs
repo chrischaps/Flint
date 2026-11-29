@@ -7,7 +7,9 @@
 //! crate (#1615).
 //!
 //! The terrain package's crate (#1623, `packages/terrain/`). The `render`
-//! feature adds [`scene`]: a scene's terrain built into a renderer, after
+//! feature adds [`render`], the terrain's GPU half (its pipeline, shader and
+//! draw kind, a render feature on ADR 0141's seam since #1740), and
+//! [`scene`]: a scene's terrain built into it, after
 //! `SceneRenderer::bind_scene` (the renderer built it itself until #1615).
 //! `player` is the package's player part ([`player::PACKAGE`]: that build
 //! as the kernel's scene binder, and the `terrain` script module), `cli` its
@@ -28,6 +30,8 @@ pub mod heightmap;
 #[cfg(feature = "player")]
 pub mod player;
 pub mod procgen;
+#[cfg(feature = "render")]
+pub mod render;
 pub mod scatter;
 #[cfg(feature = "render")]
 pub mod scene;

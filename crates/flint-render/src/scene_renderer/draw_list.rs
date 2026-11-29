@@ -27,9 +27,6 @@ pub(super) enum Draw {
     Static(DrawCall),
     /// A camera-facing sprite, cut out at half alpha, writing depth.
     Billboard(BillboardDrawCall),
-    /// Chunk `n` of the bound terrain (`TerrainRenderer::draws`), which
-    /// `bind_scene` loads once a scene rather than every extraction.
-    Terrain(u32),
     /// A render feature's draw (ADR 0141, #1736): what every pass does
     /// with it is its kind's answers (`FeatureDraw::answers`).
     Feature(crate::feature::FeatureDraw),
@@ -42,7 +39,6 @@ impl Draw {
             Draw::Static(d) if d.is_wireframe => "Wire box",
             Draw::Static(_) => "Static",
             Draw::Billboard(_) => "Billboard",
-            Draw::Terrain(_) => "Terrain chunk",
             Draw::Feature(d) => d.answers.name,
         }
     }
@@ -124,7 +120,7 @@ struct Cull {
 /// One draw of the frame.
 pub(super) struct DrawItem {
     /// Who it draws: the style mask, the veil, the selection outline and
-    /// the stats ask. The terrain's is the one `bind_scene` named.
+    /// the stats ask.
     pub entity: Option<EntityId>,
     pub blend: Blend,
     pub vertex: VertexStage,
@@ -159,7 +155,6 @@ impl DrawItem {
     pub fn slot(&self) -> Slot {
         let opaque = self.blend == Blend::Opaque;
         Slot::Layer(match &self.draw {
-            Draw::Terrain(_) => Layer::Terrain,
             Draw::Static(_) if opaque => Layer::OpaqueStatic,
             Draw::Static(_) => Layer::BlendedStatic,
             Draw::Billboard(_) => Layer::Billboard,
@@ -225,12 +220,12 @@ impl DrawItem {
 
 /// The groups the list is kept in, in the order the main pass draws them
 /// (the main pass draws other things between them: grass and the ocean
-/// after the terrain, the features' kinds at their bands (rig's skinned
-/// meshes after the opaque statics, #1744), the grid after the billboards,
-/// 2D sprites before the blended statics).
+/// first, the grid after the billboards, 2D sprites before the blended
+/// statics; a feature's kinds at their bands, such as the terrain package's
+/// chunks before the grass, #1740, and the rig package's skinned meshes
+/// after the opaque statics, #1744).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
-    Terrain,
     OpaqueStatic,
     Billboard,
     /// Sorted back to front for each camera.
@@ -241,32 +236,18 @@ impl Layer {
     /// Its name as a debug group in a GPU debugger (#1083).
     pub fn label(self) -> &'static str {
         match self {
-            Layer::Terrain => "Terrain",
             Layer::OpaqueStatic => "Opaque static",
             Layer::Billboard => "Billboards",
             Layer::BlendedStatic => "Blended static",
         }
     }
 
-    pub const COUNT: usize = 4;
-    pub const ALL: [Layer; Layer::COUNT] = [
-        Layer::Terrain,
-        Layer::OpaqueStatic,
-        Layer::Billboard,
-        Layer::BlendedStatic,
-    ];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Layer; Layer::COUNT] =
+        [Layer::OpaqueStatic, Layer::Billboard, Layer::BlendedStatic];
 
     pub(super) fn index(self) -> usize {
         self as usize
-    }
-
-    /// Whether extraction fills it. Terrain items follow the bound
-    /// terrain, so a frame's extraction leaves them be.
-    fn extracted(self) -> bool {
-        match self {
-            Layer::Terrain => false,
-            Layer::OpaqueStatic | Layer::Billboard | Layer::BlendedStatic => true,
-        }
     }
 }
 
@@ -279,7 +260,7 @@ pub(super) enum Slot {
     Layer(Layer),
     /// A feature kind's items (every feature's kinds, numbered in order).
     Kind(u16),
-    /// The grass, after the terrain (Ground 20).
+    /// The grass (Ground 20), after the terrain package's chunks.
     Grass,
     /// The ocean and water bodies (Water 10).
     Water,
@@ -306,8 +287,7 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 7] = [
-    (Stage::Ground, Slot::Layer(Layer::Terrain)),
+pub(super) const CORE_ORDER: [(Stage, Slot); 6] = [
     (Stage::Ground, Slot::Grass),
     (Stage::Water, Slot::Water),
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
@@ -373,6 +353,16 @@ impl DrawList {
     /// The scene pass's order.
     pub fn order(&self) -> &[(Stage, Slot)] {
         &self.order
+    }
+
+    /// Whether `slot` comes before the grass in the scene pass's order: the
+    /// ground's casters the shadow pass draws before the grass's blades (the
+    /// terrain package's chunks, #1740), as the scene pass does.
+    pub fn before_grass(&self, slot: Slot) -> bool {
+        self.order
+            .iter()
+            .take_while(|(_, s)| *s != Slot::Grass)
+            .any(|(_, s)| *s == slot)
     }
 
     /// The items a slot holds (none for a draw that is no item).
@@ -535,7 +525,7 @@ impl DrawList {
     }
 
     /// Mark the next draw in `pass` with `item`'s entity and kind
-    /// (`Barrel · Static`, `ground · Terrain chunk 3`), for GPU debuggers.
+    /// (`Barrel · Static`, `ground · Terrain`), for GPU debuggers.
     pub fn mark(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -549,12 +539,7 @@ impl DrawList {
             (None, Some(id)) => id,
             (None, None) => &"(no entity)",
         };
-        match item.draw {
-            Draw::Terrain(n) => label.mark(pass, format_args!("{who} · Terrain chunk {n}")),
-            Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => {
-                label.mark(pass, format_args!("{who} · {}", item.draw.kind()))
-            }
-        }
+        label.mark(pass, format_args!("{who} · {}", item.draw.kind()));
     }
 
     /// Mark an instanced batch's draw (#1824) by the member it is drawn
@@ -576,10 +561,11 @@ impl DrawList {
         label.mark(pass, format_args!("{who} · Instanced x{copies}"));
     }
 
-    /// Empty the layers extraction fills, keeping their allocations.
+    /// Empty the layers extraction fills (every core layer), keeping their
+    /// allocations. A feature's kinds are its `prepare`'s to fill.
     pub fn clear_extracted(&mut self) {
-        for layer in Layer::ALL.into_iter().filter(|l| l.extracted()) {
-            self.layers[layer.index()].clear();
+        for layer in &mut self.layers {
+            layer.clear();
         }
     }
 
@@ -640,22 +626,6 @@ impl DrawList {
         }
     }
 
-    /// One terrain item a chunk, for the `chunks` the bound terrain has
-    /// and the entity `bind_scene` named. Called at each `render_to`, so a
-    /// host that edits terrain without extracting (the terrain editor)
-    /// still draws it.
-    pub fn sync_terrain(&mut self, chunks: usize, entity: Option<EntityId>) {
-        let layer = &mut self.layers[Layer::Terrain.index()];
-        if layer.len() == chunks && layer.first().is_none_or(|i| i.entity == entity) {
-            return;
-        }
-        layer.clear();
-        layer.extend(
-            (0..chunks as u32)
-                .map(|n| DrawItem::new(entity, Blend::Opaque, true, Draw::Terrain(n))),
-        );
-    }
-
     /// Back-to-front order for this camera of the blended layer and the
     /// kinds that sort, by squared distance from `camera` (stable, so
     /// equally far items keep their order: an entity's parts, an entity's
@@ -671,7 +641,7 @@ impl DrawList {
             for item in items.iter_mut() {
                 match &mut item.draw {
                     Draw::Static(d) => d.sort_depth = distance(origin(&d.model)),
-                    Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
+                    Draw::Billboard(_) | Draw::Feature(_) => {}
                 }
             }
             // A permutation of the items by their keys, then each item moved
@@ -729,7 +699,7 @@ fn sort_depth(item: &DrawItem) -> f32 {
     match &item.draw {
         Draw::Static(d) => d.sort_depth,
         Draw::Feature(d) => d.sort_depth,
-        Draw::Billboard(_) | Draw::Terrain(_) => 0.0,
+        Draw::Billboard(_) => 0.0,
     }
 }
 
@@ -753,44 +723,67 @@ mod tests {
         assert_eq!(layers, Layer::ALL);
     }
 
-    #[test]
-    fn extraction_leaves_the_terrain_items_be() {
-        let mut list = DrawList::default();
-        list.sync_terrain(3, None);
-        list.clear_extracted();
-        assert_eq!(list.layer(Layer::Terrain).len(), 3);
-        assert_eq!(list.iter().count(), 3);
+    /// A feature kind's item, with no mesh: one of a list's kind slot 0.
+    fn feature_item() -> DrawItem {
+        use crate::feature::*;
+        static KIND: KindAnswers = KindAnswers {
+            name: "ground",
+            band: Band::Ground(10),
+            sort: Sort::Kept,
+            cull: Cull::Bounds,
+            blend: Blends::Opaque,
+            shadow: Redraw::AsMesh,
+            geometry: Redraw::AsMesh,
+            albedo: false,
+            coverage: Coverage::None,
+            styled: true,
+            selectable: true,
+            wooze: false,
+            wireframe: Lines::Own,
+        };
+        DrawItem::new(
+            None,
+            Blend::Opaque,
+            true,
+            Draw::Feature(FeatureDraw {
+                kind: KindId(0),
+                index: 0,
+                mesh: None,
+                bounds: None,
+                triangles: 0,
+                feature: 0,
+                slot: 0,
+                answers: &KIND,
+                sort_depth: 0.0,
+                woozy: false,
+                soft_edge: false,
+            }),
+        )
     }
 
+    /// A feature's items last until its next `prepare`: extraction leaves
+    /// them be.
     #[test]
-    fn terrain_items_follow_the_chunks_and_the_entity() {
+    fn extraction_leaves_a_features_items_be() {
         let mut list = DrawList::default();
-        let ground = EntityId::from_raw(7);
-        list.sync_terrain(2, None);
-        list.sync_terrain(2, Some(ground));
-        assert!(list
-            .layer(Layer::Terrain)
-            .iter()
-            .all(|i| i.entity == Some(ground)));
-        list.sync_terrain(0, Some(ground));
-        assert!(list.layer(Layer::Terrain).is_empty());
-        list.sync_terrain(4, Some(ground));
-        let chunks: Vec<u32> = (list.layer(Layer::Terrain).iter())
-            .filter_map(|i| {
-                if let Draw::Terrain(n) = i.draw {
-                    Some(n)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(chunks, [0, 1, 2, 3]);
+        list.set_kinds(
+            vec![(Stage::Ground, Slot::Kind(0)), (Stage::Ground, Slot::Grass)],
+            vec![crate::feature::Sort::Kept],
+        );
+        list.push(feature_item());
+        list.clear_extracted();
+        assert_eq!(list.slot(Slot::Kind(0)).len(), 1);
+        assert_eq!(list.iter().count(), 1);
     }
 
     #[test]
     fn a_culled_item_comes_back_for_the_next_camera() {
         let mut list = DrawList::default();
-        list.sync_terrain(1, None);
+        list.set_kinds(
+            vec![(Stage::Ground, Slot::Kind(0))],
+            vec![crate::feature::Sort::Kept],
+        );
+        list.push(feature_item());
         for item in list.iter_mut() {
             item.set_lod_culled(true);
             item.set_camera_culled(true);
