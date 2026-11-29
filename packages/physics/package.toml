@@ -30,6 +30,8 @@ player = "flint-physics"
 [provides]
 crates = ["flint-physics"]
 components = ["collider", "rigidbody", "joint"]
+# `[physics]`: the scene's world as a whole, its gravity (#1774)
+scene_tables = ["physics"]
 script_modules = ["physics", "physics_2d", "nav"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a

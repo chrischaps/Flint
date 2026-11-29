@@ -215,6 +215,30 @@ fn the_look_and_fall_settings_are_the_components() {
     assert!((half / full - 2.0).abs() < 0.1, "{full} then {half}");
 }
 
+/// The world's gravity is the walker's (#1774): on the Moon the same jump
+/// rises 9.81 / 1.62 = 6.06 times as high.
+#[test]
+fn on_the_moon_the_walker_jumps_six_times_as_high() {
+    let jump_height = |gravity: Option<[f32; 3]>| {
+        let (mut world, mut w, id) = standing("");
+        if let Some(g) = gravity {
+            w.sys.set_gravity(g);
+        }
+        let mut input = InputState::new();
+        input.process_key_down(flint_runtime::parse_key_code("Space").unwrap());
+        w.cc.frame_input(&input, &world);
+        // Jump force 6 under 1.62: the top at 3.7 s
+        rise(&mut w, &mut world, id, 300)
+    };
+    let earth = jump_height(None);
+    let moon = jump_height(Some([0.0, -1.62, 0.0]));
+    eprintln!("jump: earth {earth:.3} m, moon {moon:.3} m");
+    assert!(
+        (moon / earth - 9.81 / 1.62).abs() < 0.15,
+        "{earth} then {moon}"
+    );
+}
+
 /// The controller drives its own body: the step leaves the body where the
 /// walk put it instead of moving it back to the transform, which it writes
 /// a step behind (#1618: physics no longer knows the component by name).

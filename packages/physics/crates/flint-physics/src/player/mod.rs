@@ -34,7 +34,7 @@ mod subsystem;
 mod view;
 
 pub use colliders::Colliders;
-pub use module::{BodyPush, PHYSICS, PHYSICS_2D};
+pub use module::{BodyPush, SetGravity, PHYSICS, PHYSICS_2D};
 pub use nav_module::NAV;
 pub use panel::{PhysicsDebugPanel, PHYSICS_DEBUG_PANEL};
 pub use subsystem::PhysicsSubsystem;
