@@ -3,7 +3,7 @@
 //! `flint-player`. Each was a `FLINT_*` switch alone (#715); the variables
 //! stay as aliases under the flags, read only when a flag isn't given.
 
-use flint_render::{PresentOptions, Vsync};
+use flint_render::{HdrWish, PresentOptions, Vsync};
 
 /// The present flags, shared by `flint play` and `flint-player`
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -21,6 +21,13 @@ pub struct PresentArgs {
     #[arg(long, value_name = "1..3", value_parser = clap::value_parser!(u32).range(1..=3))]
     pub frame_latency: Option<u32>,
 
+    /// Present HDR to an HDR display: `on` when the surface offers an HDR
+    /// color space and the display says HDR is on, `force` whatever the
+    /// display says, `off` the sRGB swapchain. `--perf` says which it chose
+    /// and why. Default: FLINT_HDR_OUTPUT, else off
+    #[arg(long, value_name = "on|force|off", value_parser = parse_hdr)]
+    pub hdr_output: Option<HdrWish>,
+
     /// Don't pace the game clock to the monitor's refresh under vsync: each
     /// frame steps by the wall time it took. FLINT_PACING=0 does the same
     #[arg(long)]
@@ -33,6 +40,7 @@ impl PresentArgs {
     pub fn apply(&self, launch: &mut crate::LaunchOptions) {
         launch.vsync = self.vsync;
         launch.frame_latency = self.frame_latency;
+        launch.hdr_output = self.hdr_output;
         if self.no_pacing {
             launch.pacing = Some(false);
         }
@@ -49,9 +57,19 @@ fn parse_vsync(s: &str) -> Result<Vsync, String> {
     })
 }
 
+/// `--hdr-output`'s words, the same as `FLINT_HDR_OUTPUT`'s
+fn parse_hdr(s: &str) -> Result<HdrWish, String> {
+    HdrWish::parse(s).ok_or_else(|| {
+        format!(
+            "`{s}`: expected on, force or off ({})",
+            flint_render::hdr_output::HDR_WORDS.join("|")
+        )
+    })
+}
+
 /// The swapchain a launch asks for: its flags over their aliases.
 pub fn present_options(launch: &crate::LaunchOptions) -> PresentOptions {
-    PresentOptions::resolve(launch.vsync, launch.frame_latency)
+    PresentOptions::resolve(launch.vsync, launch.frame_latency).with_hdr(launch.hdr_output)
 }
 
 /// Whether the clock paces to the refresh: `--no-pacing` (or a game's
@@ -82,6 +100,7 @@ mod tests {
     fn no_flags_leave_it_to_the_variables() {
         let p = parse(&[]).unwrap();
         assert_eq!((p.vsync, p.frame_latency, p.no_pacing), (None, None, false));
+        assert_eq!(p.hdr_output, None);
         let mut launch = crate::LaunchOptions::default();
         p.apply(&mut launch);
         assert_eq!(
@@ -122,6 +141,21 @@ mod tests {
         }
         let e = parse(&["--vsync", "fasle"]).unwrap_err().to_string();
         assert!(e.contains("expected off, mailbox or fifo"), "{e}");
+    }
+
+    #[test]
+    fn hdr_output_reaches_the_present_options() {
+        let p = parse(&["--hdr-output", "force"]).unwrap();
+        let mut launch = crate::LaunchOptions::default();
+        p.apply(&mut launch);
+        assert_eq!(launch.hdr_output, Some(HdrWish::Force));
+        assert_eq!(present_options(&launch).hdr, HdrWish::Force);
+        assert_eq!(
+            parse(&["--hdr-output", "ON"]).unwrap().hdr_output,
+            Some(HdrWish::On)
+        );
+        let e = parse(&["--hdr-output", "hdr10"]).unwrap_err().to_string();
+        assert!(e.contains("expected on, force or off"), "{e}");
     }
 
     #[test]

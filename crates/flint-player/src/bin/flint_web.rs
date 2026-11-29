@@ -38,6 +38,10 @@
 //!                   repeat the key for more (`style=ascii&style=invert`),
 //!                   kept through scene transitions
 //!   width=, height= fix the canvas to this many CSS pixels instead of the page
+//!   hdr_output=on   an HDR canvas (#1356: `rgba16float` with extended tone
+//!                   mapping) where the browser offers one and the display
+//!                   is HDR; Chrome does, Firefox 159 doesn't (`force` skips
+//!                   the display check)
 //!   frame_step=<s>  step game time exactly s per frame (`--frame-step`)
 //!   seed=<n>        seed scripts' random() (`--seed`, #635); frame_step
 //!                   seeds it too, as the player's --frame-step does
@@ -116,7 +120,7 @@ mod web {
     /// the page's own keys.
     struct WebArgs {
         /// msaa, scale, quality, style, touch, frame_step, seed, hold_at,
-        /// fps, perf, mix, skip_pass and repeat_pass
+        /// fps, perf, mix, hdr_output, skip_pass and repeat_pass
         options: PlayOptions,
         /// The values that didn't read, each a console warning
         problems: Vec<String>,

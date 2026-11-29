@@ -78,6 +78,9 @@ pub struct PlayOptions {
     /// (`--debug-mode`, `?debug_mode=`, #1770): `physics` draws every
     /// collider, joint and contact.
     pub debug_mode: Option<flint_package::debug_view::DebugChoice>,
+    /// HDR output (`?hdr_output=on`, #1356): a browser's extended canvas,
+    /// Chrome only. `None` leaves the launch's (`--hdr-output`) as it is.
+    pub hdr_output: Option<flint_render::HdrWish>,
 }
 
 impl Default for PlayOptions {
@@ -106,6 +109,7 @@ impl Default for PlayOptions {
             perf: None,
             old_mix: false,
             debug_mode: None,
+            hdr_output: None,
         }
     }
 }
@@ -135,6 +139,9 @@ impl PlayOptions {
         launch.hold_at = self.hold_at;
         launch.prewarm = self.prewarm;
         launch.debug_mode = self.debug_mode;
+        if self.hdr_output.is_some() {
+            launch.hdr_output = self.hdr_output;
+        }
         if self.procgen_defer {
             launch.procgen_mode = ProcGenMode::Deferred;
         }
@@ -251,6 +258,12 @@ impl PlayOptions {
         if let Some(v) = query.get("debug_mode") {
             if let Err(e) = options.read_debug_mode(v) {
                 said("debug_mode", v, e);
+            }
+        }
+        if let Some(v) = query.get("hdr_output") {
+            match flint_render::HdrWish::parse(v) {
+                Some(wish) => options.hdr_output = Some(wish),
+                None => said("hdr_output", v, "on, force or off".into()),
             }
         }
         if let Some(v) = query.get("frame_step") {

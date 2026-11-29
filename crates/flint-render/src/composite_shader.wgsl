@@ -4,7 +4,8 @@
 // radial blur, depth of field, chromatic aberration, bloom, fog, exposure,
 // ACES tonemapping, desaturation, and vignette. Outputs LINEAR values — the
 // sRGB render target handles gamma encoding automatically via hardware
-// conversion.
+// conversion. With HDR_OUTPUT (#1356) the target is a window's float stage
+// and highlights go past 1.0, up to the display's headroom.
 
 struct PostProcessUniforms {
     exposure: f32,
@@ -44,9 +45,12 @@ struct PostProcessUniforms {
     // The post time film grain reads. The render modes that shared this
     // row are display styles since #746 (stylize/matrix.rs and the rest).
     post_time: f32,
-    _pad_time0: f32,
-    _pad_time1: f32,
-    _pad_time2: f32,
+    // HDR output (#1356; the former _pad_time row): the display's headroom
+    // over SDR white, and where the curve leaves ACES and how steeply.
+    // Read only by the HDR_OUTPUT composite.
+    hdr_headroom: f32,
+    hdr_knee_x: f32,
+    hdr_knee_slope: f32,
     // Color grade (ADR 0050): pow(max(color * gain + lift, 0), 1/gamma),
     // applied right after ACES. grade_enabled is CPU-computed so the
     // neutral path is the original code verbatim.
@@ -381,6 +385,18 @@ fn fog_layer(c_in: vec3<f32>, share: f32, uv: vec2<f32>, depth: f32, pixel: vec2
     return c;
 }
 
+// HDR output (#1356): ACES up to the knee, so everything below it is the
+// SDR picture, then a Reinhard shoulder that leaves it at the same value
+// and slope and rises towards the display's headroom (1.0 = SDR white).
+// `HdrTone::map` in hdr_output.rs is its CPU twin.
+fn aces_hdr(x: vec3<f32>) -> vec3<f32> {
+    let knee = aces_filmic(vec3<f32>(params.hdr_knee_x)).x;
+    let span = max(params.hdr_headroom - knee, 1e-3);
+    let t = params.hdr_knee_slope * max(x - vec3<f32>(params.hdr_knee_x), vec3<f32>(0.0)) / span;
+    let shoulder = vec3<f32>(knee) + span * t / (vec3<f32>(1.0) + t);
+    return select(aces_filmic(x), shoulder, x > vec3<f32>(params.hdr_knee_x));
+}
+
 // 8x8 Bayer ordered dither matrix — returns value in [0, 1)
 fn bayer8(pos: vec2<f32>) -> f32 {
     let x = u32(pos.x) % 8u;
@@ -576,6 +592,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     // Output stays LINEAR — the sRGB render target applies gamma encoding.
     color = color * params.exposure;
     var mapped = aces_filmic(color);
+    if (HDR_OUTPUT) {
+        mapped = aces_hdr(color);
+    }
 
     // ── Color grade (ADR 0050): ASC-CDL-shaped lift/gamma/gain, right after
     // tonemapping so it grades the display-referred image. Gated by the

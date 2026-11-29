@@ -43,6 +43,7 @@ pub mod gpu_timer;
 mod gpu_wait;
 pub(crate) mod grass_pipeline;
 pub mod ground_fog;
+pub mod hdr_output;
 mod headless;
 mod instanced_pipeline;
 pub mod look;
@@ -104,6 +105,7 @@ pub use gpu_timer::{
 pub use gpu_wait::{gpu_wait_timeout, wait_for_gpu};
 pub use grass_pipeline::{GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu};
 pub use ground_fog::GroundFog;
+pub use hdr_output::{HdrTone, HdrWish, OutputChoice};
 pub use headless::HeadlessContext;
 pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
@@ -313,6 +315,8 @@ mod tests {
         for source in [
             crate::postprocess::COMPOSITE_WGSL,
             crate::postprocess::COMPOSITE_VEILED_WGSL,
+            crate::postprocess::COMPOSITE_HDR_WGSL,
+            crate::postprocess::COMPOSITE_HDR_VEILED_WGSL,
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .expect("composite_shader.wgsl failed to parse");

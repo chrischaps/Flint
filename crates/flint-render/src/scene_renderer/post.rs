@@ -189,6 +189,24 @@ impl SceneRenderer {
         self.post_config_generation = next_post_config_generation();
     }
 
+    /// Tonemap for an HDR display (#1356): the composite's HDR variant with
+    /// `tone`'s curve, into a target of
+    /// [`hdr_output::STAGE_FORMAT`](crate::hdr_output::STAGE_FORMAT) (a
+    /// window presenting HDR: [`RenderContext::hdr_tone`](crate::RenderContext::hdr_tone)).
+    /// `None`, the default, is the SDR composite.
+    pub fn set_hdr_tone(&mut self, tone: Option<crate::HdrTone>) {
+        if let Some(post) = &mut self.postprocess_pipeline {
+            post.set_hdr_tone(tone);
+        }
+    }
+
+    /// The curve [`Self::set_hdr_tone`] set.
+    pub fn hdr_tone(&self) -> Option<crate::HdrTone> {
+        self.postprocess_pipeline
+            .as_ref()
+            .and_then(|p| p.hdr_tone())
+    }
+
     /// A number that changes whenever [`effective_post_process_config`]
     /// may have: a host keeping a copy of it re-reads it only then.
     ///

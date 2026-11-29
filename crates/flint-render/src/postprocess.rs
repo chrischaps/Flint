@@ -29,6 +29,7 @@ pub const TEAR_MASK_WGSL: &str = include_str!("tear_mask.wgsl");
 /// the fog veil's path (#513) folded out.
 pub const COMPOSITE_WGSL: &str = concat!(
     "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = false;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -40,6 +41,26 @@ pub const COMPOSITE_WGSL: &str = concat!(
 /// draw from code that never names it.
 pub const COMPOSITE_VEILED_WGSL: &str = concat!(
     "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = false;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// The composite for a window presenting HDR (#1356): the same source
+/// with the HDR tone curve folded in, into the window's float stage.
+pub const COMPOSITE_HDR_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = true;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// [`COMPOSITE_HDR_WGSL`] for a frame with the fog veil (#513).
+pub const COMPOSITE_HDR_VEILED_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = true;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -267,7 +288,9 @@ pub struct PostProcessUniforms {
     // The post time film grain reads (must mirror composite_shader.wgsl;
     // the render modes that shared the row are styles since #746)
     pub post_time: f32,
-    pub _pad_time: [f32; 3],
+    /// HDR output (#1356; the former `_pad_time` row): headroom, knee x,
+    /// knee slope ([`crate::HdrTone`]). Zeros unless the HDR composite runs.
+    pub hdr_tone: [f32; 3],
     // Color grade (ADR 0050) — three appended 16-byte rows; grade_enabled is
     // CPU-computed (see PostProcessConfig::grade_active) so the neutral path
     // never relies on pow(x, 1.0) float identity.
@@ -623,6 +646,12 @@ pub struct PostProcessPipeline {
     /// The composite that reads the fog veil (#513), made the first frame
     /// that draws one.
     composite_veiled: std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>,
+    /// The HDR composites (#1356), plain and veiled, made the first frame
+    /// a window presenting HDR draws one.
+    composite_hdr: [std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>; 2],
+    /// The curve the HDR composite tonemaps with; `None` (every host but a
+    /// window presenting HDR) draws the SDR composite.
+    hdr_tone: Option<crate::HdrTone>,
     composite_pipeline_layout: wgpu::PipelineLayout,
     pub composite_uniform_bgl: wgpu::BindGroupLayout,
     pub composite_scene_bgl: wgpu::BindGroupLayout,
@@ -1707,6 +1736,8 @@ impl PostProcessPipeline {
         Self {
             composite_pipeline,
             composite_veiled: std::sync::OnceLock::new(),
+            composite_hdr: Default::default(),
+            hdr_tone: None,
             composite_pipeline_layout,
             composite_uniform_bgl,
             composite_scene_bgl,
@@ -2445,7 +2476,7 @@ impl PostProcessPipeline {
             dof_focus_range: config.dof_focus_range.max(0.001),
             dither_style: config.dither_style as f32,
             post_time: time,
-            _pad_time: [0.0; 3],
+            hdr_tone: self.hdr_tone.map_or([0.0; 3], |t| t.uniforms()),
             grade_lift: config.grade_lift,
             grade_enabled: if effects_on && config.grade_active() {
                 1.0
@@ -2542,9 +2573,10 @@ impl PostProcessPipeline {
 
         let mut timer = timer;
         let scope = crate::gpu_labels::begin(timer.as_deref_mut(), encoder, "Composite");
-        let pipeline = match fog_veil {
-            Some(_) => self.composite_veiled(device),
-            None => &self.composite_pipeline,
+        let pipeline = match (fog_veil, self.hdr_tone) {
+            (_, Some(_)) => self.composite_hdr(device, fog_veil.is_some()),
+            (Some(_), None) => self.composite_veiled(device),
+            (None, None) => &self.composite_pipeline,
         };
         for _ in 0..times {
             fullscreen_pass(
@@ -2583,6 +2615,53 @@ impl PostProcessPipeline {
                     )
                 },
             )
+        })
+    }
+}
+
+impl PostProcessPipeline {
+    /// The curve the composite tonemaps HDR with (#1356), or `None` for the
+    /// SDR composite. Set by a window presenting HDR, whose stage is
+    /// [`crate::hdr_output::STAGE_FORMAT`].
+    pub fn set_hdr_tone(&mut self, tone: Option<crate::HdrTone>) {
+        self.hdr_tone = tone;
+    }
+
+    /// The curve [`Self::set_hdr_tone`] set.
+    pub fn hdr_tone(&self) -> Option<crate::HdrTone> {
+        self.hdr_tone
+    }
+
+    /// An HDR composite (#1356), plain or veiled, built the first time.
+    fn composite_hdr(&self, device: &wgpu::Device, veiled: bool) -> &wgpu::RenderPipeline {
+        // DXC reads a module's label as its file name: no colon in it
+        let (key, label, source) = if veiled {
+            (
+                "post: composite_hdr_veiled",
+                "Composite Shader (HDR, fog veil)",
+                COMPOSITE_HDR_VEILED_WGSL,
+            )
+        } else {
+            (
+                "post: composite_hdr",
+                "Composite Shader (HDR)",
+                COMPOSITE_HDR_WGSL,
+            )
+        };
+        self.composite_hdr[usize::from(veiled)].get_or_init(|| {
+            crate::pipeline_cache::shared(device, key, self.surface_format, || {
+                let module = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                composite_pipeline(
+                    device,
+                    label,
+                    &module,
+                    &self.composite_pipeline_layout,
+                    self.surface_format,
+                )
+            })
         })
     }
 }

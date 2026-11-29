@@ -51,6 +51,9 @@ pub struct LaunchOptions {
     /// Frames the CPU may queue ahead of the display, 1 to 3
     /// (`--frame-latency`); `None` is `FLINT_FRAME_LATENCY`'s, else 2.
     pub frame_latency: Option<u32>,
+    /// HDR output (`--hdr-output`, #1356); `None` is `FLINT_HDR_OUTPUT`'s,
+    /// else off. Read when the window opens.
+    pub hdr_output: Option<flint_render::HdrWish>,
     /// Pace the game clock to the monitor's refresh under vsync
     /// (`--no-pacing` is `Some(false)`); `None` is `FLINT_PACING`'s, else on.
     pub pacing: Option<bool>,
@@ -170,6 +173,7 @@ impl Default for LaunchOptions {
             pass_knobs: None,
             vsync: None,
             frame_latency: None,
+            hdr_output: None,
             pacing: None,
             procgen_mode: ProcGenMode::Immediate,
             render_scale: Default::default(),
@@ -216,6 +220,7 @@ impl std::fmt::Debug for LaunchOptions {
             pass_knobs,
             vsync,
             frame_latency,
+            hdr_output,
             pacing,
             procgen_mode,
             render_scale,
@@ -253,6 +258,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("pass_knobs", pass_knobs)
             .field("vsync", vsync)
             .field("frame_latency", frame_latency)
+            .field("hdr_output", hdr_output)
             .field("pacing", pacing)
             .field("procgen_mode", procgen_mode)
             .field("render_scale", render_scale)
