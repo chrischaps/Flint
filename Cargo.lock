@@ -2411,6 +2411,7 @@ name = "flint-terrain"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "clap",
  "egui",
  "flint-core",
@@ -2421,11 +2422,13 @@ dependencies = [
  "flint-script",
  "flint-viewer",
  "image",
+ "naga",
  "noise",
  "rand 0.9.2",
  "rand_chacha",
  "rhai",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
  "web-time",

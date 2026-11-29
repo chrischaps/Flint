@@ -16,12 +16,13 @@
 //! needs no GPU; this file uploads them ([`build_terrain`]), at the bind
 //! and again when the player's subsystem sees the recipe saved.
 
+use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
 use crate::{GrassConfig, Heightmap, Terrain, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_ecs::FlintWorld;
-use flint_render::{BoundGrass, BoundScene, SceneRenderer, TerrainSplat};
+use flint_render::{BoundGrass, BoundScene, SceneRenderer};
 use std::path::PathBuf;
 
 /// A terrain [`bind_terrain`] loaded: its entity, what it was generated
@@ -183,20 +184,31 @@ pub fn build_terrain(
             size: maps.resolution,
         },
     };
-    renderer.load_terrain(
-        device,
-        queue,
-        &terrain.chunks,
-        &transform,
-        config.texture_tile,
-        config.metallic,
-        config.roughness,
-        splat_arg,
-        &config.layer_textures,
-        scene_dir,
-    );
-    // A style_mask on the terrain entity masks its chunks (#310)
-    renderer.set_terrain_entity(Some(entity));
+    // Into the renderer's terrain feature (#1740); a renderer made without
+    // it (a host that hands it no package's features) draws none, and the
+    // ground is still the host's
+    match renderer.feature_mut::<TerrainFeature>() {
+        Some(feature) => {
+            feature.load(
+                device,
+                queue,
+                &scope,
+                &terrain.chunks,
+                &transform,
+                config.texture_tile,
+                config.metallic,
+                config.roughness,
+                splat_arg,
+                &config.layer_textures,
+                scene_dir,
+            );
+            // A style_mask on the terrain entity masks its chunks (#310)
+            feature.set_entity(Some(entity));
+        }
+        None => tracing::warn!(
+            "terrain '{name}': this renderer has no terrain feature, so it isn't drawn"
+        ),
+    }
 
     let mut bound_grass = None;
     if grass_free {

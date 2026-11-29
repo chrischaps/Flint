@@ -18,7 +18,8 @@ use flint_render::feature::*;
 use flint_render::frame_capture::FrameDescription;
 use flint_render::view_composer::{ComposeCx, LayOutCx, View, ViewComposer, ViewSceneCx};
 use flint_render::{
-    Camera, FrameHost, FrameInputs, QualitySettings, RendererConfig, SceneRenderer, TrustedShader,
+    Camera, DebugMode, FrameHost, FrameInputs, QualitySettings, RendererConfig, SceneRenderer,
+    TrustedShader,
 };
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -49,6 +50,8 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::None,
         styled: true,
         selectable: true,
+        // Its lines are its own (#1740): the wireframe views hand it a run
+        wireframe: Lines::Own,
     },
     KindAnswers {
         name: "toy pane",
@@ -62,6 +65,7 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::Own,
         styled: false,
         selectable: false,
+        wireframe: Lines::None,
     },
 ];
 
@@ -246,6 +250,8 @@ impl Toy {
             (PassKind::Scene, _) => &p.pane,
             (PassKind::FogVeil, _) => &p.fog_veil,
             (PassKind::StyleVeil, _) => &p.style_veil,
+            // Its lines are logged, not drawn (`draw_items`)
+            (PassKind::Wireframe { .. }, _) => &p.slab,
         }
     }
 }
@@ -510,6 +516,9 @@ impl RenderFeature for Toy {
         let Some((_, uniform)) = &self.uniform else {
             return;
         };
+        if let PassKind::Wireframe { .. } = pass {
+            return;
+        }
         for item in items {
             let Some(m) = &item.mesh else { continue };
             cx.pass.set_pipeline(self.pipeline(pass, item.kind));
@@ -1012,6 +1021,34 @@ fn a_feature_mesh_casts_a_shadow() {
     assert_eq!(knobs.len(), 1);
     assert_eq!(knobs[0].0, "toy");
     assert_eq!(knobs[0].1.len(), 2);
+}
+
+/// The wireframe views hand a kind that answered `wireframe: Own` its
+/// items (#1740, terrain's chunk edges): the overlay after the meshes'
+/// lines, the wireframe-only view asking for their depth first, and a lit
+/// frame never. The toy's pane answered no lines, so only the slab comes.
+#[test]
+fn the_wireframe_views_hand_a_lined_kind_its_items() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let wires = |renderer: &SceneRenderer| -> Vec<(PassKind, usize)> {
+        let log = renderer.feature::<Toy>().unwrap().log();
+        let runs = log.runs.iter().copied();
+        runs.filter(|(p, _)| matches!(p, PassKind::Wireframe { .. }))
+            .collect()
+    };
+    gpu.frame(&mut renderer, &world, Some(RED));
+    assert!(wires(&renderer).is_empty(), "a lit frame drew lines");
+    renderer.set_debug_mode(DebugMode::WireframeOverlay);
+    gpu.frame(&mut renderer, &world, Some(RED));
+    let overlay = PassKind::Wireframe { depth_first: false };
+    assert_eq!(wires(&renderer), [(overlay, 1)]);
+    renderer.set_debug_mode(DebugMode::WireframeOnly);
+    gpu.frame(&mut renderer, &world, Some(RED));
+    let only = PassKind::Wireframe { depth_first: true };
+    // The log is each frame's
+    assert_eq!(wires(&renderer), [(only, 1)]);
 }
 
 /// `set_msaa` from 1 to 4 to 1 rebuilds the toy's pipelines each time

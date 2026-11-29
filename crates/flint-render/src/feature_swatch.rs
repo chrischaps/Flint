@@ -28,6 +28,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::None,
     styled: false,
     selectable: true,
+    wireframe: Lines::None,
 }];
 
 const WGSL: &str = r#"

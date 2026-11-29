@@ -15,7 +15,7 @@ pub(super) fn identity_matrix() -> [[f32; 4]; 4] {
 
 /// Compute the inverse-transpose of a 4x4 model matrix (for correct normal transformation).
 /// Only the upper 3x3 matters for normals; we embed it in a 4x4 for GPU upload.
-pub(super) fn mat4_inv_transpose(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+pub(crate) fn mat4_inv_transpose(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     // Extract upper-left 3x3
     let a = m[0][0];
     let b = m[1][0];

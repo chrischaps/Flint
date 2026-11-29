@@ -12,7 +12,7 @@
 //! |---|---|
 //! | every `grass.*` key | `set_grass_config` (a denser or longer field gets its buffer remade before the next dispatch) |
 //! | `grass.enabled` | `false` stops the blades and `true` brings them back; a field the bind never grew is grown then ([`grow_terrain_grass`]) |
-//! | `texture_tile`, `metallic`, `roughness` | `set_terrain_material`: one 12-byte write |
+//! | `texture_tile`, `metallic`, `roughness` | the terrain feature's `set_material`: one 12-byte write |
 //!
 //! Comparing costs about thirty table lookups a frame, and nothing is
 //! written unless a value moved. A `grass_ground` holds the scene's grass
@@ -134,7 +134,9 @@ impl LiveTerrain {
         let material = TerrainConfig::material_over(&view, self.base_material);
         if material != self.material {
             let [tile, metallic, roughness] = material;
-            renderer.set_terrain_material(queue, tile, metallic, roughness);
+            if let Some(terrain) = renderer.feature_mut::<crate::render::TerrainFeature>() {
+                terrain.set_material(queue, tile, metallic, roughness);
+            }
             self.material = material;
         }
 

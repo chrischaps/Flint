@@ -544,6 +544,38 @@ What it doesn't do yet, filed for this epic: a feature kind's scene draws
 are untimed by `--draw-times` and left out of the overdraw view
 (`draw_kind` skips both), which the core's particle layer had.
 
+**As built (#1740): terrain, the first `AsMesh` kind.**
+`flint_terrain::render::TerrainFeature` (the crate's `render` feature) is
+one kind, `Terrain` at `Ground(10)`, the core's old terrain rank and
+layer name, now free in `RESERVED_RANKS`: an item a chunk, `Sort::Kept`,
+`Cull::Bounds` on the chunk's world box (the frustum test each pass made
+of a chunk), `shadow` and `geometry` `AsMesh` through a chunk's `MeshRef`,
+styled and selectable, with no input (the package's scene binder loads it
+through `feature_mut`). `Draw::Terrain`, `Layer::Terrain`, three
+`MainPipe` variants, `Caster::Terrain`, `TerrainRenderer` and the
+`ScenePipelines` terrain fields left the core. The WGSL is
+`compose(&[LIGHTS, LIGHT_BINDINGS, BRDF, SHADOWS, DIRECT_LIGHT, TONEMAP,
+MESH_VERTEX, own])`, the bytes `wgsl!` made. Every golden is
+byte-identical (134 cases, drift none), and 44 of 44 A/B images against
+main's binary (every debug view, MSAA 4, the selection outline, a
+24-frame orbit). Two amendments, each the least the move needed:
+
+1. **A kind's lines** (`KindAnswers::wireframe: Lines`, `None | Own`):
+   the wireframe overlay and the wireframe-only view hand an `Own` kind
+   its drawn items through `draw_items(PassKind::Wireframe { depth_first },
+   ..)`, after the meshes' lines, and first in wireframe-only with its
+   depth before its lines (terrain's chunk edges, #1692). A new question,
+   so every feature answers it (particles, the toy and the swatch:
+   `None`).
+2. **The debug view in the contexts** (`PrepareCx::debug`,
+   `CameraCx::debug`, the frame's `DebugMode`): terrain builds its debug
+   views' pipelines the first frame one meets a terrain, at `prepare`, as
+   the core did in `update_from_world`, and picks them at its draw; the
+   wireframe views are 0 in `debug_mode`'s `as_u32`, so the enum is lent.
+
+A frame's description names a chunk's draw by its kind (`Terrain`), where
+it said `terrain chunk n` and the pipeline `terrain` (#1817).
+
 ### 10. Quality keys, F4 rows and GPU timer scopes
 
 - **Knobs are descriptors**, as the post effects are (#741):

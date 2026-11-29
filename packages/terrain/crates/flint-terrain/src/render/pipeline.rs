@@ -1,9 +1,29 @@
-//! Terrain rendering pipeline — splat-map blended PBR terrain
+//! Terrain rendering pipeline — splat-map blended PBR terrain. flint-render's
+//! until #1740, when the terrain's GPU half joined the terrain package's
+//! `render` feature (ADR 0141).
 
-use crate::gpu_counts::CountedDevice;
-use crate::primitives::Vertex;
-use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
+use flint_render::feature::Vertex;
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::TrustedShader;
+
+/// The terrain's module (ADR 0141 section 7): the meshes' lighting and
+/// vertex side from the core's prelude, then `terrain_shader.wgsl`. The
+/// same bytes flint-render's `wgsl!` made of the same pieces (#1740), so
+/// the drivers compile what they did.
+pub fn source() -> String {
+    use flint_render::wgsl::*;
+    compose(&[
+        LIGHTS,
+        LIGHT_BINDINGS,
+        BRDF,
+        SHADOWS,
+        DIRECT_LIGHT,
+        TONEMAP,
+        MESH_VERTEX,
+        include_str!("terrain_shader.wgsl"),
+    ])
+}
 
 /// Terrain-specific uniform data (bind group 1, binding 0)
 #[repr(C)]
@@ -24,7 +44,7 @@ pub struct TerrainUniforms {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct TerrainFrameFlags {
     pub enable_tonemapping: u32,
-    /// [`crate::DebugMode::as_u32`]: which view `fs_debug` draws.
+    /// [`flint_render::DebugMode::as_u32`]: which view `fs_debug` draws.
     pub debug_mode: u32,
     pub _pad: u32,
     /// Chunks along x and z, for `fs_wire`'s chunk borders.
@@ -36,13 +56,16 @@ impl TerrainUniforms {
     pub const FRAME_OFFSET: u64 = 12;
 }
 
-/// A draw call for one terrain chunk
+/// A draw call for one terrain chunk. The buffers and the transform group
+/// are `Arc`s, which each frame's item lends the core's passes as its
+/// `MeshRef` (the shadows, the style mask, the selection) with no buffer
+/// of their own (ADR 0118's rule).
 pub struct TerrainDrawCall {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
+    pub vertex_buffer: std::sync::Arc<wgpu::Buffer>,
+    pub index_buffer: std::sync::Arc<wgpu::Buffer>,
     pub index_count: u32,
     pub transform_buffer: wgpu::Buffer,
-    pub transform_bind_group: wgpu::BindGroup,
+    pub transform_bind_group: std::sync::Arc<wgpu::BindGroup>,
     pub model: [[f32; 4]; 4],
     pub model_inv_transpose: [[f32; 4]; 4],
     /// World-space AABB minimum corner (chunk local AABB + model translation)
@@ -68,9 +91,8 @@ pub struct TerrainPipeline {
 
 /// The debug views' pipelines for a terrain's chunks (#1692), over the lit
 /// pipeline's module and layout, so a chunk binds the same groups. Built the
-/// first frame a debug view draws a terrain
-/// (`ScenePipelines::ensure_terrain_debug`), so a game pays nothing for
-/// them. The lit `fs_main` is none of them: a frame with no debug view is
+/// first frame a debug view draws a terrain (the feature's `prepare`), so a
+/// game pays nothing for them. The lit `fs_main` is none of them: a frame with no debug view is
 /// drawn by the code it always was.
 pub struct TerrainDebugPipelines {
     /// `fs_debug` over a chunk's triangles: normals, depth, UV checker,
@@ -139,7 +161,7 @@ impl TerrainPipeline {
     ) -> Self {
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Terrain Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl_sources::TERRAIN.into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
 
         // Bind group 1: terrain material (uniforms + splat + 4 layers)
@@ -207,6 +229,16 @@ impl TerrainPipeline {
             format,
             sample_count,
         }
+    }
+
+    /// The colour format it draws into.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// The sample count it was built for.
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
     }
 
     /// The debug views' pipelines, for this pipeline's targets.
