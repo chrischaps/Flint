@@ -326,7 +326,54 @@ Layer textures are **tiled** across the terrain surface based on world position,
 | 12.0 | 12x | General ground cover |
 | 24.0 | 24x | Fine detail (grass blades) |
 
-Higher values produce finer detail but may show visible tiling at a distance. Future updates will add detail textures and triplanar mapping to mitigate this.
+Higher values produce finer detail but may show visible tiling at a distance.
+
+## Layer Surfaces
+
+A layer can say more than its colour. Each of the four takes three keys, on the component or in its recipe's `[textures.layers.layerN]`, and each is blended by the splat weights as the colours are:
+
+| Component key | Recipe key | What it does |
+|---|---|---|
+| `layerN_normal` | `normal` | A tangent-space normal map: ripples, crust, strata. Green up (OpenGL's, glTF's), read linear, tiled as the colour is |
+| `layerN_roughness` | `roughness` | The layer's own roughness. Unset, the terrain's `roughness` |
+| `layerN_triplanar` | `triplanar` | Sample the layer from all three world axes, blended by the surface's normal, so it doesn't stretch down a cliff. Off by default |
+
+This is what makes snow readable. Ice and powder are both white-ish; what tells them apart under a sun is how they take its light: ice is glossy (`roughness` 0.1 to 0.2) and throws the sun's sheen back at you, powder is matt (0.9 and up) and only brightens. Wind ripples in a normal map show which way the snow lies, and a rock band drawn triplanar keeps its strata level on a 60-degree wall instead of smearing them down it.
+
+```toml
+[entities.slope.terrain]
+heightmap = "snow/height.png"
+splat_map = "snow/splat.png"
+texture_tile = 20.0
+roughness = 0.9
+layer0_texture = "snow/powder.png"          # R: powder
+layer0_normal = "snow/ripples_normal.png"
+layer0_roughness = 0.95
+layer1_texture = "snow/ice.png"             # G: an ice chute
+layer1_roughness = 0.12
+layer2_texture = "rock.png"                 # B: the cliff
+layer2_triplanar = true
+```
+
+The same in a recipe, its paths from the recipe's folder:
+
+```toml
+[textures.layers.layer1]
+path = "snow/ice.png"
+roughness = 0.12
+
+[textures.layers.layer2]
+path = "rock.png"
+triplanar = true
+```
+
+![A snow slope under a low sun: matt rippled powder, a glossy ice chute down its middle, and a rock cliff drawn triplanar behind](../images/terrain-snow.jpg)
+
+*The terrain package's `terrain-snow` golden (`packages/terrain/goldens/scenes/snow.scene.toml`): the powder is rippled and matt, the ice chute takes the sun, and the cliff's rock stands up its face.*
+
+A terrain that sets none of these draws through the shader it always did, byte for byte. One that sets any draws through the layered one, which costs a few more texture reads a pixel: a normal map one more for its layer, a triplanar layer three reads where it had one (six with a normal map). Turn on only what a layer needs. The [debug views](#rendering) show what the layers do: `--debug-mode normals` draws the mapped normals, `--debug-mode metalrough` the blended roughness in green.
+
+A layer's surface is read when the scene loads. A script's `set_field` on `roughness` at run time moves the layers that take the terrain's, but `layerN_*` changes wait for the next load.
 
 ## Component Schema
 
@@ -349,6 +396,9 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `layer3_texture` | string | none | Layer 3 texture (splat A channel) |
 | `metallic` | f32 | 0.0 | PBR metallic value for terrain surface |
 | `roughness` | f32 | 0.85 | PBR roughness value for terrain surface |
+| `layer0_normal` ... `layer3_normal` | string | none | A layer's normal map ([Layer Surfaces](#layer-surfaces)) |
+| `layer0_roughness` ... `layer3_roughness` | f32 | `roughness` | A layer's own roughness |
+| `layer0_triplanar` ... `layer3_triplanar` | bool | false | Sample the layer from all three axes |
 
 ## Grass
 
@@ -611,9 +661,9 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 - **No mesh LOD** --- all chunks render at full resolution regardless of distance (chunks outside the camera frustum are culled; grass thins with distance)
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
-- **Fixed PBR parameters** --- metallic and roughness are uniform across the entire terrain surface
+- **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 
-See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: chunk LOD, per-layer normal maps, triplanar mapping, several terrains a scene, and more.
+See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: chunk LOD, several terrains a scene, and more.
 
 ## Further Reading
 
