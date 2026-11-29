@@ -511,6 +511,8 @@ fn on_update() {
 }
 ```
 
+It gives the same answer in `flint-player`, `flint playtest` and `flint render --scripts`, so a capture draws a camera that follows the ground where the player draws it.
+
 This is useful for:
 
 - **NPC placement** --- keep characters on the ground
@@ -519,6 +521,46 @@ This is useful for:
 - **Vegetation scattering** --- place objects at correct heights
 
 The function uses bilinear interpolation on the heightmap data, matching the rendered surface exactly wherever the terrain entity's `transform.position` puts it: a terrain centred at `[-128, 0, -128]` answers for world (0, 0) with the height at the middle of its map, and one sunk to y = -51 answers 51 m lower. A point off the map reads the nearest edge's height. It returns 0.0 if no terrain is loaded.
+
+### The surface at a point: normal, slope and layers
+
+Three more functions say what the ground *is* there. A ski needs them for its edge angle and its snow, and a footstep for its sound:
+
+```rust
+fn on_update() {
+    let me = self_entity();
+    let pos = get_position(me);
+
+    let n = terrain_normal(pos.x, pos.z);       // #{x, y, z}, unit length, pointing up
+    let steep = terrain_slope(pos.x, pos.z);    // degrees from level
+    let under = terrain_surface(pos.x, pos.z);  // #{weights: [w0, w1, w2, w3], layer}
+
+    if under.layer == 3 && steep > 30.0 {
+        // ice on a steep pitch: the edges lose their bite
+    }
+}
+```
+
+- **`terrain_normal(x, z)`** is the normal the drawn mesh shades with: the vertex normals of the triangle the point lies in, blended as the GPU blends them, then normalized. Straight up (`#{x: 0, y: 1, z: 0}`) when no terrain is loaded.
+- **`terrain_slope(x, z)`** is the angle between that normal and straight up. It is 0 on level ground and 45 where the ground rises a metre every metre. It returns 0.0 when no terrain is loaded.
+- **`terrain_surface(x, z)`** gives the splat map's four layer weights there, red to alpha, as `weights`. Each weight is 0..1, and a painted or baked map's sum to about 1. They are bilinear between the map's texel centres, which is where the renderer samples them, and they hold at the edge's texels past the map. `layer` is the index of the heaviest weight, the first of a tie. A terrain with no splat map is all layer 0. With no terrain, the weights are all 0.0 and `layer` is -1.
+
+Like `terrain_height`, they give the same answers in `flint-player`, `flint playtest` and `flint render --scripts`, and they follow the terrain's transform. Off the map they read the nearest edge.
+
+A package asks the same thing from Rust, once a fixed step, in one call: the scene's ground is in the run's resources.
+
+```rust
+use flint_package::bind::SceneGround;
+
+fn fixed_update(&mut self, ctx: &mut FixedCtx) {
+    let Some(ground) = ctx.resources.get::<SceneGround>() else { return };
+    let p = ground.at(x, z);  // a GroundPoint
+    let (height, normal, weights) = (p.height, p.normal, p.weights);
+    let (slope, layer) = (p.slope_degrees(), p.layer());
+}
+```
+
+`SceneGround::height`, `normal` and `weights` answer one part each. The script functions are these same calls, so a script and a package read one surface.
 
 ## Rendering
 

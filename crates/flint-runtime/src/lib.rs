@@ -33,7 +33,7 @@ pub use clock::GameClock;
 pub use debug_keys::{
     Chord, DebugKey, DebugKeyEntry, DebugKeyGroup, DebugKeyTable, DebugKeysConfig, Standing,
 };
-pub use event::GameEvent;
+pub use event::{Contact, GameEvent};
 pub use event_bus::EventBus;
 pub use input::{binding_label, parse_key_code};
 pub use input::{
