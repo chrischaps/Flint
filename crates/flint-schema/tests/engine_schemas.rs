@@ -160,13 +160,21 @@ fn schema_names(dir: &str, kind: &str, header: &str) -> BTreeMap<String, String>
 }
 
 /// The engine's schema directories from the repository root: `schemas`,
-/// then each package's `packages/<name>/schemas` in the order the resolver
+/// then each package's `packages/<name>/schemas` and their parts with each
+/// other (`packages/<name>/schemas/with/<other>`, #1863), as the resolver
 /// brings them (#1332).
 fn engine_dirs() -> Vec<String> {
-    let mut dirs = vec!["schemas".to_string()];
-    for (package, _) in flint_core::project::package_schema_dirs(&repo().join("schemas")) {
-        dirs.push(format!("packages/{package}/schemas"));
-    }
+    let root = repo();
+    let dirs: Vec<String> = flint_core::project::host_schema_dirs(&[root.join("schemas")], None)
+        .dirs
+        .iter()
+        .map(|d| {
+            d.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
     assert!(
         dirs.len() > 1,
         "no package brings schemas: packages/ not found"

@@ -1,7 +1,6 @@
 //! Terrain configuration and orchestration
 
 use crate::chunk::{generate_chunk, TerrainChunk};
-use crate::grass_config::GrassConfig;
 use crate::heightmap::{Heightmap, HeightmapFiles};
 
 /// Configuration for terrain generation, parsed from the `terrain` component
@@ -35,8 +34,6 @@ pub struct TerrainConfig {
     /// What each layer is past its colour (#1823): a normal map, its own
     /// roughness, triplanar. All plain, the terrain draws as it always did.
     pub layer_surfaces: [LayerSurface; 4],
-    /// Optional grass rendering configuration
-    pub grass: Option<GrassConfig>,
     /// Distance LOD (#1822): metres from the camera within which a chunk
     /// draws every vertex; out to twice it every second, past that every
     /// fourth, each with skirts so no seam opens. 0 draws every chunk whole.
@@ -84,7 +81,6 @@ impl Default for TerrainConfig {
             metallic: 0.0,
             roughness: 0.85,
             layer_surfaces: Default::default(),
-            grass: None,
             lod_distance: 0.0,
         }
     }
@@ -121,14 +117,15 @@ pub const SPEC_KEYS: [(&str, &str); 23] = [
 impl TerrainConfig {
     /// Read a `terrain` component through the typed view (ADR 0115): a
     /// wrong type reads as the default and is reported once by entity,
-    /// component and field. `grass` is left for [`GrassConfig::from_component`].
+    /// component and field. Its `grass.*` keys are the grass package's to read
+    /// (#1863).
     pub fn from_component(view: &flint_ecs::ComponentView<'_>) -> Self {
         Self::over(view, Self::default())
     }
 
     /// The component's keys over `base` (#1697): each key it writes wins,
     /// each it leaves out is `base`'s (a recipe's settings, or the
-    /// defaults). `grass` is `base`'s, for [`GrassConfig::over`].
+    /// defaults).
     pub fn over(view: &flint_ecs::ComponentView<'_>, base: Self) -> Self {
         let text = |key: &str, base: &str| view.opt_str(key).unwrap_or(base).to_string();
         let [l0, l1, l2, l3] = &base.layer_textures;
@@ -161,7 +158,6 @@ impl TerrainConfig {
                     triplanar: view.bool(&key("triplanar"), base.triplanar),
                 }
             }),
-            grass: base.grass,
             lod_distance: view.f32("lod_distance", base.lod_distance),
         }
     }
@@ -169,7 +165,8 @@ impl TerrainConfig {
     /// A recipe's settings as a terrain's (#1697): its `[geometry]`, its
     /// `[textures]` (each path, which is from the spec's folder as the
     /// terrain editor reads it, made a name the project's search takes from
-    /// `scene_dir`) and its `[grass]`. No heightmap or splat map: the bake
+    /// `scene_dir`). Not its `[grass]`, which the grass package reads
+    /// (#1863). No heightmap or splat map: the bake
     /// is the terrain's.
     pub fn from_spec(source: &crate::source::SpecSource, scene_dir: &std::path::Path) -> Self {
         let spec = &source.spec;
@@ -196,7 +193,6 @@ impl TerrainConfig {
             metallic: tex.metallic,
             roughness: tex.roughness,
             layer_surfaces,
-            grass: spec.grass.clone(),
             ..Self::default()
         }
     }
@@ -401,7 +397,6 @@ mod height_grid_tests {
             metallic: 0.0,
             roughness: 1.0,
             layer_surfaces: Default::default(),
-            grass: None,
             lod_distance: 0.0,
         }
     }

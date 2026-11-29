@@ -7,7 +7,7 @@
 //!
 //! | feature | what |
 //! |---|---|
-//! | none | the package's name; the settings are flint-geometry's plain data (`flint_geometry::grass::GrassConfig`), which the terrain's recipe and component carry |
+//! | none | the package's name and its settings, [`config::GrassConfig`] (#1863: flint-geometry's until then): plain data, the keys and presets every reader walks |
 //! | `render` | [`render::GrassFeature`]: the compute and draw pipelines, both shaders, the ground it grows on (a `grass_ground`'s mask, a terrain's splat map), its input and its capture section |
 //! | `player` | [`player::PACKAGE`]: the feature for every host, the subsystem (benders, a terrain's live grass), the F3 panel |
 //! | `terrain` | the `[with.terrain]` part: a terrain's grass, grown on the ground its binder made ([`terrain`]) |
@@ -17,6 +17,9 @@
 
 /// The package's name (`packages/grass/package.toml`).
 pub const PACKAGE_NAME: &str = "grass";
+
+pub mod config;
+pub use config::GrassConfig;
 
 #[cfg(feature = "render")]
 pub mod render;

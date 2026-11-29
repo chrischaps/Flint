@@ -644,6 +644,91 @@ fn a_project_that_leaves_terrain_out_names_it_and_builds_without_it() {
     assert!(with_code(&doc, "unknown-component").is_empty(), "{doc:#}");
 }
 
+/// #1863's done-when: a terrain's `grass.*` keys and its recipe's
+/// `[grass]` are the grass package's. With it, `flint check` holds the
+/// recipe's table to the package's fields (a typo is named with the near
+/// spelling, a wrong type is an error) and knows the component's keys;
+/// with `grass = false`, each `grass.*` key is a field `terrain` doesn't
+/// have and the recipe's table is said to grow nothing, where both used to
+/// pass in silence and draw nothing.
+#[test]
+fn a_terrains_grass_keys_are_the_grass_packages() {
+    let game = game("grass_out");
+    std::fs::write(
+        game.join("scenes/land.terrain.toml"),
+        "[meta]\nname = \"land\"\n[seed]\nvalue = 3\n\
+         [geometry]\nwidth = 40.0\ndepth = 40.0\nheight_scale = 4.0\nresolution = 9\n\
+         [grass]\nenabled = true\ndensty = 3.0\nblade_height = \"tall\"\n\
+         [[height_layers]]\nop = \"noise\"\noctaves = 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        game.join("scenes/land.scene.toml"),
+        "[scene]\nname = \"land\"\n\n[entities.ground]\narchetype = \"terrain\"\n\n\
+         [entities.ground.transform]\nposition = [0.0, 0.0, 0.0]\n\n\
+         [entities.ground.terrain]\nspec = \"land.terrain.toml\"\n\"grass.density\" = 4.0\n",
+    )
+    .unwrap();
+    let on_terrain = |doc: &serde_json::Value, code: &str| -> Vec<serde_json::Value> {
+        with_code(doc, code)
+            .into_iter()
+            .filter(|d| d["field"].as_str().is_some_and(|f| f.starts_with("grass")))
+            .cloned()
+            .collect()
+    };
+
+    // With the grass package: the recipe's mistakes, and nothing about the
+    // component's key, which the package's part declares
+    let doc = json(&flint(&game, &["check", "--json"]));
+    let unknown = on_terrain(&doc, "unknown-field");
+    assert_eq!(unknown.len(), 1, "{doc:#}");
+    assert!(
+        unknown[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("land.terrain.toml"),
+        "{doc:#}"
+    );
+    assert!(
+        unknown[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[grass] densty"),
+        "{doc:#}"
+    );
+    assert!(
+        unknown[0]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("density"),
+        "{doc:#}"
+    );
+    let typed = on_terrain(&doc, "bad-type");
+    assert_eq!(typed.len(), 1, "{doc:#}");
+    assert_eq!(typed[0]["field"], "grass.blade_height", "{doc:#}");
+    assert!(
+        !said(&flint(&game, &["check"])).contains("grows nothing"),
+        "the grass package is in"
+    );
+
+    // Without it: the component's key is unknown and the table grows nothing
+    set_packages(&game, "grass = false\n");
+    let doc = json(&flint(&game, &["check", "--json"]));
+    let unknown = on_terrain(&doc, "unknown-field");
+    let density = unknown
+        .iter()
+        .find(|d| d["field"] == "grass.density")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    assert_eq!(density["component"], "terrain", "{doc:#}");
+    assert_eq!(density["entity"], "ground", "{doc:#}");
+    let grows = with_code(&doc, "bad-terrain-spec")
+        .into_iter()
+        .filter(|d| d["message"].as_str().unwrap().contains("grows nothing"))
+        .count();
+    assert_eq!(grows, 1, "{doc:#}");
+    assert!(on_terrain(&doc, "bad-type").is_empty(), "{doc:#}");
+}
+
 /// The default build has every package, so a project listing `living`
 /// is never told to build: the error is for a binary that lacks one.
 #[test]

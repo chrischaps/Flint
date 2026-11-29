@@ -788,9 +788,14 @@ impl SchemaDirs {
     /// was built or launched without a package reads (#1529), so it doesn't
     /// know that package's components and tables, whatever the disk or a
     /// bundle holds. The engine's own directories and the game's stay.
+    ///
+    /// A package's part with another (#1863, [`with_part_named_by`]) goes
+    /// when either package is lacking: what it extends, or whose it is.
     pub fn without_packages(mut self, lacks: impl Fn(&str) -> bool) -> Self {
-        self.dirs
-            .retain(|dir| package_named_by(dir).is_none_or(|name| !lacks(&name)));
+        self.dirs.retain(|dir| {
+            package_named_by(dir).is_none_or(|name| !lacks(&name))
+                && with_part_named_by(dir).is_none_or(|(of, with)| !lacks(&of) && !lacks(&with))
+        });
         self
     }
 
@@ -928,6 +933,67 @@ const KERNEL_PACKAGE: &str = "engine";
 /// out as the engine's are (ADR 0136 decision 8).
 pub const PACKAGE_SCHEMAS_DIR: &str = "schemas";
 
+/// The folder of a package's schema parts with other packages (#1863):
+/// `packages/<name>/schemas/with/<other>/`, each laid out as a schema
+/// directory is, the schema half of the manifest's `[with.<other>]`. The
+/// grass package's `with/terrain/` adds the `grass.*` fields to the
+/// terrain's component. A part comes into a list only when both packages'
+/// schemas do ([`with_parts`]), so a project without one of them reads
+/// none of it. A schema directory's loader reads only its `components/`,
+/// `archetypes/` and `scene/`, so the part is no part of the package's own
+/// directory.
+pub const WITH_PARTS_DIR: &str = "with";
+
+/// `(package, other)` when `dir` is a package's schema part with another,
+/// `<..>/packages/<package>/schemas/with/<other>` ([`WITH_PARTS_DIR`]).
+/// Read from the path alone, as [`package_named_by`] is.
+pub fn with_part_named_by(dir: &Path) -> Option<(String, String)> {
+    let other = dir.file_name()?.to_string_lossy().into_owned();
+    let with = dir.parent()?;
+    if with.file_name()? != WITH_PARTS_DIR {
+        return None;
+    }
+    Some((package_named_by(with.parent()?)?, other))
+}
+
+/// `dirs` with each package schema directory's parts with the others
+/// (#1863): a part of package P with Q, when the list has both P's and Q's
+/// schema directories, goes right after the later of the two, so what it
+/// extends has loaded, and before whatever the list has next (a game's own
+/// layer, which may extend it in turn). A part the list already names is
+/// left where it is.
+fn with_parts(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let named: Vec<Option<String>> = dirs.iter().map(|d| package_named_by(d)).collect();
+    let listed: Vec<String> = dirs.iter().map(|d| same_dir_key(d)).collect();
+    let mut after: Vec<Vec<PathBuf>> = vec![Vec::new(); dirs.len()];
+    for (at, dir) in dirs.iter().enumerate() {
+        if named[at].is_none() {
+            continue;
+        }
+        let mut parts = vfs::read_dir(dir.join(WITH_PARTS_DIR)).unwrap_or_default();
+        parts.retain(|p| vfs::is_dir(p));
+        parts.sort();
+        for part in parts {
+            let Some(other) = part.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let Some(theirs) = named
+                .iter()
+                .position(|n| n.as_deref() == Some(other.as_str()))
+            else {
+                continue;
+            };
+            if !listed.contains(&same_dir_key(&part)) {
+                after[at.max(theirs)].push(part);
+            }
+        }
+    }
+    dirs.into_iter()
+        .zip(after)
+        .flat_map(|(dir, parts)| std::iter::once(dir).chain(parts))
+        .collect()
+}
+
 /// [`with_packages`] with every package in: a host's list, which the
 /// packer settled.
 fn bring_packages(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -957,6 +1023,7 @@ fn with_packages(
     let dirs: Vec<PathBuf> = dirs
         .into_iter()
         .filter(|d| package_of_schema_dir(d).is_none_or(|(_, name)| wanted(&name)))
+        .filter(|d| with_part_named_by(d).is_none_or(|(of, with)| wanted(&of) && wanted(&with)))
         .collect();
     let mut listed: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(dirs.len());
@@ -980,7 +1047,7 @@ fn with_packages(
             }
         }
     }
-    Ok((out, in_use))
+    Ok((with_parts(out), in_use))
 }
 
 /// What `list` (a project's `[packages]`) lets in, held to the manifests of
@@ -2367,6 +2434,61 @@ gravity = [0, nan, 0]
                 );
             },
         );
+    }
+
+    /// #1863: a package's part with another (`packages/<p>/schemas/with/<q>`)
+    /// comes in only when both packages' schemas do, right after the later
+    /// of the two and before the game's own layer, and goes when either is
+    /// left out. A part with a package that brings no schemas is no part.
+    #[test]
+    fn a_packages_part_with_another_comes_only_with_both() {
+        let files = [
+            ("engine/schemas/", ""),
+            ("engine/packages/engine/package.toml", ""),
+            ("engine/packages/grass/package.toml", ""),
+            ("engine/packages/grass/schemas/components/", ""),
+            ("engine/packages/grass/schemas/with/terrain/components/", ""),
+            ("engine/packages/grass/schemas/with/rhythm/components/", ""),
+            ("engine/packages/rhythm/package.toml", ""),
+            ("engine/packages/terrain/package.toml", ""),
+            ("engine/packages/terrain/schemas/components/", ""),
+            ("schemas/", ""),
+        ];
+        with_files(&files, || {
+            let part = Path::new("engine/packages/grass/schemas/with/terrain");
+            assert_eq!(
+                with_part_named_by(part),
+                Some(("grass".to_string(), "terrain".to_string()))
+            );
+            assert_eq!(
+                with_part_named_by(Path::new("engine/packages/grass/schemas")),
+                None
+            );
+            let both = host_schema_dirs(&["engine/schemas", "schemas"], None);
+            assert_eq!(
+                paths(&both),
+                [
+                    "engine/schemas",
+                    "engine/packages/grass/schemas",
+                    "engine/packages/terrain/schemas",
+                    "engine/packages/grass/schemas/with/terrain",
+                    "schemas",
+                ]
+            );
+            let lacks = |gone: &'static str| move |name: &str| name == gone;
+            assert_eq!(
+                paths(&both.clone().without_packages(lacks("terrain"))),
+                ["engine/schemas", "engine/packages/grass/schemas", "schemas"]
+            );
+            assert_eq!(
+                paths(&both.without_packages(lacks("grass"))),
+                [
+                    "engine/schemas",
+                    "engine/packages/terrain/schemas",
+                    "schemas"
+                ]
+            );
+        });
     }
 
     /// #1332: an engine schema directory brings its packages' schemas, right

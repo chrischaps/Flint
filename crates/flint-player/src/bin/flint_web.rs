@@ -469,8 +469,15 @@ mod web {
     fn engine_registry() -> Result<SchemaRegistry, String> {
         let mut registry = SchemaRegistry::new();
         // The kernel's, then each package's the run has (#1529): the build
-        // carries only its packages', and a launcher may list fewer
-        let ours = |package: &&(&str, &str)| !flint_player::packages::lacks(package.0);
+        // carries only its packages', and a launcher may list fewer. A
+        // package's part with another (#1863) is under `<name>+<other>`:
+        // it loads when the run has both
+        let ours = |package: &&(&str, &str)| {
+            package
+                .0
+                .split('+')
+                .all(|name| !flint_player::packages::lacks(name))
+        };
         for (_, toml) in engine_schemas::COMPONENTS.iter().filter(ours) {
             registry
                 .load_component_string(toml)

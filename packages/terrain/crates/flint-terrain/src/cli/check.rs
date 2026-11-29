@@ -8,6 +8,13 @@
 //! recipe was meant to end. So is a `heightmap` or `splat_map` beside a
 //! `spec`, which draws in place of the bake.
 //!
+//! A recipe's `[grass]` is the grass package's (#1863): the terrain carries
+//! it unread, so its keys are held here to the `grass.*` fields that
+//! package's `[with.terrain]` schema part adds to the `terrain` component,
+//! each `[grass] key` as the component's `grass.key` (`grass_keys`). With
+//! no grass package in the project the schema has none, and the table is
+//! said to grow nothing.
+//!
 //! A spec the search can't find is the asset pass's `missing-asset`
 //! (`terrain.spec` is one of its fields), so it isn't said again here.
 //! Registered on the kernel's `SceneChecks` point ([`super::extensions`]).
@@ -65,6 +72,17 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
             );
         }
         out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
+        out.extend(grass_keys(&source, at.registry).into_iter().map(|d| {
+            // A near name the schema found says more than whose recipe
+            match d.hint {
+                Some(_) => d.file(&path),
+                None => d.file(&path).hint(format!(
+                    "the recipe of entity '{}' in {}",
+                    entity.name,
+                    flint_core::project::shown(at.scene)
+                )),
+            }
+        }));
         let spec = TerrainConfig::from_spec(&source, scene_dir);
         // The recipe as the scene names it, not the path the search made
         let shown = view.str("spec", "").to_string();
@@ -215,6 +233,46 @@ fn agrees(
     }
 }
 
+/// The recipe's `[grass]` against the schema's `grass.*` fields of the
+/// `terrain` component (#1863): each key as the field `grass.<key>`, so a
+/// typo or a wrong type is named as the scene's would be. With no such
+/// field (no grass package in the project) the whole table is one
+/// warning: it grows nothing. A diagnostic's field is the component's
+/// spelling, `grass.<key>`; the caller names the file.
+fn grass_keys(source: &SpecSource, registry: &flint_schema::SchemaRegistry) -> Vec<Diagnostic> {
+    let Some(table) = source.spec.grass.as_ref().filter(|t| !t.is_empty()) else {
+        return Vec::new();
+    };
+    let Some(schema) = registry.get_component(comp::TERRAIN) else {
+        return Vec::new();
+    };
+    let field = |key: &str| format!("grass.{key}");
+    if !schema.fields.keys().any(|k| k.starts_with("grass.")) {
+        return vec![Diagnostic::warning(
+            codes::BAD_TERRAIN_SPEC,
+            "[grass] grows nothing: this project has no grass package",
+        )
+        .field("grass")];
+    }
+    let as_component: toml::Table = table
+        .iter()
+        .map(|(key, value)| (field(key), value.clone()))
+        .collect();
+    flint_schema::validate_component(schema, &toml::Value::Table(as_component))
+        .into_iter()
+        .filter(|d| d.field.as_deref().is_some_and(|f| f.starts_with("grass.")))
+        .map(|mut d| {
+            let key = d
+                .field
+                .as_deref()
+                .unwrap_or("grass.")
+                .trim_start_matches("grass.");
+            d.message = format!("[grass] {key}: {}", d.message);
+            d
+        })
+        .collect()
+}
+
 /// Each `grass.<key>` the component writes with another value than the
 /// recipe's `[grass]` (when it has one: grass that lives only in the scene
 /// is no second copy).
@@ -223,14 +281,11 @@ fn grass_overrides(
     source: &SpecSource,
     shown: &str,
 ) -> Vec<(String, Diagnostic)> {
-    let Some(grass) = &source.spec.grass else {
-        return Vec::new();
-    };
-    let Ok(toml::Value::Table(theirs)) = toml::Value::try_from(grass) else {
+    let Some(theirs) = &source.spec.grass else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (key, value) in &theirs {
+    for (key, value) in theirs {
         let field = format!("grass.{key}");
         let Some(written) = view.raw(&field) else {
             continue;

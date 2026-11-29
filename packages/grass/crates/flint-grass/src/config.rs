@@ -1,8 +1,10 @@
 //! Grass configuration — parsed from `[grass]` TOML section.
 //!
-//! Plain data a terrain and the renderer both read (#1615): a terrain's
-//! `grass.*` fields and a `grass_ground`'s. It was flint-terrain's, which
-//! re-exports it; the renderer draws it without linking a terrain crate.
+//! The grass package's settings (#1863; flint-geometry's from #1615 until
+//! then): plain data, in this crate with no feature on, so a reader links
+//! no renderer. A `grass_ground`'s `grass.*` fields, and with the terrain
+//! (the package's `[with.terrain]` part) a terrain's `grass.*` fields and
+//! its recipe's `[grass]`, which the terrain carries unread.
 //!
 //! **Every key is one line of `grass_keys!`** at the foot of this file
 //! (#1788): its field, default, the range its panel row drags over, its
@@ -967,15 +969,19 @@ some_key_of_a_later_engine = 1
         assert!(!world.read_reports().is_empty());
     }
 
-    fn ground_schema_fields() -> toml::Table {
-        let schema: toml::Table = toml::from_str(include_str!(
-            "../../../packages/grass/schemas/components/grass_ground.toml"
-        ))
-        .unwrap();
-        schema["component"]["grass_ground"]["fields"]
+    fn schema_fields(text: &str, component: &str) -> toml::Table {
+        let schema: toml::Table = toml::from_str(text).unwrap();
+        schema["component"][component]["fields"]
             .as_table()
             .unwrap()
             .clone()
+    }
+
+    fn ground_schema_fields() -> toml::Table {
+        schema_fields(
+            include_str!("../../../schemas/components/grass_ground.toml"),
+            comp::GRASS_GROUND,
+        )
     }
 
     /// `grass_ground`'s schema lists every grass key (but the two a
@@ -984,10 +990,35 @@ some_key_of_a_later_engine = 1
     /// preset. Each description ends with the reader's default instead.
     #[test]
     fn the_grass_grounds_schema_is_the_key_list_with_the_readers_defaults() {
-        let fields = ground_schema_fields();
-        let defaults = toml::Table::from(GrassConfig::default());
         let mut expected = GrassConfig::fields();
         expected.retain(|f| f != DENSITY_SOURCE_FIELD && f != "grass.density_layer");
+        holds_the_keys(&ground_schema_fields(), expected, "true");
+    }
+
+    /// The package's `[with.terrain]` part of the schema (#1863: the
+    /// terrain's own file until then) adds every grass key to the
+    /// `terrain` component, so `flint render --set`, `flint schema` and
+    /// `flint check` know each, and says only that: it extends the
+    /// terrain's component, and declares nothing else. A terrain's grass is
+    /// off unless it says otherwise (or its recipe does).
+    #[test]
+    fn the_terrains_grass_part_is_the_key_list_with_the_readers_defaults() {
+        let text = include_str!("../../../schemas/with/terrain/components/terrain.toml");
+        let schema: toml::Table = toml::from_str(text).unwrap();
+        assert_eq!(schema.keys().collect::<Vec<_>>(), ["component"]);
+        let parts = schema["component"].as_table().unwrap();
+        assert_eq!(parts.keys().collect::<Vec<_>>(), [comp::TERRAIN]);
+        assert_eq!(parts[comp::TERRAIN]["extend"].as_bool(), Some(true));
+        let fields = schema_fields(text, comp::TERRAIN);
+        assert!(fields.keys().all(|k| k.starts_with("grass.")), "{fields:?}");
+        holds_the_keys(&fields, GrassConfig::fields(), "false");
+    }
+
+    /// `fields` lists exactly the `expected` grass keys, none with a
+    /// `default`, each description ending with the reader's default
+    /// (`grass.enabled`'s `enabled`).
+    fn holds_the_keys(fields: &toml::Table, expected: Vec<String>, enabled: &str) {
+        let defaults = toml::Table::from(GrassConfig::default());
         let listed: Vec<&String> = fields.keys().filter(|k| k.starts_with("grass.")).collect();
         for field in &expected {
             assert!(listed.contains(&field), "the schema has no `{field}`");
@@ -1002,10 +1033,7 @@ some_key_of_a_later_engine = 1
                 .and_then(|(_, rest)| rest.strip_suffix(')'))
                 .unwrap_or_else(|| panic!("{field}: no (default ..) in `{text}`"));
             if field == ENABLED_FIELD {
-                assert_eq!(
-                    said, "true",
-                    "a grass_ground is on unless it says otherwise"
-                );
+                assert_eq!(said, enabled, "what a missing grass.enabled means");
                 continue;
             }
             let said: toml::Value = toml::from_str::<toml::Table>(&format!("v = {said}"))

@@ -193,7 +193,6 @@ pub fn build_terrain(
     let scene_dir = scope.scene_dir.as_path();
     let MadeTerrain {
         config,
-        grass: _,
         heightmap,
         splat,
         recipe,

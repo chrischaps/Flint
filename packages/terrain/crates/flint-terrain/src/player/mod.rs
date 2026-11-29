@@ -23,6 +23,7 @@ use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
+pub use crate::TerrainLiveFields;
 pub use live::live_fields;
 pub use module::{TerrainGround, TerrainModule, TERRAIN_MODULE};
 
@@ -94,6 +95,9 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
 pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     let height = TerrainGround::of(ctx.resources.get::<SceneGround>());
     ctx.script.set_module_state(height);
+    // The fields other packages' parts make live (#1863: the grass's)
+    let others = ctx.resources.get::<TerrainLiveFields>().cloned();
+    ctx.script.set_module_state(others.unwrap_or_default());
     let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
     let live = live::LiveTerrain::of(ctx.world, ctx.project, scene_dir);
     let watch = if ctx.capture.is_none() {

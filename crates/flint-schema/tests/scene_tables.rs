@@ -23,13 +23,20 @@ fn repo() -> PathBuf {
 }
 
 /// The engine's schema directories from the repository root: `schemas`,
-/// then each package's (#1332), as the resolver brings them.
+/// then each package's (#1332) and their parts with each other (#1863), as
+/// the resolver brings them.
 fn engine_dirs() -> Vec<String> {
-    let mut dirs = vec!["schemas".to_string()];
-    for (package, _) in flint_core::project::package_schema_dirs(&repo().join("schemas")) {
-        dirs.push(format!("packages/{package}/schemas"));
-    }
-    dirs
+    let root = repo();
+    flint_core::project::host_schema_dirs(&[root.join("schemas")], None)
+        .dirs
+        .iter()
+        .map(|d| {
+            d.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
 }
 
 /// The engine's set: `schemas` and its packages'.

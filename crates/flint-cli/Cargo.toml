@@ -210,6 +210,9 @@ flint-living = { workspace = true }
 # host, in every build; and the meter it reads
 flint-asset-gen = { workspace = true, features = ["cli"] }
 flint-procgen-ai = { workspace = true }
+# `tests/render_grass_style_cli.rs` lays the grass's presets with its own
+# key list (the grass package's since #1863), in any build
+flint-grass = { workspace = true }
 
 # A game binary with commands of its own (#1140): the test is the binary,
 # so its `main` is its own

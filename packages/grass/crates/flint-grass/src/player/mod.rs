@@ -41,7 +41,9 @@ impl Package for GrassPackage {
             .scene_subsystem(for_scene)
             .when_left_out(left_out);
         #[cfg(feature = "terrain")]
-        registry.ground_grower(crate::terrain::grow);
+        registry
+            .ground_grower(crate::terrain::grow)
+            .run_resources(crate::terrain::lend_live_fields);
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
             panels.0.push((PACKAGE_NAME, panel::for_scene));
         }

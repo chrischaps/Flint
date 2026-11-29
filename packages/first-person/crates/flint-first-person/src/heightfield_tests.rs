@@ -39,7 +39,6 @@ fn hills() -> Terrain {
         layer_surfaces: Default::default(),
         metallic: 0.0,
         roughness: 1.0,
-        grass: None,
         lod_distance: 0.0,
     };
     Terrain::generate(&Heightmap::from_raw(heights, w, d), &cfg)

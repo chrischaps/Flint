@@ -4,7 +4,7 @@
 //! keys reach the frame, and grass that casts no shadow is drawn into no
 //! shadow cascade. The renders skip themselves on a machine without a GPU.
 
-use flint_geometry::grass::{GrassPreset, GrassValue};
+use flint_grass::config::{GrassPreset, GrassValue};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 

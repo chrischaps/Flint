@@ -111,11 +111,12 @@ impl ScriptModule for TerrainModule {
 
         m.func(
             "terrain_live_fields",
-            "The terrain fields a script can change while the game runs, with set_field(id, \"terrain\", field, v) or tween(id, \"terrain.<field>\", v, seconds): every grass.* key (grass.enabled false stops the grass, true brings it back), texture_tile, metallic and roughness. They reach the next frame drawn.",
+            "The terrain fields a script can change while the game runs, with set_field(id, \"terrain\", field, v) or tween(id, \"terrain.<field>\", v, seconds): texture_tile, metallic and roughness, and with the grass package every grass.* key (grass.enabled false stops the grass, true brings it back). They reach the next frame drawn.",
         )
         .returns(Array, "the field names, as a scene file writes them")
-        .run(|_call, ()| -> rhai::Array {
-            super::live_fields()
+        .run(|call, ()| -> rhai::Array {
+            let others = call.ctx().module_state.get_mut::<super::TerrainLiveFields>();
+            super::live_fields(others)
                 .into_iter()
                 .map(rhai::Dynamic::from)
                 .collect()
@@ -218,7 +219,6 @@ mod tests {
             layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 1.0,
-            grass: None,
             lod_distance: 0.0,
         }
     }

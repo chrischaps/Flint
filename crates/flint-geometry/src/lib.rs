@@ -16,15 +16,15 @@
 //! - [`water_body`] - a lake's or a river's mesh (ADR 0094), the plain data
 //!   the ocean package draws (#1741)
 //! - [`components`] - the `spline` component names
-//! - [`terrain_chunk`] and [`grass`] - a terrain chunk's mesh and the grass
-//!   settings, the plain data the terrain package makes and the renderer
-//!   draws, so the renderer links no terrain crate (#1615)
+//! - [`terrain_chunk`] - a terrain chunk's mesh, the plain data the terrain
+//!   package makes and the renderer draws, so the renderer links no terrain
+//!   crate (#1615). The grass settings were here too until #1863: they are
+//!   the grass package's (`flint_grass::config`)
 //! - [`heightmap`] and [`ground`] - a grid of heights, placed in the world as
 //!   a [`ground::GroundField`] scripts pick against (ADR 0095), and the
 //!   [`ground::SceneGround`] the terrain package hands its host (#1623)
 
 pub mod components;
-pub mod grass;
 pub mod ground;
 pub mod heightmap;
 pub mod ocean;

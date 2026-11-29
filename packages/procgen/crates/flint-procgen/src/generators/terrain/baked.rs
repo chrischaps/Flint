@@ -24,11 +24,13 @@
 //! [`ChannelSemantics::Splat`]. `flint gen` writes them as `<stem>_height.png`
 //! and `<stem>_splat.png`.
 //!
-//! `[textures]` and `[grass]` are the terrain component's, not the bake's:
-//! the schema describes them, so a typo in them is still reported, but
-//! nothing here reads them.
+//! `[textures]` is the terrain component's, not the bake's: the schema
+//! describes it, so a typo in it is still reported, but nothing here reads
+//! it. `[grass]` is the grass package's (#1863), which this crate doesn't
+//! link: the schema takes it as an open table, and `flint check` holds its
+//! keys to the grass package's schema part.
 
-use flint_terrain::{GrassConfig, TerrainSpec};
+use flint_terrain::TerrainSpec;
 use serde_json::{json, Value as Json};
 
 use super::TERRAIN_GENERATOR;
@@ -299,30 +301,17 @@ fn splat_rule(properties: Json) -> Json {
     rule
 }
 
-/// `[grass]`, read off `GrassConfig`'s own defaults, so a field added there
-/// is in the schema with nothing more to write. The bake never reads it.
+/// `[grass]`: the grass package's table (#1863), open here. Its keys are
+/// the grass package's to know, and this crate links no grass: a typo in
+/// one is `flint check`'s to report, against the `grass.*` fields that
+/// package adds to the terrain's schema. The bake never reads it.
 fn grass_schema() -> Json {
-    let defaults = toml::Value::try_from(GrassConfig::default()).unwrap_or(toml::Value::Integer(0));
-    let mut props = serde_json::Map::new();
-    for (key, value) in defaults.as_table().into_iter().flatten() {
-        let prop = match value {
-            toml::Value::Boolean(b) => json!({ "type": "boolean", "default": b }),
-            toml::Value::Integer(i) => json!({ "type": "integer", "minimum": 0, "default": i }),
-            toml::Value::Float(f) => json!({ "type": "number", "default": f }),
-            toml::Value::String(s) if key == "density_source" => {
-                json!({ "type": "string", "enum": ["splat", "map"], "default": s })
-            }
-            toml::Value::String(s) => json!({ "type": "string", "default": s }),
-            toml::Value::Array(_) => json!({ "type": "array", "items": { "type": "number" } }),
-            _ => json!({}),
-        };
-        props.insert(key.clone(), prop);
-    }
-    table(
-        "grass table",
-        "The terrain component's GPU grass (see the book's Terrain page). Not read by the bake; leave it out unless the terrain should grow grass",
-        Json::Object(props),
-    )
+    json!({
+        "type": "object",
+        "title": "grass table",
+        "description": "The grass package's grass on this terrain (see the book's Terrain page): each key is the terrain component's grass.<key>, which `flint schema terrain` lists. Not read by the bake; leave it out unless the terrain should grow grass",
+        "additionalProperties": true
+    })
 }
 
 /// `terrain_v1`'s parameter schema: the terrain format's tables, every key
@@ -628,7 +617,7 @@ height_min = 0.4
         ];
         full.splat_rules =
             vec![toml::from_str("layer = 1\nslope_min = 0.5\nslope_max = 2.0").unwrap()];
-        full.grass = Some(GrassConfig::default());
+        full.grass = Some(toml::from_str("enabled = true\ndensity = 12.0").unwrap());
         // Every scatter key written, both model forms and the collider's
         // table (#1825)
         full.scatter = vec![toml::from_str(
@@ -655,6 +644,8 @@ height_min = 0.4
     }
 
     /// What `parse_checked` reported as unread, the schema reports too.
+    /// `[grass]` is the grass package's (#1863), whose keys `flint check`
+    /// holds: open here.
     #[test]
     fn typos_are_named_by_path() {
         let text = format!(
@@ -666,7 +657,7 @@ height_min = 0.4
             .iter()
             .map(|i| i.key().to_string())
             .collect();
-        assert_eq!(keys, ["grass.wind_sped", "height_layers[2].octave"]);
+        assert_eq!(keys, ["height_layers[2].octave"]);
 
         // A top-level key goes before the first table, or a table holds it
         let spec = from_terrain_toml(&format!("heigth_layers = []\n{}", small())).unwrap();

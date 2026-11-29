@@ -250,6 +250,21 @@ fn folder_of(path: &str) -> &str {
         .unwrap_or(KERNEL)
 }
 
+/// `(package, with)` for a file of a package's part with another
+/// (#1863): `packages/<package>/schemas/with/<with>/..`.
+fn with_part_of(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix(&format!("{PACKAGES_DIR}/"))?;
+    let mut parts = rest.split('/');
+    let package = parts.next()?;
+    let schemas = parts.next()?;
+    let with = parts.next()?;
+    let other = parts.next()?;
+    (schemas == flint_core::project::PACKAGE_SCHEMAS_DIR
+        && with == flint_core::project::WITH_PARTS_DIR
+        && parts.next().is_some())
+    .then_some((package, other))
+}
+
 /// The schema folder of a package, as the tree spells it.
 fn schemas_folder(package: &str) -> String {
     if package == KERNEL {
@@ -321,6 +336,26 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 file_owners.into_iter().collect::<Vec<_>>().join(" and ")
             ));
         } else if let Some(owner) = file_owners.first() {
+            // A package's part with another's (#1863): the other's items,
+            // extended, in a folder the resolver brings only with both
+            if let Some((package, with)) = with_part_of(&file.path) {
+                let declared_with = packages
+                    .packages
+                    .iter()
+                    .any(|p| p.name == package && p.with.contains_key(with));
+                if with != *owner {
+                    out.push(format!(
+                        "{}: its items are {owner}'s, and the file is in {package}'s part with                          {with}: a part with {with} extends only {with}'s",
+                        file.path
+                    ));
+                } else if !declared_with {
+                    out.push(format!(
+                        "{}: {package}'s manifest has no [with.{with}], so this part is                          nobody's: add the table, or move the file",
+                        file.path
+                    ));
+                }
+                continue;
+            }
             // In its package's folder (#1332): what a game leaves out has
             // to be a folder it can leave out
             let folder = folder_of(&file.path);
