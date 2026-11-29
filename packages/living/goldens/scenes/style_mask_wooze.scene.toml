@@ -9,8 +9,8 @@
 # ground beside it). The amplitude here is far past any real prop's, so a
 # rest-pose mask would miss by many cells.
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_mask_wooze.scene.toml --no-grid --time 2 -o wooze.png
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_mask_wooze.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_mask_wooze.scene.toml --no-grid --time 2 -o wooze.png
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_mask_wooze.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
 #
 # Without `--time` the field doesn't run and the props stand at rest.
 
@@ -94,7 +94,7 @@ wavelength = 0.6
 position = [0.75, 0, 0]
 rotation = [0, -20, 0]
 [entities.figure.model]
-asset = "./models/YBot.glb"
+asset = "../../../../tests/fixtures/scenes/models/YBot.glb"
 [entities.figure.ascii_style]
 ramp = "blocks"
 color = "tint"

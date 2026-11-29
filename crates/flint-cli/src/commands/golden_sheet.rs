@@ -611,6 +611,7 @@ mod tests {
             message: None,
             ms: 12,
             had_golden: true,
+            package: None,
         }
     }
 

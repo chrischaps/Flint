@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod owners;
-mod used;
+pub(crate) mod used;
 
 #[derive(clap::Subcommand)]
 pub enum PackageCommands {
