@@ -295,7 +295,16 @@ mod web {
         app.set_event_proxy(event_loop.create_proxy());
         // Returns at once: the browser drives the loop from here on.
         event_loop.spawn_app(app);
-        open_gate(&title, line.as_deref().unwrap_or(""), args.begin_auto);
+        // Begin waits for the first frames: Firefox builds their pipelines
+        // on the thread that composites the page, and the page stops for
+        // seconds meanwhile (#1349). Behind the gate that costs nothing.
+        let line = line.unwrap_or_default();
+        let auto = args.begin_auto;
+        let gate_title = title.clone();
+        flint_player::web_when_first_frames_shown(move |shown| match shown {
+            Ok(()) => open_gate(&gate_title, &line, auto),
+            Err(e) => status(&format!("couldn't start: {e}")),
+        });
 
         for (source, parts, base) in late {
             fetch_late_bundles(source, parts, base, title.clone());

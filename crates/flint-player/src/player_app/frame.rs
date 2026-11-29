@@ -389,6 +389,9 @@ impl PlayerApp {
         if let Some(context) = &self.render_context {
             flint_core::scope!("present");
             context.queue.present(output);
+            // The page holds Begin until the first frames are built (#1349)
+            #[cfg(target_arch = "wasm32")]
+            super::web_startup::frame_presented(&context.queue);
         }
         let presented = web_time::Instant::now();
         // A load's first frame is on screen: its table (#1092)

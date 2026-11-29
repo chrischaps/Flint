@@ -1,0 +1,4 @@
+### The web page offers Begin once the player's first frames are built (#1349)
+**Package.** engine
+**What changed.** The Begin gate (and `?begin=auto`'s lift) now waits until the GPU has done the player's first three frames (`wgpu::Queue::on_submitted_work_done`). Firefox builds a scene's pipelines on the thread that composites the page, so the page got no frame for 2.7 to 2.8 s just after Begin (Sun Prints, RTX 4070 laptop, every run). That wait now passes while the page is still loading, and Begin appears when it's done. In Chrome, Begin comes about 50 ms later than before. If the device or startup fails, the status line says `couldn't start: <why>` and Begin never appears.
+**What to do.** Nothing. A page of your own that drives the player calls `flint_player::web_when_first_frames_shown` to learn the same.
