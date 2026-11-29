@@ -1,4 +1,0 @@
-### The renderer names no render feature, and `flint_render::TerrainChunk` is gone (#1746)
-**Package.** engine
-**What changed.** Phase 4a is done: particles' and the terrain's draws, GPU skinning, the ocean, grass, sprites and comic panels are each their package's render feature. A game that sets one `= false` builds none of its pipelines. `scripts/package-names-check.py` now fails a pull request that brings a feature back into `flint-render` under its name (a file such as `ocean.rs`, an identifier such as `OceanPipeline`, a WGSL function or a Cargo feature). The unused re-export `flint_render::TerrainChunk` was removed; the type is still `flint_geometry::terrain_chunk::TerrainChunk` and `flint_terrain::TerrainChunk`. CI's no-package step now builds `flint-player` as well as `flint`.
-**What to do.** Nothing for scenes or scripts. Rust that named `flint_render::TerrainChunk` should use `flint_terrain::TerrainChunk` (or flint-geometry's).
