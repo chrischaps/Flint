@@ -649,7 +649,7 @@ pub fn pack(args: BundleArgs) -> Result<Packed> {
 }
 
 /// Whether `flint bundle` was handed one scene rather than a game folder.
-fn is_scene_file(path: &Path) -> bool {
+pub(crate) fn is_scene_file(path: &Path) -> bool {
     path.is_file() && normalize(path).ends_with(".scene.toml")
 }
 
