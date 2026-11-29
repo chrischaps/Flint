@@ -576,3 +576,234 @@ fn nav_cost() {
         [30.0, 0.0, -40.0],
     );
 }
+
+/// Cascade's Paths exhibit (flint-demos, `demos/cascade`, #1775): a
+/// 6.6 x 3.8 m plinth turned -24.5 degrees, half a metre over a 140 m
+/// ground, with a maze of six walls and a door, among 240 other fixed
+/// boxes. Returns the world, the door and the four marks in world space.
+fn cascade_paths() -> (FlintWorld, EntityId, [[f32; 3]; 4]) {
+    let mut world = FlintWorld::new();
+    spawn(
+        &mut world,
+        "ground",
+        &block([0.0, -0.2, 0.0], [140.0, 0.4, 140.0], [0.0; 3]),
+    );
+    // The rest of the hall's fixed colliders, away from the exhibit
+    for i in 0..240 {
+        let (gx, gz) = ((i % 16) as f32, (i / 16) as f32);
+        let at = [-60.0 + gx * 4.0, 0.5, 20.0 + gz * 3.0];
+        spawn(
+            &mut world,
+            &format!("crate_{i}"),
+            &block(at, [1.0; 3], [0.0; 3]),
+        );
+    }
+    let exhibit = spawn(
+        &mut world,
+        "ex_paths",
+        "[transform]\nposition = [5.0081, 0.5, -11.28]\nrotation = [0.0, -24.5455, 0.0]\n",
+    );
+    let part = |world: &mut FlintWorld, name: &str, at: [f32; 3], size: [f32; 3]| {
+        let id = spawn(world, name, &block(at, size, [0.0; 3]));
+        world.set_parent(id, exhibit).unwrap();
+        id
+    };
+    part(&mut world, "plinth", [0.0, -0.25, 0.0], [6.6, 0.5, 3.8]);
+    for (i, (at, size)) in [
+        ([-1.6, -0.6], [0.12, 2.4]),
+        ([-0.4, 0.7], [0.12, 2.2]),
+        ([0.8, -0.7], [0.12, 2.2]),
+        ([2.0, 0.6], [0.12, 2.4]),
+        ([-0.4, -1.75], [2.5, 0.12]),
+        ([1.4, 1.75], [3.4, 0.12]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (at, size) = ([at[0], 0.2, at[1]], [size[0], 0.4, size[1]]);
+        part(&mut world, &format!("wall_{i}"), at, size);
+    }
+    let door = part(&mut world, "door", [0.8, 0.2, 1.05], [0.12, 0.4, 0.8]);
+    let marks = [[-2.6, -1.2], [2.7, 1.2], [2.7, -1.3], [-2.6, 1.3]].map(|m| {
+        let at = format!("[transform]\nposition = [{}, 0.0, {}]\n", m[0], m[1]);
+        let id = spawn(&mut world, &format!("mark_{}_{}", m[0], m[1]), &at);
+        world.set_parent(id, exhibit).unwrap();
+        let m = world.get_world_matrix(id).unwrap();
+        [m[3][0], m[3][1], m[3][2]]
+    });
+    (world, door, marks)
+}
+
+/// Cascade's walker: `#{ radius: 0.16, height: 0.6, step: 0.1, cell: 0.08 }`.
+fn cascade_walker() -> NavSettings {
+    NavSettings {
+        radius: 0.16,
+        height: 0.6,
+        step: 0.1,
+        cell: 0.08,
+        ..NavSettings::default()
+    }
+}
+
+fn set_sensor(world: &mut FlintWorld, id: EntityId, on: bool) {
+    world
+        .set_field(id, "collider", "is_sensor", toml::Value::Boolean(on))
+        .unwrap();
+}
+
+fn step(sys: &mut PhysicsSystem, world: &mut FlintWorld) {
+    sys.fixed_update(world, 1.0 / 60.0, &mut EventBus::new())
+        .unwrap();
+}
+
+/// Every tile `grid` has is what a fresh grid bakes there, to the bit.
+fn assert_same_as_fresh(grid: &mut NavGrid, sys: &PhysicsSystem) {
+    let mut fresh = NavGrid::new(*grid.settings());
+    for (tx, tz) in grid.tile_keys() {
+        assert_eq!(
+            grid.tile_floors(sys, tx, tz),
+            fresh.tile_floors(sys, tx, tz),
+            "tile ({tx}, {tz})"
+        );
+    }
+}
+
+#[test]
+fn a_door_opening_bakes_again_only_the_columns_near_it() {
+    let (mut world, door, marks) = cascade_paths();
+    let mut sys = ready(&mut world);
+    let mut grid = NavGrid::new(cascade_walker());
+    // Shut, the door seals the maze's left from its right
+    assert!(grid.find_path(&sys, marks[0], marks[1]).is_none());
+    let tiles = grid.tile_keys();
+    assert!(tiles.len() > 8, "{tiles:?}");
+
+    set_sensor(&mut world, door, true);
+    step(&mut sys, &mut world);
+    let baked = grid.stats().columns_baked;
+    grid.nearest_floor(&sys, marks[0]).unwrap();
+    // The door is 0.12 x 0.8 m; with the walker's reach, a few hundred
+    // columns at most of the thousands baked
+    let again = grid.stats().columns_baked - baked;
+    assert!((1..400).contains(&again), "{again} columns baked again");
+    assert_eq!(grid.tile_keys(), tiles, "every tile kept");
+    assert_same_as_fresh(&mut grid, &sys);
+
+    // Open, there is a way through it; shut again, none
+    let through = grid.find_path(&sys, marks[0], marks[1]).unwrap();
+    assert_eq!(
+        Some(&through),
+        NavGrid::new(cascade_walker())
+            .find_path(&sys, marks[0], marks[1])
+            .as_ref()
+    );
+    set_sensor(&mut world, door, false);
+    step(&mut sys, &mut world);
+    assert!(grid.find_path(&sys, marks[0], marks[1]).is_none());
+    assert_same_as_fresh(&mut grid, &sys);
+}
+
+#[test]
+fn a_change_far_off_bakes_nothing_again() {
+    let (mut world, _door, marks) = cascade_paths();
+    let mut sys = ready(&mut world);
+    let mut grid = NavGrid::new(cascade_walker());
+    grid.find_path(&sys, marks[0], marks[2]);
+    let (baked, tiles) = (grid.stats().columns_baked, grid.tile_keys());
+
+    // A crate 40 m away comes, and one of the hall's goes
+    let far = block([40.0, 0.5, -40.0], [1.0; 3], [0.0; 3]);
+    spawn(&mut world, "far_crate", &far);
+    step(&mut sys, &mut world);
+    let gone = world.get_id("crate_0").unwrap();
+    sys.remove_entity(gone);
+    grid.nearest_floor(&sys, marks[0]).unwrap();
+    assert_eq!(grid.stats().columns_baked, baked);
+    assert_eq!(grid.tile_keys(), tiles);
+    assert_same_as_fresh(&mut grid, &sys);
+}
+
+#[test]
+fn a_grid_further_behind_than_the_log_starts_again() {
+    let mut world = FlintWorld::new();
+    floor(&mut world);
+    let mut sys = ready(&mut world);
+    let mut grid = NavGrid::new(NavSettings::default());
+    grid.nearest_floor(&sys, [0.0, 0.0, 0.0]).unwrap();
+    let start = sys.static_generation();
+    assert_eq!(sys.physics_world.static_changes_since(start), Some(vec![]));
+
+    // More changes than the world remembers, each a pillar by the corner
+    for i in 0..=crate::world::STATIC_LOG {
+        let at = [
+            15.0 + (i % 8) as f32 * 0.5,
+            0.5,
+            15.0 + (i / 8) as f32 * 0.5,
+        ];
+        spawn(
+            &mut world,
+            &format!("pillar_{i}"),
+            &block(at, [0.2, 1.0, 0.2], [0.0; 3]),
+        );
+    }
+    step(&mut sys, &mut world);
+    assert_eq!(sys.physics_world.static_changes_since(start), None);
+    let baked = grid.stats().columns_baked;
+    grid.nearest_floor(&sys, [0.0, 0.0, 0.0]).unwrap();
+    // Everything went, and the tiles round the point were baked anew
+    let tiles = grid.stats().tiles;
+    assert_eq!(grid.stats().columns_baked - baked, tiles * 256);
+    assert_same_as_fresh(&mut grid, &sys);
+
+    // A generation another world had is never taken for this one's
+    let other = PhysicsSystem::new();
+    assert_eq!(
+        sys.physics_world
+            .static_changes_since(other.static_generation()),
+        None
+    );
+}
+
+/// What a search costs in Cascade's Paths exhibit after its door turns
+/// sensor and solid again (#1775): the first search after each change,
+/// and the next. `cargo test -p flint-physics --release --lib
+/// nav_door_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+#[allow(clippy::disallowed_methods)] // a measurement: the wall clock is the point
+fn nav_door_cost() {
+    use std::time::Instant;
+    let (mut world, door, marks) = cascade_paths();
+    let mut sys = ready(&mut world);
+    let mut grid = NavGrid::new(cascade_walker());
+    let mut at = marks[0];
+    let mut leg = 0;
+    let mut search = |label: &str, grid: &mut NavGrid, sys: &PhysicsSystem| {
+        let to = marks[(leg + 1) % 4];
+        let t = Instant::now();
+        let path = grid.find_path(sys, at, to);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "{label:<24} {ms:8.2} ms  {:>2} points  tiles {:>3}  columns baked {:>6}",
+            path.as_ref().map_or(0, |p| p.len()),
+            grid.stats().tiles,
+            grid.stats().columns_baked,
+        );
+        if let Some(p) = path {
+            at = *p.last().unwrap();
+            leg += 1;
+        }
+    };
+    search("first search (cold)", &mut grid, &sys);
+    search("next mark (warm)", &mut grid, &sys);
+    for round in 0..3 {
+        set_sensor(&mut world, door, true);
+        step(&mut sys, &mut world);
+        search(&format!("door opens {round}"), &mut grid, &sys);
+        search("  next mark", &mut grid, &sys);
+        set_sensor(&mut world, door, false);
+        step(&mut sys, &mut world);
+        search(&format!("door shuts {round}"), &mut grid, &sys);
+        search("  next mark", &mut grid, &sys);
+    }
+}

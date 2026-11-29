@@ -422,7 +422,8 @@ fn sensor_flags_only(sync: &PhysicsSync, world: &FlintWorld, physics: &mut Physi
             if collider.is_sensor() != wants_sensor {
                 collider.set_sensor(wants_sensor);
                 if fixed {
-                    physics.touch_static();
+                    let region = collider.compute_aabb();
+                    physics.touch_static(region);
                 }
             }
         }
