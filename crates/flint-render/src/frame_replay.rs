@@ -847,7 +847,8 @@ impl ReplayInputs {
 /// What a replay of this frame draws fresh rather than as captured
 /// (ADR 0126 decision 4's list), a line each: the manifest's
 /// `replay.fresh_only`, and the reason a replay names when its image
-/// differs.
+/// differs. The core's own lines come first, then each feature's
+/// ([`RenderFeature::fresh_only`](crate::feature::RenderFeature::fresh_only)).
 pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<String> {
     let mut out = Vec::new();
     let config = renderer.effective_post_process_config();
@@ -876,18 +877,9 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
     if !runtime.is_empty() {
         out.push(format!("runtime meshes: {}", runtime.join(", ")));
     }
-    if !world
-        .entities_with_component(flint_core::components::GRASS_GROUND)
-        .is_empty()
-    {
-        out.push("grass_ground: mask repaints since load (update_grass_mask)".into());
-    }
-    if !world
-        .entities_with_component(flint_core::components::TERRAIN)
-        .is_empty()
-    {
-        out.push("terrain: runtime edits since load".into());
-    }
+    // A package's share it says itself (#1882): grass's mask repaints, the
+    // terrain's runtime edits
+    out.extend(renderer.features_fresh_only(world));
     out
 }
 

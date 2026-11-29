@@ -291,6 +291,10 @@ impl RenderFeature for Swatch {
     }
 
     // It takes no input
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
     fn capture_input(
         &self,
         _: &FeatureInputs<'_>,
