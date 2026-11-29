@@ -1998,7 +1998,13 @@ mod tests {
                 .map(|p| format!("packages/{p}/goldens/scenes/"));
             for case in &manifest.cases {
                 let fixture = match &own {
-                    Some(own) => case.scene.starts_with(own.as_str()),
+                    // Its own scenes, or the frozen ones it shares with other
+                    // tests, whose files resolve beside them (#1742: the
+                    // grass package's cases)
+                    Some(own) => {
+                        case.scene.starts_with(own.as_str())
+                            || case.scene.starts_with("tests/fixtures/scenes/")
+                    }
                     None => {
                         case.scene.starts_with("tests/fixtures/scenes/")
                             || case

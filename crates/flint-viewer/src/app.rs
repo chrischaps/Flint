@@ -1140,8 +1140,8 @@ impl ViewerApp {
     /// player does once a frame: the clock motion on twos ticks by (#871),
     /// the viewer's own wall clock, which the grass's wind and the shallow
     /// wooze also run on; the post time held where it stands (0, or
-    /// `--style-time`); the boil, shallow wooze and woozy grass from the
-    /// field's clock; the particles; the window's scale. The world is read
+    /// `--style-time`); the boil, shallow wooze and the beat woozy grass
+    /// sways on from the field's clock; the particles; the window's scale. The world is read
     /// every frame, so an edit, a drag or a held entity's tick shows on the
     /// next frame without asking.
     fn prepare_frame(&mut self) {
@@ -1157,8 +1157,6 @@ impl ViewerApp {
             // History styles decay by the frame's time (#342)
             dt: self.frame_dt,
             look_time: Some(self.style_time.map_or(0.0, f64::from)),
-            grass_time: self.field_clocks.grass_time(),
-            grass_wooze: self.field_clocks.grass_comb(),
             shallow_wooze: if woozy {
                 self.field_clocks.shallow_draws()
             } else {
@@ -1172,6 +1170,11 @@ impl ViewerApp {
                 .map_or(1.0, |w| w.scale_factor() as f32),
             ..Default::default()
         };
+        // The field's beat at the viewer, for what sways on it (woozy grass,
+        // the grass package's, #1742)
+        if woozy {
+            self.field_clocks.lend(&mut inputs.features);
+        }
         // The particles, lent to the package's render feature (#1738)
         if let (Some(particles), true) = (&self.particles, self.show_particles) {
             particles.lend(&mut inputs.features);
@@ -1281,7 +1284,6 @@ impl ViewerApp {
             state.wooze.as_ref(),
             &state.world,
             eye,
-            renderer.grass_config().and_then(|c| c.wooze_comb()),
             renderer.post_process_config().boil_on,
             dt,
         );
@@ -3018,10 +3020,12 @@ fn render_stats_overlay(
                     if stats.sprite_batches > 0 {
                         ui.label(format!("Sprites: {}", stats.sprite_batches));
                     }
-                    if stats.grass_instances > 0 {
+                    // A feature's listed draw's instances (#1742: the grass package's tufts)
+                    for kind in stats.kinds.iter().filter(|k| k.instances > 0) {
                         ui.label(format!(
-                            "Grass: {} inst",
-                            format_count(stats.grass_instances)
+                            "{}: {} inst",
+                            kind.name,
+                            format_count(kind.instances)
                         ));
                     }
 

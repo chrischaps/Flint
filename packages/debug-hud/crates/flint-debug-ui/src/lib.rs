@@ -1,6 +1,5 @@
 mod camera_panel;
 mod component_panel;
-mod grass_panel;
 mod ocean_panel;
 #[cfg(feature = "player")]
 pub mod player;
@@ -9,7 +8,6 @@ mod styles_panel;
 
 pub use camera_panel::{CameraDebugPanel, CameraPanelConfig};
 pub use component_panel::ComponentPanel;
-pub use grass_panel::GrassDebugPanel;
 pub use ocean_panel::{OceanDebugPanel, OceanPanelConfig};
 pub use script_errors::{grouped, paint_script_errors, ScriptErrorRow};
 pub use styles_panel::{styled_entity_rows, StyledEntityRow, StylesDebugPanel, STYLES_DEBUG_PANEL};

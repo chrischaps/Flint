@@ -58,6 +58,9 @@ flint-terrain = { workspace = true, features = ["render"] }
 # `tests/quality.rs`) draw through the particles package's render feature
 # (#1738), as every host does
 flint-particles = { workspace = true, features = ["render"] }
+# The grass GPU tests (`tests/runtime_mesh.rs`, the frame-input tests) draw
+# through the grass package's render feature (#1742), as every host does
+flint-grass = { workspace = true, features = ["render"] }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

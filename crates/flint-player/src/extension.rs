@@ -25,7 +25,7 @@ use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
 pub use flint_package::Stage;
-use flint_render::{Camera, GrassGround, SceneRenderer, Vertex};
+use flint_render::{Camera, SceneRenderer, Vertex};
 use flint_runtime::{GameClock, GameEvent, InputState, PersistentStore};
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
@@ -506,51 +506,11 @@ impl ExtensionGpu<'_> {
         self.renderer.remove_mesh(name)
     }
 
-    /// Grow compute grass on the game's own ground: a density mask and a
-    /// height over a world rectangle (ADR 0089). Replaces any grass loaded,
-    /// a terrain's included. Call again whenever the ground changes, and
-    /// [`set_grass_config`](Self::set_grass_config) to retune it without
-    /// re-uploading the mask. Errs only when the mask or heights don't
-    /// match their stated sizes; on a device with no compute grass it does
-    /// nothing.
-    pub fn set_grass_ground(
-        &mut self,
-        config: &flint_render::GrassConfig,
-        ground: &GrassGround,
-    ) -> Result<(), String> {
-        self.renderer
-            .set_grass_ground(self.device, self.queue, config, ground)
-    }
-
-    /// Change the grass's look (colours, wind, density, reach) and keep its
-    /// ground. The instance buffer grows on the next frame if it must.
-    pub fn set_grass_config(&mut self, config: flint_render::GrassConfig) {
-        self.renderer.set_grass_config(config);
-    }
-
-    /// Repaint part of the grass ground's mask in place (ADR 0093): the
-    /// `width × height` texels at (`x`, `y`), from `bytes`, one a texel,
-    /// row by row toward +Z. Much cheaper than a whole
-    /// [`set_grass_ground`](Self::set_grass_ground) for a small change,
-    /// such as a clearing round something placed. Errs when no ground is
-    /// set, or the rectangle runs off the mask or `bytes` is the wrong
-    /// length; on a device with no compute grass it does nothing.
-    pub fn update_grass_mask(
-        &mut self,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        self.renderer
-            .update_grass_mask(self.queue, x, y, width, height, bytes)
-    }
-
-    /// Remove the grass, whatever ground it grows on.
-    pub fn clear_grass(&mut self) {
-        self.renderer.unload_grass();
-    }
+    // Grass on the game's own ground, its config and its mask's repaints
+    // are the grass package's render feature since #1742:
+    // `gpu.renderer.feature_mut::<flint_grass::render::GrassFeature>()`'s
+    // `set_grass_ground`, `set_grass_config`, `update_grass_mask` and
+    // `unload_grass`.
 
     /// Lay a ground fog over a world rectangle (ADR 0106): each texel of
     /// the map has a floor and an amount, and the fog lies on that floor,

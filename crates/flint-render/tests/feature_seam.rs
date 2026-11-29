@@ -511,6 +511,18 @@ impl RenderFeature for Toy {
         self.log().places.push(format!("{place:?}{layer}"));
     }
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        true
+    }
+
+    fn listed(&self, _: Place) -> Option<Listed> {
+        None
+    }
+
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         self.log().runs.push((pass, items.len()));
         let Some((_, uniform)) = &self.uniform else {

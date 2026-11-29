@@ -969,7 +969,7 @@ some_key_of_a_later_engine = 1
 
     fn ground_schema_fields() -> toml::Table {
         let schema: toml::Table = toml::from_str(include_str!(
-            "../../../schemas/components/grass_ground.toml"
+            "../../../packages/grass/schemas/components/grass_ground.toml"
         ))
         .unwrap();
         schema["component"]["grass_ground"]["fields"]

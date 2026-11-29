@@ -316,7 +316,8 @@ impl super::SceneRenderer {
             .postprocess_resources
             .as_ref()
             .map_or(self.surface_size, |r| (r.width, r.height));
-        // What this frame binds: the list's items, the grass, the sprites;
+        // What this frame binds: the list's items, the sprites (a feature's
+        // place draws through its own, and is left out: #1817);
         // the water's, depth alone
         let mut counted: Vec<wgpu::RenderPipeline> = Vec::new();
         for item in self.draws.iter().filter(|i| i.drawn()) {
@@ -327,9 +328,6 @@ impl super::SceneRenderer {
                     }
                 }
             }
-        }
-        if let Some(g) = &self.pipelines.grass {
-            counted.push(g.render_pipeline.clone());
         }
         if let Some(s) = &self.pipelines.sprite2d {
             counted.push(s.pipeline.clone());

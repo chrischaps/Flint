@@ -26,6 +26,9 @@ pub enum PanelLayout {
 /// never asks a panel its name to know what to do with it.
 pub struct PanelCtx<'a> {
     pub world: &'a mut flint_ecs::FlintWorld,
+    /// The scene's file, which a panel's Commit writes (#1742: the grass
+    /// package's panel, made before it knows its grass).
+    pub scene_path: &'a str,
     pub renderer: &'a mut flint_render::SceneRenderer,
     pub device: &'a wgpu::Device,
     pub camera: &'a mut flint_render::Camera,

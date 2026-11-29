@@ -59,7 +59,7 @@ fn harbour() -> PlayerApp {
     let mut app = PlayerApp::new(world, SCENE.into(), false, None, None);
     app.apply_scene_settings(&file);
     app.set_schemas(registry, dirs);
-    app.create_scene_debug_panels(None);
+    app.create_scene_debug_panels();
     app
 }
 

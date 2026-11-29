@@ -323,16 +323,6 @@ impl SceneRenderer {
             }
             // What the main pass draws between the list's layers
             match slot {
-                Slot::Grass if self.grass.drawing && self.pipelines.grass.is_some() => {
-                    let grass = self.extra_draw("Grass", "grass", self.grass.instance_count);
-                    if self.draws.grass_cut() {
-                        let mut grass = grass;
-                        grass.draw.culled = Some("past the draw limit".into());
-                        pass.culled.push(grass);
-                    } else {
-                        pass.draws.push(grass);
-                    }
-                }
                 Slot::Sprites if self.pipelines.sprite2d.is_some() => {
                     let drawn = self.draws.sprites_drawn();
                     for (i, batch) in self.sprite2d_batches.iter().enumerate() {
@@ -347,20 +337,34 @@ impl SceneRenderer {
                         }
                     }
                 }
-                // A feature's draw at a band that is no item: the pass's `also`
+                // A feature's draw at a band that is no item: a draw it lists
+                // (#1742: the grass package's blades), else the pass's `also`;
+                // nothing for a place idle this frame
                 Slot::Placed { feature, band } => {
+                    let place = crate::feature::Place::Scene(band);
+                    let f = &self.features.list[feature as usize];
+                    if matches!(f.records(place), crate::feature::Records::Idle(_)) {
+                        continue;
+                    }
+                    if let Some(listed) = f.listed(place) {
+                        let mut d = self.extra_draw(listed.kind, listed.pipeline, listed.instances);
+                        if self.draws.placed_cut(feature, band) {
+                            d.draw.culled = Some("past the draw limit".into());
+                            pass.culled.push(d);
+                        } else {
+                            pass.draws.push(d);
+                        }
+                        continue;
+                    }
                     placed.extend(
                         self.features
                             .places
                             .iter()
-                            .filter(|p| {
-                                p.feature == feature
-                                    && p.place == crate::feature::Place::Scene(band)
-                            })
+                            .filter(|p| p.feature == feature && p.place == place)
                             .map(|p| p.label),
                     );
                 }
-                Slot::Grass | Slot::Sprites | Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
+                Slot::Sprites | Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
             }
         }
         let mut also = vec!["Sky"];
@@ -492,7 +496,7 @@ impl SceneRenderer {
         }
     }
 
-    /// A draw that isn't a list item (grass, a 2D sprite batch).
+    /// A draw that isn't a list item (a feature's listed draw, a 2D sprite batch).
     fn extra_draw(&self, kind: &str, pipeline: &str, instances: u32) -> LoggedDraw {
         LoggedDraw {
             entity: None,

@@ -3,7 +3,7 @@
 //!
 //! | when | what |
 //! |---|---|
-//! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): the first `terrain`'s chunks, material and grass built into the renderer, and its [`SceneGround`] handed back |
+//! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): the first `terrain`'s chunks and material built into the renderer, and its [`SceneGround`] handed back (its grass the grass package's, grown on that ground, #1742) |
 //! | a scene no renderer binds (`flint playtest` without `--render`, #1343) | [`scene::read_ground`](crate::scene::read_ground), the kernel's ground reader (`Registry::ground_reader`): the same [`SceneGround`] made with no GPU |
 //! | the player, after the bind or the read | physics' static heightfield over the ground's grid (the physics package's, #1617) |
 //! | the scene's build | the [`TerrainSubsystem`], which hands the `terrain` module (`terrain_height`, `terrain_normal`, `terrain_slope`, `terrain_surface`) the ground the host kept in its resources |
@@ -109,7 +109,7 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 }
 
 /// The scene's terrain, as its scripts read it (the `terrain` module) and
-/// change it: what they set on its material and grass reaches the renderer
+/// change it: what they set on its material reaches the renderer
 /// at the frame's sync (#1698, [`live`]); and, in the player, the watch on
 /// its recipe, which rebakes it when the recipe is saved (#1697, [`watch`]).
 pub struct TerrainSubsystem {
@@ -144,8 +144,7 @@ impl Subsystem for TerrainSubsystem {
             return;
         }
         if let Some(live) = &mut self.live {
-            let ground = ctx.resources.get::<SceneGround>();
-            live.sync(ctx.world, ctx.renderer.as_deref_mut(), ctx.gpu, ground);
+            live.sync(ctx.world, ctx.renderer.as_deref_mut(), ctx.gpu);
         }
     }
 

@@ -61,7 +61,6 @@ pub(crate) struct FeatureSet {
 /// The core's own parts at a band's ranks, in the scene pass's order.
 fn reserved(band: Band) -> Option<Slot> {
     Some(match band {
-        Band::Ground(20) => Slot::Grass,
         Band::Water(10) => Slot::Water,
         Band::Opaque(10) => Slot::Layer(Layer::OpaqueSkinned),
         Band::Sprites(10) => Slot::Sprites,
@@ -84,7 +83,6 @@ fn stage_of(band: Band) -> Stage {
 /// The core's labels a feature's place may not take (the frame's timed
 /// parts and the scene pass's groups).
 const CORE_LABELS: &[&str] = &[
-    "Grass",
     "Shadows",
     "Scene",
     "Overdraw",
@@ -158,10 +156,13 @@ impl FeatureSet {
                 if problem.is_some() {
                     break;
                 }
-                if let Some((_, other)) = labels
-                    .iter()
-                    .chain(new_labels.iter())
-                    .find(|(l, _)| l.eq_ignore_ascii_case(label))
+                // A feature's own places may share one label, the part's
+                // name (grass's scatter, blades in the shadows and in the
+                // scene are all `Grass`, #1742)
+                if new_labels.iter().any(|(l, _)| *l == label) {
+                    continue;
+                }
+                if let Some((_, other)) = labels.iter().find(|(l, _)| l.eq_ignore_ascii_case(label))
                 {
                     problem = Some(format!("{name}'s label \"{label}\" is {other}'s already"));
                 }
@@ -257,6 +258,17 @@ impl FeatureSet {
         order
     }
 
+    /// What feature `feature`'s scene place at `band` lists this frame
+    /// (#1742): its draw, unless the place is idle.
+    pub fn listed_at(&self, feature: u16, band: Band) -> Option<crate::feature::Listed> {
+        let f = &self.list[feature as usize];
+        let place = Place::Scene(band);
+        if matches!(f.records(place), crate::feature::Records::Idle(_)) {
+            return None;
+        }
+        f.listed(place)
+    }
+
     /// Which kinds sort back to front, by slot.
     pub fn sorts(&self) -> Vec<bool> {
         self.kinds
@@ -298,6 +310,7 @@ impl FeatureSet {
                 lights,
                 view_proj: self.view_proj,
                 shadow_layer: None,
+                queue: None,
             };
             self.list[first.feature as usize].draw_items(kind, &mut cx, run);
             run.clear();
@@ -458,6 +471,7 @@ impl super::SceneRenderer {
             draws,
             layouts,
             debug_state,
+            sway_time,
             ..
         } = self;
         let FeatureSet {
@@ -477,6 +491,7 @@ impl super::SceneRenderer {
                 queue,
                 layouts: FeatureSet::layouts(layouts),
                 debug: debug_state.mode,
+                sway_time: *sway_time,
                 sink: ItemSink {
                     kinds: items,
                     answers: &kinds[range.clone()],
@@ -531,11 +546,16 @@ impl super::SceneRenderer {
         scopes: &mut crate::frame_capture::FrameScopes,
         target: Option<&wgpu::TextureView>,
         depth: Option<&wgpu::TextureView>,
+        camera: &crate::Camera,
     ) {
         if self.features.places.is_empty() {
             return;
         }
         let target_format = self.surface_format;
+        let size = self.scene_size();
+        let sun_shadows = self
+            .shadows_drawn()
+            .then(|| self.lights.uniforms.directional_lights[0].direction);
         for i in 0..self.features.places.len() {
             let FeaturePlace {
                 feature,
@@ -545,7 +565,17 @@ impl super::SceneRenderer {
             if at != place {
                 continue;
             }
-            let n = scopes.times(label);
+            // Whether it records this frame, and whether twice is the same
+            // work (#1742): an idle place is the description's skip
+            let refusal = match self.features.list[feature as usize].records(place) {
+                crate::feature::Records::Idle(why) => {
+                    scopes.skip(label, || why.to_string());
+                    continue;
+                }
+                crate::feature::Records::Once(why) => Some(why),
+                crate::feature::Records::Yes => None,
+            };
+            let n = scopes.times_refusing(label, refusal);
             let Some(scope) = scopes.begin_times(encoder, label, n) else {
                 continue;
             };
@@ -557,6 +587,9 @@ impl super::SceneRenderer {
                     target,
                     target_format,
                     depth,
+                    camera,
+                    size,
+                    sun_shadows,
                 };
                 self.features.list[feature as usize].encode(place, &mut cx);
             }
@@ -753,6 +786,15 @@ mod tests {
         fn camera(&mut self, _: &CameraCx<'_>) {}
         fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
         fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+        fn records(&self, _: Place) -> Records {
+            Records::Yes
+        }
+        fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+            true
+        }
+        fn listed(&self, _: Place) -> Option<Listed> {
+            None
+        }
         fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
         fn submitted(&mut self) {}
         fn capture(&self) -> Option<serde_json::Value> {
@@ -834,7 +876,6 @@ mod tests {
             slots,
             [
                 Slot::Kind(0),
-                Slot::Grass,
                 Slot::Water,
                 Slot::Layer(L::OpaqueStatic),
                 Slot::Layer(L::OpaqueSkinned),
@@ -856,14 +897,14 @@ mod tests {
 
     #[test]
     fn a_taken_rank_or_label_leaves_the_feature_out() {
-        static ON_GRASS: [KindAnswers; 1] = [kind("mine", Band::Ground(20))];
+        static ON_WATER: [KindAnswers; 1] = [kind("mine", Band::Water(10))];
         static FIRST: [KindAnswers; 1] = [kind("first", Band::Opaque(50))];
         static SECOND: [KindAnswers; 1] = [kind("second", Band::Opaque(50))];
         static SAME_LABEL: [KindAnswers; 1] = [kind("First", Band::Opaque(60))];
         let set = FeatureSet::new(vec![
             Box::new(Ranked {
-                name: "on grass",
-                kinds: &ON_GRASS,
+                name: "on water",
+                kinds: &ON_WATER,
                 places: &[],
             }),
             Box::new(Ranked {

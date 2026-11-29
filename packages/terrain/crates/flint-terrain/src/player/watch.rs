@@ -8,7 +8,8 @@
 //! bake reads changed (a texture, the grass), and a real bake doesn't stall
 //! the frames. When the thread is done the terrain is built again from the
 //! component over the new recipe ([`made_from`], [`build_terrain`]): chunks,
-//! material, grass, the scene's ground in the run's resources, the
+//! material, the scene's ground in the run's resources (its grass the grass
+//! package's, which grows again on the new ground, #1742), the
 //! `terrain` module's heights, and the kernel's `Surfaces` put in again,
 //! which the physics package takes at `Stage::Scripts` the same frame and
 //! makes the heightfield of. A spec that no longer reads keeps the terrain
@@ -35,8 +36,6 @@ pub struct SpecWatch {
     name: String,
     path: PathBuf,
     stamp: Option<Stamp>,
-    /// No `grass_ground` holds the scene's grass, so the terrain's is its own.
-    grass_free: bool,
     frames: u32,
     job: Option<JoinHandle<Result<Recipe, String>>>,
 }
@@ -57,10 +56,6 @@ impl SpecWatch {
             name: ground.name.clone(),
             stamp: file_watch::stamp(&path),
             path,
-            grass_free: ctx
-                .world
-                .entities_with_component(comp::GRASS_GROUND)
-                .is_empty(),
             frames: 0,
             job: None,
         })
@@ -140,7 +135,7 @@ impl SpecWatch {
             gone.extend(ctx.world.despawn(id).unwrap_or_default());
         }
         crate::scene::scatter(ctx.world, self.entity, &self.name, &made);
-        let (loaded, _grass) = build_terrain(
+        let loaded = build_terrain(
             renderer,
             device,
             queue,
@@ -148,7 +143,6 @@ impl SpecWatch {
             self.entity,
             &self.name,
             made,
-            self.grass_free,
         );
         let ground = loaded.ground();
         ctx.script

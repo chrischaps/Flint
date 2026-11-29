@@ -409,7 +409,17 @@ pub struct FrameInputsState {
     pub time: f64,
     pub dt: f32,
     pub look_time: Option<f64>,
+    /// The hosts' hold of what sways in the wind (`FrameInputs::sway_time`,
+    /// #1742). Left out when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sway_time: Option<f32>,
+    /// A capture's before #1742: the grass's clock, which held a host's hold
+    /// and woozy grass's sway alike. The grass package's feature reads it
+    /// from such a capture (`InputSection::Legacy`); written `None` since,
+    /// so a frame with no feature keeps its format.
     pub grass_time: Option<f32>,
+    /// A capture's before #1742: woozy grass's comb (the grass package's
+    /// legacy read, as `grass_time`). Written `None` since.
     pub grass_wooze: Option<WoozeDrawState>,
     pub shallow_wooze: Vec<WoozeDrawState>,
     /// The boil: `seed`, `amount`, `step`.
@@ -427,7 +437,8 @@ pub struct FrameInputsState {
     /// written false since, so a frame with no feature keeps its format.
     pub particles: bool,
     pub world_lines: Vec<WorldLineState>,
-    /// What bent the grass, each a position.
+    /// A capture's before #1742: what bent the grass, each a position (the
+    /// grass package's legacy read). Written empty since.
     pub grass_benders: Vec<[f32; 3]>,
     /// Each `ocean_contact` hull's velocity given this frame, by name.
     pub contact_velocities: BTreeMap<String, [f32; 3]>,
@@ -465,11 +476,9 @@ impl FrameInputsState {
             time: inputs.time,
             dt: inputs.dt,
             look_time: inputs.look_time,
-            grass_time: inputs.grass_time,
-            grass_wooze: inputs
-                .grass_wooze
-                .as_ref()
-                .map(|d| WoozeDrawState::of(None, d)),
+            sway_time: inputs.sway_time,
+            grass_time: None,
+            grass_wooze: None,
             shallow_wooze: inputs
                 .shallow_wooze
                 .iter()
@@ -493,7 +502,7 @@ impl FrameInputsState {
                     thickness: l.thickness,
                 })
                 .collect(),
-            grass_benders: inputs.grass_benders.iter().map(|b| b.position).collect(),
+            grass_benders: Vec::new(),
             contact_velocities: inputs
                 .contact_velocities
                 .iter()
@@ -527,7 +536,6 @@ pub struct OwnedFrameInputs {
     pub state: FrameInputsState,
     pub shallow_wooze: Vec<(flint_core::EntityId, crate::ShallowWoozeDraw)>,
     pub world_lines: Vec<flint_core::world_line::WorldLine>,
-    pub grass_benders: Vec<crate::GrassEntityPosition>,
     pub contact_velocities: Vec<(flint_core::EntityId, [f32; 3])>,
     /// Each render feature's input made again from its section (#1737),
     /// lent by [`inputs`](Self::inputs): empty unless made by
@@ -552,8 +560,7 @@ impl OwnedFrameInputs {
             time: s.time,
             dt: s.dt,
             look_time: s.look_time,
-            grass_time: s.grass_time,
-            grass_wooze: s.grass_wooze.as_ref().map(WoozeDrawState::draw),
+            sway_time: s.sway_time,
             shallow_wooze: &self.shallow_wooze,
             boil: flint_core::field_frame::BoilFrame {
                 seed: s.boil_seed,
@@ -567,7 +574,6 @@ impl OwnedFrameInputs {
                 aspect_ratio: s.view_2d_aspect_ratio,
             },
             world_lines: &self.world_lines,
-            grass_benders: &self.grass_benders,
             contact_velocities: &self.contact_velocities,
             ocean_tint: s
                 .ocean_tint
@@ -636,14 +642,6 @@ impl FrameInputsState {
                     b: l.b,
                     color: l.color,
                     thickness: l.thickness,
-                })
-                .collect(),
-            grass_benders: self
-                .grass_benders
-                .iter()
-                .map(|&position| crate::GrassEntityPosition {
-                    position,
-                    _pad: 0.0,
                 })
                 .collect(),
             contact_velocities,
@@ -841,8 +839,11 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
     if !runtime.is_empty() {
         out.push(format!("runtime meshes: {}", runtime.join(", ")));
     }
-    if renderer.grass_config().is_some() {
-        out.push("grass: mask repaints since load (update_grass_mask)".into());
+    if !world
+        .entities_with_component(flint_core::components::GRASS_GROUND)
+        .is_empty()
+    {
+        out.push("grass_ground: mask repaints since load (update_grass_mask)".into());
     }
     if !world
         .entities_with_component(flint_core::components::TERRAIN)

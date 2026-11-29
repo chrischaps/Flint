@@ -1,17 +1,35 @@
-use crate::widgets::{drag_f32, drag_vec3, drag_xyz};
-use crate::DebugPanel;
+//! The F3 grass panel (debug-hud's `GrassDebugPanel` until #1742): the
+//! grass package's, made at the kernel's `ScenePanels` point for a scene
+//! with a `grass_ground` or a `terrain`, as the particles' panel is. It
+//! learns its grass from the renderer's grass feature at its first sync (a
+//! scene's grass is the bind's, after the panels' point is asked), and
+//! hands the feature each edit.
+
+use crate::render::GrassFeature;
+use flint_core::components as comp;
+use flint_ecs::FlintWorld;
 use flint_geometry::grass::{
     GrassConfig, GrassKey, GrassKind, GrassPreset, GrassValue, ENABLED_FIELD, GRASS_KEYS,
     PRESET_FIELD,
 };
+use flint_package::panels::{DebugPanel, PanelCtx};
 use flint_scene::SceneDocument;
+use flint_widgets::{drag_f32, drag_vec3, drag_xyz};
 use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // Panel struct
 // ---------------------------------------------------------------------------
 
-/// The F4 grass panel. Its rows are the grass keys' own list
+/// The panel for a scene that may grow grass: one with a `grass_ground`, or
+/// a `terrain` (whose grass a recipe or a script may turn on).
+pub fn for_scene(world: &FlintWorld) -> Option<Box<dyn DebugPanel>> {
+    let has = |c: &str| !world.entities_with_component(c).is_empty();
+    (has(comp::GRASS_GROUND) || has(comp::TERRAIN))
+        .then(|| Box::new(GrassDebugPanel::waiting()) as Box<dyn DebugPanel>)
+}
+
+/// The F3 grass panel. Its rows are the grass keys' own list
 /// (`flint_geometry::grass::GRASS_KEYS`, #1788): a row a key, under its
 /// group's heading, dragged over the key's range, so a new key is in the
 /// panel, its copied TOML and its commit the day it is in the list.
@@ -25,6 +43,8 @@ pub struct GrassDebugPanel {
     open: bool,
     dirty: bool,
     density_changed: bool,
+    /// It has read the scene's grass from the renderer (#1742).
+    found: bool,
 }
 
 fn preset_value(preset: GrassPreset) -> toml::Value {
@@ -46,6 +66,15 @@ impl GrassDebugPanel {
             open: false,
             dirty: false,
             density_changed: false,
+            found: true,
+        }
+    }
+
+    /// A panel that reads its grass from the renderer at its first sync.
+    pub fn waiting() -> Self {
+        Self {
+            found: false,
+            ..Self::new(GrassConfig::default(), PathBuf::new(), String::new())
         }
     }
 
@@ -208,22 +237,43 @@ impl DebugPanel for GrassDebugPanel {
         22
     }
 
-    /// Push an edit to the renderer: a new density reallocates the blades.
-    fn sync(&mut self, ctx: &mut crate::PanelCtx) {
+    /// The scene's grass, the first frame there is some; then each edit to
+    /// the renderer's grass feature: a new density reallocates the blades.
+    fn sync(&mut self, ctx: &mut PanelCtx) {
+        let Some(feature) = ctx.renderer.feature_mut::<GrassFeature>() else {
+            return;
+        };
+        if !self.found {
+            let Some(bound) = feature.bound() else {
+                return;
+            };
+            let open = self.open;
+            *self = Self::new(
+                bound.config.clone(),
+                PathBuf::from(ctx.scene_path),
+                bound.entity_name.clone(),
+            )
+            .with_component(bound.component);
+            self.open = open;
+            return;
+        }
         if !self.dirty {
             return;
         }
         if self.density_changed {
-            ctx.renderer
-                .reload_grass_config(ctx.device, self.config.clone());
+            feature.reload_grass_config(ctx.device, self.config.clone());
             self.density_changed = false;
         } else {
-            ctx.renderer.set_grass_config(self.config.clone());
+            feature.set_grass_config(self.config.clone());
         }
         self.dirty = false;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
+        if !self.found {
+            ui.label("No grass in this scene");
+            return;
+        }
         let mut changed = false;
 
         // --- Enable toggle ---

@@ -92,20 +92,6 @@ pub(crate) const OCEAN: &str = wgsl!(
     "ocean_shader.wgsl",
 );
 
-/// Grass blades. The comb (#252) is shallow wooze's noise, so grass and a
-/// bench standing in it are moved by one field. Lanterns reach the blades
-/// through `local_lights.wgsl` (#1048).
-pub(crate) const GRASS: &str = wgsl!(
-    "wooze_noise.wgsl",
-    "lights.wgsl",
-    "light_bindings.wgsl",
-    "brdf.wgsl",
-    "shadows.wgsl",
-    "local_lights.wgsl",
-    "mesh_vertex.wgsl",
-    "grass_render.wgsl",
-);
-
 /// The skinned wireframe (#602): its edge lines on the scene's pose.
 pub(crate) const WIRE: &str = wgsl!(
     "mesh_vertex.wgsl",
@@ -171,11 +157,10 @@ pub(crate) const VOLUMETRIC: &str = wgsl!(
 
 /// Every assembled shader, by the name its errors should carry.
 #[cfg(test)]
-pub(crate) const ALL: [(&str, &str); 5] = [
+pub(crate) const ALL: [(&str, &str); 4] = [
     ("shader.wgsl", SCENE),
     ("skinned_shader.wgsl", SKINNED),
     ("ocean_shader.wgsl", OCEAN),
-    ("grass_render.wgsl", GRASS),
     ("volumetric_shader.wgsl", VOLUMETRIC),
 ];
 
@@ -313,7 +298,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reading the crate's own source tree
     fn the_pieces_are_only_taken_assembled() {
-        const PIECES: [&str; 18] = [
+        const PIECES: [&str; 17] = [
             "lights.wgsl",
             "light_bindings.wgsl",
             "brdf.wgsl",
@@ -327,7 +312,6 @@ mod tests {
             "shader.wgsl",
             "skinned_shader.wgsl",
             "ocean_shader.wgsl",
-            "grass_render.wgsl",
             "volumetric_shader.wgsl",
             "skinned_wire_shader.wgsl",
             "shadow_shader.wgsl",

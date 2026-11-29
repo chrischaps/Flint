@@ -9,7 +9,7 @@ use super::offscreen::HudTarget;
 use super::subsystem::{EncodeCtx, FrameCtx};
 use super::PlayerApp;
 use super::TransitionPhase;
-use flint_render::{FrameInputs, GrassEntityPosition, View2d};
+use flint_render::{FrameInputs, View2d};
 use std::collections::HashSet;
 
 impl PlayerApp {
@@ -135,6 +135,7 @@ impl PlayerApp {
                 &mut panels,
                 &mut flint_package::panels::PanelCtx {
                     world: &mut self.core.world,
+                    scene_path: &self.core.scene_path,
                     renderer: &mut *renderer,
                     device: &context.device,
                     camera: &mut self.camera,
@@ -953,12 +954,6 @@ impl PlayerApp {
         let Some(renderer) = &mut self.scene_renderer else {
             return;
         };
-        let cam_pos = self.camera.position;
-        // The grass bends where the camera stands
-        let benders = [GrassEntityPosition {
-            position: [cam_pos.x, cam_pos.y, cam_pos.z],
-            _pad: 0.0,
-        }];
         // A hull on a dynamic body foams with the velocity the solver gave
         // it (#749): the physics package's share of the inputs, below
         // (#1617); the rest have their drawn motion differenced
@@ -976,7 +971,6 @@ impl PlayerApp {
             view_2d: View2d::of(&self.camera),
             world_lines: &self.hud.world_lines,
             style_field: self.hud.style_field.shapes(),
-            grass_benders: &benders,
             // The deprecated render mode's sea (#746): a frame behind its
             // drain, as the stamp that sets it lands after this
             ocean_tint: self.post.ocean_tint(),
@@ -1827,10 +1821,12 @@ fn render_stats_overlay(
             if stats.sprite_batches > 0 {
                 ui.label(format!("Sprites: {}", stats.sprite_batches));
             }
-            if stats.grass_instances > 0 {
+            // A feature's listed draw's instances (#1742: the grass package's tufts)
+            for kind in stats.kinds.iter().filter(|k| k.instances > 0) {
                 ui.label(format!(
-                    "Grass: {} inst",
-                    format_count(stats.grass_instances)
+                    "{}: {} inst",
+                    kind.name,
+                    format_count(kind.instances)
                 ));
             }
             // Repeated meshes drawn a batch at a time (#1824)

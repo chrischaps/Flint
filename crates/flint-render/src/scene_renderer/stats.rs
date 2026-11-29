@@ -84,8 +84,6 @@ impl SceneRenderer {
     }
 
     pub fn collect_stats(&self) -> crate::render_stats::RenderStats {
-        use crate::grass_pipeline::BLADE_TRIANGLES;
-
         // One walk over the list: what each kind counts as
         let (mut entity_draws, mut skinned_draws, mut echo_draws) = (0u32, 0u32, 0u32);
         let (mut blended_draws, mut billboard_draws, mut culled_draws) = (0u32, 0u32, 0u32);
@@ -147,6 +145,7 @@ impl SceneRenderer {
                             name: d.answers.name.to_string(),
                             draws: 1,
                             triangles: t,
+                            instances: 0,
                         }),
                     }
                     if opaque {
@@ -163,7 +162,24 @@ impl SceneRenderer {
         }
         let transparent_draws = blended_draws;
         let sprite_batches = self.sprite2d_batches.len() as u32;
-        let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
+        // The features' listed scene draws (#1742: the grass package's
+        // blades), a draw each, after the kinds
+        let mut listed_draws = 0u32;
+        for (feature, band) in self.draws.order().iter().filter_map(|(_, s)| match s {
+            Slot::Placed { feature, band } => Some((*feature, *band)),
+            _ => None,
+        }) {
+            if let Some(listed) = self.features.listed_at(feature, band) {
+                listed_draws += 1;
+                triangles += listed.triangles;
+                kinds.push(crate::render_stats::KindStats {
+                    name: listed.kind.to_string(),
+                    draws: 1,
+                    triangles: listed.triangles,
+                    instances: listed.instances,
+                });
+            }
+        }
 
         // A batch's copies are one draw (#1824)
         let (instanced_batches, instanced_copies) = self.instancing.scene_drawn;
@@ -173,15 +189,11 @@ impl SceneRenderer {
             + transparent_draws
             + billboard_draws
             + sprite_batches
-            + grass_draw_calls;
+            + listed_draws;
 
         // Sprites: instanced quads (2 triangles per instance)
         let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
         triangles += sprite_instances * 2;
-        // Grass: each tuft is its blades (the far ones fold some away in
-        // the vertex shader, which the count doesn't see)
-        let blades = self.grass.config.as_ref().map_or(0, |c| c.blades);
-        triangles += self.grass.instance_count * blades * BLADE_TRIANGLES;
 
         // Shadow stats: estimate as main pass × the views drawn (the
         // cascades, a spot's, #504, and a point light's six faces, #1112),
@@ -211,8 +223,6 @@ impl SceneRenderer {
             billboard_draws,
             kinds,
             sprite_batches,
-            grass_instances: self.grass.instance_count,
-            grass_draw_calls,
             instanced_batches,
             instanced_copies,
             shadow_draw_calls,

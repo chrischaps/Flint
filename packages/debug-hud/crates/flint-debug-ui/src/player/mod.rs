@@ -11,8 +11,8 @@ mod layout;
 
 use crate::widgets::{band_legend, hitch_counters, FrameGraph};
 use crate::{
-    CameraDebugPanel, CameraPanelConfig, ComponentPanel, GrassDebugPanel, OceanDebugPanel,
-    OceanPanelConfig, RenderDebugPanel, StylesDebugPanel, RENDER_DEBUG_PANEL,
+    CameraDebugPanel, CameraPanelConfig, ComponentPanel, OceanDebugPanel, OceanPanelConfig,
+    RenderDebugPanel, StylesDebugPanel, RENDER_DEBUG_PANEL,
 };
 use flint_core::world_line::WorldLine;
 use flint_package::hud::{Cards, DebugHud, GraphView, HudScene, HudUi, Toggle, WorldView};
@@ -51,19 +51,10 @@ pub struct Hud {
 
 impl DebugHud for Hud {
     fn scene_panels(&mut self, panels: &mut DebugPanels, mut scene: HudScene) {
-        // The last scene's go (grass, ocean, particles, styles...);
+        // The last scene's go (ocean, particles, styles, the packages'...);
         // Rendering & Effects (F4) and the game's own belong to the player
         // and are kept, open or closed as they were (#268)
         panels.retain(|p| p.outlives_scene());
-        if let Some(grass) = scene.grass.take() {
-            let panel = GrassDebugPanel::new(
-                grass.config,
-                std::path::PathBuf::from(scene.scene_path),
-                grass.entity,
-            )
-            .with_component(grass.component);
-            panels.push(Box::new(panel));
-        }
         panels.extend(ocean_panel(&scene));
         // A game's controllers, from their schemas (#744)
         component_panels(panels, &scene);

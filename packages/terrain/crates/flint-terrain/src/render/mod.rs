@@ -389,6 +389,18 @@ impl RenderFeature for TerrainFeature {
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
+    fn listed(&self, _: Place) -> Option<Listed> {
+        None
+    }
+
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         let (Some(lit), Some(material)) = (&self.pipeline, &self.chunks.material_bind_group) else {
             return;

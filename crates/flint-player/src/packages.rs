@@ -708,6 +708,7 @@ mod tests {
             "audio",
             "debug-hud",
             "flipbook",
+            "grass",
             // Its own package since #1739
             "panels",
             "particles",
@@ -741,6 +742,7 @@ mod tests {
             "audio",
             "debug-hud",
             "flipbook",
+            "grass",
             "panels",
             "particles",
             "physics",
@@ -762,6 +764,7 @@ mod tests {
             "audio",
             "debug-hud",
             "flipbook",
+            "grass",
             "panels",
             "particles",
             "physics",

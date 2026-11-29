@@ -457,7 +457,6 @@ impl PlayerApp {
         if let Some(renderer) = &mut self.scene_renderer {
             // Entity ids are never reused, so the old scene's bones are garbage.
             renderer.clear_entity_bone_buffers();
-            renderer.unload_grass();
         }
 
         // Clear transient rendering state

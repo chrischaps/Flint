@@ -71,6 +71,15 @@ impl DriftUniforms for ShallowWoozeDraw {
     }
 }
 
+/// A drift as the shaders' noise takes it, its three words (`leaving`,
+/// `arriving`, `params`): what a render feature that moves its own vertices
+/// on the field writes (#1742: the grass package's comb, in its uniforms),
+/// so the noise's domain stays the core's one rule.
+pub fn drift_words(draw: &ShallowWoozeDraw) -> [[f32; 4]; 3] {
+    let u = draw.uniforms();
+    [u.leaving, u.arriving, u.params]
+}
+
 /// `ShallowWooze` in the wooze shaders.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]

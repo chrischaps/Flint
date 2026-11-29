@@ -148,7 +148,6 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "skinned_draws": s.skinned_draws,
             "transparent_draws": s.transparent_draws,
             "kinds": s.kinds,
-            "grass_instances": s.grass_instances,
         },
         "passes": {
             "total": all.len(),

@@ -39,12 +39,12 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-42-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+43-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
   │                 examples, asset, render, style, gen, prefab, bundle, export, music, goldens, dxc, package, build
-  ├── flint-asset-gen AI assets: Flux, Meshy, ElevenLabs, Mock
+  ├── flint-asset-gen AI assets: Flux, Meshy, ElevenLabs
   ├── flint-procgen   Procedural generation: generators, specs, GLB
   ├── flint-procgen-cli `flint gen` and the spec editors
   ├── flint-procgen-ai AI-assisted procgen specs
@@ -58,7 +58,7 @@ flint-player        Standalone player: game loop, subsystems, egui HUD
   ├── flint-vehicle  Vehicles: raycast wheels, arcade assists
   ├── flint-first-person Walker, eye
   ├── flint-package  Package API: Subsystem, its contexts
-  ├── flint-script   Rhai scripting with hot-reload
+  ├── flint-script   Rhai scripting, hot-reload
   ├── flint-living   Living props' runtime
   ├── flint-particles Emitters, effects
   ├── flint-animation Clips, sequences, tween
@@ -67,23 +67,24 @@ flint-player        Standalone player: game loop, subsystems, egui HUD
   ├── flint-audio    Kira spatial audio
   ├── flint-audio-worklet Kira in an AudioWorklet
   ├── flint-terrain  Heightmap ground, its editor
+  ├── flint-grass    Compute grass
   ├── flint-panels   Comic panels
   ├── flint-physics  Rapier, joints
-  ├── flint-runtime  Clock, input, events, game states, saves, pads
+  ├── flint-runtime  Clock, input, events, states, saves, pads
   ├── flint-viewer   egui inspector, gizmos, undo
   ├── flint-widgets  egui widgets, F4's render panel
   ├── flint-import   glTF model importer
-  ├── flint-asset    Content-addressed asset catalog
+  ├── flint-asset    Content-addressed assets
   ├── flint-constraint Constraints + auto-fix
-  ├── flint-query    PEG query language (pest)
+  ├── flint-query    PEG query language
   ├── flint-scene    TOML scene (de)serialization
-  ├── flint-render   wgpu PBR renderer, post-processing, styles
-  ├── flint-pixels   Texel loops, optimized in debug
-  ├── flint-ecs      The world: stable ids, dynamic components, hierarchy
+  ├── flint-render   wgpu PBR renderer, post chain, styles
+  ├── flint-pixels   Texel loops, fast in debug
+  ├── flint-ecs      World: stable ids, dynamic components, hierarchy
   ├── flint-schema   Component/archetype schema system
   ├── flint-wooze    Wooze field, boil clock
   ├── flint-geometry Ocean, splines, sweeps, mesh rays
-  └── flint-core     EntityId, Transform, Vec3, Color, FlintError, vfs
+  └── flint-core     EntityId, Transform, Vec3, FlintError, vfs
 ```
 
 ## Where the detail lives
@@ -105,8 +106,7 @@ Feature notes go in the nearest scoped CLAUDE.md, not in this file. When a ticke
 | `packages/audio/crates/flint-audio/CLAUDE.md` | audio clock, decoding, devices |
 | `packages/physics/crates/flint-physics/CLAUDE.md` | Rapier, joints |
 | `packages/{animation/crates/flint-animation,rig/crates/flint-rig}/CLAUDE.md` | animator, kinds; skeletons, IK |
-| `packages/particles/crates/flint-particles/CLAUDE.md` | particles |
-| `packages/terrain/crates/flint-terrain/CLAUDE.md` | terrain |
+| `packages/{particles/crates/flint-particles,terrain/crates/flint-terrain,grass/crates/flint-grass}/CLAUDE.md` | particles; terrain; grass |
 | `flint-examples/film/CLAUDE.md` | the film: shots, score, editor (flint-examples, #1195) |
 | `showcase_game/CLAUDE.md` | the example game |
 | `docs/CLAUDE.md` | the book, its checks, design notes, ADRs |

@@ -270,11 +270,11 @@ fn a_frame_is_described_pass_by_pass_and_draw_by_draw() {
             panic!("no {name} pass in {order:?}");
         })
     };
-    assert!(at("Grass") < at("Shadows") && at("Shadows") < at("Scene"));
+    assert!(at("Shadows") < at("Scene"));
     assert!(at("Scene") < at("SSAO") && at("SSAO") < at("Composite"));
-    let grass = d.pass("Grass").unwrap();
-    assert!(!grass.ran);
-    assert_eq!(grass.skipped.as_deref(), Some("no grass in the scene"));
+    // A renderer with no feature has no grass pass at all (#1742: the grass
+    // is the grass package's render feature, which says why it skipped)
+    assert!(d.pass("Grass").is_none(), "{order:?}");
     let volumetric = d.pass("Volumetric").unwrap();
     assert!(!volumetric.ran && volumetric.skipped.is_some());
     assert!(d.pass("Composite").unwrap().ran);

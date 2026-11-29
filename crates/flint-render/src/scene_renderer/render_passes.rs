@@ -2,13 +2,14 @@
 //!
 //! Each method handles one stage of the multi-pass rendering pipeline.
 
+use super::features::FeaturePlace;
 use super::helpers::identity_matrix;
 use super::{Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, Slot, Stage, SteppedPass};
 use crate::billboard_pipeline::BillboardUniforms;
 use crate::camera::Camera;
 use crate::debug::DebugMode;
-use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Redraw};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Records, Redraw};
+use crate::gpu_counts::CountedQueue;
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::pipeline::TransformUniforms;
 use crate::shadow::{ShadowDrawUniforms, SHADOW_DRAW_STRIDE};
@@ -57,9 +58,6 @@ impl RenderPhase {
         self.rest
     }
 }
-
-/// The most shadow cascades the grass casts into: the nearest ones.
-const GRASS_SHADOW_CASCADES: usize = 2;
 
 /// What the main pass's selector keeps between the items of a layer, so it
 /// rebinds only what changes.
@@ -680,29 +678,26 @@ impl SceneRenderer {
         &self,
         pass: &mut crate::frame_capture::LoggedPass,
         layers: &[ShadowLayerDraw],
-        grass_cascades: usize,
+        casting: &[Vec<FeaturePlace>],
     ) {
         pass.writes(&["shadow_map"]);
         let woozy_pass = self
             .shadow_pass
             .as_ref()
             .is_some_and(|sp| sp.wooze.is_some());
-        for drawn in layers {
+        for (drawn, casting) in layers.iter().zip(casting) {
             let layer = drawn.layer;
             let mut logged = crate::frame_capture::LoggedPass::default();
             logged.pass.name = SHADOW_PASS_LABELS[layer].to_string();
             logged.pass.ran = true;
             logged.writes(&["shadow_map"]);
             logged.render_pass(SHADOW_PASS_LABELS[layer]);
-            if layer < grass_cascades {
-                logged.pass.also.push("Grass".into());
-            }
-            // The features placed in the shadow layers (ADR 0141)
-            logged.pass.also.extend(
-                self.features
-                    .at(Place::InShadows)
-                    .map(|p| p.label.to_string()),
-            );
+            // The features placed in the shadow layers that cast into this
+            // one (ADR 0141; #1742: the grass package's nearest cascades)
+            logged
+                .pass
+                .also
+                .extend(casting.iter().map(|p| p.label.to_string()));
             for (item, caster) in shadow_casters(&self.draws) {
                 let woozy = item.wooze().is_some() && woozy_pass;
                 let pipe = match &caster {
@@ -806,8 +801,6 @@ impl SceneRenderer {
 
         // The layers drawn, each with the matrices it is drawn through: the
         // cascades, the spot's (#504), the point light's six faces (#1112).
-        // Grass casts into the nearest cascades only: it takes no spot or
-        // point light.
         let mut layers: Vec<ShadowLayerDraw> = (0..cascades)
             .map(|cascade| {
                 ShadowLayerDraw::whole(
@@ -837,6 +830,28 @@ impl SceneRenderer {
             });
         }
 
+        // Which features placed in the shadows cast into each layer (#1742):
+        // asked once a layer, with how far from the camera a sun cascade
+        // begins, so the draws below and the layer's description agree
+        let splits = shadow_pass.shadow_uniforms().cascade_splits;
+        let casting: Vec<Vec<FeaturePlace>> = layers
+            .iter()
+            .map(|drawn| {
+                let from = (drawn.layer < cascades).then(|| match drawn.layer {
+                    0 => 0.0,
+                    n => splits[n - 1],
+                });
+                self.features
+                    .at(Place::InShadows)
+                    .filter(|p| {
+                        let f = &self.features.list[p.feature as usize];
+                        !matches!(f.records(Place::InShadows), Records::Idle(_))
+                            && f.casts_into(drawn.layer, from)
+                    })
+                    .collect()
+            })
+            .collect();
+
         // A replay stepping one layer's casters (#1204): those past its limit
         // are set aside from that layer alone, counted as its log lists them
         for drawn in &layers {
@@ -865,7 +880,8 @@ impl SceneRenderer {
         // Shallow wooze's drift, for the slots whose casters have any (#215).
         let mut draw_wooze = Vec::new();
         // Each view's batches (#1824) take a slot each, after the ground's
-        // casters before the grass (the terrain package's chunks, #1740),
+        // casters (the terrain package's chunks, #1740), which cast before
+        // the features placed in the shadows (the grass package's, #1742),
         // where the draws below draw them; their members none
         let batched = self.instancing.shadow_on;
         self.instancing.begin_shadows();
@@ -875,7 +891,7 @@ impl SceneRenderer {
                 let mut casters = shadow_casters(&self.draws).peekable();
                 while casters
                     .peek()
-                    .is_some_and(|(item, _)| self.draws.before_grass(item.slot()))
+                    .is_some_and(|(item, _)| self.draws.on_the_ground(item.slot()))
                 {
                     let (item, caster) = casters.next().expect("peeked");
                     if caster.visible(&view.frustum) && self.draws.within(item, stepped) {
@@ -916,63 +932,6 @@ impl SceneRenderer {
             &shadow_pass.draw_buffer,
         );
 
-        // Grass casts into the nearest cascades, each through a view
-        // buffer and bind group kept across frames (#139; they were made
-        // per cascade per frame). Its shadows reach `shadow_distance` from
-        // the camera, so it casts into no cascade that starts past that,
-        // and into none when that is 0 (#1788).
-        let grass_cascades = {
-            let reach = self
-                .grass
-                .config
-                .as_ref()
-                .map_or(0.0, |c| c.shadow_distance);
-            let splits = shadow_pass.shadow_uniforms().cascade_splits;
-            if !(self.grass.drawing && self.pipelines.grass.is_some()) || reach <= 0.0 {
-                0
-            } else {
-                1 + (1..GRASS_SHADOW_CASCADES)
-                    .take_while(|&cascade| splits[cascade - 1] < reach)
-                    .count()
-            }
-        };
-        let grass_casts = grass_cascades > 0;
-        if grass_casts {
-            while self.grass.shadow_binds.len() < GRASS_SHADOW_CASCADES {
-                let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
-                    label: Some("Grass Shadow Transform"),
-                    size: std::mem::size_of::<TransformUniforms>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let bind = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    layout: &self.layouts.transform_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                    label: Some("Grass Shadow Transform Bind Group"),
-                });
-                self.grass.shadow_binds.push((buffer, bind));
-            }
-            for (cascade, (buffer, _)) in self
-                .grass
-                .shadow_binds
-                .iter()
-                .enumerate()
-                .take(GRASS_SHADOW_CASCADES)
-            {
-                // Grass shadow pipeline uses TransformUniforms (same layout as PBR)
-                let uniforms = TransformUniforms {
-                    view_proj: shadow_pass.shadow_uniforms().cascade_view_proj[cascade],
-                    model: identity_matrix(),
-                    model_inv_transpose: identity_matrix(),
-                    camera_pos: [0.0; 3],
-                    _pad: 0.0,
-                };
-                queue.write_buffer_counted(buffer, 0, bytemuck::cast_slice(&[uniforms]));
-            }
-        }
         let mut next_slot: u32 = 0;
         // A woozy caster draws through its own pipeline and a bind group that sees
         // its drift. If the pass was only just remade (a new resolution), a frame
@@ -986,7 +945,7 @@ impl SceneRenderer {
         let marks = crate::gpu_labels::draws();
         let mut draw_label = DrawLabel::default();
         let mut view_index = 0usize;
-        for drawn in &layers {
+        for (drawn, casting) in layers.iter().zip(&casting) {
             let cascade = drawn.layer;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(SHADOW_PASS_LABELS[cascade]),
@@ -1018,11 +977,11 @@ impl SceneRenderer {
                 };
                 let mut casters = shadow_casters(&self.draws).peekable();
                 let mut group = LayerGroup::default();
-                // The ground's casters before the grass in the list's order
-                // (the terrain package's chunks, #1740) cast before it
+                // The ground's casters (the terrain package's chunks, #1740)
+                // cast before the features placed in the shadows
                 while casters
                     .peek()
-                    .is_some_and(|(item, _)| self.draws.before_grass(item.slot()))
+                    .is_some_and(|(item, _)| self.draws.on_the_ground(item.slot()))
                 {
                     let (item, caster) = casters.next().expect("peeked");
                     if casts(item, &caster) {
@@ -1041,41 +1000,10 @@ impl SceneRenderer {
                     }
                 }
 
-                // Render grass into shadow cascade (the nearest it reaches)
-                if cascade < grass_cascades {
-                    if let (Some(gp), Some(render_bg), Some(instance_bg), Some(args)) = (
-                        &self.pipelines.grass,
-                        &self.grass.render_uniform_bind_group,
-                        &self.grass.render_instance_bind_group,
-                        &self.grass.draw_args_buffer,
-                    ) {
-                        group.leave(&mut pass);
-                        let grass_group = PassGroup::open(&mut pass, "Grass");
-                        let grass_shadow_bind = &self.grass.shadow_binds[cascade].1;
-                        bound.set(&mut pass, &gp.shadow_pipeline);
-                        pass.set_bind_group(0, grass_shadow_bind, &[]);
-                        pass.set_bind_group(1, render_bg, &[]);
-                        pass.set_bind_group(2, &gp.shadow_dummy_bind_group, &[]);
-                        pass.set_bind_group(3, instance_bg, &[]);
-                        pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
-                        // A shadow's own indices and arguments: fewer
-                        // blades a tuft, a triangle each (#1788)
-                        pass.set_index_buffer(
-                            gp.shadow_index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint16,
-                        );
-                        // The count is the compute pass's (ADR 0092)
-                        pass.draw_indexed_indirect(
-                            args,
-                            crate::grass_pipeline::GrassDrawArgsPair::SHADOW_OFFSET,
-                        );
-                        grass_group.close(&mut pass);
-                    }
-                }
-
-                // The features placed in the shadow layers (ADR 0141), after
-                // the grass, with this view's matrix
-                for p in self.features.at(Place::InShadows) {
+                // The features placed in the shadow layers that cast into
+                // this one (ADR 0141; the grass package's blades, #1742),
+                // after the ground's casters, with this view's matrix
+                for p in casting {
                     group.leave(&mut pass);
                     let feature_group = PassGroup::open(&mut pass, p.label);
                     let mut cx = PassCx {
@@ -1083,6 +1011,7 @@ impl SceneRenderer {
                         lights: &self.lights.bind_group,
                         view_proj: view.view_proj,
                         shadow_layer: Some(cascade),
+                        queue: Some(queue),
                     };
                     self.features.list[p.feature as usize].draw(Place::InShadows, &mut cx);
                     feature_group.close(&mut pass);
@@ -1158,7 +1087,7 @@ impl SceneRenderer {
             }
         }
         if let Some(pass) = logged {
-            self.log_shadow_layers(pass, &layers, grass_cascades);
+            self.log_shadow_layers(pass, &layers, &casting);
         }
     }
 
@@ -1264,18 +1193,6 @@ impl SceneRenderer {
                 // Its feature writes its own, at `camera` below
                 Draw::Feature(_) => {}
             }
-        }
-
-        // Grass view uniforms (its vertex shader reads only view_proj and camera_pos)
-        if let Some(buf) = &self.grass.transform_buffer {
-            let uniforms = TransformUniforms {
-                view_proj,
-                model: identity_matrix(),
-                model_inv_transpose: identity_matrix(),
-                camera_pos,
-                _pad: 0.0,
-            };
-            queue.write_buffer_counted(buf, 0, bytemuck::cast_slice(&[uniforms]));
         }
 
         // Update ocean uniforms (wave phases in f64, grid follows the camera).
@@ -1544,7 +1461,7 @@ impl SceneRenderer {
         self.draw_skinned_wireframes(render_pass);
     }
 
-    /// Normal mode rendering: the ground → grass → (ocean) → opaque statics →
+    /// Normal mode rendering: the ground (the features' terrain, grass) → (ocean) → opaque statics →
     /// skinned → billboards → grid → sprites → blended statics → blended
     /// skinned → echoes → particles → wireframe. The list's layers in their
     /// order, with what isn't a draw item between them.
@@ -1588,53 +1505,7 @@ impl SceneRenderer {
                 Slot::Layer(layer) => self.draw_layer(render_pass, layer, twins),
                 Slot::Kind(kind) => self.draw_kind(render_pass, kind, twins),
                 Slot::Placed { feature, band } => {
-                    self.draw_placed(render_pass, feature, band, twins)
-                }
-                // Grass rendering (after the ground's kinds -- also writes depth)
-                Slot::Grass => {
-                    if let (Some(gp), Some(render_bg), Some(instance_bg), Some(args)) = (
-                        &self.pipelines.grass,
-                        &self.grass.render_uniform_bind_group,
-                        &self.grass.render_instance_bind_group,
-                        &self.grass.draw_args_buffer,
-                    ) {
-                        if self.grass.drawing && !self.draws.grass_cut() {
-                            let group = PassGroup::open(render_pass, "Grass");
-                            let slot = timer.and_then(|t| t.before(render_pass));
-                            // Bind group 0 (transform): the grass's own view uniforms,
-                            // so grass on a game's ground draws with no terrain loaded
-                            if let Some(transform_bg) = &self.grass.transform_bind_group {
-                                render_pass.set_bind_group(0, transform_bg, &[]);
-                            }
-                            if let Some(p) = pick(&gp.render_pipeline) {
-                                render_pass.set_pipeline(p);
-                            }
-                            render_pass.set_bind_group(1, render_bg, &[]);
-                            render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
-                            render_pass.set_bind_group(3, instance_bg, &[]);
-                            render_pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
-                            render_pass.set_index_buffer(
-                                gp.blade_index_buffer.slice(..),
-                                wgpu::IndexFormat::Uint16,
-                            );
-                            // The count is the compute pass's, culled to the view (ADR 0092)
-                            if pick(&gp.render_pipeline).is_some() {
-                                render_pass.draw_indexed_indirect(args, 0);
-                            }
-                            if let Some(t) = timer {
-                                t.after(render_pass, slot);
-                            }
-                            group.close(render_pass);
-                        }
-                    } else if self.grass.drawing
-                        && self.pipelines.grass.is_some()
-                        && !self.draws.grass_cut()
-                    {
-                        // Listed (`log_scene_draws`) though not drawn
-                        if let Some(t) = timer {
-                            t.skip(1);
-                        }
-                    }
+                    self.draw_placed(render_pass, feature, band, twins, timer)
                 }
                 // Ocean rendering (after all opaque — writes depth so fog applies;
                 // group 3 holds the grab-pass snapshots, or dummies when disabled)
@@ -1860,6 +1731,7 @@ impl SceneRenderer {
             lights: &self.lights.bind_group,
             view_proj: self.features.view_proj,
             shadow_layer: None,
+            queue: None,
         };
         self.feature_of(first)
             .draw_items(PassKind::Scene, &mut cx, &run);
@@ -1875,11 +1747,23 @@ impl SceneRenderer {
         feature: u16,
         band: crate::feature::Band,
         twins: Option<&'a Twins>,
+        timer: Option<&'a super::draw_times::DrawTimes>,
     ) {
         if twins.is_some() {
             return;
         }
         let place = Place::Scene(band);
+        let f = &self.features.list[feature as usize];
+        if matches!(f.records(place), Records::Idle(_)) {
+            return;
+        }
+        // A draw it lists (#1742: the grass package's blades) is timed, and
+        // a replay's draw limit may cut it
+        let listed = f.listed(place).is_some();
+        if listed && self.draws.placed_cut(feature, band) {
+            return;
+        }
+        let timer = timer.filter(|_| listed);
         for p in self
             .features
             .places
@@ -1887,13 +1771,18 @@ impl SceneRenderer {
             .filter(|p| p.feature == feature && p.place == place)
         {
             let group = PassGroup::open(render_pass, p.label);
+            let slot = timer.and_then(|t| t.before(render_pass));
             let mut cx = PassCx {
                 pass: &mut *render_pass,
                 lights: &self.lights.bind_group,
                 view_proj: self.features.view_proj,
                 shadow_layer: None,
+                queue: None,
             };
-            self.features.list[feature as usize].draw(place, &mut cx);
+            f.draw(place, &mut cx);
+            if let Some(t) = timer {
+                t.after(render_pass, slot);
+            }
             render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
             group.close(render_pass);
         }
@@ -1910,13 +1799,16 @@ impl SceneRenderer {
     /// `log_scene_draws` lists them. Nothing without one.
     pub(super) fn cut_draws_to_limit(&mut self) {
         flint_core::scope!("cut_draws_to_limit");
-        let grass = self.grass.drawing && self.pipelines.grass.is_some();
         let sprites = if self.pipelines.sprite2d.is_some() {
             self.sprite2d_batches.len()
         } else {
             0
         };
-        self.draws.cut_to_limit(main_pass_draws, grass, sprites);
+        // Each feature's scene place that lists a draw this frame (#1742)
+        let features = &self.features;
+        let listed =
+            |feature: u16, band: crate::feature::Band| features.listed_at(feature, band).is_some();
+        self.draws.cut_to_limit(main_pass_draws, listed, sprites);
     }
 
     /// The pipeline the main pass draws `item` through (#1151), by its

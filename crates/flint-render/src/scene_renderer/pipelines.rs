@@ -11,11 +11,10 @@
 //! and nowhere else, so nothing can be built against a stale one.
 
 use crate::billboard_pipeline::BillboardPipeline;
-use crate::grass_pipeline::GrassPipeline;
 use crate::instanced_pipeline::InstancedPipelines;
 use crate::ocean_pipeline::OceanPipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
-use crate::pipeline_cache::{shared, shared_some};
+use crate::pipeline_cache::shared;
 use crate::skinned_pipeline::SkinnedPipeline;
 use crate::sky_pipeline::SkyPipeline;
 use crate::skybox_pipeline::SkyboxPipeline;
@@ -25,7 +24,7 @@ use std::sync::Arc;
 
 /// Which of the pipelines that may be missing a set has, so a rebuild makes
 /// the same ones: shallow wooze's are built on the first woozy draw, and
-/// grass, the ocean and the sky are left out when their shaders fail to
+/// the ocean and the sky are left out when their shaders fail to
 /// build on this GPU (their buffers are only made when they did).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present {
@@ -33,7 +32,6 @@ pub(crate) struct Present {
     pub instanced: bool,
     pub wooze_standard: bool,
     pub wooze_skinned: bool,
-    pub grass: bool,
     pub ocean: bool,
     pub sky: bool,
 }
@@ -44,7 +42,6 @@ impl Present {
         instanced: false,
         wooze_standard: false,
         wooze_skinned: false,
-        grass: true,
         ocean: true,
         sky: true,
     };
@@ -56,8 +53,8 @@ impl Present {
 /// format and sample count: their shaders and layouts are the binary's
 /// own, so those two are all a set depends on, and with the cache on the
 /// next renderer on the device takes the same set (#911). What they hold
-/// besides pipelines and layouts is constant (the billboard quad, grass
-/// blade and ocean grid meshes). The 2D sprites' pipeline is the
+/// besides pipelines and layouts is constant (the billboard quad and the
+/// ocean grid mesh). The 2D sprites' pipeline is the
 /// exception, built for each renderer: it holds a uniform buffer the frame
 /// writes.
 pub(crate) struct ScenePipelines {
@@ -72,7 +69,6 @@ pub(crate) struct ScenePipelines {
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
     pub wooze_skinned: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
-    pub grass: Option<Arc<GrassPipeline>>,
     pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
     pub sprite2d: Option<Sprite2dPipeline>,
@@ -135,26 +131,6 @@ impl ScenePipelines {
 
         // Graceful degradation: a GPU that can't build one of these (no
         // compute shaders, a driver that crashes compiling) goes without it.
-        let grass = present
-            .grass
-            .then(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    shared_some(device, "scene: grass", key, || {
-                        GrassPipeline::new(
-                            device,
-                            format,
-                            &layouts.transform_bind_group_layout,
-                            &layouts.light_bind_group_layout,
-                            samples,
-                        )
-                    })
-                }))
-                .unwrap_or_else(|_| {
-                    tracing::warn!("Grass pipeline creation failed — grass disabled");
-                    None
-                })
-            })
-            .flatten();
         let ocean = present
             .ocean
             .then(|| {
@@ -203,7 +179,6 @@ impl ScenePipelines {
             skinned: Some(skinned),
             wooze_standard,
             wooze_skinned,
-            grass,
             ocean,
             sky,
         }
@@ -245,7 +220,6 @@ impl ScenePipelines {
             wooze_standard,
             wooze_skinned,
             billboard: _,
-            grass,
             ocean,
             sky,
             sprite2d: _,
@@ -255,7 +229,6 @@ impl ScenePipelines {
             instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
             wooze_skinned: wooze_skinned.is_some(),
-            grass: grass.is_some(),
             ocean: ocean.is_some(),
             sky: sky.is_some(),
         }

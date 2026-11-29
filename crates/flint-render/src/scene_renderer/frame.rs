@@ -3,18 +3,17 @@
 //!
 //! - `render` (a window) and `render_to` (any target, with its own submit)
 //!   both go through `encode_to`, which records the whole frame into the
-//!   caller's encoder: the grass compute, the shadow cascades, the
+//!   caller's encoder: the features before the shadows, the shadow cascades, the
 //!   per-frame uniforms, the scene pass (split around the ocean's
 //!   refraction grab when water draws, with MSAA's depth resolved after
 //!   each opaque phase), the style mask and albedo, the post chain, the
 //!   depth upscale and the world lines (#139, one submission a frame).
 //! - `encode_again_to` draws the same frame into another target.
-//! - `frame_submitted` runs after the host's submit: the grass count and GPU
-//!   timer read-backs.
+//! - `frame_submitted` runs after the host's submit: the features' and the
+//!   GPU timer's read-backs.
 //!
-//! The subsystems own their state (`msaa`, `sky`, `lights`, `terrain`,
-//! `style_mask`, `water`, `skinning`, `grass`) and this file orchestrates
-//! them.
+//! The subsystems own their state (`msaa`, `sky`, `lights`, `style_mask`,
+//! `water`, `skinning`) and this file orchestrates them.
 //!
 //! The host protocol (ADR 0118 decision 5, #739), the same for the player,
 //! the viewer and `flint render`:
@@ -41,14 +40,14 @@ use super::*;
 ///
 /// One clock: `time` is the frame's game time, and everything that moves
 /// runs on it unless a host holds part of it still (`look_time`,
-/// `grass_time`).
+/// `sway_time`).
 #[derive(Clone)]
 pub struct FrameInputs<'a> {
     /// The frame's clock, in seconds of game time (the player's
     /// `total_time`, a capture's moment). Motion held on twos ticks on it
     /// (#405), and so, unless held below, do the ocean's waves and its
     /// contact foam, the sky, the post chain's grain and animated styles
-    /// (`post_time`), and the grass's wind.
+    /// (`post_time`), and what sways in the wind.
     pub time: f64,
     /// Seconds this frame stepped, for styles whose history is a rate
     /// (ASCII's smoothing, #342). Default 1/60, what a per-frame weight
@@ -57,11 +56,12 @@ pub struct FrameInputs<'a> {
     /// Holds the ocean, the sky and the post chain at this moment while
     /// `time` runs on (`--style-time`, #328). `None`: they run on `time`.
     pub look_time: Option<f64>,
-    /// Holds the grass's wind at this moment (woozy grass's sway, #252, or a
-    /// still's rest). `None`: the wind runs on `time`.
-    pub grass_time: Option<f32>,
-    /// The comb of woozy grass this frame (#252). `None` combs nothing.
-    pub grass_wooze: Option<ShallowWoozeDraw>,
+    /// Holds what sways in the wind at this moment (#1742: a still's rest,
+    /// a sequence's own clock), read by the render features through
+    /// `PrepareCx::sway_time` (the grass package's blades). `None`: it runs
+    /// on `time`. A feature's own input may hold it closer (woozy grass's
+    /// sway on the wooze field's clock).
+    pub sway_time: Option<f32>,
     /// Each woozy entity's drift this frame (#215). Empty: every mesh at rest.
     pub shallow_wooze: &'a [(flint_core::EntityId, ShallowWoozeDraw)],
     /// The shading boil's drawing this frame (#214), from whoever owns the
@@ -75,8 +75,6 @@ pub struct FrameInputs<'a> {
     pub view_2d: View2d,
     /// Depth-tested script lines (ADR 0083), widths in logical points.
     pub world_lines: &'a [flint_core::world_line::WorldLine],
-    /// What bends the grass this frame (bend-on-contact). Empty bends none.
-    pub grass_benders: &'a [GrassEntityPosition],
     /// Each `ocean_contact` hull's velocity in m/s this frame, from whoever
     /// knows it (the player's physics, for a dynamic body; #749). A hull
     /// not listed has its drawn position differenced across frames instead.
@@ -108,8 +106,8 @@ pub struct FrameInputs<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrawControls {
     /// Entities drawn in no pass: not in the shadows, the scene, the style
-    /// mask or the selection. Grass, water and the sky aren't entity draws
-    /// and stay.
+    /// mask or the selection. Water, the sky and a feature's draws that are
+    /// no item (the grass package's) aren't entity draws and stay.
     pub hidden: Vec<flint_core::EntityId>,
     /// One pass drawn only up to its Nth draw (#1204); every other pass
     /// draws whole.
@@ -147,8 +145,8 @@ pub struct DrawLimit {
 /// the frame's draw items again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SteppedPass {
-    /// The scene pass: the entities' draws with grass and 2D sprite batches
-    /// among them; the sky, water and grid aren't counted and always draw.
+    /// The scene pass: the entities' draws with the features' listed draws
+    /// (the grass package's) and 2D sprite batches among them; the sky, water and grid aren't counted and always draw.
     /// What follows the scene (the style mask and albedo, the fog veil, the
     /// selection) draws only what it drew.
     Scene,
@@ -156,7 +154,7 @@ pub enum SteppedPass {
     /// spot's ([`SPOT_SHADOW_LAYER`](crate::shadow::SPOT_SHADOW_LAYER)) or
     /// the casting point light's six faces
     /// ([`POINT_SHADOW_LAYER`](crate::shadow::POINT_SHADOW_LAYER)).
-    /// Its casters in list order; the grass it casts isn't counted. The
+    /// Its casters in list order; a feature's own casters (grass) aren't counted. The
     /// scene still reads the whole of every other layer.
     Shadow(usize),
     /// The entity style mask's styled draws; the veil over them stays whole.
@@ -198,14 +196,12 @@ impl Default for FrameInputs<'_> {
             time: 0.0,
             dt: 1.0 / 60.0,
             look_time: None,
-            grass_time: None,
-            grass_wooze: None,
+            sway_time: None,
             shallow_wooze: &[],
             boil: Default::default(),
             pixels_per_point: 1.0,
             view_2d: View2d::default(),
             world_lines: &[],
-            grass_benders: &[],
             contact_velocities: &[],
             ocean_tint: None,
             draw_controls: None,
@@ -315,12 +311,11 @@ impl SceneRenderer {
     }
 
     /// Everything of `inputs` but the world and the features'.
-    fn take_inputs(&mut self, queue: &wgpu::Queue, inputs: &FrameInputs<'_>) {
+    fn take_inputs(&mut self, _queue: &wgpu::Queue, inputs: &FrameInputs<'_>) {
         // The one clock and what holds part of it
         self.set_motion_time(inputs.time);
         self.ocean_time = inputs.look_time.unwrap_or(inputs.time);
-        self.grass_time = inputs.grass_time.unwrap_or(inputs.time as f32);
-        self.grass_wooze = inputs.grass_wooze;
+        self.sway_time = inputs.sway_time.unwrap_or(inputs.time as f32);
         self.style_dt = inputs.dt;
         // The boil is the frame's, whatever config a host sets before
         // `encode_to`: it goes into the drawn config there too
@@ -337,7 +332,6 @@ impl SceneRenderer {
         self.ortho_height = ortho_height;
         self.aspect_ratio = aspect_ratio;
         self.set_shallow_wooze(inputs.shallow_wooze.iter().copied());
-        self.update_grass_entities(queue, inputs.grass_benders);
         self.water.set_contact_velocities(inputs.contact_velocities);
         self.water.set_frame_tint(inputs.ocean_tint);
         self.world_lines.clear();
@@ -546,49 +540,9 @@ impl SceneRenderer {
             self.lights.upload(queue, camera_pos);
         }
 
-        // Grass compute (ADR 0092): scatters this camera's blades, culled to
-        // its view, and counts them into the indirect draw arguments. It goes
-        // before the shadow pass so the cascades cast this frame's blades.
-        // Nothing waits on it: the draws read the count on the GPU, and the
-        // stats get it a frame or so late.
-        self.grass.drawing = false;
-        if self.grass.needs_realloc {
-            if let Some(config) = self.grass.config.clone() {
-                self.reload_grass_config(device, config);
-            }
-        }
-        if self.grass.config.as_ref().is_some_and(|c| c.enabled) {
-            let grass_time = self.grass_time;
-            // It counts blades into its draw arguments, which reset once a
-            // frame: a second run would double them (#1317)
-            let n = scopes.times_refusing("Grass", Some(crate::pass_knobs::ADDS_INTO_ITS_TARGET));
-            if let Some(scope) = scopes.begin_times(encoder, "Grass", n) {
-                self.dispatch_grass_compute(device, queue, encoder, camera, grass_time);
-                scopes.end(encoder, scope);
-                scopes.note("Grass", |p| {
-                    p.writes(&["grass_instances"]);
-                });
-                self.tap_pass(device, &mut scopes, encoder, "Grass");
-                // Its count is read back once the frame is submitted
-                self.grass.readback_due = true;
-            } else {
-                // Skipped: the scene draws the blades the last compute left
-                self.grass.drawing = self.grass.draw_args_buffer.is_some();
-            }
-        } else {
-            self.grass.instance_count = 0;
-            let config = self.grass.config.is_some();
-            scopes.skip("Grass", || {
-                if config {
-                    "grass is off (enabled = false)"
-                } else {
-                    "no grass in the scene"
-                }
-                .to_string()
-            });
-        }
-
-        // The render features placed before the shadows (ADR 0141)
+        // The render features placed before the shadows (ADR 0141): the
+        // grass package's compute scatters this camera's blades here, so the
+        // cascades cast this frame's (#1742)
         self.encode_features(
             crate::feature::Place::BeforeShadows,
             device,
@@ -597,6 +551,7 @@ impl SceneRenderer {
             &mut scopes,
             None,
             None,
+            camera,
         );
 
         // Shadow pass: render depth from light perspective. It sees every
@@ -960,6 +915,7 @@ impl SceneRenderer {
             &mut scopes,
             None,
             Some(depth_view),
+            camera,
         );
 
         // A replay's draw times (#1203) toward their read-back, and its
@@ -1136,6 +1092,7 @@ impl SceneRenderer {
             &mut scopes,
             Some(target_view),
             Some(surface_depth_view),
+            camera,
         );
 
         // World lines (ADR 0083) go over the finished image, tested against
@@ -1215,7 +1172,7 @@ impl SceneRenderer {
     }
 
     /// Start what waits on the frame [`encode_to`](Self::encode_to)
-    /// recorded: the grass count's read-back and, once
+    /// recorded: the features' read-backs (the grass package's blade count) and, once
     /// [`encode_gpu_timings`](Self::encode_gpu_timings) resolved them, the
     /// GPU timer's. Call once that frame is submitted.
     ///
@@ -1235,11 +1192,6 @@ impl SceneRenderer {
             self.gpu_frames.1 += 1;
             use flint_core::frame_notes::{note, NoteKind};
             note(NoteKind::GpuObjects, || calls.created_line(), None);
-        }
-        if std::mem::take(&mut self.grass.readback_due) {
-            if let Some(readback) = &mut self.grass.count_readback {
-                readback.start_map();
-            }
         }
         if let Some(timer) = &mut self.gpu_timer {
             timer.start_readback();

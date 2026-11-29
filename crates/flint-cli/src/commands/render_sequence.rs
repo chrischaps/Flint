@@ -256,7 +256,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
         // the poses and meshes they were built with (#739)
         let mut inputs = FrameInputs {
             // The grass's wind from the sequence's start, as it always ran
-            grass_time: Some(t),
+            sway_time: Some(t),
             // History smoothing scales by the frame's game time (#342)
             dt,
             world_lines: view_lines,

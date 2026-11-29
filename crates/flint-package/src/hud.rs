@@ -10,7 +10,7 @@
 //!
 //! | Moment | Hook | What the player lends |
 //! |---|---|---|
-//! | a scene's panels, after its renderer share | [`DebugHud::scene_panels`] | [`HudScene`]: the world, the grass the scene bound, its authored styles, looks, schemas, the packages' panels |
+//! | a scene's panels, after its renderer share | [`DebugHud::scene_panels`] | [`HudScene`]: the world, its authored styles, looks, schemas, the packages' panels |
 //! | a look changed (#356) | [`DebugHud::look_changed`] | the authored styles under it, its name |
 //! | once a frame, before the renderer prepares | [`DebugHud::sync`] | [`PanelCtx`]: world, renderer, device, camera, the run's resources, the panels' answers |
 //! | the script's world lines are in | [`DebugHud::world_lines`] | the world and the camera, the frame's lines |
@@ -84,21 +84,11 @@ pub enum Toggle {
     Render,
 }
 
-/// The grass the scene's renderer share bound, for its panel.
-pub struct GrassPanel {
-    pub config: flint_render::GrassConfig,
-    /// The entity holding the `grass.*` fields.
-    pub entity: String,
-    /// Which component holds them: `terrain` or `grass_ground`.
-    pub component: &'static str,
-}
-
 /// What [`DebugHud::scene_panels`] is lent: the scene as the player brought
 /// it up.
 pub struct HudScene<'a> {
     pub world: &'a FlintWorld,
     pub scene_path: &'a str,
-    pub grass: Option<GrassPanel>,
     /// The style settings the scene authors (its `[post_process.styles]`),
     /// for the style editors' Authored button and markers (#268).
     pub authored: StyleSettings,

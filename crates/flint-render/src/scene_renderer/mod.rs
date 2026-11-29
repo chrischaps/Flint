@@ -12,8 +12,6 @@ mod extract;
 mod features;
 mod fog_veil;
 mod frame;
-mod grass;
-mod grass_ground;
 mod helpers;
 mod instancing;
 mod lights;
@@ -31,7 +29,7 @@ mod style_mask;
 mod views;
 mod water;
 
-pub use binding::{BoundGrass, BoundScene, SceneBinding};
+pub use binding::{BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
 pub use describe::FrameHost;
 pub use draw_list::Blend;
@@ -40,7 +38,6 @@ pub use draw_times::DrawTimesRead;
 pub(crate) use features::ItemSink;
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
-pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
 pub(crate) use helpers::mat4_inv_transpose;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
@@ -55,9 +52,6 @@ use crate::camera::Camera;
 use crate::context::RenderContext;
 use crate::debug::{DebugMode, DebugState};
 use crate::gpu_mesh::MeshCache;
-use crate::grass_pipeline::{
-    GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu, MAX_GRASS_ENTITIES,
-};
 use crate::pipeline::{MaterialUniforms, SceneLayouts, TransformUniforms};
 use crate::postprocess::{
     PostProcessConfig, PostProcessPipeline, PostProcessResources, HDR_FORMAT,
@@ -589,9 +583,6 @@ pub struct SceneRenderer {
     camera_frustum: Option<crate::frustum::Frustum>,
     /// Draws the last `render_to` set aside by level of detail
     lod_culled: u32,
-    /// Grass (ADR 0089, 0092): the compute scatter's and the draw's
-    /// resources and the ground it grows on (ADR 0118, #736).
-    grass: grass::GrassRenderer,
     /// Times the frame's phases on the GPU, while timing is on (ADR 0108)
     gpu_timer: Option<crate::gpu_timer::GpuTimer>,
     /// The process's GPU calls as `frame_submitted` last read them, and
@@ -724,11 +715,9 @@ pub struct SceneRenderer {
     style_frame_serial: std::sync::atomic::AtomicU64,
     /// Bumped by [`reset_style_history`](Self::reset_style_history).
     style_history_epoch: u64,
-    /// Time in seconds, used for grass wind animation. Set by the player before render().
-    grass_time: f32,
-    /// The comb of woozy grass this frame (#252), from the clock the player set
-    /// `grass_time` on. `None`, the default, combs nothing.
-    grass_wooze: Option<ShallowWoozeDraw>,
+    /// The clock what sways in the wind reads this frame
+    /// (`FrameInputs::sway_time`, else `time`), lent to the features (#1742).
+    sway_time: f32,
     /// Set when GPU device is lost (e.g. driver crash); skips all rendering
     device_lost: bool,
     /// Per-entity bones, shadow bones, echoes, part tints and softness,
@@ -916,9 +905,7 @@ impl SceneRenderer {
             pixels_per_point: 1.0,
             style_frame_serial: std::sync::atomic::AtomicU64::new(0),
             style_history_epoch: 0,
-            grass: Default::default(),
-            grass_time: 0.0,
-            grass_wooze: None,
+            sway_time: 0.0,
             device_lost: false,
         }
     }

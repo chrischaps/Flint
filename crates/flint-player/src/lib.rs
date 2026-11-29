@@ -39,8 +39,7 @@ pub use extension::{ExtensionCtx, ExtensionGpu, KeyInput, MeshOptions, PlayerExt
 pub use flint_core::quality::{GpuInfo, QualitySettings, QualityValue};
 pub use flint_geometry::ray_mesh::{RayHit, RayMesh, RayScene};
 pub use flint_render::{
-    river_points, GrassGround, GrassHeight, GroundFog, RiverPoint, WaterBodyLook, WaterBodyMesh,
-    WaterVertex,
+    river_points, GroundFog, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex,
 };
 pub use flint_script::{Projector, ScreenPoint, View};
 // The ground and the grass settings: flint-geometry's plain data (#1615,
@@ -72,9 +71,7 @@ pub use player_app::playtest::{
 };
 pub use player_app::playtest_warnings::warning_layer as playtest_warning_layer;
 pub use player_app::render_scale::{RenderScaleSetting, WEB_DPR_CAP};
-pub use player_app::scene_loading::{
-    load_scene_grass_ground, load_user_styles, post_process_config_from_def,
-};
+pub use player_app::scene_loading::{load_user_styles, post_process_config_from_def};
 pub use player_app::script_commands::apply_camera_overrides;
 pub use player_app::style_commands::{
     reset_post_style, set_post_style, set_post_style_param, Easing, SceneStyles, StyleApplied,

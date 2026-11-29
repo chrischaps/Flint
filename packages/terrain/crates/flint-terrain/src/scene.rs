@@ -3,9 +3,11 @@
 //! flint-render built a scene's terrain itself inside
 //! `SceneRenderer::bind_scene` (#739), which made the kernel's renderer link
 //! this crate. It now draws only the plain data it's handed (the chunks'
-//! [`TerrainChunk`](crate::TerrainChunk)s and the
-//! [`GrassConfig`](crate::GrassConfig), both flint-geometry's), and the
-//! terrain is built here. It is the terrain package's scene binder (#1623,
+//! [`TerrainChunk`](crate::TerrainChunk)s, flint-geometry's), and the
+//! terrain is built here. Its grass is the grass package's since #1742,
+//! grown on the ground this hands back (that package's `[with.terrain]`
+//! part, a ground grower), so the terrain names no grass renderer.
+//! It is the terrain package's scene binder (#1623,
 //! [`crate::player::bind`], `Registry::scene_binder`), which every host that
 //! binds a scene runs right after `bind_scene` and before the scene's
 //! models: the player, the scene viewer and `flint render`, as they did when
@@ -18,12 +20,12 @@
 
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
-use crate::{GrassConfig, Heightmap, Terrain, TerrainConfig};
+use crate::{Terrain, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_ecs::FlintWorld;
 use flint_geometry::ground::SplatWeights;
-use flint_render::{BoundGrass, BoundScene, SceneRenderer};
+use flint_render::{BoundScene, SceneRenderer};
 use std::path::PathBuf;
 
 /// A terrain [`bind_terrain`] loaded: its entity, what it was generated
@@ -149,23 +151,19 @@ pub fn scatter(
     report.spawned.ids
 }
 
-/// Load the first `terrain` entity of `world` into `renderer`: its chunks,
-/// its material, and its grass when `grass.enabled` and the splat map loads,
-/// and mark it as the entity a `style_mask` on it masks (#310). Files are
-/// found by the project's one search (`AssetKind::Files`) from the scene's
-/// folder, the scope `bind_scene` gave the renderer, so call it after
-/// `bind_scene`, which unloads the last scene's terrain and grass first. A
-/// terrain that names its recipe (`spec`, #1697) is baked from it.
-///
-/// One grass field a scene (ADR 0089): a `grass_ground`, which `bind_scene`
-/// loaded into `bound.grass`, replaces a terrain's grass, so the terrain's
-/// is loaded only when `bound.grass` is empty, and then set there.
+/// Load the first `terrain` entity of `world` into `renderer`: its chunks
+/// and its material, and mark it as the entity a `style_mask` on it masks
+/// (#310). Files are found by the project's one search (`AssetKind::Files`)
+/// from the scene's folder, the scope `bind_scene` gave the renderer, so
+/// call it after `bind_scene`, which unloads the last scene's terrain
+/// first. A terrain that names its recipe (`spec`, #1697) is baked from it.
+/// Its grass grows on the ground it hands back (the grass package's, #1742).
 pub fn bind_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     world: &mut FlintWorld,
-    bound: &mut BoundScene,
+    _bound: &mut BoundScene,
 ) -> Option<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
@@ -173,30 +171,14 @@ pub fn bind_terrain(
     // What grows on it (#1825): spawned before the host loads the scene's
     // models, so they draw, and before physics builds, so they stand
     scatter(world, entity, &name, &made);
-    if let Some(ground) = &bound.grass {
-        if made.grass.enabled {
-            tracing::warn!(
-                "grass_ground '{}' replaces the terrain's grass",
-                ground.entity_name
-            );
-        }
-    }
-    let grass_free = bound.grass.is_none();
-    let (loaded, grass) = build_terrain(
-        renderer, device, queue, world, entity, &name, made, grass_free,
-    );
-    if grass_free {
-        bound.grass = grass;
-    }
-    Some(loaded)
+    Some(build_terrain(
+        renderer, device, queue, world, entity, &name, made,
+    ))
 }
 
 /// Build a terrain made of `made` into `renderer` for `entity`: its chunks
-/// and material (replacing a terrain loaded before), the style mask's
-/// entity, and, when `grass_free` (no `grass_ground` holds the scene's
-/// grass), its grass, or none when it has grass no more. Returns the loaded
-/// terrain, and its grass when it loaded.
-#[allow(clippy::too_many_arguments)]
+/// and material (replacing a terrain loaded before) and the style mask's
+/// entity. Returns the loaded terrain.
 pub fn build_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
@@ -205,14 +187,13 @@ pub fn build_terrain(
     entity: EntityId,
     name: &str,
     made: MadeTerrain,
-    grass_free: bool,
-) -> (LoadedTerrain, Option<BoundGrass>) {
+) -> LoadedTerrain {
     let scope = renderer.asset_scope();
     let project = &scope.project;
     let scene_dir = scope.scene_dir.as_path();
     let MadeTerrain {
         config,
-        grass,
+        grass: _,
         heightmap,
         splat,
         recipe,
@@ -262,27 +243,8 @@ pub fn build_terrain(
         ),
     }
 
-    // The weights the ground carries (#1819) and the grass grows over
-    let weights = splat_pixels(&splat, project, scene_dir, grass_free && grass.enabled);
-    let mut bound_grass = None;
-    if grass_free {
-        if grass.enabled {
-            if let Some(w) = &weights {
-                load_terrain_grass(renderer, device, queue, &grass, &heightmap, &config, pos, w);
-            }
-            // The terrain's grass is in only when its splat map loaded
-            if renderer.grass_config().is_some() {
-                bound_grass = Some(BoundGrass {
-                    config: grass,
-                    entity_name: name.to_string(),
-                    component: comp::TERRAIN,
-                });
-            }
-        } else if renderer.grass_config().is_some() {
-            // Its recipe's grass was turned off since the last build
-            renderer.unload_grass();
-        }
-    }
+    // The weights the ground carries (#1819), which its grass grows over
+    let weights = splat_pixels(&splat, project, scene_dir);
 
     let from = recipe
         .as_ref()
@@ -297,7 +259,7 @@ pub fn build_terrain(
         config.width,
         config.depth,
     );
-    let loaded = LoadedTerrain {
+    LoadedTerrain {
         entity,
         name: name.to_string(),
         heightmap_size: (heightmap.width, heightmap.depth),
@@ -306,118 +268,21 @@ pub fn build_terrain(
         offset: pos,
         spec: recipe.map(|r| r.source.path),
         splat: weights,
-    };
-    (loaded, bound_grass)
+    }
 }
 
-/// Grow the grass of the terrain `entity` after its bind (#1698): a scene
-/// whose terrain had `grass.enabled = false` when it loaded, and a script
-/// that has just turned it on. `bind_terrain` grew none then, so the blades'
-/// buffers and the splat map's mask are made now, as the bind would have.
-/// The terrain is read as the bind reads it (#1697: a recipe's settings and
-/// its bake, a cache hit, under the component's keys), so a terrain made
-/// from its recipe grows over its baked splat. `heightmap` is the bound
-/// ground's when the host kept it (the player); without it (a capture) it is
-/// read again. True when the grass is in; a splat map that doesn't read is
-/// warned, and there is none.
-pub fn grow_terrain_grass(
-    renderer: &mut SceneRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    world: &FlintWorld,
-    entity: EntityId,
-    grass: &GrassConfig,
-    heightmap: Option<&Heightmap>,
-) -> bool {
-    let view = world.view(entity, comp::TERRAIN);
-    let scope = renderer.asset_scope();
-    let scene_dir = scope.scene_dir.as_path();
-    let names_spec = view.opt_str("spec").is_some_and(|s| !s.is_empty());
-    // A terrain from maps with its ground in hand reads no file again
-    let (config, splat, read) = match (names_spec, heightmap) {
-        (false, Some(_)) => {
-            let config = TerrainConfig::from_component(&view);
-            let splat = SplatMap::File(config.splat_map_path.clone());
-            (config, splat, None)
-        }
-        _ => match make_terrain(&view, &scope.project, scene_dir) {
-            Ok(made) => (made.config, made.splat, Some(made.heightmap)),
-            Err(e) => {
-                tracing::warn!("Grass turned on, but the terrain didn't load: {e}");
-                return false;
-            }
-        },
-    };
-    let Some(heightmap) = heightmap.or(read.as_ref()) else {
-        return false;
-    };
-    let pos = world
-        .view(entity, comp::TRANSFORM)
-        .vec3("position", [0.0; 3]);
-    let Some(weights) = splat_pixels(&splat, &scope.project, scene_dir, true) else {
-        return false;
-    };
-    load_terrain_grass(
-        renderer, device, queue, grass, heightmap, &config, pos, &weights,
-    );
-    renderer.grass_config().is_some()
-}
-
-/// The splat map's weights: the bake's, or the file's. When the grass
-/// `needs` them, one that doesn't read, or isn't there, is warned.
+/// The splat map's weights: the bake's, or the file's; `None` when it has
+/// none, and when one doesn't read, which is warned.
 fn splat_pixels(
     splat: &SplatMap,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-    needs: bool,
 ) -> Option<SplatWeights> {
     match splat.weights(project, scene_dir) {
-        Ok(Some(weights)) => Some(weights),
-        Ok(None) => {
-            if needs {
-                tracing::warn!("Grass enabled but the terrain has no splat map");
-            }
-            None
-        }
+        Ok(weights) => weights,
         Err(e) => {
-            if needs {
-                tracing::warn!("Grass enabled but the splat map didn't read: {e}");
-            }
+            tracing::warn!("the terrain's splat map didn't read: {e}");
             None
         }
     }
-}
-
-/// The terrain's grass, grown over its splat map's weights.
-#[allow(clippy::too_many_arguments)]
-fn load_terrain_grass(
-    renderer: &mut SceneRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    grass: &GrassConfig,
-    heightmap: &Heightmap,
-    config: &TerrainConfig,
-    pos: [f32; 3],
-    splat: &SplatWeights,
-) {
-    renderer.load_grass(
-        device,
-        queue,
-        grass,
-        &heightmap.clone_heights(),
-        heightmap.width,
-        heightmap.depth,
-        &splat.rgba,
-        splat.width,
-        splat.height,
-        pos,
-        config.width,
-        config.depth,
-        config.height_scale,
-    );
-    tracing::info!(
-        "Grass enabled: density={}, max_dist={}",
-        grass.density,
-        grass.max_distance
-    );
 }
