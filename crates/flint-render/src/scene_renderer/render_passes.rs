@@ -1177,6 +1177,7 @@ impl SceneRenderer {
                 time: self.look_clock,
                 near: camera.near,
                 far: camera.far,
+                lod_scale: self.lod_settings().lod_scale,
                 grab: self.features.grab_this_frame,
                 sky: crate::feature::SkyColours {
                     zenith: sky.zenith_color,

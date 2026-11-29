@@ -38,7 +38,7 @@ use flint_geometry::terrain_chunk::TerrainChunk;
 use flint_render::feature::*;
 use flint_render::gpu_counts::CountedQueue;
 use flint_render::{DebugMode, TextureCache};
-use pipeline::{TerrainDebugPipelines, TerrainPipeline};
+use pipeline::{TerrainDebugPipelines, TerrainDrawCall, TerrainPipeline};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -268,21 +268,6 @@ impl TerrainFeature {
         };
     }
 
-    /// The camera distances chunk level `level` of `levels` draws at
-    /// (#1822): the full level within `lod_distance`, each next one out to
-    /// twice the last one's reach, the coarsest to any distance.
-    fn band(&self, level: usize, levels: usize) -> (f32, f32) {
-        let d = self.chunks.lod_distance;
-        let reach = |l: usize| d * (1u32 << l) as f32;
-        let near = if level == 0 { 0.0 } else { reach(level - 1) };
-        let far = if level + 1 == levels {
-            f32::INFINITY
-        } else {
-            reach(level)
-        };
-        (near, far)
-    }
-
     /// Forget the loaded terrain (a scene's teardown, or the next bind).
     pub fn clear(&mut self) {
         self.chunks.clear();
@@ -330,6 +315,60 @@ impl TerrainFeature {
         flint_render::pipeline_cache::shared(device, "scene: terrain debug", key, || {
             lit.debug_pipelines(device)
         })
+    }
+}
+
+/// How far past a switch distance, as a share of `lod_distance`, a chunk
+/// keeps the level it was drawn at (#1861): 10 m at the usual 160. The
+/// pick keeps no memory, so without it a camera sitting on a switch could
+/// flip a chunk between two levels frame to frame.
+pub const SWITCH_MARGIN: f32 = 1.0 / 16.0;
+
+/// The camera distances level `level` of `levels` draws at, for a terrain
+/// whose full level reaches `lod_distance` (#1822): the full level within
+/// it, each next one out to twice the last one's reach, the coarsest to any
+/// distance. Each switch moves by [`SWITCH_MARGIN`] in the favour of the
+/// level the chunk was `held` at last frame: out while it was this side's
+/// finer level or finer still, in while it was coarser, where it stays
+/// with no level held. The two bands of a switch read the same distance,
+/// so exactly one level draws from anywhere.
+pub fn band(lod_distance: f32, level: usize, levels: usize, held: Option<u8>) -> (f32, f32) {
+    let margin = lod_distance * SWITCH_MARGIN;
+    // The switch from level `b` to `b + 1`
+    let switch = |b: usize| {
+        let at = lod_distance * (1u32 << b) as f32;
+        match held {
+            None => at,
+            Some(h) if (h as usize) <= b => at + margin,
+            Some(_) => at - margin,
+        }
+    };
+    let near = if level == 0 { 0.0 } else { switch(level - 1) };
+    let far = if level + 1 == levels {
+        f32::INFINITY
+    } else {
+        switch(level)
+    };
+    (near, far)
+}
+
+/// A chunk's level `l` of `levels` as the core culls it: its [`band`],
+/// held by the level the chunk drew at, over the chunk's world box.
+/// `prepare` pushes it and `camera` asks it again with the same `held`, so
+/// both read the same switch.
+fn lod_of(
+    lod_distance: f32,
+    held: Option<u8>,
+    draw: &TerrainDrawCall,
+    l: usize,
+    levels: usize,
+) -> FeatureLod {
+    let (near, far) = band(lod_distance, l, levels, held);
+    FeatureLod {
+        near,
+        far,
+        ref_min: draw.aabb_min,
+        ref_max: draw.aabb_max,
     }
 }
 
@@ -413,19 +452,15 @@ impl RenderFeature for TerrainFeature {
         let stride = self.chunks.stride.max(1);
         // An item a chunk level (#1822): with one level, a chunk's item at
         // every distance, as before; with more, each level's band, of which
-        // the core keeps the one each camera's distance picks
-        for (n, d) in self.chunks.draws.iter().enumerate() {
+        // the core keeps the one each camera's distance picks, its switches
+        // held toward the level the chunk drew at last (#1861)
+        let chunks = &mut self.chunks;
+        chunks.held.clone_from(&chunks.drawn);
+        for (n, d) in chunks.draws.iter().enumerate() {
             let levels = d.levels.len();
+            let held = chunks.held.get(n).copied().flatten();
             for (l, level) in d.levels.iter().enumerate() {
-                let lod = (levels > 1).then(|| {
-                    let (near, far) = self.band(l, levels);
-                    FeatureLod {
-                        near,
-                        far,
-                        ref_min: d.aabb_min,
-                        ref_max: d.aabb_max,
-                    }
-                });
+                let lod = (levels > 1).then(|| lod_of(chunks.lod_distance, held, d, l, levels));
                 cx.push(
                     CHUNK,
                     FeatureItem {
@@ -471,6 +506,24 @@ impl RenderFeature for TerrainFeature {
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
         self.view = cx.debug;
+        // The level the core keeps of each chunk for this camera (#1861):
+        // the band `prepare` pushed that `drawn_from` takes, the core's own
+        // rule on the same numbers, kept for the next frame's switch margin
+        let chunks = &mut self.chunks;
+        chunks.drawn.resize(chunks.draws.len(), None);
+        for (n, d) in chunks.draws.iter().enumerate() {
+            let levels = d.levels.len();
+            let held = chunks.held.get(n).copied().flatten();
+            chunks.drawn[n] = (levels > 1)
+                .then(|| {
+                    (0..levels).find(|&l| {
+                        lod_of(chunks.lod_distance, held, d, l, levels)
+                            .drawn_from(cx.camera_pos, cx.lod_scale)
+                    })
+                })
+                .flatten()
+                .map(|l| l as u8);
+        }
         // Each chunk's transform for this camera
         for chunk in &self.chunks.draws {
             let uniforms = TransformUniforms {
@@ -732,6 +785,78 @@ mod tests {
             },
         ];
         assert!(asks.iter().all(|s| !s.is_plain()));
+    }
+
+    /// The level a chunk at `distance` draws, its bands held by `held`:
+    /// the core's own pick (`FeatureLod::drawn_from` over a point box).
+    fn pick(distance: f32, held: Option<u8>) -> Vec<u8> {
+        (0..3)
+            .filter(|&l| {
+                let (near, far) = band(160.0, l, 3, held);
+                FeatureLod {
+                    near,
+                    far,
+                    ref_min: [distance, 0.0, 0.0],
+                    ref_max: [distance, 0.0, 0.0],
+                }
+                .drawn_from([0.0; 3], 1.0)
+            })
+            .map(|l| l as u8)
+            .collect()
+    }
+
+    /// Exactly one level draws from any distance whatever level is held,
+    /// and with none held the switches are #1822's: 160 and 320 m.
+    #[test]
+    fn one_level_draws_from_anywhere_whatever_is_held() {
+        for held in [None, Some(0), Some(1), Some(2)] {
+            for step in 0..2000 {
+                let d = step as f32 * 0.25;
+                assert_eq!(pick(d, held).len(), 1, "{d} m, held {held:?}");
+            }
+        }
+        assert_eq!(pick(159.9, None), [0]);
+        assert_eq!(pick(160.0, None), [1]);
+        assert_eq!(pick(319.9, None), [1]);
+        assert_eq!(pick(320.0, None), [2]);
+    }
+
+    /// The switch margin (#1861): a chunk keeps its level until the camera
+    /// is `SWITCH_MARGIN` of `lod_distance` (10 m at 160) past the switch,
+    /// either way, so a camera walked out and back switches at 170 m going
+    /// and 150 m coming, and one rocking on 160 m never switches.
+    #[test]
+    fn a_chunk_keeps_its_level_until_the_camera_is_clear_of_the_switch() {
+        let margin = 160.0 * SWITCH_MARGIN;
+        assert_eq!(margin, 10.0);
+        // Walk out from 100 m to 400 m and back, a frame a quarter metre,
+        // each frame held by the last one's level, and note where it switched
+        let mut held = None;
+        let mut switches = Vec::new();
+        let walk = (400..1600)
+            .chain((400..1600).rev())
+            .map(|q| q as f32 * 0.25);
+        for d in walk {
+            let level = pick(d, held)[0];
+            if held.is_some_and(|h| h != level) {
+                switches.push((d, held.unwrap(), level));
+            }
+            held = Some(level);
+        }
+        assert_eq!(
+            switches,
+            [(170.0, 0, 1), (330.0, 1, 2), (309.75, 2, 1), (149.75, 1, 0)]
+        );
+        // A camera rocking 5 m either side of the switch keeps what it had
+        for first in [155.0, 165.0] {
+            let mut held = Some(pick(first, None)[0]);
+            let kept = held;
+            for frame in 0..200 {
+                let d = 160.0 + 5.0 * (frame as f32 * 0.7).sin();
+                held = Some(pick(d, held)[0]);
+                assert_eq!(held, kept, "frame {frame} at {d} m");
+            }
+        }
     }
 
     /// The module validates whole: the core's prelude and the terrain's own

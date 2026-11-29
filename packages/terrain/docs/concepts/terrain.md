@@ -656,7 +656,11 @@ The coarse levels take every second or fourth vertex of the same grid, with its 
 
 On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_distance = 160`), seen whole from high on the slope at 1080p, the scene pass drew 0.53 million triangles where it drew 6.5 million, and the shadow cascades 1.6 million where they drew 19.6 million. On an integrated GPU the frame went from 22.6 ms to 12.9 ms; on a discrete one the GPU's share of it fell from 3.6 ms to 1.6 ms (Flint#1822).
 
-The switch is a pop, not a blend: pick a distance that keeps the full level as far out as the detail you need to read, and look at it with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
+**The switch doesn't read at a skier's speed.** A chunk changes level in one frame, with no morph between, so the question is whether that frame shows. A camera skied down that mountainside at 25 m/s, 2 m over the ground, drawn at 1080p with `lod_distance = 160` and again with every chunk whole, never put a patch of the picture more than 8 levels (of 255) from the whole frame, in any frame: what differs is single pixels of texture shimmer on chunks past 320 m, and a far ridge line crawling by a pixel, which the whole run does too. The geometry says why: at 1 m texels, 99.9% of the vertices a coarse level skips lie within a pixel of where it draws the ground, at the distance it starts drawing. The Mountain's flight, from 14 m up, held the same down to `lod_distance = 40` (Flint#1861). A terrain at coarser texels, or with sharper bumps between them, can pop where these don't: `tests/fixtures/scenes/terrain/lod_pops.py` measures a run of yours against the same run drawn whole.
+
+**A chunk keeps its level until the camera is clear of the switch.** The level the camera last drew a chunk at holds it 1/16 of `lod_distance` past each switch (10 m at 160), out and back, so a camera rocking on a switch distance doesn't flip a chunk between two levels frame to frame. A still picture has no last frame, and draws the switches where they are.
+
+Look at the levels with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
 
 ## An Example: The Mountain
 
@@ -704,7 +708,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 ## Limitations
 
 - **One terrain per scene** --- currently only the first terrain entity is loaded
-- **LOD pops** --- a chunk switches level at once, with no morph between ([Distance LOD](#distance-lod)); without `lod_distance` every chunk draws whole
+- **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
