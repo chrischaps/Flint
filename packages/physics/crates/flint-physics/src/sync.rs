@@ -1367,7 +1367,8 @@ impl PhysicsSync {
                 if collider.is_sensor() != wants_sensor {
                     collider.set_sensor(wants_sensor);
                     if fixed {
-                        physics.touch_static();
+                        let region = collider.compute_aabb();
+                        physics.touch_static(region);
                     }
                 }
             }
@@ -1471,8 +1472,17 @@ impl PhysicsSync {
         let Some(collider) = physics.collider_set.get_mut(col_handle) else {
             return;
         };
+        let local = local.unwrap_or_else(Isometry::identity);
+        // Where the old shape was, and where the new one will be: the
+        // collider's own pose follows its new place on the body only at
+        // the next step
+        let was = collider.compute_aabb();
+        let now = collider
+            .parent()
+            .and_then(|b| physics.rigid_body_set.get(b))
+            .map(|b| shape.compute_aabb(&(b.position() * local)));
         collider.set_shape(shape);
-        collider.set_position_wrt_parent(local.unwrap_or_else(Isometry::identity));
+        collider.set_position_wrt_parent(local);
         if let Some(body_handle) = collider.parent() {
             self.recarry_mass(physics, entity_id, body_handle, col_handle);
             if let Some(b) = physics.rigid_body_set.get_mut(body_handle) {
@@ -1480,7 +1490,7 @@ impl PhysicsSync {
             }
         }
         if fixed {
-            physics.touch_static();
+            physics.touch_static(now.map_or(was, |now| was.merged(&now)));
         }
     }
 
