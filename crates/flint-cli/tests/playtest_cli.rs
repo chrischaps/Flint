@@ -1073,3 +1073,99 @@ fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps
         "30 and 144 fps land apart: {ranges:?}"
     );
 }
+
+/// #1773: a resting crate frozen (`kinematic`), lifted by its script and
+/// let go (`dynamic`) falls from where it was left; and a falling ball
+/// whose `gravity_scale` is written 0 stops gaining speed from the next
+/// step. Both through `set_field` on the `rigidbody` table.
+const FREEZER: &str = r#"
+fn on_update() {
+    let c = get_entity("crate");
+    let b = get_entity("ball");
+    let t = total_time();
+    if persist_get("frozen") != true && t >= 1.0 {
+        test_log("rest_y", get_position(c).y);
+        set_field(c, "rigidbody", "body_type", "kinematic");
+        persist_set("frozen", true);
+    }
+    if persist_get("lifted") != true && t >= 1.2 {
+        set_position(c, 3.0, 4.0, 1.0);
+        persist_set("lifted", true);
+    }
+    if persist_get("let_go") != true && t >= 2.0 {
+        test_log("held_y", get_position(c).y);
+        set_field(c, "rigidbody", "body_type", "dynamic");
+        persist_set("let_go", true);
+    }
+    if persist_get("mid_fall") != true && t >= 2.25 {
+        test_log("falling_y", get_position(c).y);
+        persist_set("mid_fall", true);
+    }
+    if persist_get("landed") != true && t >= 3.5 {
+        let p = get_position(c);
+        test_log("landed_x", p.x);
+        test_log("landed_y", p.y);
+        test_log("landed_z", p.z);
+        persist_set("landed", true);
+    }
+    if persist_get("weightless") != true && t >= 0.5 {
+        test_log("vy_at_switch", get_velocity(b).y);
+        set_field(b, "rigidbody", "gravity_scale", 0.0);
+        persist_set("weightless", true);
+    }
+    if persist_get("drifted") != true && t >= 1.5 {
+        test_log("vy_later", get_velocity(b).y);
+        persist_set("drifted", true);
+    }
+}
+"#;
+
+#[test]
+fn a_crate_frozen_lifted_and_let_go_falls_from_where_it_was_left() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("freeze");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Freeze\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.crate]\n[entities.crate.transform]\nposition = [0.0, 0.5, 0.0]\n\
+         [entities.crate.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.crate.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [-10.0, 100.0, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), FREEZER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "3.8 expect persist landed == true\n3.8 expect persist drifted == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = |k: &str| {
+        d["log"][k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {d:#}"))
+    };
+    eprintln!("{:#}", d["log"]);
+    assert!((log("rest_y") - 0.5).abs() < 0.02, "resting: {d:#}");
+    assert!((log("held_y") - 4.0).abs() < 1e-3, "held in the air: {d:#}");
+    let falling = log("falling_y");
+    assert!(falling < 3.9 && falling > 3.0, "falling from 4 m: {d:#}");
+    assert!((log("landed_x") - 3.0).abs() < 0.02, "{d:#}");
+    assert!((log("landed_z") - 1.0).abs() < 0.02, "{d:#}");
+    assert!((log("landed_y") - 0.5).abs() < 0.02, "on the floor: {d:#}");
+    // Weightless from the next step: the speed it had, a second later
+    let (v0, v1) = (log("vy_at_switch"), log("vy_later"));
+    assert!(v0 < -4.0, "falling when switched: {d:#}");
+    assert!((v1 - v0).abs() < 0.2, "{v0} m/s then {v1} m/s: {d:#}");
+}

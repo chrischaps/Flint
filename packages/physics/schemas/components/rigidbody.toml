@@ -2,10 +2,10 @@
 # the reader falls back to (#792): `angular_damping` was stated as 0.05, but
 # the reader has always used 0.0, so 0.0 it is.
 [component.rigidbody]
-description = "Rapier rigid body: static, dynamic or kinematic"
+description = "Rapier rigid body: static, dynamic or kinematic. A field written after the body is made changes the same body at the next step, and wakes it (#1773)"
 
 [component.rigidbody.fields]
-body_type = { type = "enum", values = ["static", "dynamic", "kinematic", "kinematic_position", "kinematic_velocity"], default = "static", description = "Physics body type ('kinematic' is position-based, the same as 'kinematic_position')" }
+body_type = { type = "enum", values = ["static", "dynamic", "kinematic", "kinematic_position", "kinematic_velocity"], default = "static", description = "Physics body type ('kinematic' is position-based, the same as 'kinematic_position'). Written later, the body changes type where it is: a crate set 'kinematic' is placed by its transform, and set 'dynamic' again it falls from there, keeping its last kinematic step's velocity" }
 mass = { type = "f32", default = 1.0, min = 0.0, description = "The body's whole mass in kilograms, whatever its collider's size: the collider gives it its centre and inertia, and adds none (#1762). 0 or less weighs 1 kg, with a warning" }
 linear_damping = { type = "f32", default = 0.0, min = 0.0, description = "Linear velocity damping" }
 angular_damping = { type = "f32", default = 0.0, min = 0.0, description = "Angular velocity damping" }
