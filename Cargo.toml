@@ -248,6 +248,10 @@ flint-panels = { path = "packages/panels/crates/flint-panels", default-features 
 # The grass package (#1742): `render` its feature, `player` its registration,
 # `terrain` and `living` its parts with those packages
 flint-grass = { path = "packages/grass/crates/flint-grass", default-features = false }
+# The ocean package (#1741): the sea and water bodies; `render` its render
+# feature, `player` registers it with the subsystem and the `ocean` module,
+# `physics` the hulls' solver velocities
+flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = false }
 # The sprite package (#1665): the sprite component and its 2D UI, the 2D
 # sprite pass as a render feature; `player` registers it with the `sprite`
 # and `screen_ui` modules

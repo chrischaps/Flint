@@ -80,20 +80,6 @@ pub(crate) const SKINNED: &str = wgsl!(
     "skinned_vertex.wgsl",
 );
 
-/// The ocean and water bodies: their own stylized shading, the scene's
-/// lights (the point and spot lights through `local_lights.wgsl`, #1048) and
-/// the sun's cascades.
-pub(crate) const OCEAN: &str = wgsl!(
-    "lights.wgsl",
-    "light_bindings.wgsl",
-    "brdf.wgsl",
-    "shadows.wgsl",
-    "local_lights.wgsl",
-    "tonemap.wgsl",
-    "mesh_vertex.wgsl",
-    "ocean_shader.wgsl",
-);
-
 /// The shadow pass's two vertex stages, static and skinned.
 pub(crate) const SHADOW: &str = wgsl!("skinning.wgsl", "shadow_shader.wgsl");
 
@@ -152,10 +138,9 @@ pub(crate) const VOLUMETRIC: &str = wgsl!(
 
 /// Every assembled shader, by the name its errors should carry.
 #[cfg(test)]
-pub(crate) const ALL: [(&str, &str); 4] = [
+pub(crate) const ALL: [(&str, &str); 3] = [
     ("shader.wgsl", SCENE),
     ("skinned_vertex.wgsl", SKINNED),
-    ("ocean_shader.wgsl", OCEAN),
     ("volumetric_shader.wgsl", VOLUMETRIC),
 ];
 
@@ -292,7 +277,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reading the crate's own source tree
     fn the_pieces_are_only_taken_assembled() {
-        const PIECES: [&str; 17] = [
+        const PIECES: [&str; 16] = [
             "lights.wgsl",
             "light_bindings.wgsl",
             "brdf.wgsl",
@@ -305,7 +290,6 @@ mod tests {
             "fog_veil.wgsl",
             "shader.wgsl",
             "skinned_shader.wgsl",
-            "ocean_shader.wgsl",
             "volumetric_shader.wgsl",
             "skinned_wire_shader.wgsl",
             "shadow_shader.wgsl",

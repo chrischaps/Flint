@@ -658,6 +658,27 @@ On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_di
 
 The switch is a pop, not a blend: pick a distance that keeps the full level as far out as the detail you need to read, and look at it with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
 
+## An Example: The Mountain
+
+The package ships an example, [`packages/terrain/examples/mountain/`](https://github.com/chrischaps/Flint/tree/main/packages/terrain/examples/mountain): one 2 km slope with everything on this page at once, and the regression test for all of it (Flint#1826). From the top down: a granite headwall over a bowl, an open apron below it, a glade on a bench, and a forest of about 2,300 pines, on four layers (powder with wind ripples, crust carved into sastrugi, ice, and the rock triplanar) with `lod_distance = 160`.
+
+![The Mountain from the top: the bowl and its apron sweeping down to the glade, the forest below it](../images/terrain-mountain.jpg)
+
+*The terrain package's golden `terrain-mountain`. Nothing in the scene names a tree.*
+
+The recipe's shape is a stack of `gradient` falloffs, each one section of the fall line, added together. A falloff's `curve` shapes its rise: under 1 the rise starts at once, which stands the apron up off the glade in about 50 m, and over 1 it steepens toward the top, which turns the bowl up into the headwall. Keep the profile concave from the top to where you want the player to look: a slope that steepens on the way down hides what's below its lip from anyone above it.
+
+The forest keeps to ground that is neither flat nor steep (`slope_min = 0.17`, `slope_max = 0.55`) and below a treeline (`height_max = 0.17`, fading over the top 40% of the band), so the glade's bench and the apron above it stay open with no rule naming either.
+
+```bash
+flint play packages/terrain/examples/mountain/mountain.scene.toml       # a camera flight down it, on a loop
+flint playtest packages/terrain/examples/mountain/mountain.scene.toml \
+  --input-script packages/terrain/examples/mountain/playtests/roll.input --timeout 150
+flint examples --dir packages/terrain/examples --check
+```
+
+The playtest lets a 3 m ball go on the apron and waits for it to reach the glade (at 32.4 s) and for a trunk to stop it (at 66.6 s, 75 m into the forest); two runs write the same report byte for byte, and CI plays it. The flight is what the frame time is measured on: at 1080p and the default quality, the frame's median was 14.8 ms on a discrete laptop GPU and 17.2 ms on an integrated one, both bound by the CPU, most of which is the renderer's per-tree work each frame (Flint#1831). The pines themselves draw as one instanced batch, about 270 draw calls a frame for the whole scene.
+
 ## Scene Transitions
 
 Terrain is fully cleared and reloaded during [scene transitions](scripting.md). When `load_scene()` is called:

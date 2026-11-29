@@ -10,8 +10,7 @@ use crate::{of_mut, CollisionLayers, PhysicsSystem, StaticHeightfield};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::EntityId;
 use flint_package::surfaces::{MadeTriangles, Surfaces};
-use flint_package::{FixedCtx, FrameCtx, SceneCtx, Stage, StageCtx, StepStage, Subsystem};
-use flint_render::FrameInputs;
+use flint_package::{FixedCtx, SceneCtx, Stage, StageCtx, StepStage, Subsystem};
 use flint_script::context::ScriptCommand;
 
 /// The scene's physics at the kernel's stages.
@@ -20,9 +19,6 @@ pub struct PhysicsSubsystem {
     /// Built for a capture, which steps no physics: it only enables the
     /// modules
     capture: bool,
-    /// Each `ocean_contact` hull's velocity this frame (#749), lent to the
-    /// renderer's inputs
-    contact_velocities: Vec<(EntityId, [f32; 3])>,
 }
 
 /// The subsystem for the scene being entered: always one, since a scene's
@@ -224,21 +220,6 @@ impl Subsystem for PhysicsSubsystem {
                 };
                 physics.begin_frame(ratio);
             }
-            // A hull on a dynamic body foams with the velocity the solver
-            // gave it (#749); the renderer differences the rest's motion
-            Stage::MadeAssets if !self.capture => {
-                self.contact_velocities.clear();
-                if let Some(physics) = crate::of(ctx.resources) {
-                    for &id in ctx
-                        .world
-                        .entities_with_component(flint_geometry::components::OCEAN_CONTACT)
-                    {
-                        if let Some(v) = physics.dynamic_velocity(id) {
-                            self.contact_velocities.push((id, v));
-                        }
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -283,10 +264,6 @@ impl Subsystem for PhysicsSubsystem {
             physics.push(p.entity, p.push);
         }
         true
-    }
-
-    fn frame_inputs<'s>(&'s self, _ctx: &FrameCtx, inputs: &mut FrameInputs<'s>) {
-        inputs.contact_velocities = &self.contact_velocities;
     }
 
     /// A chunk's bodies: its mesh colliders' triangles first (#729), then

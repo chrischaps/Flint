@@ -358,7 +358,8 @@ pub(super) struct PostOverrides {
     pub(super) held_mode_params: [f32; 4],
     /// What the mode overwrote, put back the frame the script stops asking
     /// (a dead or hot-reloaded script must never freeze a tear over the
-    /// world), and the ocean tint it draws (`flint_render::render_mode`).
+    /// world), and the mode it drew, lent to the render features
+    /// (`flint_render::render_mode`: the ocean package tints its sea by it).
     pub(super) mode_shim: flint_render::render_mode::RenderModeShim,
     /// Rendering & Effects panel's "freeze script post overrides" switch
     /// (ADR 0053): while true the per-frame script/ladder override stamp is
@@ -405,10 +406,11 @@ impl PostOverrides {
         self.mode_shim.stamp(config, mode);
     }
 
-    /// The ocean tint the render mode draws (blood, the underside), for the
-    /// frame's inputs.
-    pub(super) fn ocean_tint(&self) -> Option<flint_render::OceanTint> {
-        self.mode_shim.ocean_tint()
+    /// The render mode drawn last, if any: lent to the frame's render
+    /// features (the ocean package's sea takes blood and the underside
+    /// from it, #1741).
+    pub(super) fn shown_mode(&self) -> Option<&flint_render::render_mode::RenderMode> {
+        self.mode_shim.shown()
     }
 }
 

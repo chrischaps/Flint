@@ -38,8 +38,11 @@ pub use capture_args::FrameCaptureArgs;
 pub use extension::{ExtensionCtx, ExtensionGpu, KeyInput, MeshOptions, PlayerExtension, Stage};
 pub use flint_core::quality::{GpuInfo, QualitySettings, QualityValue};
 pub use flint_geometry::ray_mesh::{RayHit, RayMesh, RayScene};
-pub use flint_render::{
-    river_points, GroundFog, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex,
+pub use flint_render::GroundFog;
+// A water body's mesh (ADR 0094): flint-geometry's plain data since #1741,
+// which the ocean package draws; here at its old paths for a release
+pub use flint_geometry::water_body::{
+    river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex,
 };
 pub use flint_script::{Projector, ScreenPoint, View};
 // The ground and the grass settings: flint-geometry's plain data (#1615,

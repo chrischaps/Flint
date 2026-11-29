@@ -238,6 +238,7 @@ fn a_bundle_packs_and_lists_the_packages_schemas() {
             "engine/packages/grass/schemas",
             "engine/packages/living/schemas",
             "engine/packages/music/schemas",
+            "engine/packages/ocean/schemas",
             "engine/packages/panels/schemas",
             "engine/packages/particles/schemas",
             "engine/packages/physics/schemas",

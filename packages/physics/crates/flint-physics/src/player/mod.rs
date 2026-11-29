@@ -12,7 +12,6 @@
 //! | `Stage::Scripts` | the made and runtime meshes' triangles, the frame's span for kinematic bodies (`begin_frame`) |
 //! | step `SyncIn` | new bodies and joints, kinematic poses, colliders, joint targets |
 //! | step `Integrate` | Rapier's step, the contacts onto the bus, poses back |
-//! | `Stage::MadeAssets` | the ocean hulls' velocities, for the frame's foam |
 //! | `scene_unloading` | everything cleared |
 //!
 //! A capture (`flint render --scripts`) steps no physics: its subsystem

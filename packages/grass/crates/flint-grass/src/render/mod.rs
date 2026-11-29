@@ -313,6 +313,18 @@ impl RenderFeature for GrassFeature {
             && from.is_some_and(|from| from < reach)
     }
 
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    /// At its in-pass places, while it draws (the core's `also` for the
+    /// shadows; the scene's draw is `listed`'s)
+    fn draws_at(&self, _: Place) -> bool {
+        self.drawing()
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn entity_components(&self) -> &'static [&'static str] {
         &[]
     }
@@ -414,7 +426,7 @@ impl RenderFeature for GrassFeature {
                     pass.draw_indexed_indirect(args, 0);
                 });
             }
-            Place::BeforeShadows | Place::AfterScene | Place::OverFrame => {}
+            Place::BeforeShadows | Place::AfterScene | Place::OverFrame | Place::Grab => {}
         }
     }
 

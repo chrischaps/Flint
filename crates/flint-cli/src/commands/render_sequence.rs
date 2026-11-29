@@ -254,13 +254,14 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
         }
         // The frame's inputs, and the world read again: the draw lists hold
         // the poses and meshes they were built with (#739)
+        let mode = legacy_render_mode(args);
         let mut inputs = FrameInputs {
             // The grass's wind from the sequence's start, as it always ran
             sway_time: Some(t),
             // History smoothing scales by the frame's game time (#342)
             dt,
             world_lines: view_lines,
-            ..still_inputs(args, &camera, time)
+            ..still_inputs(args, &camera, time, mode.as_ref())
         };
         // Lent to the particles package's render feature (#1738)
         if let Some(p) = particles.as_deref() {

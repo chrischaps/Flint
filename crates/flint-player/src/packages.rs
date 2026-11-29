@@ -709,6 +709,7 @@ mod tests {
             "debug-hud",
             "grass",
             // Its own package since #1739
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -744,6 +745,7 @@ mod tests {
             "audio",
             "debug-hud",
             "grass",
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -767,6 +769,7 @@ mod tests {
             "audio",
             "debug-hud",
             "grass",
+            "ocean",
             "panels",
             "particles",
             "physics",

@@ -1,25 +1,24 @@
-// crates/flint-render/src/water_body.rs
-//! Water on any mesh (ADR 0094): lakes at their own level, rivers that run
-//! and fall, each with its own tint, drawn with the ocean's shader.
+//! Water on any mesh (ADR 0094): the mesh data of lakes at their own level
+//! and rivers that run and fall, which the ocean package draws with its
+//! shader (moved from flint-render by #1741, so a game builds a body
+//! without linking the ocean's renderer, and `flint_player` re-exports it).
 //!
 //! A body is a mesh of [`WaterVertex`]es, each carrying its rest position,
-//! its surface normal and a flow (XZ, m/s). The ocean's vertex shader has a
-//! second entry point, `vs_body`, that displaces such a mesh with the
-//! ocean's wave spectrum (scaled by the body's `wave_scale`) and advects the
-//! waves and foam along the flow. The fragment shader is the ocean's own, so
-//! Fresnel, refraction, the cel ramp and the shoreline foam (ADR 0088/0091)
-//! all carry over. Fast water foams in streaks along its flow.
+//! its surface normal and a flow (XZ, m/s). The ocean's vertex shader
+//! displaces such a mesh with the ocean's wave spectrum (scaled by the
+//! body's `wave_scale`) and advects the waves and foam along the flow; its
+//! fragment shader is the sea's own. Fast water foams in streaks along its
+//! flow.
 //!
-//! Bodies come from two places: the `water_body` scene component (a lake's
-//! outline or a river's path), and [`crate::SceneRenderer::set_water_body`]
-//! for a game's own mesh. Both draw after the sea, depth-tested, so a lake
-//! above sea level hides the sea under it.
+//! Bodies come from two places: a `water_body` scene component (a lake's
+//! outline or a river's path, [`mesh_from_component`]), and a game's own
+//! mesh, handed to the ocean package's render feature.
 
-use crate::gpu_counts::CountedDevice;
 use bytemuck::{Pod, Zeroable};
 
 /// A water mesh vertex: where the surface rests, which way is up for it,
-/// and where the water there is going.
+/// and where the water there is going. Its layout is the ocean shader's
+/// `vs_body` input: three attributes, `Float32x3`, `Float32x3`, `Float32x2`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct WaterVertex {
@@ -29,19 +28,6 @@ pub struct WaterVertex {
     pub normal: [f32; 3],
     /// The water's velocity in XZ, m/s. Zero for still water.
     pub flow: [f32; 2],
-}
-
-impl WaterVertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-
-    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<WaterVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRIBS,
-        }
-    }
 }
 
 /// A water body's triangles.
@@ -272,111 +258,6 @@ impl WaterBodyLook {
             shore_foam: f("shore_foam", d.shore_foam).clamp(0.0, 4.0),
         }
     }
-
-    /// The uniform block for this body, its missing colours taken from the
-    /// sea's. `flowing` says whether any vertex moves (still water skips the
-    /// flow's second wave evaluation).
-    pub fn to_gpu(&self, sea: &crate::OceanVisuals, flowing: bool) -> WaterBodyUniformsGpu {
-        WaterBodyUniformsGpu {
-            deep_color: self.deep_color.unwrap_or(sea.deep_color),
-            shallow_color: self.shallow_color.unwrap_or(sea.shallow_color),
-            params: [
-                self.wave_scale,
-                if flowing { self.flow_foam } else { 0.0 },
-                if flowing { self.flow_period } else { 0.0 },
-                self.shore_foam,
-            ],
-        }
-    }
-}
-
-/// Per-body uniforms: layout must match `BodyUniforms` in ocean_shader.wgsl.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct WaterBodyUniformsGpu {
-    pub deep_color: [f32; 4],
-    pub shallow_color: [f32; 4],
-    /// [wave_scale, flow_foam, flow_period (0 = still), shore_foam].
-    pub params: [f32; 4],
-}
-
-impl WaterBodyUniformsGpu {
-    /// The sea itself, as a body: its own colours, full waves, no flow,
-    /// its own shoreline band.
-    pub fn sea(sea: &crate::OceanVisuals) -> Self {
-        Self {
-            deep_color: sea.deep_color,
-            shallow_color: sea.shallow_color,
-            params: [1.0, 0.0, 0.0, 1.0],
-        }
-    }
-}
-
-/// A body on the GPU.
-pub(crate) struct GpuWaterBody {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
-    pub uniform_buffer: wgpu::Buffer,
-    /// Group 1: the shared ocean uniforms and this body's.
-    pub bind_group: wgpu::BindGroup,
-    pub look: WaterBodyLook,
-    pub flowing: bool,
-}
-
-impl GpuWaterBody {
-    pub fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        ocean_uniforms: &wgpu::Buffer,
-        label: &str,
-        mesh: &WaterBodyMesh,
-        look: WaterBodyLook,
-    ) -> Self {
-        let vertex_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("Water Body {label} Vertices")),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("Water Body {label} Indices")),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        let uniform_buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
-            label: Some(&format!("Water Body {label} Uniforms")),
-            size: std::mem::size_of::<WaterBodyUniformsGpu>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: ocean_uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-            ],
-            label: Some(&format!("Water Body {label} Bind Group")),
-        });
-        let flowing = mesh
-            .vertices
-            .iter()
-            .any(|v| v.flow[0] != 0.0 || v.flow[1] != 0.0);
-        Self {
-            vertex_buffer,
-            index_buffer,
-            index_count: mesh.indices.len() as u32,
-            uniform_buffer,
-            bind_group,
-            look,
-            flowing,
-        }
-    }
 }
 
 /// Build the mesh a `water_body` component describes: `shape = "lake"` with
@@ -548,8 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn uniform_struct_matches_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<WaterBodyUniformsGpu>(), 48);
+    fn a_vertex_is_the_shaders_32_bytes() {
         assert_eq!(std::mem::size_of::<WaterVertex>(), 32);
     }
 
@@ -688,42 +568,5 @@ mod tests {
             said,
             ["error[bad-type] entity 'stream' water_body.width: expected a number, got string \"wide\""]
         );
-    }
-
-    #[test]
-    fn still_water_needs_no_flow_pass() {
-        let sea = crate::OceanVisuals::default();
-        let look = WaterBodyLook {
-            deep_color: Some([0.1, 0.2, 0.3, 1.0]),
-            ..Default::default()
-        };
-        let still = look.to_gpu(&sea, false);
-        assert_eq!(still.deep_color, [0.1, 0.2, 0.3, 1.0]);
-        assert_eq!(still.shallow_color, sea.shallow_color);
-        assert_eq!(still.params[1..3], [0.0, 0.0]);
-        assert_eq!(look.to_gpu(&sea, true).params[2], 2.0);
-    }
-
-    #[test]
-    fn a_body_scales_the_sea_s_shore_band() {
-        let sea = crate::OceanVisuals::default();
-        // The sea and a default body keep the ocean's band whole.
-        assert_eq!(WaterBodyUniformsGpu::sea(&sea).params[3], 1.0);
-        assert_eq!(WaterBodyLook::default().to_gpu(&sea, false).params[3], 1.0);
-        let stream: toml::Value = toml::from_str(
-            "shape = 'river'
-shore_foam = 0.25",
-        )
-        .unwrap();
-        let reports = flint_ecs::ReadReports::new();
-        let view = |v| flint_ecs::ComponentView::of("stream", "water_body", Some(v), &reports);
-        let look = WaterBodyLook::from_component(&view(&stream));
-        assert_eq!(look.shore_foam, 0.25);
-        // Still or flowing, the band is the body's.
-        assert_eq!(look.to_gpu(&sea, false).params[3], 0.25);
-        assert_eq!(look.to_gpu(&sea, true).params[3], 0.25);
-        let none: toml::Value = toml::from_str("shore_foam = -1").unwrap();
-        assert_eq!(WaterBodyLook::from_component(&view(&none)).shore_foam, 0.0);
-        assert!(reports.is_empty());
     }
 }

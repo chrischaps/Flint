@@ -15,43 +15,44 @@ use crate::pipeline::TransformUniforms;
 use crate::shadow::{ShadowDrawUniforms, SHADOW_DRAW_STRIDE};
 
 /// Which slice of the main pass to render: the opaque scene (sky, terrain,
-/// grass, meshes, billboards, the grid), the ocean, and the rest (2D
-/// sprites, the blended draws, echoes, particles, the overlays). `ALL` is
-/// the single pass. The ocean's refraction grab ends the pass after the
-/// opaque scene (ADR 0094), and the fog veil (#513) after the ocean, to keep
-/// a copy of the picture behind the translucent draws.
+/// grass, meshes, billboards, the grid), the `Water` band (a feature's
+/// water, ADR 0141), and the rest (2D sprites, the blended draws, echoes,
+/// particles, the overlays). `ALL` is the single pass. The refraction grab
+/// a feature asks for (`Place::Grab`, #1741; ADR 0094) ends the pass after
+/// the opaque scene, and the fog veil (#513) after the water, to keep a
+/// copy of the picture behind the translucent draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RenderPhase {
     opaque: bool,
-    ocean: bool,
+    water: bool,
     rest: bool,
 }
 
 impl RenderPhase {
     pub const ALL: Self = Self::of(true, true, true);
-    /// Before the ocean's grab
-    pub const PRE_OCEAN: Self = Self::of(true, false, false);
-    /// After the ocean's grab
-    pub const POST_OCEAN: Self = Self::of(false, true, true);
+    /// Before the grab
+    pub const BEFORE_GRAB: Self = Self::of(true, false, false);
+    /// After the grab
+    pub const AFTER_GRAB: Self = Self::of(false, true, true);
     /// After the grab, before the fog veil's copy
-    pub const OCEAN: Self = Self::of(false, true, false);
+    pub const WATER: Self = Self::of(false, true, false);
     /// No grab, before the fog veil's copy
-    pub const OPAQUE_AND_OCEAN: Self = Self::of(true, true, false);
+    pub const OPAQUE_AND_WATER: Self = Self::of(true, true, false);
     /// After the fog veil's copy
     pub const REST: Self = Self::of(false, false, true);
 
-    const fn of(opaque: bool, ocean: bool, rest: bool) -> Self {
+    const fn of(opaque: bool, water: bool, rest: bool) -> Self {
         Self {
             opaque,
-            ocean,
+            water,
             rest,
         }
     }
     fn draws_opaque(self) -> bool {
         self.opaque
     }
-    fn draws_ocean(self) -> bool {
-        self.ocean
+    fn draws_water(self) -> bool {
+        self.water
     }
     fn draws_rest(self) -> bool {
         self.rest
@@ -1003,8 +1004,10 @@ impl SceneRenderer {
     }
 
     /// Write per-frame uniforms to all GPU buffers and sort transparent draw calls.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update_per_frame_uniforms(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         view_proj: [[f32; 4]; 4],
         camera_pos: [f32; 3],
@@ -1109,22 +1112,6 @@ impl SceneRenderer {
             }
         }
 
-        // Update ocean uniforms (wave phases in f64, grid follows the camera).
-        // Water bodies read them too (ADR 0094), sea or no sea.
-        if self.water_active() {
-            self.water.upload(
-                queue,
-                view_proj,
-                camera_pos,
-                &super::water::WaterFrame {
-                    time: self.ocean_time,
-                    tonemapping: tonemapping_u32,
-                    sky: self.sky.params(),
-                    sky_active: self.sky.active(),
-                },
-            );
-        }
-
         // Update wireframe overlay transforms
         for draw in &self.wireframe_overlay_draws {
             let uniforms = TransformUniforms {
@@ -1174,8 +1161,12 @@ impl SceneRenderer {
         // Each render feature's uniforms for this camera (ADR 0141)
         self.features.view_proj = view_proj;
         if !self.features.is_empty() {
+            let sky = self.sky.params();
+            let size = self.scene_size();
             self.features_camera(&crate::feature::CameraCx {
+                device,
                 queue,
+                size,
                 view_proj,
                 camera_pos,
                 right: camera.right_vector(),
@@ -1183,6 +1174,16 @@ impl SceneRenderer {
                 debug_mode: debug_mode_u32,
                 debug: self.debug_state.mode,
                 tonemapping: tonemapping_u32,
+                time: self.look_clock,
+                near: camera.near,
+                far: camera.far,
+                grab: self.features.grab_this_frame,
+                sky: crate::feature::SkyColours {
+                    zenith: sky.zenith_color,
+                    horizon: sky.horizon_color,
+                    haze: sky.haze_color,
+                },
+                sky_active: self.sky.active(),
             });
         }
     }
@@ -1211,7 +1212,7 @@ impl SceneRenderer {
                 self.pipelines.sky.as_deref(),
                 self.pipelines.skybox.as_deref(),
                 &self.lights.uniforms.directional_lights[0],
-                self.ocean_time,
+                self.look_clock,
             );
             group.close(render_pass);
         }
@@ -1359,33 +1360,30 @@ impl SceneRenderer {
         self.draw_feature_wires(render_pass);
     }
 
-    /// Normal mode rendering: the ground (the features' terrain, grass) → (ocean) → opaque statics →
+    /// Normal mode rendering: the ground (the features' terrain, grass) → (water) → opaque statics →
     /// skinned → billboards → grid → sprites → blended statics → blended
     /// skinned → echoes → particles → wireframe. The list's layers in their
     /// order, with what isn't a draw item between them.
     ///
     /// `twins` draws it as the overdraw view (#1203): every draw of the
-    /// description's list through its pipeline's counting twin, the water
-    /// through its depth-only one, and nothing else (no grid, no overlay).
-    /// Without them the frame's draw times are taken here, if asked.
+    /// description's list through its pipeline's counting twin, and nothing
+    /// else (no grid, no overlay, no feature's place: #1817). Without them
+    /// the frame's draw times are taken here, if asked.
     pub(super) fn render_normal_pass<'a>(
         &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
         phase: RenderPhase,
-        twins: Option<(&'a Twins, &'a Twins)>,
+        twins: Option<&'a Twins>,
     ) {
-        let (twins, depth_twins) = match twins {
-            Some((t, d)) => (Some(t), Some(d)),
-            None => (None, None),
-        };
         // The list's order (ADR 0141 section 2): each band's slots, the
         // features' kinds and places among the core's by rank. A band draws
-        // in its phase: the ground and the opaque meshes before the ocean's
-        // grab and the fog veil's split, the sprites and the blended after.
+        // in its phase: the ground and the opaque meshes before the
+        // refraction grab and the fog veil's split, the sprites and the
+        // blended after.
         for &(stage, slot) in self.draws.order() {
             let now = match stage {
                 Stage::Ground | Stage::Opaque => phase.draws_opaque(),
-                Stage::Water => phase.draws_ocean(),
+                Stage::Water => phase.draws_water(),
                 Stage::Sprites | Stage::Blended => phase.draws_rest(),
             };
             if !now {
@@ -1396,29 +1394,6 @@ impl SceneRenderer {
                 Slot::Kind(kind) => self.draw_kind(render_pass, kind, twins),
                 Slot::Placed { feature, band } => {
                     self.draw_placed(render_pass, feature, band, twins)
-                }
-                // Ocean rendering (after all opaque — writes depth so fog applies;
-                // group 3 holds the grab-pass snapshots, or dummies when disabled)
-                Slot::Water => {
-                    if self.water_active() {
-                        let group = PassGroup::open(render_pass, "Water");
-                        match depth_twins {
-                            // The overdraw view: the water's depth alone, so what lies
-                            // beneath it is tested as in the frame
-                            Some(depth) => self.water.draw_through(
-                                render_pass,
-                                self.pipelines.ocean.as_deref(),
-                                &self.lights.bind_group,
-                                |p| depth.get(p),
-                            ),
-                            None => self.water.draw(
-                                render_pass,
-                                self.pipelines.ocean.as_deref(),
-                                &self.lights.bind_group,
-                            ),
-                        }
-                        group.close(render_pass);
-                    }
                 }
             }
             // Billboard sprites end the opaque band; after every opaque
@@ -1619,8 +1594,8 @@ impl SceneRenderer {
         }
         let place = Place::Scene(band);
         let this = &self.features.list[feature as usize];
-        // Idle this frame: no group, nothing listed (#1742)
-        if matches!(this.records(place), Records::Idle(_)) {
+        // Idle this frame, or nothing to draw: no group, nothing listed (#1742, #1741)
+        if matches!(this.records(place), Records::Idle(_)) || !this.draws_at(place) {
             return;
         }
         let mut listed = 0usize;

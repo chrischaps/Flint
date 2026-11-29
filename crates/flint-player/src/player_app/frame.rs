@@ -955,12 +955,13 @@ impl PlayerApp {
             return;
         };
         // A hull on a dynamic body foams with the velocity the solver gave
-        // it (#749): the physics package's share of the inputs, below
-        // (#1617); the rest have their drawn motion differenced
+        // it (#749): the ocean package's share of the inputs, below
+        // (#1741); the rest have their drawn motion differenced
         let mut inputs = FrameInputs {
-            // Ocean waves run on the clock scripts see via total_time(),
-            // keeping script-side ocean_height() queries in sync with the
-            // GPU, and so do held poses (#405), the grass and the post time
+            // The look clock (the ocean package's waves among it) runs on
+            // the clock scripts see via total_time(), keeping a script's
+            // ocean_height() on the drawn sea, and so do held poses (#405),
+            // the grass and the post time
             time: self.core.clock.total_time,
             // History styles decay by game time (#342), so a --frame-step
             // capture settles alike at any step
@@ -971,11 +972,14 @@ impl PlayerApp {
             view_2d: View2d::of(&self.camera),
             world_lines: &self.hud.world_lines,
             style_field: self.hud.style_field.shapes(),
-            // The deprecated render mode's sea (#746): a frame behind its
-            // drain, as the stamp that sets it lands after this
-            ocean_tint: self.post.ocean_tint(),
             ..Default::default()
         };
+        // The deprecated render mode (#746), lent to the render features
+        // (the ocean package's sea, #1741): a frame behind its drain, as
+        // the stamp that sets it lands after this
+        if let Some(mode) = self.post.shown_mode() {
+            inputs.features.give(mode);
+        }
         // What the subsystems draw: the boil, shallow wooze, woozy grass
         let frame = FrameCtx {
             camera: &self.camera,

@@ -1897,6 +1897,7 @@ dependencies = [
 name = "flint-geometry"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "flint-core",
  "flint-ecs",
  "serde",
@@ -2008,6 +2009,29 @@ dependencies = [
  "toml_edit 0.22.27",
  "tracing",
  "web-time",
+]
+
+[[package]]
+name = "flint-ocean"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-geometry",
+ "flint-package",
+ "flint-physics",
+ "flint-render",
+ "flint-runtime",
+ "flint-scene",
+ "flint-schema",
+ "flint-script",
+ "naga",
+ "rhai",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -2141,6 +2165,7 @@ dependencies = [
  "flint-import",
  "flint-living",
  "flint-music",
+ "flint-ocean",
  "flint-package",
  "flint-panels",
  "flint-particles",

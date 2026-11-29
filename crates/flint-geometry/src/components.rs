@@ -1,11 +1,7 @@
 //! The component names of the features built on this crate's geometry
-//! (#754; they were in `flint_core::components`).
-
-// --- Ocean ---
-pub const OCEAN: &str = "ocean";
-pub const OCEAN_CONTACT: &str = "ocean_contact";
-/// Water on a mesh of its own: a lake at its level or a river down its path (ADR 0094).
-pub const WATER_BODY: &str = "water_body";
+//! (#754; they were in `flint_core::components`). The ocean's (`ocean`,
+//! `ocean_contact`, `water_body`) are the ocean package's since #1741:
+//! `flint_ocean::components`.
 
 // --- Splines ---
 pub const SPLINE: &str = "spline";

@@ -219,12 +219,12 @@ impl DrawItem {
 }
 
 /// The groups the list is kept in, in the order the main pass draws them
-/// (the main pass draws other things between them: the ocean first, the
-/// grid after the billboards; a feature's kinds and band places at their
-/// bands, such as the terrain package's chunks and then the grass package's
-/// blades, #1740, #1742, the rig package's skinned meshes after the opaque
-/// statics, #1744, and the sprite package's 2D batches before the blended
-/// statics, #1665).
+/// (the main pass draws other things between them: the grid after the
+/// billboards; a feature's kinds and band places at their bands, such as
+/// the terrain package's chunks and then the grass package's blades,
+/// #1740, #1742, the ocean package's water after them, #1741, the rig
+/// package's skinned meshes after the opaque statics, #1744, and the
+/// sprite package's 2D batches before the blended statics, #1665).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     OpaqueStatic,
@@ -261,11 +261,9 @@ pub(super) enum Slot {
     Layer(Layer),
     /// A feature kind's items (every feature's kinds, numbered in order).
     Kind(u16),
-    /// The ocean and water bodies (Water 10).
-    Water,
     /// A feature's draw at a scene band that is no item: the sprite
-    /// package's 2D batches (#1665), the grass package's blades (#1742),
-    /// and ADR 0141's ocean once it moves.
+    /// package's 2D batches (#1665), the grass package's blades (#1742)
+    /// and the ocean package's water (#1741).
     Placed {
         feature: u16,
         band: crate::feature::Band,
@@ -277,6 +275,8 @@ pub(super) enum Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Ground,
+    /// A feature's water, after the ground and before the opaque meshes,
+    /// read through the refraction grab when one is asked (#1741).
     Water,
     /// The opaque meshes and the billboards; the grid goes after them.
     Opaque,
@@ -287,8 +287,7 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 4] = [
-    (Stage::Water, Slot::Water),
+pub(super) const CORE_ORDER: [(Stage, Slot); 3] = [
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
@@ -367,7 +366,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => &self.layers[layer.index()],
             Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
-            Slot::Water | Slot::Placed { .. } => &[],
+            Slot::Placed { .. } => &[],
         }
     }
 
@@ -375,7 +374,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
             Slot::Kind(k) => self.kinds.get_mut(k as usize),
-            Slot::Water | Slot::Placed { .. } => None,
+            Slot::Placed { .. } => None,
         }
     }
 
@@ -435,7 +434,6 @@ impl DrawList {
                     n += draws;
                 }
                 // Not counted: the description lists them as the pass's `also`
-                Slot::Water => {}
                 Slot::Layer(_) | Slot::Kind(_) => {
                     for item in self.slot_mut(slot).into_iter().flatten() {
                         if item.drawn() && counts(item) {
@@ -758,7 +756,7 @@ mod tests {
     fn extraction_leaves_a_features_items_be() {
         let mut list = DrawList::default();
         list.set_kinds(
-            vec![(Stage::Ground, Slot::Kind(0)), (Stage::Water, Slot::Water)],
+            vec![(Stage::Ground, Slot::Kind(0))],
             vec![crate::feature::Sort::Kept],
         );
         list.push(feature_item());

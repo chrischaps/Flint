@@ -367,6 +367,13 @@ impl ImportedMesh {
     pub fn bounds(&self) -> Option<MeshBounds> {
         MeshBounds::from_positions(&self.positions)
     }
+
+    /// Whether this mesh has a triangle to draw: vertices and at least three
+    /// indices. A GPU upload skips one that hasn't, since an empty index
+    /// buffer panics the first pass that binds it (#1342).
+    pub fn has_triangles(&self) -> bool {
+        !self.positions.is_empty() && self.indices.len() >= 3
+    }
 }
 
 // --- Skeletal animation import types ---

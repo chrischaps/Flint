@@ -39,10 +39,10 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-44-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+45-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
-flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
+flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
   │                 examples, asset, render, style, gen, prefab, bundle, export, music, goldens, dxc, package, build
   ├── flint-asset-gen AI assets: Flux, Meshy, ElevenLabs
   ├── flint-procgen   Procgen: generators, specs, GLB
@@ -68,23 +68,24 @@ flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-audio-worklet Kira in an AudioWorklet
   ├── flint-terrain  Heightmap ground, its editor
   ├── flint-grass    Compute grass
+  ├── flint-ocean    Sea, lakes
   ├── flint-panels   Comic panels
   ├── flint-sprite   Sprites, 2D text
   ├── flint-physics  Rapier, joints
   ├── flint-runtime  Clock, input, events, states, saves, pads
-  ├── flint-viewer   egui inspector, gizmos, undo
+  ├── flint-viewer   Inspector, gizmos, undo
   ├── flint-widgets  egui widgets, F4's render panel
   ├── flint-import   glTF model importer
   ├── flint-asset    Content-addressed assets
   ├── flint-constraint Constraints + auto-fix
   ├── flint-query    PEG query language
   ├── flint-scene    TOML scene (de)serialization
-  ├── flint-render   wgpu PBR renderer, post chain, styles
+  ├── flint-render   wgpu PBR, post, styles
   ├── flint-pixels   Texel loops, fast in debug
-  ├── flint-ecs      World: stable ids, dynamic components, hierarchy
+  ├── flint-ecs      World: stable ids, components, hierarchy
   ├── flint-schema   Component/archetype schema system
   ├── flint-wooze    Wooze field, boil clock
-  ├── flint-geometry Ocean, splines, sweeps, mesh rays
+  ├── flint-geometry Waves, splines, sweeps, mesh rays
   └── flint-core     EntityId, Transform, Vec3, FlintError, vfs
 ```
 

@@ -2,7 +2,7 @@
 //!
 //! The CPU generates a deterministic, seeded spectrum of trochoidal (Gerstner)
 //! waves with deep-water dispersion. The renderer uploads the *same* wave
-//! array to the GPU (see `flint-render/src/ocean_shader.wgsl`), which only
+//! array to the GPU (see the ocean package's `ocean_shader.wgsl`), which only
 //! sums it — so a `sample_height()` query and the rendered surface can never
 //! disagree, which is what makes script-driven buoyancy believable.
 //!
@@ -393,12 +393,10 @@ mod tests {
         let data: toml::Value =
             toml::from_str("amplitude = \"high\"\nnum_waves = 6\nseed = 3.5\nchoppiness = 1")
                 .unwrap();
-        world
-            .set_component(id, crate::components::OCEAN, data)
-            .unwrap();
+        world.set_component(id, "ocean", data).unwrap();
         let d = OceanParams::default();
         for _ in 0..3 {
-            let p = OceanParams::from_component(&world.view(id, crate::components::OCEAN));
+            let p = OceanParams::from_component(&world.view(id, "ocean"));
             assert_eq!(p.amplitude, d.amplitude);
             assert_eq!(p.seed, d.seed);
             assert_eq!(p.num_waves, 6);
@@ -423,7 +421,7 @@ mod tests {
     #[test]
     fn no_component_is_the_default_sea() {
         let world = flint_ecs::FlintWorld::new();
-        let view = world.view(flint_core::EntityId::from_raw(1), crate::components::OCEAN);
+        let view = world.view(flint_core::EntityId::from_raw(1), "ocean");
         assert_eq!(OceanParams::from_component(&view), OceanParams::default());
         assert!(world.read_reports().is_empty());
     }

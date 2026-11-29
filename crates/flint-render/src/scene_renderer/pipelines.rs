@@ -12,7 +12,6 @@
 
 use crate::billboard_pipeline::BillboardPipeline;
 use crate::instanced_pipeline::InstancedPipelines;
-use crate::ocean_pipeline::OceanPipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::shared;
 use crate::sky_pipeline::SkyPipeline;
@@ -22,14 +21,13 @@ use std::sync::Arc;
 
 /// Which of the pipelines that may be missing a set has, so a rebuild makes
 /// the same ones: shallow wooze's are built on the first woozy draw, and
-/// the ocean and the sky are left out when their shaders fail to
+/// the sky is left out when its shader fails to
 /// build on this GPU (their buffers are only made when they did).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present {
     /// The instanced static draws' (#1824): built on the first batch.
     pub instanced: bool,
     pub wooze_standard: bool,
-    pub ocean: bool,
     pub sky: bool,
 }
 
@@ -38,7 +36,6 @@ impl Present {
     pub const NEW: Self = Self {
         instanced: false,
         wooze_standard: false,
-        ocean: true,
         sky: true,
     };
 }
@@ -49,10 +46,10 @@ impl Present {
 /// format and sample count: their shaders and layouts are the binary's
 /// own, so those two are all a set depends on, and with the cache on the
 /// next renderer on the device takes the same set (#911). What they hold
-/// besides pipelines and layouts is constant (the billboard quad and the
-/// ocean grid mesh). The 2D sprites' pipeline, which held a uniform buffer
-/// the frame writes, is the sprite package's since #1665, and the grass's
-/// the grass package's since #1742.
+/// besides pipelines and layouts is constant (the billboard quad). The 2D
+/// sprites' pipeline, which held a uniform buffer the frame writes, is the
+/// sprite package's since #1665, the grass's the grass package's since
+/// #1742 and the ocean's the ocean package's since #1741.
 pub(crate) struct ScenePipelines {
     samples: u32,
     format: wgpu::TextureFormat,
@@ -63,7 +60,6 @@ pub(crate) struct ScenePipelines {
     /// Shallow wooze (#215): built the first frame a draw needs them.
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
-    pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
     pub skybox: Option<Arc<SkyboxPipeline>>,
 }
@@ -112,24 +108,6 @@ impl ScenePipelines {
 
         // Graceful degradation: a GPU that can't build one of these (no
         // compute shaders, a driver that crashes compiling) goes without it.
-        let ocean = present
-            .ocean
-            .then(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    shared(device, "scene: ocean", key, || {
-                        OceanPipeline::new(
-                            device,
-                            format,
-                            &layouts.transform_bind_group_layout,
-                            &layouts.light_bind_group_layout,
-                            samples,
-                        )
-                    })
-                }))
-                .map_err(|_| tracing::warn!("Ocean pipeline creation failed — ocean disabled"))
-                .ok()
-            })
-            .flatten();
         let sky = present
             .sky
             .then(|| {
@@ -157,7 +135,6 @@ impl ScenePipelines {
             main,
             instanced,
             wooze_standard,
-            ocean,
             sky,
         }
     }
@@ -196,14 +173,12 @@ impl ScenePipelines {
             instanced,
             wooze_standard,
             billboard: _,
-            ocean,
             sky,
             skybox: _,
         } = self;
         Present {
             instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
-            ocean: ocean.is_some(),
             sky: sky.is_some(),
         }
     }

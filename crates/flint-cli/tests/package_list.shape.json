@@ -34,6 +34,7 @@
     ["first-person", "standard"],
     ["flipbook", "standard"],
     ["grass", "standard"],
+    ["ocean", "standard"],
     ["panels", "standard"],
     ["particles", "standard"],
     ["physics", "standard"],
