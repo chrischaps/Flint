@@ -354,6 +354,52 @@ fn a_vanished_entity_of_many_draws_counts_its_kinds() {
     assert_eq!(scene["pipelines"].as_array().unwrap().len(), 40);
 }
 
+/// #1737's done-when: two captures that differ only in a render feature's
+/// section (its input here), `flint frame diff` names that section, the
+/// feature and its key, and nothing else differs.
+#[test]
+fn diff_names_the_feature_section_two_captures_differ_in() {
+    let dir = tmp("feature_section");
+    let (a, b) = (dir.join("a.flintframe"), dir.join("b.flintframe"));
+    for (cap, tint) in [(&a, 1.0), (&b, 0.25)] {
+        copy_capture(&two(), cap);
+        let mut m = manifest(cap);
+        m["features"] = serde_json::json!({
+            "toy": {
+                "input": { "tint": [tint, 0.2, 0.1, 1.0], "glow_from": "knob" },
+                "state": { "glow": 1.0 }
+            }
+        });
+        std::fs::write(
+            cap.join("manifest.json"),
+            serde_json::to_string_pretty(&m).unwrap(),
+        )
+        .unwrap();
+    }
+    let doc = json(&flint(&[&"--json", &"frame", &"diff", &a, &b]));
+    let f = &doc["features"];
+    assert_eq!(f["compared"], 1, "{f:#}");
+    assert_eq!(f["changed"].as_array().unwrap().len(), 1, "{f:#}");
+    assert_eq!(f["changed"][0]["feature"], "toy");
+    assert_eq!(f["changed"][0]["part"], "input");
+    assert_eq!(f["changed"][0]["keys"], serde_json::json!(["tint"]));
+    // The rest of the frame is the same
+    assert!(doc["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["status"] == "same"));
+    assert_eq!(doc["draws"]["changed"], serde_json::json!([]));
+    let text = ok(&flint(&[&"frame", &"diff", &a, &b]));
+    assert!(
+        text.contains("\nFeatures\n  changed  toy input: tint\n"),
+        "{text}"
+    );
+    // A capture written before features had sections compares as ever
+    let text = ok(&flint(&[&"frame", &"diff", &two(), &one()]));
+    assert!(!text.contains("Features"), "{text}");
+}
+
 #[test]
 fn image_copies_a_pass_out_as_a_png_to_look_at() {
     let out = tmp("image");

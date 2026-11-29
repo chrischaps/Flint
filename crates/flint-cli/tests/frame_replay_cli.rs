@@ -544,6 +544,73 @@ fn a_capture_whose_model_moved_is_replayed_with_the_model_named() {
     assert_eq!(r["identical"], false);
 }
 
+/// #1737's done-when: a capture `main` made before render features had
+/// sections of their own (frozen, with its `replay/`) replays after them.
+/// Its inputs load with nothing said about them, the replay draws what
+/// today's capture of the same scene draws, and on the adapter that made it
+/// the replay is the captured frame byte for byte.
+#[test]
+fn a_capture_made_before_feature_sections_replays_as_it_was_drawn() {
+    let dir = tmp("before_sections");
+    let frozen = fixture("two_crates_before_1737.flintframe");
+    // Today's capture of the scene, at the frozen one's size
+    let fresh = dir.join("fresh.flintframe");
+    let png = dir.join("fresh.png");
+    let o = flint(&[
+        &"render",
+        &fixture("two_crates.scene.toml"),
+        &"--schemas",
+        &schemas(),
+        &"--width",
+        &"48",
+        &"--height",
+        &"27",
+        &"--no-grid",
+        &"--shadow-resolution",
+        &"96",
+        &"-o",
+        &png,
+        &"--frame-capture",
+        &fresh,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+
+    let out = dir.join("replayed.flintframe");
+    let r = replay(&frozen, &out, &[]);
+    let notes: Vec<&str> = r["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.contains("feature") || n.contains("inputs")),
+        "the old inputs read quietly: {notes:?}"
+    );
+    // The replay's final image is today's render of the scene
+    let surface = std::fs::read_dir(out.join("targets"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with("-surface.png"))
+        .expect("the replay's surface image");
+    assert_eq!(
+        std::fs::read(&surface).unwrap(),
+        std::fs::read(&png).unwrap(),
+        "the frozen capture's replay draws today's frame of its scene"
+    );
+    // And where it was made, the frame it captured
+    if manifest(&fresh)["frame"]["adapter"] == manifest(&frozen)["frame"]["adapter"] {
+        assert_eq!(r["identical"], true, "{r:#}");
+    }
+}
+
 #[test]
 fn a_capture_without_replay_inputs_is_refused_saying_why() {
     // The frozen fixture predates replay/: its static views still read

@@ -140,6 +140,21 @@ impl SceneRenderer {
                 }
                 // Counted from the upload below
                 Draw::Particles(_) => {}
+                // A feature's: by its kind's blend, and as it casts (ADR 0141)
+                Draw::Feature(_) if !item.drawn() => culled_draws += 1,
+                Draw::Feature(d) => {
+                    let t = d.mesh.as_ref().map_or(0, |m| m.index_count / 3);
+                    triangles += t;
+                    if opaque {
+                        entity_draws += 1;
+                    } else {
+                        blended_draws += 1;
+                    }
+                    if item.casts_shadow && d.answers.shadow == crate::feature::Redraw::AsMesh {
+                        shadow_casters += 1;
+                        shadow_caster_triangles += t;
+                    }
+                }
             }
         }
         let terrain_draws = self.terrain.visible_chunks;

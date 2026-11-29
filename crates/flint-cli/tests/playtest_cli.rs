@@ -116,6 +116,46 @@ fn two_runs_write_the_same_bytes() {
     );
 }
 
+/// #1766's repro: a player at the origin and a free 1 m crate 3 m ahead on
+/// a flat floor, W held for 4 s. The player stopped at z = 2.19 against
+/// the crate's face, the crate at 3.0; now it pushes the crate ahead.
+#[test]
+fn the_walker_pushes_a_crate_ahead_of_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("push");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Push\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [200.0, 1.0, 200.0]\n\n\
+         [entities.player]\narchetype = \"player\"\n\
+         [entities.player.transform]\nposition = [0.0, 1.0, 0.0]\n\n\
+         [entities.crate]\n[entities.crate.transform]\nposition = [0.0, 0.5, 3.0]\n\
+         [entities.crate.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.crate.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect crate transform.position.z < 3.01\n\
+         0.2 down KeyW\n\
+         1.2 expect crate transform.position.z > 4\n\
+         4.2 expect crate transform.position.z > 15\n\
+         4.2 expect player transform.position.z > 15\n\
+         4.2 up KeyW\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.3", "--strict"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}
+
 // A scene with one scripted entity, its script and an input script, in a
 /// folder of its own.
 fn project(name: &str, script: &str, input: &str) -> PathBuf {
@@ -863,4 +903,173 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert_eq!(checks.len(), 7, "{d:#}");
     assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
+}
+
+/// #1764: physics writes a dynamic body's pose as `rotation_quat`, and
+/// `get_rotation` read only `rotation`, the scene's zeros, however far the
+/// body had turned. A plank hinged at one end to a post falls about z onto
+/// its -40 degree limit; `get_rotation` says so, and agrees with the angle
+/// the quaternion holds every frame on the way down.
+#[test]
+fn get_rotation_reads_a_body_physics_has_turned() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("hinged-plank");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Hinge\"\n\n\
+         [entities.post]\n[entities.post.transform]\nposition = [-1.0, 3.0, 0.0]\n\
+         [entities.post.rigidbody]\nbody_type = \"static\"\n\n\
+         [entities.plank]\n[entities.plank.transform]\nposition = [0.0, 3.0, 0.0]\n\
+         [entities.plank.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.plank.collider]\nshape = \"box\"\nsize = [2.0, 0.2, 0.5]\n\
+         [entities.plank.joint]\ntype = \"hinge\"\nparent = \"post\"\n\
+         anchor = [-1.0, 0.0, 0.0]\naxis = [0.0, 0.0, 1.0]\nlimits = [-40.0, 0.0]\n\n\
+         [entities.probe]\n[entities.probe.script]\nsource = \"probe.rhai\"\n",
+    )
+    .unwrap();
+    // The plank's angle by get_rotation, and by the quaternion (a turn about
+    // z alone is 2 atan2(z, w)), which is what Cascade had to work out itself
+    std::fs::write(
+        dir.join("scripts/probe.rhai"),
+        "fn on_update() {\n\
+         \x20   let plank = get_entity(\"plank\");\n\
+         \x20   let r = get_rotation(plank);\n\
+         \x20   let q = get_rotation_quat(plank);\n\
+         \x20   let from_quat = 2.0 * atan(q.z, q.w) * 57.29577951308232;\n\
+         \x20   test_assert(abs(r.z - from_quat) < 0.01, `z ${r.z} vs the quaternion's ${from_quat}`);\n\
+         \x20   test_assert(abs(r.x) < 0.5 && abs(r.y) < 0.5, `about z alone: ${r}`);\n\
+         \x20   test_log(\"rotation_z\", r.z);\n\
+         \x20   test_log(\"from_quat_z\", from_quat);\n\
+         }\n",
+    )
+    .unwrap();
+    // Barely moved after three steps, on the limit by 2 s, and the scene's
+    // Euler field (all get_rotation read before) still zero throughout
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.05 expect log rotation_z > -1\n\
+         2.0 expect log rotation_z < -35\n\
+         2.0 expect log rotation_z > -45\n\
+         2.0 expect plank transform.rotation.z == 0\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
+    let z = d["log"]["rotation_z"].as_f64().unwrap();
+    assert!((-45.0..-35.0).contains(&z), "{d:#}");
+}
+
+/// #1761: a ball on a pedestal, launched by `set_velocity` at 0.5 s,
+/// comes back down past the pedestal's top where ballistics says it does,
+/// at 30 and at 144 frames a second alike; and a ball dropped from rest
+/// reads g·t through `get_velocity`. The script finds the crossing between
+/// two frames' positions, so the frame rate only changes where it samples.
+const THROWER: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    let p = get_position(ball);
+    if persist_get("launched") != true {
+        if total_time() >= 0.5 {
+            set_velocity(ball, 2.0, 6.0, 0.0);
+            persist_set("launched", true);
+            persist_set("x0", p.x);
+            persist_set("y0", p.y);
+        }
+    } else if persist_get("landed") != true {
+        let y0 = persist_get("y0");
+        if p.y > y0 + 1.0 { persist_set("rose", true); }
+        let py = persist_get("py");
+        if persist_get("rose") == true && p.y < y0 && py >= y0 {
+            let px = persist_get("px");
+            let f = (py - y0) / (py - p.y);
+            test_log("range", px + f * (p.x - px) - persist_get("x0"));
+            persist_set("landed", true);
+        }
+    }
+    persist_set("px", p.x);
+    persist_set("py", p.y);
+    if persist_get("timed") != true && total_time() >= 1.0 {
+        test_log("drop_t", total_time());
+        test_log("drop_vy", get_velocity(get_entity("drop")).y);
+        persist_set("timed", true);
+    }
+}
+"#;
+
+fn thrown_ball_run(name: &str, frame_step: &str) -> Value {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Throw\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.pedestal]\n[entities.pedestal.transform]\nposition = [0.0, 0.5, 0.0]\n\
+         [entities.pedestal.rigidbody]\nbody_type = \"static\"\n\
+         [entities.pedestal.collider]\nshape = \"box\"\nsize = [0.6, 1.0, 0.6]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 1.3, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.drop]\n[entities.drop.transform]\nposition = [30.0, 100.0, 0.0]\n\
+         [entities.drop.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.drop.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.thrower]\n[entities.thrower.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), THROWER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "2.4 expect persist landed == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.5", "--frame-step", frame_step]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    d
+}
+
+#[test]
+fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps() {
+    const G: f64 = 9.81;
+    let (vx, vy) = (2.0, 6.0);
+    let ballistic = vx * 2.0 * vy / G;
+    // Rapier's semi-implicit step is the parabola launched at vy - g dt / 2,
+    // which comes down one step (1/60 s) early: vx / 60 short, 3.3 cm here
+    let mut ranges = Vec::new();
+    for (name, step) in [("throw_30", "0.0333333"), ("throw_144", "0.00694444")] {
+        let d = thrown_ball_run(name, step);
+        let range = d["log"]["range"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{d:#}"));
+        eprintln!("{name}: range {range:.4} m, ballistics {ballistic:.4} m");
+        assert!(
+            (range - ballistic).abs() < 0.05,
+            "{name}: landed at {range} m, ballistics says {ballistic} m"
+        );
+        // A body falling from rest reads g·t, t the time its steps have
+        // covered: on_update reads before this frame's steps, so after the
+        // last frame's, n whole 1/60 s steps (n by the clock's rounding)
+        let t = d["log"]["drop_t"].as_f64().unwrap();
+        let v = d["log"]["drop_vy"].as_f64().unwrap();
+        let frame: f64 = step.parse().unwrap();
+        let n = ((t - frame) * 60.0 - 0.01).floor();
+        let fits = [n, n + 1.0].iter().any(|n| (v + G * n / 60.0).abs() < 1e-3);
+        assert!(fits, "{name}: {v} m/s at {t} s, after about {n} steps");
+        ranges.push(range);
+    }
+    assert!(
+        (ranges[0] - ranges[1]).abs() < 0.01,
+        "30 and 144 fps land apart: {ranges:?}"
+    );
 }

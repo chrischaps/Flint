@@ -1,0 +1,863 @@
+//! The renderer's render features (ADR 0141, #1736): the list a host
+//! handed it at its build, each feature's kinds as draw-list slots, and the
+//! order of the scene pass with them in it.
+//!
+//! [`FeatureSet::new`] reads every feature's kinds and places once. A kind
+//! becomes a slot of the draw list, numbered across features in their
+//! order, and every slot and place is put in the scene pass's order by its
+//! band and rank, among the ranks the core still draws at itself
+//! ([`RESERVED_RANKS`](crate::feature::RESERVED_RANKS)). A feature whose
+//! kind or place takes a rank that is already taken, or a label another
+//! part has, is left out with an error naming both: two parts at one rank
+//! would draw in an order nothing decides.
+//!
+//! With no feature the order is [`CORE_ORDER`], the frame's own, so a
+//! kernel frame takes every path it took before the seam.
+
+use super::draw_list::{Blend, Draw, DrawItem, Slot, Stage, CORE_ORDER};
+use super::Layer;
+use crate::feature::{
+    Band, Blends, FeatureDraw, FeatureItem, KindAnswers, KindId, Place, RenderFeature, Sort,
+};
+
+/// One feature kind, as a slot of the draw list.
+pub(crate) struct KindSlot {
+    pub answers: &'static KindAnswers,
+}
+
+/// One place a feature records at.
+#[derive(Clone, Copy)]
+pub(crate) struct FeaturePlace {
+    pub feature: u16,
+    pub place: Place,
+    pub label: &'static str,
+}
+
+/// The renderer's features, in the host's order, and what they asked for.
+#[derive(Default)]
+pub(crate) struct FeatureSet {
+    pub list: Vec<Box<dyn RenderFeature>>,
+    /// Every feature's kinds, in order: the draw list's kind slots.
+    pub kinds: Vec<KindSlot>,
+    /// Each feature's first kind slot, and one past its last.
+    pub kind_ranges: Vec<std::ops::Range<usize>>,
+    /// Every place, in the features' order.
+    pub places: Vec<FeaturePlace>,
+    /// The scene pass's order with the features' kinds and places in it.
+    pub order: Vec<(Stage, Slot)>,
+    /// The camera this view draws through, set at
+    /// `update_per_frame_uniforms`, for the scene pass's [`PassCx`](crate::feature::PassCx).
+    pub view_proj: [[f32; 4]; 4],
+    /// A host took this frame's inputs as data
+    /// ([`frame_inputs_state`](super::SceneRenderer::frame_inputs_state),
+    /// #1737), so the next `prepare` keeps the features' input sections for
+    /// the frame's description, which the player arms only after it.
+    pub keep_inputs: bool,
+    /// The input sections of the frame last prepared, when it was kept,
+    /// described or captured: `describe_frame`'s `features.<name>.input`.
+    pub frame_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+}
+
+/// The core's own parts at a band's ranks, in the scene pass's order.
+fn reserved(band: Band) -> Option<Slot> {
+    Some(match band {
+        Band::Ground(10) => Slot::Layer(Layer::Terrain),
+        Band::Ground(20) => Slot::Grass,
+        Band::Water(10) => Slot::Water,
+        Band::Opaque(10) => Slot::Layer(Layer::OpaqueSkinned),
+        Band::Sprites(10) => Slot::Sprites,
+        Band::Blended(10) => Slot::Layer(Layer::BlendedSkinned),
+        Band::Blended(20) => Slot::Layer(Layer::Echo),
+        Band::Blended(30) => Slot::Layer(Layer::Particles),
+        _ => return None,
+    })
+}
+
+fn stage_of(band: Band) -> Stage {
+    match band {
+        Band::Ground(_) => Stage::Ground,
+        Band::Water(_) => Stage::Water,
+        Band::Opaque(_) => Stage::Opaque,
+        Band::Sprites(_) => Stage::Sprites,
+        Band::Blended(_) => Stage::Blended,
+    }
+}
+
+/// The core's labels a feature's place may not take (the frame's timed
+/// parts and the scene pass's groups).
+const CORE_LABELS: &[&str] = &[
+    "Grass",
+    "Shadows",
+    "Scene",
+    "Overdraw",
+    "Fog veil",
+    "Style mask",
+    "Style albedo",
+    "Selection mask",
+    "Selection outline",
+    "World lines",
+    "Depth upscale",
+    "Composite",
+    "FXAA",
+    "Bloom",
+    "SSAO",
+    "Volumetric",
+    "Sky",
+    "Water",
+    "2D sprites",
+];
+
+impl FeatureSet {
+    /// The set of `features`, each read once; one that takes a rank or a
+    /// label already taken is left out, with an error.
+    pub fn new(features: Vec<Box<dyn RenderFeature>>) -> Self {
+        let mut set = Self::default();
+        // Each (band, rank) and label taken, and by whom
+        let mut ranks: Vec<(Band, String)> = crate::feature::RESERVED_RANKS
+            .iter()
+            .map(|(band, who)| (*band, format!("the core's {who}")))
+            .collect();
+        let mut labels: Vec<(&'static str, String)> = CORE_LABELS
+            .iter()
+            .map(|l| (*l, "the core".to_string()))
+            .chain(
+                Layer::ALL
+                    .iter()
+                    .map(|l| (l.label(), "the core".to_string())),
+            )
+            .collect();
+        for feature in features {
+            let name = feature.name();
+            let mut taken: Vec<(Band, String)> = Vec::new();
+            let mut problem = None;
+            let claims = feature
+                .kinds()
+                .iter()
+                .map(|k| (k.band, format!("{name}'s kind {}", k.name)))
+                .chain(feature.places().iter().filter_map(|p| match p.place {
+                    Place::Scene(band) => Some((band, format!("{name}'s place {}", p.label))),
+                    _ => None,
+                }));
+            for (band, who) in claims {
+                if let Some((_, other)) = ranks.iter().chain(taken.iter()).find(|(b, _)| *b == band)
+                {
+                    problem = Some(format!(
+                        "{who} takes {} rank {}, which {other} has",
+                        band.name(),
+                        band.rank()
+                    ));
+                    break;
+                }
+                taken.push((band, who));
+            }
+            let mut new_labels = Vec::new();
+            for label in feature
+                .places()
+                .iter()
+                .map(|p| p.label)
+                .chain(feature.kinds().iter().map(|k| k.name))
+            {
+                if problem.is_some() {
+                    break;
+                }
+                if let Some((_, other)) = labels
+                    .iter()
+                    .chain(new_labels.iter())
+                    .find(|(l, _)| l.eq_ignore_ascii_case(label))
+                {
+                    problem = Some(format!("{name}'s label \"{label}\" is {other}'s already"));
+                }
+                new_labels.push((label, name.to_string()));
+            }
+            if feature.kinds().len() > u16::MAX as usize || set.list.len() >= u16::MAX as usize {
+                problem = Some(format!("{name} has too many kinds"));
+            }
+            if let Some(problem) = problem {
+                tracing::error!("render feature {name} left out: {problem}");
+                continue;
+            }
+            ranks.extend(taken);
+            labels.extend(new_labels);
+            let id = set.list.len() as u16;
+            let first = set.kinds.len();
+            for answers in feature.kinds() {
+                set.kinds.push(KindSlot { answers });
+            }
+            set.kind_ranges.push(first..set.kinds.len());
+            for p in feature.places() {
+                set.places.push(FeaturePlace {
+                    feature: id,
+                    place: p.place,
+                    label: p.label,
+                });
+            }
+            set.list.push(feature);
+        }
+        set.order = set.scene_order();
+        set
+    }
+
+    /// The scene pass's order with every kind and band place in it: each
+    /// band's head, then its ranked parts (the core's reserved ones, the
+    /// features' kinds and places) by rank, then its tail.
+    fn scene_order(&self) -> Vec<(Stage, Slot)> {
+        if self.kinds.is_empty()
+            && !self
+                .places
+                .iter()
+                .any(|p| matches!(p.place, Place::Scene(_)))
+        {
+            return CORE_ORDER.to_vec();
+        }
+        // Every ranked part, by band
+        let mut ranked: Vec<(Band, Slot)> = crate::feature::RESERVED_RANKS
+            .iter()
+            .filter_map(|(band, _)| Some((*band, reserved(*band)?)))
+            .collect();
+        ranked.extend(
+            self.kinds
+                .iter()
+                .enumerate()
+                .map(|(k, slot)| (slot.answers.band, Slot::Kind(k as u16))),
+        );
+        ranked.extend(self.places.iter().filter_map(|p| match p.place {
+            Place::Scene(band) => Some((
+                band,
+                Slot::Placed {
+                    feature: p.feature,
+                    band,
+                },
+            )),
+            _ => None,
+        }));
+        ranked.sort_by_key(|(band, _)| (band.index(), band.rank()));
+        let mut order = Vec::with_capacity(ranked.len() + 3);
+        for (stage, head, tail) in [
+            (Stage::Ground, None, None),
+            (Stage::Water, None, None),
+            (
+                Stage::Opaque,
+                Some(Slot::Layer(Layer::OpaqueStatic)),
+                Some(Slot::Layer(Layer::Billboard)),
+            ),
+            (Stage::Sprites, None, None),
+            (
+                Stage::Blended,
+                Some(Slot::Layer(Layer::BlendedStatic)),
+                None,
+            ),
+        ] {
+            order.extend(head.map(|s| (stage, s)));
+            order.extend(
+                ranked
+                    .iter()
+                    .filter(|(band, _)| stage_of(*band) == stage)
+                    .map(|(_, slot)| (stage, *slot)),
+            );
+            order.extend(tail.map(|s| (stage, s)));
+        }
+        order
+    }
+
+    /// Which kinds sort back to front, by slot.
+    pub fn sorts(&self) -> Vec<bool> {
+        self.kinds
+            .iter()
+            .map(|k| k.answers.sort == Sort::BackToFront)
+            .collect()
+    }
+
+    /// The places of the encoder kind `place` is, in the features' order.
+    pub fn at(&self, place: Place) -> impl Iterator<Item = FeaturePlace> + '_ {
+        self.places
+            .iter()
+            .copied()
+            .filter(move |p| p.place == place)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Hand `items` (feature draws, in the list's order) to their features
+    /// in `pass`, a run of one kind per call: a pass's `Own` arm (ADR 0141
+    /// section 3). Each run is one `draw_items`, so the fog veil calls a
+    /// feature once with its thirty draws, not thirty times.
+    pub fn draw_runs(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        kind: crate::feature::PassKind,
+        items: &[&DrawItem],
+        lights: &wgpu::BindGroup,
+    ) {
+        let mut run: Vec<&FeatureDraw> = Vec::new();
+        let flush = |run: &mut Vec<&FeatureDraw>, pass: &mut wgpu::RenderPass<'_>| {
+            let Some(first) = run.first() else {
+                return;
+            };
+            let mut cx = crate::feature::PassCx {
+                pass,
+                lights,
+                view_proj: self.view_proj,
+                shadow_layer: None,
+            };
+            self.list[first.feature as usize].draw_items(kind, &mut cx, run);
+            run.clear();
+        };
+        for item in items {
+            let Draw::Feature(d) = &item.draw else {
+                continue;
+            };
+            if run.first().is_some_and(|f| f.slot != d.slot) {
+                flush(&mut run, pass);
+            }
+            run.push(d);
+        }
+        flush(&mut run, pass);
+    }
+}
+
+/// Where one feature's [`PrepareCx::push`](crate::feature::PrepareCx::push)
+/// puts its items: its kinds' slots of the draw list.
+pub(crate) struct ItemSink<'a> {
+    pub(super) kinds: &'a mut [Vec<DrawItem>],
+    pub(super) answers: &'a [KindSlot],
+    pub(super) feature: u16,
+    pub(super) first_slot: u16,
+    pub(super) name: &'static str,
+}
+
+impl ItemSink<'_> {
+    pub fn push(&mut self, kind: KindId, item: FeatureItem) {
+        let k = kind.0 as usize;
+        let (Some(items), Some(slot)) = (self.kinds.get_mut(k), self.answers.get(k)) else {
+            debug_assert!(
+                false,
+                "{} pushed kind {k}, which it doesn't have",
+                self.name
+            );
+            return;
+        };
+        let answers = slot.answers;
+        let opaque = item.blend == Blend::Opaque;
+        if opaque != (answers.blend == Blends::Opaque) {
+            debug_assert!(
+                false,
+                "{}'s {} item has blend {:?}, which its kind's {:?} doesn't take",
+                self.name, answers.name, item.blend, answers.blend
+            );
+            return;
+        }
+        let FeatureItem {
+            entity,
+            blend,
+            casts_shadow,
+            index,
+            mesh,
+            bounds,
+        } = item;
+        items.push(DrawItem::new(
+            entity,
+            blend,
+            casts_shadow,
+            Draw::Feature(FeatureDraw {
+                kind,
+                index,
+                mesh,
+                bounds,
+                feature: self.feature,
+                slot: self.first_slot + kind.0,
+                answers,
+                sort_depth: 0.0,
+            }),
+        ));
+    }
+}
+
+impl FeatureSet {
+    /// The layouts a feature's contexts lend it.
+    fn layouts(layouts: &crate::pipeline::SceneLayouts) -> crate::feature::FeatureLayouts<'_> {
+        crate::feature::FeatureLayouts {
+            transform: &layouts.transform_bind_group_layout,
+            material: &layouts.material_bind_group_layout,
+            lights: &layouts.light_bind_group_layout,
+        }
+    }
+}
+
+impl super::SceneRenderer {
+    /// The render feature of type `T`, if this renderer draws one (ADR 0141
+    /// section 1): what a package's own player and CLI parts reach theirs
+    /// by. No host names the type.
+    pub fn feature<T: RenderFeature>(&self) -> Option<&T> {
+        self.features
+            .list
+            .iter()
+            .find_map(|f| (&**f as &dyn std::any::Any).downcast_ref::<T>())
+    }
+
+    /// [`feature`](Self::feature), to change.
+    pub fn feature_mut<T: RenderFeature>(&mut self) -> Option<&mut T> {
+        self.features
+            .list
+            .iter_mut()
+            .find_map(|f| (&mut **f as &mut dyn std::any::Any).downcast_mut::<T>())
+    }
+
+    /// The names of the features it draws, in order.
+    pub fn feature_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.features.list.iter().map(|f| f.name())
+    }
+
+    /// Each feature's knobs (ADR 0141 section 10), by its name: the render
+    /// panel's F4 sections.
+    pub fn feature_knobs(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static [crate::feature::Knob])> + '_ {
+        self.features.list.iter().map(|f| (f.name(), f.knobs()))
+    }
+
+    /// One feature's knob, by the feature's name and the knob's key.
+    pub fn feature_knob_mut(
+        &mut self,
+        feature: &str,
+        key: &str,
+    ) -> Option<crate::feature::KnobMut<'_>> {
+        self.features
+            .list
+            .iter_mut()
+            .find(|f| f.name() == feature)?
+            .knob_mut(key)
+    }
+
+    /// Each feature's frame: its last frame's items gone, then its
+    /// `prepare` with this frame's inputs (`SceneRenderer::prepare`).
+    pub(super) fn prepare_features(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &flint_ecs::FlintWorld,
+        inputs: &crate::feature::FeatureInputs<'_>,
+    ) {
+        if self.features.is_empty() {
+            return;
+        }
+        flint_core::scope!("prepare_features");
+        // The frame's input sections, for its description (#1737): only on
+        // a frame a host keeps or the renderer describes
+        let keep = std::mem::take(&mut self.features.keep_inputs)
+            || self.describing_frame()
+            || self.capturing_frame();
+        self.features.frame_inputs = keep.then(|| self.capture_feature_inputs(inputs, world));
+        let super::SceneRenderer {
+            features,
+            draws,
+            layouts,
+            ..
+        } = self;
+        let FeatureSet {
+            list,
+            kinds,
+            kind_ranges,
+            ..
+        } = features;
+        for (id, feature) in list.iter_mut().enumerate() {
+            let range = kind_ranges[id].clone();
+            let items = draws.kinds_mut(range.clone());
+            for kind in items.iter_mut() {
+                kind.clear();
+            }
+            let mut cx = crate::feature::PrepareCx {
+                device,
+                queue,
+                layouts: FeatureSet::layouts(layouts),
+                sink: ItemSink {
+                    kinds: items,
+                    answers: &kinds[range.clone()],
+                    feature: id as u16,
+                    first_slot: range.start as u16,
+                    name: feature.name(),
+                },
+            };
+            feature.prepare(&mut cx, world, inputs);
+        }
+    }
+
+    /// Each feature's scene load (`bind_scene`).
+    pub(super) fn bind_features(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &flint_ecs::FlintWorld,
+    ) {
+        if self.features.is_empty() {
+            return;
+        }
+        let assets = self.asset_scope();
+        let mut cx = crate::feature::BindCx {
+            device,
+            queue,
+            layouts: FeatureSet::layouts(&self.layouts),
+            assets: &assets,
+        };
+        for feature in &mut self.features.list {
+            feature.bind_scene(&mut cx, world);
+        }
+    }
+
+    /// Each feature's uniforms for this camera (`update_per_frame_uniforms`).
+    pub(super) fn features_camera(&mut self, cx: &crate::feature::CameraCx<'_>) {
+        for feature in &mut self.features.list {
+            feature.camera(cx);
+        }
+    }
+
+    /// Each feature placed at the encoder place `place`, in order, each in
+    /// its own timer scope and debug group (`scopes.begin`, ADR 0141
+    /// section 10), logged and read as the core's parts are.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_features(
+        &mut self,
+        place: Place,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scopes: &mut crate::frame_capture::FrameScopes,
+        target: Option<&wgpu::TextureView>,
+        depth: Option<&wgpu::TextureView>,
+    ) {
+        if self.features.places.is_empty() {
+            return;
+        }
+        let target_format = self.surface_format;
+        for i in 0..self.features.places.len() {
+            let FeaturePlace {
+                feature,
+                place: at,
+                label,
+            } = self.features.places[i];
+            if at != place {
+                continue;
+            }
+            let n = scopes.times(label);
+            let Some(scope) = scopes.begin_times(encoder, label, n) else {
+                continue;
+            };
+            for _ in 0..n {
+                let mut cx = crate::feature::EncodeCx {
+                    device,
+                    queue,
+                    encoder: &mut *encoder,
+                    target,
+                    target_format,
+                    depth,
+                };
+                self.features.list[feature as usize].encode(place, &mut cx);
+            }
+            scopes.end(encoder, scope);
+            self.tap_pass(device, scopes, encoder, label);
+        }
+    }
+
+    /// What each feature starts once the frame is submitted.
+    pub(super) fn features_submitted(&mut self) {
+        for feature in &mut self.features.list {
+            feature.submitted();
+        }
+    }
+
+    /// Each feature's capture section, by its name (ADR 0141 section 9).
+    pub(super) fn capture_features(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        self.features
+            .list
+            .iter()
+            .filter_map(|f| Some((f.name().to_string(), f.capture()?)))
+            .collect()
+    }
+
+    /// Each feature's input this frame as data (ADR 0141 section 9, #1737),
+    /// by its name: what its `capture_input` wrote of `inputs`.
+    fn capture_feature_inputs(
+        &self,
+        inputs: &crate::feature::FeatureInputs<'_>,
+        world: &flint_ecs::FlintWorld,
+    ) -> std::collections::BTreeMap<String, serde_json::Value> {
+        self.features
+            .list
+            .iter()
+            .filter_map(|f| Some((f.name().to_string(), f.capture_input(inputs, world)?)))
+            .collect()
+    }
+
+    /// The frame's inputs as data, for a capture's `replay/inputs.json`
+    /// (#1086): the core's fields ([`FrameInputsState::of`]) and each
+    /// render feature's input as a section under its name (#1737). Call
+    /// with the inputs about to be handed to [`prepare`](Self::prepare),
+    /// before it: that frame's description then carries the sections too.
+    ///
+    /// [`FrameInputsState::of`]: crate::frame_replay::FrameInputsState::of
+    pub fn frame_inputs_state(
+        &mut self,
+        inputs: &crate::FrameInputs<'_>,
+        world: &flint_ecs::FlintWorld,
+    ) -> crate::frame_replay::FrameInputsState {
+        let mut state = crate::frame_replay::FrameInputsState::of(inputs, world);
+        if !self.features.is_empty() {
+            state.features = self.capture_feature_inputs(&inputs.features, world);
+            self.features.keep_inputs = true;
+        }
+        state
+    }
+
+    /// A captured frame's inputs made again for `world` (#1089, #1737):
+    /// the core's fields ([`FrameInputsState::owned`]) and each render
+    /// feature's input, which the feature makes from its section, or from
+    /// the core's old fields when the capture has no sections
+    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)). A
+    /// section for a feature this build lacks is said in `notes`
+    /// (`feature-missing: <name>`) and drawn without.
+    ///
+    /// [`FrameInputsState::owned`]: crate::frame_replay::FrameInputsState::owned
+    pub fn replay_inputs(
+        &self,
+        state: &crate::frame_replay::FrameInputsState,
+        world: &flint_ecs::FlintWorld,
+    ) -> crate::frame_replay::OwnedFrameInputs {
+        use crate::feature::InputSection;
+        let mut owned = state.owned(world);
+        for feature in &self.features.list {
+            let section = if state.features.is_empty() {
+                Some(InputSection::Legacy(state))
+            } else {
+                state
+                    .features
+                    .get(feature.name())
+                    .map(InputSection::Written)
+            };
+            if let Some(input) = section.and_then(|s| feature.restore_input(s, world)) {
+                owned.features.push(input);
+            }
+        }
+        owned.notes.extend(
+            state
+                .features
+                .keys()
+                .filter(|name| !self.features.list.iter().any(|f| f.name() == *name))
+                .map(|name| format!("feature-missing: {name}")),
+        );
+        owned
+    }
+
+    /// Each feature's section of the frame's description (#1737): its
+    /// input as the frame last prepared took it (when kept), and its
+    /// renderer state ([`capture_features`](Self::capture_features)).
+    pub(super) fn describe_features(
+        &mut self,
+    ) -> std::collections::BTreeMap<String, crate::frame_capture::FeatureDescription> {
+        let mut inputs = self.features.frame_inputs.take().unwrap_or_default();
+        let mut out = std::collections::BTreeMap::new();
+        for feature in &self.features.list {
+            let input = inputs.remove(feature.name());
+            let state = feature.capture();
+            if input.is_some() || state.is_some() {
+                out.insert(
+                    feature.name().to_string(),
+                    crate::frame_capture::FeatureDescription { input, state },
+                );
+            }
+        }
+        out
+    }
+
+    /// Hand each feature its section of a replay; a section for a feature
+    /// this build lacks is said, and drawn without.
+    pub(super) fn restore_features(
+        &mut self,
+        sections: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Vec<String> {
+        let mut missing = Vec::new();
+        for (name, section) in sections {
+            match self.features.list.iter_mut().find(|f| f.name() == name) {
+                Some(feature) => feature.restore(section),
+                None => missing.push(format!("feature-missing: {name}")),
+            }
+        }
+        missing
+    }
+
+    /// A feature's kind answers and the feature, for a pass's `Own` arm.
+    pub(super) fn feature_of(&self, d: &FeatureDraw) -> &dyn RenderFeature {
+        &*self.features.list[d.feature as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::*;
+
+    /// A feature of kinds and places only, for the order's tests.
+    struct Ranked {
+        name: &'static str,
+        kinds: &'static [KindAnswers],
+        places: &'static [PlaceAt],
+    }
+
+    impl RenderFeature for Ranked {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn kinds(&self) -> &'static [KindAnswers] {
+            self.kinds
+        }
+        fn places(&self) -> &'static [PlaceAt] {
+            self.places
+        }
+        fn build_pipelines(&mut self, _: &PipelineCx<'_>) {}
+        fn new_view(&self) -> Option<Box<dyn std::any::Any + Send>> {
+            None
+        }
+        fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+        fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &flint_ecs::FlintWorld) {}
+        fn prepare(
+            &mut self,
+            _: &mut PrepareCx<'_>,
+            _: &flint_ecs::FlintWorld,
+            _: &FeatureInputs<'_>,
+        ) {
+        }
+        fn camera(&mut self, _: &CameraCx<'_>) {}
+        fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
+        fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+        fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
+        fn submitted(&mut self) {}
+        fn capture(&self) -> Option<serde_json::Value> {
+            None
+        }
+        fn restore(&mut self, _: &serde_json::Value) {}
+        fn capture_input(
+            &self,
+            _: &FeatureInputs<'_>,
+            _: &flint_ecs::FlintWorld,
+        ) -> Option<serde_json::Value> {
+            None
+        }
+        fn restore_input(
+            &self,
+            _: InputSection<'_>,
+            _: &flint_ecs::FlintWorld,
+        ) -> Option<OwnedInput> {
+            None
+        }
+        fn knobs(&self) -> &'static [Knob] {
+            &[]
+        }
+        fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
+            None
+        }
+    }
+
+    const fn kind(name: &'static str, band: Band) -> KindAnswers {
+        KindAnswers {
+            name,
+            band,
+            sort: Sort::Kept,
+            cull: Cull::Never,
+            blend: Blends::Opaque,
+            shadow: Redraw::None,
+            geometry: Redraw::None,
+            albedo: false,
+            coverage: Coverage::None,
+            styled: false,
+            selectable: false,
+        }
+    }
+
+    #[test]
+    fn with_no_feature_the_order_is_the_cores() {
+        assert_eq!(FeatureSet::new(Vec::new()).order, CORE_ORDER.to_vec());
+    }
+
+    #[test]
+    fn kinds_and_places_take_their_ranks_among_the_cores() {
+        static A: [KindAnswers; 2] = [
+            kind("a ground", Band::Ground(15)),
+            kind("a late", Band::Blended(40)),
+        ];
+        static B: [KindAnswers; 1] = [kind("b first", Band::Blended(5))];
+        static B_PLACES: [PlaceAt; 1] = [PlaceAt {
+            place: Place::Scene(Band::Opaque(20)),
+            label: "b opaque",
+        }];
+        let set = FeatureSet::new(vec![
+            Box::new(Ranked {
+                name: "a",
+                kinds: &A,
+                places: &[],
+            }),
+            Box::new(Ranked {
+                name: "b",
+                kinds: &B,
+                places: &B_PLACES,
+            }),
+        ]);
+        let slots: Vec<Slot> = set.order.iter().map(|(_, s)| *s).collect();
+        use Layer as L;
+        assert_eq!(
+            slots,
+            [
+                Slot::Layer(L::Terrain),
+                Slot::Kind(0),
+                Slot::Grass,
+                Slot::Water,
+                Slot::Layer(L::OpaqueStatic),
+                Slot::Layer(L::OpaqueSkinned),
+                Slot::Placed {
+                    feature: 1,
+                    band: Band::Opaque(20)
+                },
+                Slot::Layer(L::Billboard),
+                Slot::Sprites,
+                Slot::Layer(L::BlendedStatic),
+                Slot::Kind(2),
+                Slot::Layer(L::BlendedSkinned),
+                Slot::Layer(L::Echo),
+                Slot::Layer(L::Particles),
+                Slot::Kind(1),
+            ]
+        );
+        assert_eq!(set.kind_ranges, [0..2, 2..3]);
+    }
+
+    #[test]
+    fn a_taken_rank_or_label_leaves_the_feature_out() {
+        static ON_TERRAIN: [KindAnswers; 1] = [kind("mine", Band::Ground(10))];
+        static FIRST: [KindAnswers; 1] = [kind("first", Band::Opaque(50))];
+        static SECOND: [KindAnswers; 1] = [kind("second", Band::Opaque(50))];
+        static SAME_LABEL: [KindAnswers; 1] = [kind("First", Band::Opaque(60))];
+        let set = FeatureSet::new(vec![
+            Box::new(Ranked {
+                name: "on terrain",
+                kinds: &ON_TERRAIN,
+                places: &[],
+            }),
+            Box::new(Ranked {
+                name: "first",
+                kinds: &FIRST,
+                places: &[],
+            }),
+            Box::new(Ranked {
+                name: "second",
+                kinds: &SECOND,
+                places: &[],
+            }),
+            Box::new(Ranked {
+                name: "same label",
+                kinds: &SAME_LABEL,
+                places: &[],
+            }),
+        ]);
+        let names: Vec<_> = set.list.iter().map(|f| f.name()).collect();
+        assert_eq!(names, ["first"]);
+    }
+}

@@ -210,6 +210,8 @@ impl SceneRenderer {
                 entity_name: ground.entity_name,
                 component: comp::GRASS_GROUND,
             });
+        // Each render feature's share of the scene (ADR 0141 section 8)
+        self.bind_features(device, queue, world);
         BoundScene { grass }
     }
 }

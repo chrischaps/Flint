@@ -11,9 +11,12 @@ pub mod nav;
 /// The package's share of the player (#1617): what `[rust] player` names.
 #[cfg(feature = "player")]
 pub mod player;
+mod push;
 pub mod sync;
 pub mod world;
 
+#[cfg(test)]
+mod ccd_tests;
 #[cfg(test)]
 mod change_tests;
 #[cfg(test)]
@@ -27,9 +30,13 @@ mod layer_tests;
 #[cfg(test)]
 mod mass_tests;
 #[cfg(test)]
+mod mesh_edge_tests;
+#[cfg(test)]
 mod nav_tests;
 #[cfg(test)]
 mod order_tests;
+#[cfg(test)]
+mod push_tests;
 
 use flint_core::resources::Resources;
 use flint_core::{EntityId, Result};
@@ -37,6 +44,7 @@ use flint_ecs::FlintWorld;
 use flint_runtime::{EventBus, GameEvent};
 pub use layers::{CollisionLayers, LayerError, LayerMask};
 pub use nav::{NavGrid, NavSettings, NavStats};
+pub use push::Push;
 use rapier3d::control::{CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 use std::sync::Arc;
@@ -161,6 +169,8 @@ pub struct PhysicsSystem {
     /// accumulator remainder. Kinematic targets are interpolated over this
     /// span so each step moves an equal share of the scripted motion
     frame_span: f32,
+    /// What scripts asked of bodies' motion since the last step (#1761)
+    pushes: push::Pushes,
 }
 
 impl Default for PhysicsSystem {
@@ -177,6 +187,7 @@ impl PhysicsSystem {
             frame_steps: 1,
             step_in_frame: 0,
             frame_span: 1.0,
+            pushes: push::Pushes::default(),
         }
     }
 
@@ -565,6 +576,36 @@ impl PhysicsSystem {
         }
     }
 
+    /// Push a body at the next step (#1761): an impulse, a turning
+    /// impulse, a velocity or a spin ([`Push`], world space, SI). It waits
+    /// for the step's sync-in, after the bodies that step makes, so a body
+    /// spawned this frame takes it; pushes apply in the order asked.
+    pub fn push(&mut self, entity_id: EntityId, push: Push) {
+        self.pushes.push(entity_id, push);
+    }
+
+    /// A body's linear velocity in m/s, world space, as of the last step:
+    /// the solver's for a dynamic body, the move's for a kinematic one, 0
+    /// for a fixed one. `None` for an entity with no body.
+    pub fn velocity(&self, entity_id: EntityId) -> Option<[f32; 3]> {
+        let body = self.body(entity_id)?;
+        let v = body.linvel();
+        Some([v.x, v.y, v.z])
+    }
+
+    /// A body's angular velocity in radians a second, world space, as of
+    /// the last step. `None` for an entity with no body.
+    pub fn angular_velocity(&self, entity_id: EntityId) -> Option<[f32; 3]> {
+        let body = self.body(entity_id)?;
+        let w = body.angvel();
+        Some([w.x, w.y, w.z])
+    }
+
+    fn body(&self, entity_id: EntityId) -> Option<&RigidBody> {
+        let handle = self.sync.body_map.get(&entity_id)?;
+        self.physics_world.get_rigid_body(*handle)
+    }
+
     /// Get linear velocity of a 2D body.
     pub fn get_velocity_2d(&self, entity_id: EntityId) -> Option<[f32; 2]> {
         let body_handle = self.sync.body_map.get(&entity_id)?;
@@ -621,6 +662,7 @@ impl PhysicsSystem {
     pub fn clear(&mut self) {
         self.physics_world = PhysicsWorld::new();
         self.sync.clear();
+        self.pushes.clear();
     }
 
     /// Register a static trimesh collider from raw geometry
@@ -758,6 +800,13 @@ impl PhysicsSystem {
             // Push script-written joint targets / limits into Rapier
             self.sync
                 .update_joint_targets(world, &mut self.physics_world);
+
+            // What scripts asked of bodies' motion (#1761), onto the
+            // bodies this step has, new ones among them
+            if !self.pushes.is_empty() {
+                self.pushes
+                    .apply(&self.sync.body_map, &mut self.physics_world);
+            }
         }
     }
 

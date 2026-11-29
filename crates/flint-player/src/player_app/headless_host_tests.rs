@@ -66,6 +66,16 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         t.insert(k.into(), v.into());
         toml::Value::Table(t)
     };
+    use flint_physics::Push;
+    let push = |function: &'static str, push: Push| {
+        ScriptCommand::Module(
+            flint_script::ModuleCommand::new(
+                function,
+                flint_physics::player::BodyPush { entity, push },
+            )
+            .before_steps(),
+        )
+    };
     vec![
         C::PlaySound {
             handle: 1,
@@ -228,15 +238,18 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },
-        // The physics package's command since #1617
-        ScriptCommand::Module(flint_script::ModuleCommand::new(
-            "set_velocity_2d",
-            flint_physics::player::Velocity2D {
-                entity,
-                vx: 1.0,
-                vy: 0.0,
-            },
-        )),
+        // The physics package's commands (#1617): a body's push, one a
+        // function (#1761)
+        push("set_velocity_2d", Push::Velocity([1.0, 0.0, 0.0])),
+        push("set_velocity", Push::Velocity([1.0, 2.0, 3.0])),
+        push(
+            "set_angular_velocity",
+            Push::AngularVelocity([0.0, 1.0, 0.0]),
+        ),
+        push("apply_impulse", Push::Impulse([0.0, 5.0, 0.0])),
+        push("apply_force", Push::Impulse([0.0, 0.1, 0.0])),
+        push("apply_torque_impulse", Push::TorqueImpulse([0.0, 1.0, 0.0])),
+        push("apply_torque", Push::TorqueImpulse([0.0, 0.1, 0.0])),
         C::LoadChunk {
             path: s("chunks/a.scene.toml"),
             offset_x: 0.0,

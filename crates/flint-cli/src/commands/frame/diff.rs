@@ -2,7 +2,8 @@
 //!
 //! Passes are paired by name and which of that name they are (`Bloom (2)`),
 //! entities by name, never by id (ids move between runs, ADR 0126), targets
-//! by id, and images by pass, target, step and layer. The diff reads both
+//! by id, images by pass, target, step and layer, and each render
+//! feature's section (#1737) by the feature's name. The diff reads both
 //! folders only, so two captures from two machines or two commits compare.
 
 use super::image_out::{exposure, viewable};
@@ -11,7 +12,7 @@ use super::table::Table;
 use super::{bytes, bytes_delta, passes, DiffArgs, PassAt};
 use crate::output::{self, Answer};
 use anyhow::{Context, Result};
-use flint_render::frame_capture::ImageDescription;
+use flint_render::frame_capture::{FeatureDescription, ImageDescription};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -136,6 +137,7 @@ fn diff(a: &Capture, b: &Capture, args: &DiffArgs) -> Result<Value> {
         .collect();
 
     let images = image_diffs(a, b, &pa, &pb, args)?;
+    let features = feature_diffs(&da.features, &db.features);
 
     let (fa, fb) = (&da.frame, &db.frame);
     Ok(json!({
@@ -183,7 +185,49 @@ fn diff(a: &Capture, b: &Capture, args: &DiffArgs) -> Result<Value> {
             "changed": targets_changed,
         },
         "images": images,
+        "features": features,
     }))
+}
+
+/// Each render feature's section (#1737), paired by the feature's name: the
+/// sections only one capture has, and for each part (`input`, `state`) that
+/// differs, which of its keys do.
+fn feature_diffs(
+    a: &BTreeMap<String, FeatureDescription>,
+    b: &BTreeMap<String, FeatureDescription>,
+) -> Value {
+    let added: Vec<&String> = b.keys().filter(|k| !a.contains_key(*k)).collect();
+    let removed: Vec<&String> = a.keys().filter(|k| !b.contains_key(*k)).collect();
+    let mut changed = Vec::new();
+    for (name, x) in a {
+        let Some(y) = b.get(name) else { continue };
+        for (part, p, q) in [("input", &x.input, &y.input), ("state", &x.state, &y.state)] {
+            if p != q {
+                changed.push(json!({
+                    "feature": name,
+                    "part": part,
+                    "keys": differing_keys(p.as_ref(), q.as_ref()),
+                    "a": p,
+                    "b": q,
+                }));
+            }
+        }
+    }
+    let compared = a.keys().filter(|k| b.contains_key(*k)).count();
+    json!({ "added": added, "removed": removed, "changed": changed, "compared": compared })
+}
+
+/// The top-level keys two sections differ in, sorted; empty when either
+/// isn't a table (the whole section differs).
+fn differing_keys(a: Option<&Value>, b: Option<&Value>) -> Vec<String> {
+    let (Some(Value::Object(x)), Some(Value::Object(y))) = (a, b) else {
+        return Vec::new();
+    };
+    let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+    keys.into_iter()
+        .filter(|k| x.get(*k) != y.get(*k))
+        .cloned()
+        .collect()
 }
 
 /// One entity's draws in one pass, compared as a whole.
@@ -691,6 +735,38 @@ fn text(a: &str, b: &str, doc: &Value) -> String {
         }
     }
 
+    // Each render feature's section (#1737), only when either has one
+    let fd = &doc["features"];
+    let mut lines = Vec::new();
+    for (label, key) in [("added", "added"), ("removed", "removed")] {
+        for name in list(&fd[key]) {
+            lines.push(format!("  {label:<8} {name}"));
+        }
+    }
+    for c in fd["changed"].as_array().into_iter().flatten() {
+        let keys = list(&c["keys"]);
+        lines.push(format!(
+            "  changed  {} {}{}",
+            c["feature"].as_str().unwrap_or(""),
+            c["part"].as_str().unwrap_or(""),
+            if keys.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", keys.join(", "))
+            }
+        ));
+    }
+    if !lines.is_empty() || fd["compared"].as_u64().is_some_and(|n| n > 0) {
+        out.push_str("\nFeatures\n");
+        if lines.is_empty() {
+            out.push_str("  every feature's section is the same\n");
+        }
+        for l in lines {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
+
     let images = doc["images"].as_array().cloned().unwrap_or_default();
     let same = images.iter().filter(|i| i["status"] == "same").count();
     let _ = writeln!(out, "\nImages ({same} of {} the same)", images.len());
@@ -857,6 +933,54 @@ mod tests {
             text.contains("removed  crate in Scene: 1 draw: pbr"),
             "{text}"
         );
+        assert!(!text.contains("Features"), "no feature, no section: {text}");
+    }
+
+    #[test]
+    fn two_frames_that_differ_only_in_a_features_section_name_it() {
+        let section = |tint: f32, glow: f32| FeatureDescription {
+            input: Some(json!({ "tint": [tint, 0.0, 0.0, 1.0], "name": "toy" })),
+            state: Some(json!({ "glow": glow })),
+        };
+        let with = |sections: Vec<(&str, FeatureDescription)>| {
+            let mut d = frame(vec![pass("Scene", vec![draw("crate", "pbr")])]);
+            d.features = sections
+                .into_iter()
+                .map(|(n, s)| (n.to_string(), s))
+                .collect();
+            capture(d)
+        };
+        let a = with(vec![
+            ("toy", section(1.0, 2.0)),
+            ("ocean", section(0.0, 0.0)),
+        ]);
+        let b = with(vec![
+            ("toy", section(4.0, 2.0)),
+            ("grass", section(0.0, 0.0)),
+        ]);
+        let doc = diff(&a, &b, &args()).unwrap();
+        let f = &doc["features"];
+        assert_eq!(f["added"], json!(["grass"]));
+        assert_eq!(f["removed"], json!(["ocean"]));
+        assert_eq!(f["changed"].as_array().unwrap().len(), 1, "{f}");
+        assert_eq!(f["changed"][0]["feature"], "toy");
+        assert_eq!(f["changed"][0]["part"], "input");
+        assert_eq!(f["changed"][0]["keys"], json!(["tint"]));
+        // Everything else is the same frame
+        assert_eq!(doc["passes"]["changed"], json!([]));
+        assert_eq!(doc["draws"]["changed"], json!([]));
+        let text = text("a", "b", &doc);
+        assert!(text.contains("\nFeatures\n"), "{text}");
+        assert!(text.contains("  changed  toy input: tint\n"), "{text}");
+        assert!(text.contains("  added    grass\n"), "{text}");
+        assert!(text.contains("  removed  ocean\n"), "{text}");
+        // The same sections: said, once there is one to compare
+        let same = diff(&a, &a, &args()).unwrap();
+        assert!(text_of(&same).contains("every feature's section is the same"));
+    }
+
+    fn text_of(doc: &Value) -> String {
+        text("a", "b", doc)
     }
 
     #[test]

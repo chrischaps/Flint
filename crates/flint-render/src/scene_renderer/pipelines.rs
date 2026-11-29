@@ -93,8 +93,25 @@ impl ScenePipelines {
         samples: u32,
         layouts: &SceneLayouts,
         present: Present,
+        features: &mut super::features::FeatureSet,
     ) -> Self {
         let key = (format, samples);
+        // Each render feature's pipelines at this sample count (ADR 0141
+        // section 5): the only place a feature is told it, so an MSAA change
+        // can't skip one (#735)
+        let cx = crate::feature::PipelineCx {
+            device,
+            format,
+            samples,
+            layouts: crate::feature::FeatureLayouts {
+                transform: &layouts.transform_bind_group_layout,
+                material: &layouts.material_bind_group_layout,
+                lights: &layouts.light_bind_group_layout,
+            },
+        };
+        for feature in &mut features.list {
+            feature.build_pipelines(&cx);
+        }
         let main = shared(device, "scene: PBR", key, || {
             RenderPipeline::new(device, format, samples, layouts)
         });
@@ -209,8 +226,21 @@ impl ScenePipelines {
     }
 
     /// The same set at another sample count: what an MSAA change does.
-    pub fn rebuilt(&self, device: &wgpu::Device, samples: u32, layouts: &SceneLayouts) -> Self {
-        Self::build(device, self.format, samples, layouts, self.present())
+    pub fn rebuilt(
+        &self,
+        device: &wgpu::Device,
+        samples: u32,
+        layouts: &SceneLayouts,
+        features: &mut super::features::FeatureSet,
+    ) -> Self {
+        Self::build(
+            device,
+            self.format,
+            samples,
+            layouts,
+            self.present(),
+            features,
+        )
     }
 
     /// The sample count every pipeline here was built with.

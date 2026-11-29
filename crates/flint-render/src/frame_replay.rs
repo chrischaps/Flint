@@ -159,6 +159,11 @@ pub struct ReplayRenderer {
     /// and the files under `replay/` that hold their textures
     /// ([`crate::stylize::history`]).
     pub style_history: Vec<crate::stylize::history::StyleHistoryState>,
+    /// Each render feature's section (ADR 0141 section 9), by its name:
+    /// what its `RenderFeature::capture` wrote. Left out when empty, so a
+    /// capture without features reads as it did.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, serde_json::Value>,
 }
 
 /// A palette copied in the frame's encoder, not yet read.
@@ -426,10 +431,21 @@ pub struct FrameInputsState {
     pub ocean_tint: Option<OceanTintState>,
     /// The screen field the game filled (#859), each shape tagged by kind.
     pub style_field: Vec<flint_core::style_field::FieldShape>,
+    /// Each render feature's input (`FrameInputs::features`, ADR 0141
+    /// section 9, #1737), by the feature's name: what its
+    /// `RenderFeature::capture_input` wrote. Left out when empty, so a
+    /// frame without features writes what it did; a capture with none
+    /// hands each feature the fields above instead
+    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, serde_json::Value>,
 }
 
 impl FrameInputsState {
-    /// `inputs` as data, its entities named from `world`.
+    /// `inputs`' core fields as data, its entities named from `world`. The
+    /// features' sections need the renderer that has the features: a host
+    /// takes the whole frame with
+    /// [`SceneRenderer::frame_inputs_state`](crate::SceneRenderer::frame_inputs_state).
     pub fn of(inputs: &crate::FrameInputs<'_>, world: &FlintWorld) -> Self {
         let name = |id: flint_core::EntityId| entity_name(world, id);
         Self {
@@ -484,6 +500,7 @@ impl FrameInputsState {
                 below: t.below,
             }),
             style_field: inputs.style_field.to_vec(),
+            features: BTreeMap::new(),
         }
     }
 }
@@ -497,14 +514,25 @@ pub struct OwnedFrameInputs {
     pub world_lines: Vec<flint_core::world_line::WorldLine>,
     pub grass_benders: Vec<crate::GrassEntityPosition>,
     pub contact_velocities: Vec<(flint_core::EntityId, [f32; 3])>,
+    /// Each render feature's input made again from its section (#1737),
+    /// lent by [`inputs`](Self::inputs): empty unless made by
+    /// [`SceneRenderer::replay_inputs`](crate::SceneRenderer::replay_inputs).
+    pub features: Vec<crate::feature::OwnedInput>,
     /// The names the replay's world has no entity of.
     pub unknown: Vec<String>,
+    /// What else a replay should say, a line each: a section for a feature
+    /// the build lacks (`feature-missing: <name>`).
+    pub notes: Vec<String>,
 }
 
 impl OwnedFrameInputs {
     /// The frame's inputs, particles none (a replay uploads its own).
     pub fn inputs(&self) -> crate::FrameInputs<'_> {
         let s = &self.state;
+        let mut features = crate::feature::FeatureInputs::default();
+        for input in &self.features {
+            features.give_owned(input);
+        }
         crate::FrameInputs {
             time: s.time,
             dt: s.dt,
@@ -545,6 +573,7 @@ impl OwnedFrameInputs {
                 }),
             draw_controls: None,
             style_field: &s.style_field,
+            features,
         }
     }
 }
@@ -604,7 +633,9 @@ impl FrameInputsState {
                 })
                 .collect(),
             contact_velocities,
+            features: Vec::new(),
             unknown,
+            notes: Vec::new(),
         }
     }
 }
@@ -1010,5 +1041,23 @@ mod tests {
         // A capture from before the grid was recorded replays as it always
         // did, without one (#1211)
         assert!(!old.grid);
+    }
+
+    /// A capture made on `main` before render features had sections
+    /// (#1737), frozen: its `inputs.json` reads with no sections and is
+    /// written back byte for byte, so a frame with no feature keeps its
+    /// format, and a replay hands its features the old fields.
+    #[test]
+    fn a_capture_from_before_feature_sections_reads_and_writes_as_it_was() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../tests/fixtures/frames/two_crates_before_1737.flintframe/replay/inputs.json",
+        );
+        let text = flint_core::vfs::read_to_string(&path).expect("the frozen capture's inputs");
+        // Git may check it out CRLF; the writer wrote LF
+        let text = text.replace("\r\n", "\n");
+        let inputs: ReplayInputs = serde_json::from_str(&text).unwrap();
+        assert!(inputs.frame.features.is_empty());
+        assert!(inputs.renderer.features.is_empty());
+        assert_eq!(serde_json::to_string_pretty(&inputs).unwrap(), text);
     }
 }

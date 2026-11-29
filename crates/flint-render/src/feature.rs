@@ -1,0 +1,797 @@
+//! The render-feature seam (ADR 0141, #1736): what a package's render half
+//! implements to draw in the renderer's frame without the renderer naming it.
+//!
+//! A feature is a [`RenderFeature`]. A package registers a **maker** for one
+//! (`flint_package::render::RenderFeatures`, on the player's `Registry` and
+//! the CLI's `Points`), and each host hands the renderer the made features
+//! in the launcher's package order through
+//! [`RendererConfig::features`](crate::RendererConfig::features), before its
+//! first pipeline is built. A host reaches one by type with
+//! [`SceneRenderer::feature`](crate::SceneRenderer::feature) /
+//! [`feature_mut`](crate::SceneRenderer::feature_mut); no host and no kernel
+//! crate names the type.
+//!
+//! What a feature brings, and where the core asks for it:
+//!
+//! | Point | What | Asked |
+//! |---|---|---|
+//! | [`KindAnswers`] | its draw kinds, each a table of answers every pass reads | once, at the renderer's build |
+//! | [`PlaceAt`] | where in the frame it records, a closed list ([`Place`]) | once |
+//! | [`build_pipelines`](RenderFeature::build_pipelines) | every pipeline it bakes the sample count into | `ScenePipelines::build`: at the build and every `set_msaa` |
+//! | [`bind_scene`](RenderFeature::bind_scene) | a scene's load | `SceneRenderer::bind_scene` |
+//! | [`prepare`](RenderFeature::prepare) | the frame's input ([`FeatureInputs`]) and the world, into its draw items | `SceneRenderer::prepare` |
+//! | [`camera`](RenderFeature::camera) | a camera's uniforms | each `encode_to` (each comic panel) |
+//! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass | at the place |
+//! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
+//! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
+//! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737) | a frame a host keeps, a replay |
+//! | [`knobs`](RenderFeature::knobs) / [`knob_mut`](RenderFeature::knob_mut) | its F4 rows, as descriptors | the render panel |
+//!
+//! **Every method is required.** None has a default body, so a feature that
+//! doesn't draw at a place still says so, as ADR 0118's selectors still say
+//! `None` for a kind that doesn't cast. **A new pass question is a new field
+//! of [`KindAnswers`]**, which has no `Default`: written as a struct literal,
+//! it won't compile in any feature until the feature answers it, the same
+//! guarantee as a match with no wildcard arm.
+//!
+//! The answers are read, not called: every pass's `Draw::Feature` arm reads
+//! a field of its kind's table (a pointer and a field read, no virtual call
+//! per item). Only `Own` calls the feature, once a run of items.
+//!
+//! **Bind groups** (section 5): a feature's pipelines that draw in a core
+//! pass, and its `AsMesh` items, use the core's layouts for group 0 (the
+//! transform, [`TransformUniforms`]) and group 2 (lights, shadow maps, the
+//! material sampler), both in [`FeatureLayouts`]; it owns groups 1 and 3. A
+//! feature that rebinds group 2 needn't put the lights back: the core
+//! rebinds them after every feature call in the scene pass.
+//!
+//! **Shaders** (section 7) come from [`crate::wgsl`], composed once at
+//! `build_pipelines`.
+
+use flint_core::EntityId;
+use flint_ecs::FlintWorld;
+use std::any::{Any, TypeId};
+use std::sync::Arc;
+
+pub use crate::pipeline::TransformUniforms;
+pub use crate::primitives::Vertex;
+pub use crate::scene_renderer::Blend;
+
+/// One package's render half (ADR 0141 section 1).
+pub trait RenderFeature: Any + Send {
+    /// The package's name: its capture section's key, its F4 section's
+    /// title, the prefix of its knobs.
+    fn name(&self) -> &'static str;
+
+    /// Its draw kinds and their answers (section 3). Read once, when the
+    /// renderer is built; a [`FeatureItem`] names one by its place here.
+    fn kinds(&self) -> &'static [KindAnswers];
+
+    /// Where in the frame it records (section 2), each with the label its
+    /// GPU timer scope or debug group takes. Read once.
+    fn places(&self) -> &'static [PlaceAt];
+
+    /// Build every pipeline it bakes the sample count into (section 5).
+    /// Called by `ScenePipelines::build`, at construction and at every
+    /// `set_msaa`: the only place it is told the sample count, so it can't
+    /// hold a pipeline an MSAA change skipped (#735).
+    fn build_pipelines(&mut self, cx: &PipelineCx<'_>);
+
+    /// What it keeps per view at the view's size (section 13), made for
+    /// each comic panel and swapped in with the panel's view by
+    /// [`swap_view`](Self::swap_view). `None`: nothing size-keyed.
+    fn new_view(&self) -> Option<Box<dyn Any + Send>>;
+
+    /// Trade its size-keyed state for `view`'s, one [`new_view`](Self::new_view)
+    /// made (a comic panel's, ADR 0120).
+    fn swap_view(&mut self, view: &mut Box<dyn Any + Send>);
+
+    /// A scene's load (`SceneRenderer::bind_scene`): read its components and
+    /// tables, build what it draws, forget the last scene's.
+    fn bind_scene(&mut self, cx: &mut BindCx<'_>, world: &FlintWorld);
+
+    /// The frame's input (section 6) and the world, into its draw items
+    /// ([`PrepareCx::push`]). Its items of the last frame are gone: a
+    /// feature that pushes none this frame draws none.
+    fn prepare(&mut self, cx: &mut PrepareCx<'_>, world: &FlintWorld, inputs: &FeatureInputs<'_>);
+
+    /// A camera's uniforms, before any pass draws through it: once each
+    /// `encode_to`, so each comic panel's camera writes its own.
+    fn camera(&mut self, cx: &CameraCx<'_>);
+
+    /// Record at one of its encoder places ([`Place::BeforeShadows`],
+    /// [`Place::AfterScene`], [`Place::OverFrame`]) into the frame's encoder,
+    /// inside the timer scope its [`PlaceAt::label`] names.
+    fn encode(&mut self, place: Place, cx: &mut EncodeCx<'_>);
+
+    /// Draw at one of its in-pass places ([`Place::InShadows`],
+    /// [`Place::Scene`]): what it draws there that is no item (grass, the
+    /// ocean). Its items are drawn by [`draw_items`](Self::draw_items).
+    fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>);
+
+    /// Draw its `items`, all of one kind and in the list's order, in a pass
+    /// that draws them itself: the scene pass, at the kind's band, and the
+    /// veils for a kind whose [`coverage`](KindAnswers::coverage) is `Own`.
+    fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]);
+
+    /// After the frame's submission: start a read-back (grass's blade count).
+    fn submitted(&mut self);
+
+    /// Its share of a captured frame's renderer state (section 9), as JSON
+    /// under its name; `None`: nothing a replay needs.
+    fn capture(&self) -> Option<serde_json::Value>;
+
+    /// Put back what [`capture`](Self::capture) wrote.
+    fn restore(&mut self, section: &serde_json::Value);
+
+    /// Its input this frame as data (section 9, #1737): what it read of
+    /// `inputs`, as JSON under its name in a capture's `inputs.json`
+    /// (`frame.features`) and description (`features.<name>.input`). Names
+    /// entities by name (`world`), never by id. `None`: none was lent, or
+    /// nothing a replay needs. Asked only of a frame a host keeps.
+    fn capture_input(
+        &self,
+        inputs: &FeatureInputs<'_>,
+        world: &FlintWorld,
+    ) -> Option<serde_json::Value>;
+
+    /// Its input again (section 9, #1737), owned, for a replay to lend
+    /// through `FrameInputs::features` as its package did: from what
+    /// [`capture_input`](Self::capture_input) wrote, or, from a capture
+    /// made before sections, the core's old fields
+    /// ([`InputSection::Legacy`]). Entities found by name in `world`.
+    /// `None`: it is off for the replayed frame.
+    fn restore_input(&self, section: InputSection<'_>, world: &FlintWorld) -> Option<OwnedInput>;
+
+    /// Its knobs (section 10): F4 rows, as descriptors.
+    fn knobs(&self) -> &'static [Knob];
+
+    /// One of its knobs to read or write, by [`Knob::key`].
+    fn knob_mut(&mut self, key: &str) -> Option<KnobMut<'_>>;
+}
+
+/// What makes a feature: the shape a package registers (never an instance,
+/// so each renderer gets its own).
+pub type MakeFeature = fn(&FeatureCx) -> Box<dyn RenderFeature>;
+
+/// What a maker is told about the host it makes a feature for.
+#[derive(Debug, Clone, Copy)]
+pub struct FeatureCx {
+    /// Which host: `"player"`, `"render"`, `"edit"`, `"test"`...
+    pub host: &'static str,
+}
+
+// ── Places ────────────────────────────────────────────────────────────
+
+/// Where in the frame a feature records (section 2). The list is closed,
+/// and each place is where the core's frame order already has one: a
+/// feature names its places and declares no inputs, outputs or order (ADR
+/// 0118 decision 3: no render graph).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// On the encoder, before the shadow pass (grass's scatter).
+    BeforeShadows,
+    /// Inside each shadow layer's pass, after the casters, once a view
+    /// ([`PassCx::view_proj`] is the light's).
+    InShadows,
+    /// Inside the scene pass, at a band.
+    Scene(Band),
+    /// After the scene pass and its tap, before the fog veil and the style
+    /// passes.
+    AfterScene,
+    /// Over the finished frame, after the post chain and the depth upscale,
+    /// where world lines draw ([`EncodeCx::target`] is the surface).
+    OverFrame,
+}
+
+impl Place {
+    /// Whether it records on the encoder rather than inside a pass.
+    pub fn on_encoder(self) -> bool {
+        match self {
+            Place::BeforeShadows | Place::AfterScene | Place::OverFrame => true,
+            Place::InShadows | Place::Scene(_) => false,
+        }
+    }
+}
+
+/// The scene pass's bands, in the order it draws them. The number is the
+/// rank inside the band, which the feature declares, so the order doesn't
+/// depend on the launcher's package list. The core keeps ranks for what it
+/// still draws itself ([`RESERVED_RANKS`]); no two kinds or places may share
+/// a band and rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Band {
+    /// First, before opaque meshes: terrain (10), grass (20).
+    Ground(u8),
+    /// The ocean phase: the ocean and water bodies (10).
+    Water(u8),
+    /// After the opaque static meshes, before billboards: skinned (10).
+    Opaque(u8),
+    /// After billboards and the grid, before the blended static meshes:
+    /// 2D sprites (10).
+    Sprites(u8),
+    /// After the blended static meshes: blended skinned (10), echoes (20),
+    /// particles (30).
+    Blended(u8),
+}
+
+impl Band {
+    /// Its rank inside the band.
+    pub fn rank(self) -> u8 {
+        match self {
+            Band::Ground(r)
+            | Band::Water(r)
+            | Band::Opaque(r)
+            | Band::Sprites(r)
+            | Band::Blended(r) => r,
+        }
+    }
+
+    /// The band, rank aside: 0 Ground .. 4 Blended.
+    pub fn index(self) -> usize {
+        match self {
+            Band::Ground(_) => 0,
+            Band::Water(_) => 1,
+            Band::Opaque(_) => 2,
+            Band::Sprites(_) => 3,
+            Band::Blended(_) => 4,
+        }
+    }
+
+    /// Its name, for messages.
+    pub fn name(self) -> &'static str {
+        ["Ground", "Water", "Opaque", "Sprites", "Blended"][self.index()]
+    }
+}
+
+/// The ranks the core still draws at itself, and what draws there: the
+/// features ADR 0141's moves take out of flint-render, one per PR. A move
+/// takes its rank with it.
+pub const RESERVED_RANKS: [(Band, &str); 8] = [
+    (Band::Ground(10), "heightmap chunks"),
+    (Band::Ground(20), "grass"),
+    (Band::Water(10), "the ocean"),
+    (Band::Opaque(10), "opaque skinned meshes"),
+    (Band::Sprites(10), "2D sprites"),
+    (Band::Blended(10), "blended skinned meshes"),
+    (Band::Blended(20), "echoes"),
+    (Band::Blended(30), "particle upload draws"),
+];
+
+/// One place a feature records at, and the label its GPU timer scope (an
+/// encoder place) or debug group (an in-pass place) takes. A label is
+/// unique in the frame: F2, RenderDoc, the pass knobs and the frame's
+/// description name the part by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceAt {
+    pub place: Place,
+    pub label: &'static str,
+}
+
+// ── Draw kinds ────────────────────────────────────────────────────────
+
+/// What every pass does with a kind's items (section 3). A plain struct
+/// with no `Default`: a feature writes it as a struct literal, so a new
+/// question (a new field) won't compile in any feature until answered.
+/// The questions describe the draw, not the pass that asks: `geometry` is
+/// one answer for the style mask, the selection mask and the style bounds,
+/// `coverage` one for the fog veil and the style veil.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindAnswers {
+    /// `Draw::kind`: GPU markers, the debug group, the description.
+    pub name: &'static str,
+    /// Where its items draw in the scene pass.
+    pub band: Band,
+    /// How its items are ordered for each camera.
+    pub sort: Sort,
+    /// Whether the camera's frustum culls its items by their bounds.
+    pub cull: Cull,
+    /// Whether its items are opaque (they write depth) or blended. An
+    /// item's own [`Blend`] must agree.
+    pub blend: Blends,
+    /// What the shadow pass draws an item as (its `casts_shadow` asked
+    /// first).
+    pub shadow: Redraw,
+    /// What the depth-matched passes draw it as: the style mask, the
+    /// selection mask, the style bounds.
+    pub geometry: Redraw,
+    /// An opaque mesh the style albedo draws (needs [`MeshRef::material`]).
+    pub albedo: bool,
+    /// How a blended item is veiled (the fog veil and the style veil).
+    pub coverage: Coverage,
+    /// It takes its entity's style id: masked, bounded, and left out of
+    /// the veil over its own style.
+    pub styled: bool,
+    /// The selection outline draws it.
+    pub selectable: bool,
+}
+
+/// How a kind's items are ordered for each camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    /// As the feature pushed them (particles' upload order).
+    Kept,
+    /// Back to front by their bounds' centre, stable.
+    BackToFront,
+}
+
+/// Whether the camera's frustum culls a kind's items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cull {
+    /// By [`FeatureItem::bounds`] (an item with none is never culled).
+    Bounds,
+    Never,
+}
+
+/// Whether a kind's items write depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blends {
+    Opaque,
+    Blended,
+}
+
+/// What a pass that redraws geometry draws an item as. `AsMesh` draws its
+/// [`MeshRef`] through the pass's own pipeline, as the core's meshes are,
+/// so the pass reaches into no feature. (`AsSkinned` comes with rig's move,
+/// #1744; `Own` with the first feature that needs it.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redraw {
+    None,
+    AsMesh,
+}
+
+/// How a blended item is veiled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// Not at all: it covers nothing the veils need to know.
+    None,
+    /// The feature draws its coverage through
+    /// [`draw_items`](RenderFeature::draw_items) with
+    /// [`PassKind::FogVeil`] and [`PassKind::StyleVeil`], over the core's
+    /// texels ([`crate::wgsl::FOG_VEIL`], [`crate::wgsl::COVERAGE`]) and
+    /// into [`targets`]' states.
+    Own,
+}
+
+/// Which kind of a feature an item is: its place in
+/// [`RenderFeature::kinds`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KindId(pub u16);
+
+/// One draw a feature pushes at [`prepare`](RenderFeature::prepare).
+#[derive(Clone)]
+pub struct FeatureItem {
+    /// Who it draws: the style mask, the veil, the selection and the
+    /// replay's controls ask.
+    pub entity: Option<EntityId>,
+    /// How its colour goes on: [`Blend::Opaque`] for an opaque kind, any
+    /// other for a blended one.
+    pub blend: Blend,
+    /// Whether it casts (asked only when its kind's `shadow` isn't `None`).
+    pub casts_shadow: bool,
+    /// The feature's own draw number, handed back in [`FeatureDraw::index`].
+    pub index: u32,
+    /// Its geometry, for an answer that reads "as a mesh".
+    pub mesh: Option<MeshRef>,
+    /// Its world bounds: the frustum cull, the shadow layers' cull, the
+    /// style bounds and the back-to-front sort.
+    pub bounds: Option<Aabb>,
+}
+
+/// A world box, min then max.
+pub type Aabb = ([f32; 3], [f32; 3]);
+
+/// The handles a pass needs to draw geometry it doesn't own (`Arc`s, never
+/// buffers of its own: ADR 0118's no-allocation rule). Its vertices are
+/// [`Vertex`], its indices `u32`.
+#[derive(Clone)]
+pub struct MeshRef {
+    pub vertex: Arc<wgpu::Buffer>,
+    pub index: Arc<wgpu::Buffer>,
+    pub index_count: u32,
+    /// Its model matrix: the shadow pass writes it into its own slots.
+    pub model: [[f32; 4]; 4],
+    /// Group 0 in the core's transform layout, which the feature writes
+    /// at [`camera`](RenderFeature::camera).
+    pub transform: Arc<wgpu::BindGroup>,
+    /// Group 1 in the core's material layout, for the style albedo.
+    pub material: Option<Arc<wgpu::BindGroup>>,
+    /// Both faces cast (glTF `doubleSided`).
+    pub double_sided: bool,
+}
+
+/// One of a feature's draws as a pass hands it back.
+pub struct FeatureDraw {
+    /// Its kind.
+    pub kind: KindId,
+    /// The feature's own draw number ([`FeatureItem::index`]).
+    pub index: u32,
+    pub mesh: Option<MeshRef>,
+    pub bounds: Option<Aabb>,
+    /// Which feature, in the renderer's list.
+    pub(crate) feature: u16,
+    /// Its kind's slot in the draw list (every feature's kinds, in order).
+    pub(crate) slot: u16,
+    /// Its kind's answers, read by every pass's arm.
+    pub(crate) answers: &'static KindAnswers,
+    /// Its squared distance from this camera, for `Sort::BackToFront`.
+    pub(crate) sort_depth: f32,
+}
+
+impl FeatureDraw {
+    /// Its kind's answers.
+    pub fn answers(&self) -> &'static KindAnswers {
+        self.answers
+    }
+}
+
+// ── Passes and their contexts ─────────────────────────────────────────
+
+/// The pass a [`draw_items`](RenderFeature::draw_items) call draws in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    /// The scene pass, at the kind's band: HDR, the scene's sample count,
+    /// the scene's depth.
+    Scene,
+    /// The fog veil ([`targets::fog_veil`]): single-sample, the scene's
+    /// depth read-only.
+    FogVeil,
+    /// The style veil ([`targets::style_veil`]): single-sample, the scene's
+    /// depth read-only.
+    StyleVeil,
+}
+
+/// The core's three shared layouts a feature's pipelines take groups 0 and
+/// 2 from (and 1, for a material its items lend the albedo).
+#[derive(Clone, Copy)]
+pub struct FeatureLayouts<'a> {
+    pub transform: &'a wgpu::BindGroupLayout,
+    pub material: &'a wgpu::BindGroupLayout,
+    pub lights: &'a wgpu::BindGroupLayout,
+}
+
+/// What [`build_pipelines`](RenderFeature::build_pipelines) builds against.
+pub struct PipelineCx<'a> {
+    pub device: &'a wgpu::Device,
+    /// The scene pass's colour format ([`crate::HDR_FORMAT`]).
+    pub format: wgpu::TextureFormat,
+    /// The scene pass's sample count: 1 or 4.
+    pub samples: u32,
+    pub layouts: FeatureLayouts<'a>,
+}
+
+impl PipelineCx<'_> {
+    /// The scene pass's depth state for an opaque draw (writes, `Less`)
+    /// or a blended one (tests only).
+    pub fn scene_depth(&self, writes: bool) -> wgpu::DepthStencilState {
+        targets::depth(writes)
+    }
+
+    /// The scene pass's multisample state.
+    pub fn multisample(&self) -> wgpu::MultisampleState {
+        wgpu::MultisampleState {
+            count: self.samples,
+            ..Default::default()
+        }
+    }
+
+    /// The key a feature's pipelines are kept under in
+    /// [`crate::pipeline_cache`] (#911): the format and the sample count.
+    pub fn cache_key(&self) -> (wgpu::TextureFormat, u32) {
+        (self.format, self.samples)
+    }
+}
+
+/// The target states of the passes a feature draws into besides the scene.
+pub mod targets {
+    /// The scene's depth format (every scene pass and both veils).
+    pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+    /// The scene's depth: `Less`, written by an opaque draw.
+    pub fn depth(writes: bool) -> wgpu::DepthStencilState {
+        wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(writes),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }
+    }
+
+    /// The fog veil's colour target (#513): `fog_veil_texel` /
+    /// `fog_veil_light_texel` "over" blended into its `Rgba16Float`.
+    /// Draw against [`depth`]`(false)`, single-sample.
+    pub fn fog_veil() -> wgpu::ColorTargetState {
+        wgpu::ColorTargetState {
+            format: crate::scene_renderer::FOG_VEIL_FORMAT,
+            blend: Some(crate::scene_renderer::FOG_VEIL_BLEND),
+            write_mask: wgpu::ColorWrites::ALL,
+        }
+    }
+
+    /// The style veil's colour target (#290): `style_veil_texel`,
+    /// premultiplied, red only, into its `R8Unorm`. Draw against
+    /// [`depth`]`(false)`, single-sample.
+    pub fn style_veil() -> wgpu::ColorTargetState {
+        wgpu::ColorTargetState {
+            format: crate::style_mask::VEIL_FORMAT,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::RED,
+        }
+    }
+}
+
+/// What [`bind_scene`](RenderFeature::bind_scene) loads with.
+pub struct BindCx<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub layouts: FeatureLayouts<'a>,
+    /// The project and the scene's folder, which find the files a
+    /// component names.
+    pub assets: &'a flint_core::project::AssetScope,
+}
+
+/// What [`prepare`](RenderFeature::prepare) pushes its items into.
+pub struct PrepareCx<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub layouts: FeatureLayouts<'a>,
+    pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
+}
+
+impl PrepareCx<'_> {
+    /// One draw of this frame, of `kind`. Out of range, or an opaque kind
+    /// given a blend (or the other way about), it is refused with a
+    /// warning in debug builds and dropped.
+    pub fn push(&mut self, kind: KindId, item: FeatureItem) {
+        self.sink.push(kind, item);
+    }
+}
+
+/// A camera's uniforms, at each `encode_to`.
+pub struct CameraCx<'a> {
+    pub queue: &'a wgpu::Queue,
+    pub view_proj: [[f32; 4]; 4],
+    pub camera_pos: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    /// The debug view (`DebugMode::as_u32`): 0 lit.
+    pub debug_mode: u32,
+    /// Whether a shader tonemaps itself (1: no HDR chain).
+    pub tonemapping: u32,
+}
+
+/// An encoder place's recording.
+pub struct EncodeCx<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// At [`Place::OverFrame`]: the finished frame, in [`target_format`](Self::target_format).
+    pub target: Option<&'a wgpu::TextureView>,
+    pub target_format: wgpu::TextureFormat,
+    /// The frame's single-sample depth: the scene's at `AfterScene`, the
+    /// surface's at `OverFrame`; `None` before the shadows.
+    pub depth: Option<&'a wgpu::TextureView>,
+}
+
+/// A pass a feature draws into: its place's or its items'.
+pub struct PassCx<'p, 'e> {
+    pub pass: &'p mut wgpu::RenderPass<'e>,
+    /// Group 2, the lights: bound for the scene pass already.
+    pub lights: &'p wgpu::BindGroup,
+    /// The view the pass draws through: the camera's, or at
+    /// [`Place::InShadows`] the shadow view's.
+    pub view_proj: [[f32; 4]; 4],
+    /// At [`Place::InShadows`]: the shadow map layer (the sun's cascades
+    /// 0-2, the spot 3, the point 4).
+    pub shadow_layer: Option<usize>,
+}
+
+// ── Inputs ────────────────────────────────────────────────────────────
+
+/// A feature's input as a replay holds it: owned, lent to the frame by
+/// [`FeatureInputs::give_owned`].
+pub type OwnedInput = Box<dyn Any + Send + Sync>;
+
+/// Where a replay reads a feature's input from
+/// ([`RenderFeature::restore_input`]).
+#[derive(Clone, Copy, Debug)]
+pub enum InputSection<'a> {
+    /// The section its [`capture_input`](RenderFeature::capture_input)
+    /// wrote.
+    Written(&'a serde_json::Value),
+    /// A capture made before features had sections (its `frame` table has
+    /// no `features`): the frame's inputs as the core's fields held them,
+    /// for a feature that moved out of one (the ocean's `ocean_tint`,
+    /// grass's `grass_time`) to read them from. ADR 0141 section 9 keeps
+    /// it until a version removes it.
+    Legacy(&'a crate::frame_replay::FrameInputsState),
+}
+
+/// How many features' inputs a frame holds.
+pub const MAX_FEATURE_INPUTS: usize = 16;
+
+/// Each feature's input this frame, by type (section 6): what a package
+/// lends in its `Subsystem::frame_inputs`, read by its feature's
+/// [`prepare`](RenderFeature::prepare). A fixed array on the stack, so a
+/// frame allocates nothing for it. Absent: the feature is off for the
+/// frame, and nothing a host forgot lingers (ADR 0118's rule).
+#[derive(Clone, Copy)]
+pub struct FeatureInputs<'a> {
+    slots: [Option<(TypeId, &'a (dyn Any + Sync))>; MAX_FEATURE_INPUTS],
+}
+
+impl Default for FeatureInputs<'_> {
+    fn default() -> Self {
+        Self {
+            slots: [None; MAX_FEATURE_INPUTS],
+        }
+    }
+}
+
+impl std::fmt::Debug for FeatureInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeatureInputs")
+            .field("given", &self.slots.iter().flatten().count())
+            .finish()
+    }
+}
+
+impl<'a> FeatureInputs<'a> {
+    /// Lend `input` for the frame. A type given twice replaces the first
+    /// (a panic in debug builds); past [`MAX_FEATURE_INPUTS`] it is dropped
+    /// with a warning.
+    pub fn give<T: Any + Sync>(&mut self, input: &'a T) {
+        self.lend(TypeId::of::<T>(), std::any::type_name::<T>(), input);
+    }
+
+    /// Lend an input a replay made ([`RenderFeature::restore_input`]): by
+    /// the type inside the box, as [`give`](Self::give) lends a typed one.
+    pub fn give_owned(&mut self, input: &'a OwnedInput) {
+        let input: &'a (dyn Any + Send + Sync) = &**input;
+        // The type inside, read through the vtable (never the box's own)
+        let id = (input as &dyn Any).type_id();
+        self.lend(id, "a replayed input", input);
+    }
+
+    fn lend(&mut self, id: TypeId, name: &str, input: &'a (dyn Any + Sync)) {
+        if let Some(slot) = self.slots.iter_mut().flatten().find(|(t, _)| *t == id) {
+            debug_assert!(false, "a feature input of type {name} was given twice");
+            slot.1 = input;
+            return;
+        }
+        match self.slots.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => *slot = Some((id, input)),
+            None => tracing::warn!(
+                "more than {MAX_FEATURE_INPUTS} feature inputs in a frame: {name} dropped"
+            ),
+        }
+    }
+
+    /// The input of type `T`, if one was lent this frame.
+    pub fn get<T: Any>(&self) -> Option<&'a T> {
+        let id = TypeId::of::<T>();
+        self.slots
+            .iter()
+            .flatten()
+            .find(|(t, _)| *t == id)
+            .and_then(|(_, v)| (*v as &dyn Any).downcast_ref::<T>())
+    }
+
+    /// How many inputs were lent.
+    pub fn len(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+// ── Knobs ─────────────────────────────────────────────────────────────
+
+/// One of a feature's knobs (section 10): a row of its F4 section, as the
+/// post effects' descriptors are rows of theirs (#741).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Knob {
+    /// Its key inside the feature (`density`); spelled `<feature>.<key>`
+    /// outside it.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: KnobKind,
+    /// The slider's range (a number's).
+    pub range: (f32, f32),
+    pub help: &'static str,
+}
+
+/// A knob's kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobKind {
+    Bool,
+    F32,
+    U32,
+    Rgb,
+}
+
+/// A knob's value, to read or write in place.
+pub enum KnobMut<'a> {
+    Bool(&'a mut bool),
+    F32(&'a mut f32),
+    U32(&'a mut u32),
+    Rgb(&'a mut [f32; 3]),
+}
+
+/// A knob's value, held apart from the feature (the render panel's mirror).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KnobValue {
+    Bool(bool),
+    F32(f32),
+    U32(u32),
+    Rgb([f32; 3]),
+}
+
+impl KnobMut<'_> {
+    /// What it holds now.
+    pub fn get(&self) -> KnobValue {
+        match self {
+            KnobMut::Bool(v) => KnobValue::Bool(**v),
+            KnobMut::F32(v) => KnobValue::F32(**v),
+            KnobMut::U32(v) => KnobValue::U32(**v),
+            KnobMut::Rgb(v) => KnobValue::Rgb(**v),
+        }
+    }
+
+    /// Write `value`; one of another kind is left out, and `false` says so.
+    pub fn set(self, value: KnobValue) -> bool {
+        match (self, value) {
+            (KnobMut::Bool(v), KnobValue::Bool(x)) => *v = x,
+            (KnobMut::F32(v), KnobValue::F32(x)) => *v = x,
+            (KnobMut::U32(v), KnobValue::U32(x)) => *v = x,
+            (KnobMut::Rgb(v), KnobValue::Rgb(x)) => *v = x,
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Ocean(f32);
+    struct Grass(u32);
+
+    #[test]
+    fn inputs_are_found_by_type_and_absent_ones_are_none() {
+        let (ocean, grass) = (Ocean(0.5), Grass(7));
+        let mut inputs = FeatureInputs::default();
+        assert!(inputs.get::<Ocean>().is_none());
+        inputs.give(&ocean);
+        inputs.give(&grass);
+        assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.5));
+        assert_eq!(inputs.get::<Grass>().map(|g| g.0), Some(7));
+        assert_eq!(inputs.len(), 2);
+        // A copy is the same lending
+        let copy = inputs;
+        assert_eq!(copy.get::<Grass>().map(|g| g.0), Some(7));
+    }
+
+    #[test]
+    fn a_replayed_input_is_found_by_the_type_inside_its_box() {
+        let owned: OwnedInput = Box::new(Ocean(0.25));
+        let mut inputs = FeatureInputs::default();
+        inputs.give_owned(&owned);
+        assert_eq!(inputs.get::<Ocean>().map(|o| o.0), Some(0.25));
+        assert!(inputs.get::<OwnedInput>().is_none());
+        assert!(inputs.get::<Grass>().is_none());
+    }
+
+    #[test]
+    fn reserved_ranks_are_distinct() {
+        for (i, (a, _)) in RESERVED_RANKS.iter().enumerate() {
+            for (b, _) in &RESERVED_RANKS[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+}

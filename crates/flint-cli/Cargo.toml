@@ -178,6 +178,8 @@ toml = { workspace = true }
 
 [dev-dependencies]
 naga ={ version = "30.0.2", features = ["wgsl-in"] }
+# The test swatch a launcher's package registers (`tests/render_feature_cli.rs`, #1736)
+flint-render = { workspace = true, features = ["test-support"] }
 # A JSON Schema validator, for the test that `flint schema --format json-schema`
 # describes every example scene (#684). Tests only.
 boon = "0.6"
@@ -208,6 +210,11 @@ flint-procgen-ai = { workspace = true }
 # so its `main` is its own
 [[test]]
 name = "cli_extension"
+harness = false
+
+# A launcher whose package registers a render feature (#1736), its `main` its own
+[[test]]
+name = "render_feature_cli"
 harness = false
 
 # Built-in shader modules and frame acquisition go through flint-render's
