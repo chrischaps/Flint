@@ -120,6 +120,15 @@ mod tests {
             held += 1;
         }
         assert!(held >= 27, "only {held} described defaults found");
+        // Every grass key a reader takes is a field here (#1788), so
+        // `flint render --set`, `flint schema` and `flint check` know it
+        for field in GrassConfig::fields() {
+            let described = fields
+                .get(&field)
+                .and_then(|f| f["description"].as_str())
+                .unwrap_or_else(|| panic!("the schema has no `{field}`"));
+            assert!(described.contains("(default "), "{field}: {described}");
+        }
     }
 
     #[test]
