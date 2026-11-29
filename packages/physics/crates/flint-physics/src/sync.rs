@@ -1229,9 +1229,19 @@ impl PhysicsSync {
             }
         }
 
-        // The fixed colliders changed (a nav grid looks again)
+        // The fixed colliders changed (a nav grid looks again), where the
+        // body's colliders are: each joined or left the fixed set
         if was_fixed != is_fixed {
-            physics.touch_static();
+            let region = physics.rigid_body_set.get(handle).and_then(|body| {
+                body.colliders()
+                    .iter()
+                    .filter_map(|c| physics.collider_set.get(*c))
+                    .map(|c| c.compute_aabb())
+                    .reduce(|a, b| a.merged(&b))
+            });
+            if let Some(region) = region {
+                physics.touch_static(region);
+            }
         }
         // A dynamic body's `mesh` is a hull, and a 2D box is thin: the
         // collider again, for what the body now is
