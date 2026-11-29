@@ -398,6 +398,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
             { "name": "audio", "line": "audio = false" },
             { "name": "first-person", "line": "first-person = false" },
             { "name": "flipbook", "line": "flipbook = false" },
+            { "name": "panels", "line": "panels = false" },
             { "name": "particles", "line": "particles = false" },
             { "name": "procgen", "line": "procgen = false" },
             { "name": "rig", "line": "rig = false" },
@@ -430,7 +431,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     set_packages(
         &game,
         "procgen = false\nanimation = false\nflipbook = false\nparticles = false\n\
-         rig = false\nterrain = false\nfirst-person = false\naudio = false\n",
+         rig = false\nterrain = false\nfirst-person = false\naudio = false\npanels = false\n",
     );
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     assert_eq!(doc["leave_out"], serde_json::json!([]), "{doc:#}");
@@ -438,8 +439,8 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(o.status.success(), "{}", said(&o));
     assert!(
         stdout(&o).contains(
-            "left out  animation, audio, first-person, flipbook, particles, procgen, rig, terrain, \
-             ai, living, music, rhythm, vehicle"
+            "left out  animation, audio, first-person, flipbook, panels, particles, procgen, rig, \
+             terrain, ai, living, music, rhythm, vehicle"
         ),
         "{}",
         said(&o)
@@ -491,6 +492,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "debug-hud",
             "first-person",
             "flipbook",
+            "panels",
             "particles",
             "physics",
             "procgen",
@@ -500,7 +502,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
         "{doc:#}"
     );
     // The launcher (#1552): the kernel, then the packages with a part in
-    // the player (debug-hud, animation, flipbook, particles, rig and terrain are
+    // the player (debug-hud, animation, flipbook, panels, particles, rig and terrain are
     // standard: in unless set false)
     assert_eq!(
         doc["launcher"]["packages"],
@@ -511,6 +513,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "debug-hud",
             "first-person",
             "flipbook",
+            "panels",
             "particles",
             "physics",
             "procgen",
@@ -534,7 +537,8 @@ fn build_dry_run_names_a_launcher_holding_only_the_listed_package() {
     set_packages(
         &game,
         "procgen = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
-         particles = false\nphysics = false\nrig = false\nterrain = false\nfirst-person = false\naudio = false\n",
+         particles = false\nphysics = false\nrig = false\nterrain = false\nfirst-person = false\naudio = false\n\
+         panels = false\n",
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));

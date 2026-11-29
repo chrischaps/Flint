@@ -253,7 +253,7 @@ impl WaterRenderer {
             + self.grab.depth.as_ref().map_or(0, |d| bytes_of(&d.0))
     }
 
-    /// Trade this view's grab for a panel's (`panels::ViewSlot`).
+    /// Trade this view's grab for a panel's (`views::ViewSlot`).
     pub(crate) fn swap_grab(&mut self, other: &mut OceanGrab) {
         std::mem::swap(&mut self.grab, other);
     }

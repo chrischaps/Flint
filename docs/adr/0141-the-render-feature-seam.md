@@ -575,6 +575,26 @@ A feature's own size-keyed state rides in the `ViewSlot`. Each feature's
 ("a new size-keyed field goes in `ViewSlot`") becomes the same rule for a
 feature.
 
+**As built (#1739).** `flint_render::view_composer::ViewComposer` has six
+required methods: `name`, `page_pass` (the page's pass in a description,
+`Panels`), `bind_scene` (the scene's top-level tables and a `Looks`, the
+scene's `[post_process]` a view's look is laid over), `lay_out` (how many
+views this frame; 0 is the one view), `view(i)` (name, size, camera, its
+own resolved look) and `picture` / `compose` (what the page reads of each
+picture, made once with it, and the page itself over the frame). A host
+hands it to `RendererConfig::composer`, made from
+`Registry::view_composer` through `RenderFeatures::composer`, and calls
+`SceneRenderer::bind_scene_views(tables, scene, base)` where it used to
+call `set_panels`; a package edits it with
+`edit_views::<T, _>(|composer, looks| ..)`, which is how the panels
+package's subsystem takes its script module's commands. The core keeps
+the drawing (`scene_renderer/views.rs`: the `ViewSlot`s, the kept views by
+name, the submissions, the description and the page's tap). The panels
+crate has no `render` feature, unlike section 12's rule: nothing reads a
+`[panels]` table without drawing it (`flint check` reads the schema), so
+flint-render is a plain dependency. A whole-frame panel still draws the
+frame byte for byte, and with no composer every golden is byte-identical.
+
 ### 14. The package map, and every feature walked through the seam
 
 | Package | Takes | Tier |

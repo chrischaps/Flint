@@ -153,6 +153,9 @@ impl PlayerApp {
                 sample_count: self.launch.msaa_sample_count,
                 // The packages' render features (ADR 0141, #1736)
                 features: crate::packages::registry().render_features().make("player"),
+                composer: crate::packages::registry()
+                    .render_features()
+                    .composer("player"),
                 ..Default::default()
             },
         );

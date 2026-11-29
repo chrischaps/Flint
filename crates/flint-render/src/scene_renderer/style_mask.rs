@@ -118,7 +118,7 @@ impl StyleMaskState {
             .map(|p| (p.draw_buffer_bytes(), p.last_draws()))
     }
 
-    /// Trade this view's passes for a panel's (`panels::ViewSlot`).
+    /// Trade this view's passes for a panel's (`views::ViewSlot`).
     pub(crate) fn swap_passes(&mut self, other: &mut StylePasses) {
         std::mem::swap(&mut self.passes, other);
     }

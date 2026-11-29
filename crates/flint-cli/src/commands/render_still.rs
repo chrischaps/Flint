@@ -160,6 +160,10 @@ pub(super) fn render_still(
             sample_count: args.shading.msaa,
             // The run's packages' render features (ADR 0141, #1736)
             features: flint_package::render::RenderFeatures::from_points(crate::points(), "render"),
+            composer: flint_package::render::RenderFeatures::composer_from_points(
+                crate::points(),
+                "render",
+            ),
         },
     );
     drop(made);

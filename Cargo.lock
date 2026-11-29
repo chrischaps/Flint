@@ -2013,6 +2013,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-panels"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-schema",
+ "flint-script",
+ "image",
+ "pollster",
+ "rhai",
+ "toml",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-particles"
 version = "0.1.0"
 dependencies = [
@@ -2093,6 +2113,7 @@ dependencies = [
  "flint-living",
  "flint-music",
  "flint-package",
+ "flint-panels",
  "flint-particles",
  "flint-physics",
  "flint-pixels",
