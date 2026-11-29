@@ -9,7 +9,11 @@
 //! passes as spreads (`GpuTimer::tally`, in the shape `flint render
 //! --gpu-time-json` writes, `GpuSpread::to_json`), the hitch counts, and the
 //! machine (adapter, backend, present mode, size, build profile, commit), so
-//! `scripts/perf-compare.py` can refuse to compare unlike runs.
+//! `scripts/perf-compare.py` can refuse to compare unlike runs. A run with
+//! pass knobs (#1317) names them in `pass_knobs` (#1429), which the compare
+//! refuses to put beside a run without them, and the GPU memory at the exit
+//! is `gpu_memory`, the `[perf] GPU memory at exit` line's figures, which is
+//! printed from it ([`GpuMemory::words`]).
 //!
 //! The field names are held by `the_report_keeps_its_field_names`: a reader
 //! keys on them, so a change is a `version` bump.
@@ -140,6 +144,9 @@ pub(crate) struct ExitNumbers {
     pub gpu: Option<GpuMean>,
     /// What the renderer created and wrote on the GPU, a frame's mean (#1091)
     pub gpu_objects: GpuObjects,
+    /// What the renderer holds on the GPU as the run ends (#1091, #1429);
+    /// `None` with no renderer
+    pub gpu_memory: Option<GpuMemory>,
 }
 
 /// The GPU objects the renderer created and what it wrote, a frame's mean
@@ -160,6 +167,62 @@ pub(crate) struct GpuObjects {
     /// Buffer and texture writes, and their KB
     pub writes: f64,
     pub write_kb: f64,
+}
+
+/// The GPU memory the renderer holds, in MB (2^20 bytes), by the classes
+/// `flint_render::gpu_counts::GpuMemory` walks, and the device's own
+/// totals where wgpu tracks them (Vulkan, DX12; not the web). The exit
+/// line, `--perf`'s `gpu mem` part and the report's `gpu_memory` are all
+/// [`GpuMemory::words`] of one of these, so they say one thing (#1429).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub(crate) struct GpuMemory {
+    /// Every texture class together
+    pub textures_mb: f64,
+    pub scene_targets_mb: f64,
+    pub style_targets_mb: f64,
+    pub shadow_maps_mb: f64,
+    pub model_textures_mb: f64,
+    pub glyph_atlases_mb: f64,
+    pub meshes_mb: f64,
+    /// wgpu-hal's live buffer and texture memory, `None` where it has none
+    pub device_buffers_mb: Option<f64>,
+    pub device_textures_mb: Option<f64>,
+}
+
+impl GpuMemory {
+    pub(crate) fn of(m: &flint_render::gpu_counts::GpuMemory, device: Option<(u64, u64)>) -> Self {
+        let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        Self {
+            textures_mb: mb(m.textures()),
+            scene_targets_mb: mb(m.scene_targets),
+            style_targets_mb: mb(m.style_targets),
+            shadow_maps_mb: mb(m.shadow_maps),
+            model_textures_mb: mb(m.model_textures),
+            glyph_atlases_mb: mb(m.glyph_atlases),
+            meshes_mb: mb(m.mesh_buffers),
+            device_buffers_mb: device.map(|(b, _)| mb(b)),
+            device_textures_mb: device.map(|(_, t)| mb(t)),
+        }
+    }
+
+    /// `textures 84.2 MB (scene 40.1 style 8.0 shadow 16.0 model 20.1
+    /// glyph 0.0) meshes 3.1 MB device 12.0/96.3 MB`
+    pub(crate) fn words(&self) -> String {
+        let mut words = format!(
+            "textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB",
+            self.textures_mb,
+            self.scene_targets_mb,
+            self.style_targets_mb,
+            self.shadow_maps_mb,
+            self.model_textures_mb,
+            self.glyph_atlases_mb,
+            self.meshes_mb
+        );
+        if let (Some(buffers), Some(textures)) = (self.device_buffers_mb, self.device_textures_mb) {
+            words.push_str(&format!(" device {buffers:.1}/{textures:.1} MB"));
+        }
+        words
+    }
 }
 
 /// The F2 overlay's draw figures, a frame's mean.
@@ -187,8 +250,8 @@ impl ExitNumbers {
     }
 
     /// The `[perf]` lines after the first (which carries fields of its own
-    /// and is said by `print_exit_report`): dt, present, draws, GPU. `note`
-    /// follows the GPU time (`gpu_vsync_note`).
+    /// and is said by `print_exit_report`): dt, present, draws, GPU objects,
+    /// GPU time, GPU memory. `note` follows the GPU time (`gpu_vsync_note`).
     pub(crate) fn lines(&self, note: &str) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(dt) = &self.dt {
@@ -213,6 +276,9 @@ impl ExitNumbers {
                 g.mean_ms, g.frames
             ));
         }
+        if let Some(m) = &self.gpu_memory {
+            lines.push(format!("[perf] GPU memory at exit: {}", m.words()));
+        }
         lines
     }
 }
@@ -224,6 +290,11 @@ pub(crate) struct PerfReport {
     pub version: u32,
     pub written_by: &'static str,
     pub scene: String,
+    /// What `--skip-pass` / `--repeat-pass` did to the frame (#1317), as
+    /// `PassKnobs::describe` words it (`repeating SSAO x4`); absent for a
+    /// run that drew the game's frame (#1429)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_knobs: Option<String>,
     pub machine: Machine,
     /// The first `[perf]` line: frames after the start, their mean
     pub run: Run,
@@ -234,6 +305,9 @@ pub(crate) struct PerfReport {
     pub draws: Draws,
     /// The GPU objects created and writes, a frame's mean (#1091)
     pub gpu_objects: GpuObjects,
+    /// The GPU memory at the exit, the `[perf] GPU memory at exit` line's
+    /// figures (#1429); `null` with no renderer
+    pub gpu_memory: Option<GpuMemory>,
     pub cpu: Cpu,
     pub gpu: Option<Gpu>,
     pub hitches: Hitches,
@@ -384,12 +458,14 @@ impl PerfReport {
             version: VERSION,
             written_by: "flint-player",
             scene,
+            pass_knobs: None,
             machine,
             run,
             frame: numbers.present.as_ref().map(SpreadJson::from),
             dt: numbers.dt.as_ref().map(SpreadJson::from),
             draws: numbers.draws,
             gpu_objects: numbers.gpu_objects,
+            gpu_memory: numbers.gpu_memory,
             cpu: RunTotals::default().cpu(&[]),
             gpu: None,
             hitches: Hitches::default(),
@@ -448,7 +524,24 @@ impl super::PlayerApp {
                     write_kb: avg(g.write_bytes + g.texture_write_bytes) / 1024.0,
                 }
             },
+            gpu_memory: match (&self.scene_renderer, &self.render_context) {
+                (Some(r), Some(ctx)) => Some(GpuMemory::of(
+                    &r.gpu_memory(),
+                    flint_render::gpu_counts::device_memory(&ctx.device),
+                )),
+                _ => None,
+            },
         })
+    }
+
+    /// The pass knobs the run drew with, in `PassKnobs::describe`'s words
+    /// (#1429): the renderer's, else the launch's; `None` for none.
+    fn report_pass_knobs(&self) -> Option<String> {
+        let knobs = match &self.scene_renderer {
+            Some(r) => r.pass_knobs(),
+            None => self.launch.pass_knobs.as_ref(),
+        }?;
+        Some(knobs.describe()).filter(|words| !words.is_empty())
     }
 
     /// The machine the run is on, as far as the player can say.
@@ -523,6 +616,7 @@ impl super::PlayerApp {
         };
         let scene = self.core.scene_path.clone();
         let mut report = PerfReport::new(numbers, scene, run, self.report_machine());
+        report.pass_knobs = self.report_pass_knobs();
         if let Some(to) = &self.stats.report {
             report.cpu = to.totals.cpu(self.stats.perf.script_names());
         }
@@ -608,6 +702,16 @@ mod tests {
                 write_kb: 27.4,
                 ..Default::default()
             },
+            gpu_memory: Some(GpuMemory {
+                textures_mb: 113.94,
+                scene_targets_mb: 22.9,
+                shadow_maps_mb: 64.0,
+                model_textures_mb: 27.04,
+                meshes_mb: 5.6,
+                device_buffers_mb: Some(9.1),
+                device_textures_mb: Some(125.3),
+                ..Default::default()
+            }),
         }
     }
 
@@ -623,6 +727,7 @@ mod tests {
             fps: 1000.0 / n.mean_ms(),
         };
         let mut r = PerfReport::new(&n, "a.scene.toml".into(), run, Machine::default());
+        r.pass_knobs = Some("repeating SSAO x4".into());
         r.gpu = Some(Gpu {
             mean_ms: 2.345,
             timed_frames: 118,
@@ -670,6 +775,7 @@ mod tests {
             "version",
             "written_by",
             "scene",
+            "pass_knobs",
             "machine",
             "machine.adapter",
             "machine.backend",
@@ -726,6 +832,16 @@ mod tests {
             "gpu_objects.frames_creating",
             "gpu_objects.writes",
             "gpu_objects.write_kb",
+            "gpu_memory",
+            "gpu_memory.textures_mb",
+            "gpu_memory.scene_targets_mb",
+            "gpu_memory.style_targets_mb",
+            "gpu_memory.shadow_maps_mb",
+            "gpu_memory.model_textures_mb",
+            "gpu_memory.glyph_atlases_mb",
+            "gpu_memory.meshes_mb",
+            "gpu_memory.device_buffers_mb",
+            "gpu_memory.device_textures_mb",
             "cpu",
             "cpu.frames",
             "cpu.work_ms",
@@ -835,6 +951,59 @@ mod tests {
             r["gpu"]["timed_frames"]
         )));
         assert!((r["run"]["mean_ms"].as_f64().unwrap() - 2000.0 / 120.0).abs() < 1e-9);
+        // The GPU memory at exit (#1429): the line is the report's figures
+        let m = &r["gpu_memory"];
+        let f = |k: &str| m[k].as_f64().unwrap();
+        assert_eq!(
+            lines[5],
+            format!(
+                "[perf] GPU memory at exit: textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB device {:.1}/{:.1} MB",
+                f("textures_mb"),
+                f("scene_targets_mb"),
+                f("style_targets_mb"),
+                f("shadow_maps_mb"),
+                f("model_textures_mb"),
+                f("glyph_atlases_mb"),
+                f("meshes_mb"),
+                f("device_buffers_mb"),
+                f("device_textures_mb")
+            )
+        );
+        assert_eq!(
+            lines[5],
+            "[perf] GPU memory at exit: textures 113.9 MB (scene 22.9 style 0.0 shadow 64.0 model 27.0 glyph 0.0) meshes 5.6 MB device 9.1/125.3 MB"
+        );
+    }
+
+    /// A run with no pass knobs has no `pass_knobs` key at all (#1429): the
+    /// compare reads its absence as the game's frame
+    #[test]
+    fn a_run_without_knobs_writes_no_knobs_key() {
+        let n = numbers();
+        let run = Run {
+            exit_after_s: None,
+            skip_s: 2.0,
+            frame_step_s: None,
+            frames: n.frames,
+            secs: n.secs,
+            mean_ms: n.mean_ms(),
+            fps: 1000.0 / n.mean_ms(),
+        };
+        let r = PerfReport::new(&n, "a.scene.toml".into(), run, Machine::default());
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v.get("pass_knobs").is_none(), "{v}");
+        assert!(v["gpu_memory"].is_object(), "{v}");
+    }
+
+    /// A device with no live totals (the web) leaves them out of the line
+    #[test]
+    fn the_memory_line_leaves_out_device_totals_it_has_not() {
+        let m = GpuMemory {
+            textures_mb: 1.0,
+            ..Default::default()
+        };
+        assert!(!m.words().contains("device"), "{}", m.words());
+        assert!(m.words().ends_with("meshes 0.0 MB"), "{}", m.words());
     }
 
     #[test]
