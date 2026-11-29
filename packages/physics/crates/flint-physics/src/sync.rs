@@ -425,7 +425,11 @@ impl PhysicsSync {
             .friction_combine_rule(combine_rule(friction_combine))
             .restitution_combine_rule(combine_rule(restitution_combine))
             .collision_groups(self.groups_of(col))
-            .active_events(ActiveEvents::COLLISION_EVENTS);
+            // Force events let the solver hand a starting contact's
+            // impulses over before the step's last collision pass (#1772,
+            // `contact.rs`)
+            .active_events(ActiveEvents::COLLISION_EVENTS | ActiveEvents::CONTACT_FORCE_EVENTS)
+            .contact_force_event_threshold(0.0);
 
         if let Some(local) = local {
             builder = builder.position(local);

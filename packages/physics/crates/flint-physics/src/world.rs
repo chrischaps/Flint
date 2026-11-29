@@ -33,16 +33,16 @@ pub struct PhysicsWorld {
 
     /// Collision events from the last step
     collision_recv: crossbeam::channel::Receiver<CollisionEvent>,
-    contact_force_recv: crossbeam::channel::Receiver<ContactForceEvent>,
-    event_handler: ChannelEventCollector,
+    /// The step's event handler: those events, and the solve's reading of
+    /// the contacts that began a step before (#1772)
+    pub(crate) event_handler: crate::contact::Collector,
 }
 
 impl PhysicsWorld {
     /// Create a new physics world with standard gravity
     pub fn new() -> Self {
         let (collision_send, collision_recv) = crossbeam::channel::unbounded();
-        let (contact_force_send, contact_force_recv) = crossbeam::channel::unbounded();
-        let event_handler = ChannelEventCollector::new(collision_send, contact_force_send);
+        let event_handler = crate::contact::Collector::new(collision_send);
 
         Self {
             rigid_body_set: RigidBodySet::new(),
@@ -71,7 +71,6 @@ impl PhysicsWorld {
             query_pipeline: QueryPipeline::new(),
             static_generation: next_static_generation(),
             collision_recv,
-            contact_force_recv,
             event_handler,
         }
     }
@@ -101,15 +100,6 @@ impl PhysicsWorld {
     pub fn drain_collision_events(&self) -> Vec<CollisionEvent> {
         let mut events = Vec::new();
         while let Ok(event) = self.collision_recv.try_recv() {
-            events.push(event);
-        }
-        events
-    }
-
-    /// Drain contact force events from the last step
-    pub fn drain_contact_force_events(&self) -> Vec<ContactForceEvent> {
-        let mut events = Vec::new();
-        while let Ok(event) = self.contact_force_recv.try_recv() {
             events.push(event);
         }
         events
