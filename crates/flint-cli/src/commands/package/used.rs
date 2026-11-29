@@ -51,20 +51,20 @@ pub struct UsedArgs {
 
 /// One place a package is used.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
+pub(crate) struct Use {
     /// The file, from the project root.
-    file: String,
+    pub(crate) file: String,
     /// `component`, `archetype`, `scene table`, `script module`, `spec`.
-    kind: &'static str,
-    item: String,
+    pub(crate) kind: &'static str,
+    pub(crate) item: String,
 }
 
 /// What the scan found for one package.
 #[derive(Debug, Default)]
-struct Found {
-    uses: BTreeSet<Use>,
+pub(crate) struct Found {
+    pub(crate) uses: BTreeSet<Use>,
     /// The found packages that require it.
-    required_by: BTreeSet<String>,
+    pub(crate) required_by: BTreeSet<String>,
 }
 
 pub fn run(args: UsedArgs) -> Result<()> {
@@ -84,8 +84,10 @@ pub fn run(args: UsedArgs) -> Result<()> {
     output::emit(&answer(&project, &packages, &found, written.as_ref()))
 }
 
-/// Every package the files reach, by name, the kernel left out.
-fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, Found> {
+/// Every package the files reach, by name, the kernel left out. The
+/// goldens' placement check reads it for the files one case reaches
+/// (`golden_lists`, #1745).
+pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, Found> {
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let add = |kind: Kind, item: &str, file: &str, found: &mut BTreeMap<String, Found>| {
         let Some(p) = packages.owner(kind, item) else {
@@ -533,14 +535,15 @@ mod tests {
         );
         // Procgen is used, so it isn't named to leave out; nothing scanned
         // animates (#1620), emits (#1622) or poses (#1621), so animation,
-        // flipbook, particles and rig are, the grove has no terrain (#1623)
-        // and makes no sound (#1619)
+        // flipbook, particles and rig are, the grove has no terrain (#1623),
+        // makes no sound (#1619) and has no comic page (#1739)
         assert_eq!(
             left_out_lines(&engine_packages(), &found, None),
             [
                 "animation",
                 "audio",
                 "flipbook",
+                "panels",
                 "particles",
                 "rig",
                 "terrain"
@@ -564,6 +567,7 @@ mod tests {
                 "audio",
                 "first-person",
                 "flipbook",
+                "panels",
                 "particles",
                 "physics",
                 "procgen",
@@ -614,6 +618,7 @@ mod tests {
                 "animation",
                 "first-person",
                 "flipbook",
+                "panels",
                 "particles",
                 "physics",
                 "procgen",

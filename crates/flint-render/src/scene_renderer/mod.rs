@@ -18,7 +18,6 @@ mod helpers;
 mod lights;
 mod msaa;
 mod overdraw;
-mod panels;
 mod particles;
 mod pipelines;
 mod post;
@@ -30,6 +29,7 @@ mod splines;
 mod stats;
 mod style_mask;
 mod terrain;
+mod views;
 mod water;
 
 pub use binding::{BoundGrass, BoundScene, SceneBinding};
@@ -508,6 +508,11 @@ pub struct RendererConfig {
     /// package order: what the packages' makers made for this renderer
     /// (`flint_package::render::RenderFeatures`). None: the kernel's frame.
     pub features: Vec<Box<dyn crate::feature::RenderFeature>>,
+    /// What draws the frame as several views laid on one page (ADR 0141
+    /// section 13, #1739): the package's that registered one
+    /// (`flint_package::render::RenderFeatures::composer`). None: the
+    /// frame is one view.
+    pub composer: Option<Box<dyn crate::view_composer::ViewComposer>>,
 }
 
 impl Default for RendererConfig {
@@ -516,6 +521,7 @@ impl Default for RendererConfig {
             show_grid: false,
             sample_count: 1,
             features: Vec::new(),
+            composer: None,
         }
     }
 }
@@ -607,8 +613,9 @@ pub struct SceneRenderer {
     draw_times: draw_times::DrawTimes,
     /// A replay's overdraw view of the scene pass (#1203).
     overdraw: overdraw::Overdraw,
-    /// Comic panels (#880, ADR 0120): the layout and each panel's view
-    panel_state: panels::PanelState,
+    /// The view composer and each of its views (ADR 0120, ADR 0141
+    /// section 13): comic panels' page
+    views: views::ViewState,
     /// Per-entity styles (#263): who is styled, how far, the mask and
     /// albedo passes (ADR 0118, #736).
     style_mask: style_mask::StyleMaskState,
@@ -869,7 +876,7 @@ impl SceneRenderer {
             pass_knobs: None,
             draw_times: Default::default(),
             overdraw: Default::default(),
-            panel_state: Default::default(),
+            views: views::ViewState::new(config.composer),
             style_mask: style_mask::StyleMaskState::new(),
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,

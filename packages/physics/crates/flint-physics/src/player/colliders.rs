@@ -340,6 +340,20 @@ impl Colliders {
     }
 }
 
+/// [`Colliders::hand_over`] for a host with no run's `Colliders` to keep
+/// the search in: a capture's physics view (#1770), which makes its own
+/// simulation from the world and finds the models by `config`.
+pub(crate) fn hand_over(
+    physics: &mut PhysicsSystem,
+    requests: &[(EntityId, String)],
+    config: &ModelLoadConfig,
+    made: &MadeTriangles,
+) {
+    let mut once = Colliders::default();
+    once.keep_search(Some(config), true);
+    once.hand_over(physics, requests, made);
+}
+
 impl Colliders {
     /// The triangles of each requested model, handed to `physics`: a made
     /// mesh of the name first (unless the catalog names a file for it),

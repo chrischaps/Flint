@@ -11,7 +11,10 @@
 //! (the step, or the rise of the steepest slope within the radius), so the
 //! floor's own collider never blocks it. Columns are baked a tile of 16 x 16
 //! at a time, when a search first reaches them: a scene pays only for the
-//! ground its agents ask about.
+//! ground its agents ask about. When a fixed collider comes, goes, turns
+//! sensor or changes shape, only the baked columns within the agent's reach
+//! of it are baked again (#1775), from the box the physics world logs for
+//! each change ([`PhysicsWorld::static_changes_since`]).
 //!
 //! A search is A\* over the floors, eight neighbours a column, a move
 //! allowed where the two floors are within `step` (or the slope's rise over
@@ -147,13 +150,15 @@ struct Node {
 
 /// A navigation grid for one kind of agent over one physics world, baked a
 /// tile at a time as searches reach it. It notices a change to the fixed
-/// colliders ([`PhysicsWorld::static_generation`]) and starts again.
+/// colliders ([`PhysicsWorld::static_generation`]) and bakes again the
+/// columns near it.
 pub struct NavGrid {
     settings: NavSettings,
     generation: u64,
     pipeline: QueryPipeline,
     bounds: Option<Aabb>,
     tiles: HashMap<(i32, i32), Tile>,
+    columns_baked: usize,
 }
 
 /// What a grid has baked, for a test or a debug readout.
@@ -161,6 +166,8 @@ pub struct NavGrid {
 pub struct NavStats {
     pub tiles: usize,
     pub floors: usize,
+    /// Columns baked over the grid's life, again after a change included.
+    pub columns_baked: usize,
 }
 
 impl NavGrid {
@@ -172,6 +179,7 @@ impl NavGrid {
             pipeline: QueryPipeline::new(),
             bounds: None,
             tiles: HashMap::new(),
+            columns_baked: 0,
         }
     }
 
@@ -183,6 +191,7 @@ impl NavGrid {
         NavStats {
             tiles: self.tiles.len(),
             floors: self.tiles.values().map(|t| t.heights.len()).sum(),
+            columns_baked: self.columns_baked,
         }
     }
 
@@ -229,18 +238,45 @@ impl NavGrid {
         Some(self.endpoint(node, p))
     }
 
+    /// The tiles baked, in order.
+    #[cfg(test)]
+    pub(crate) fn tile_keys(&self) -> Vec<(i32, i32)> {
+        let mut keys: Vec<_> = self.tiles.keys().copied().collect();
+        keys.sort();
+        keys
+    }
+
+    /// One tile's floors as baked (`heights`, `start`), baking it first if
+    /// need be, after catching up with the world.
+    #[cfg(test)]
+    pub(crate) fn tile_floors(
+        &mut self,
+        physics: &PhysicsSystem,
+        tx: i32,
+        tz: i32,
+    ) -> (Vec<f32>, Vec<u16>) {
+        let world = &physics.physics_world;
+        self.refresh(world);
+        self.ensure_tile(world, tx, tz);
+        let t = &self.tiles[&(tx, tz)];
+        (t.heights.clone(), t.start.clone())
+    }
+
     // ------------------------------------------------------------------
     // Baking
     // ------------------------------------------------------------------
 
-    /// Start again when the fixed colliders changed since the last bake.
+    /// Catch up with the fixed colliders when they changed since the last
+    /// bake: only the columns near where they changed are baked again
+    /// (#1775), when the world still remembers where
+    /// ([`PhysicsWorld::static_changes_since`]); else every tile goes.
     fn refresh(&mut self, world: &PhysicsWorld) {
         if self.generation == world.static_generation {
             return;
         }
         flint_core::scope!("nav::refresh");
+        let changed = world.static_changes_since(self.generation);
         self.generation = world.static_generation;
-        self.tiles.clear();
         self.pipeline.update(&world.collider_set);
         let mut bounds: Option<Aabb> = None;
         for (handle, collider) in world.collider_set.iter() {
@@ -253,7 +289,68 @@ impl NavGrid {
                 None => aabb,
             });
         }
+        let span = bounds.map(ray_span);
+        let same_span = self.bounds.map(ray_span) == span;
         self.bounds = bounds;
+        match changed {
+            // A column's rays run the span, so a column baked with another
+            // one could differ from a fresh bake in its last bits
+            Some(regions) if same_span => self.rebake(world, &regions),
+            _ => self.tiles.clear(),
+        }
+    }
+
+    /// Bake again the columns of the baked tiles that a change in one of
+    /// `regions` could reach: those whose middle is within the agent's
+    /// radius of it (the rays run down the middle; the room test reaches
+    /// the radius out), and a cell more for the boxes' rounding.
+    fn rebake(&mut self, world: &PhysicsWorld, regions: &[Aabb]) {
+        if self.tiles.is_empty() || regions.is_empty() {
+            return;
+        }
+        flint_core::scope!("nav::rebake");
+        let c = self.settings.cell;
+        let reach = self.settings.radius + c;
+        // Each touched tile's dirty columns, as bits
+        let mut dirty: HashMap<(i32, i32), [u64; TILE_COLUMNS / 64]> = HashMap::new();
+        for r in regions {
+            let lo = self.column_of(r.mins.x - reach, r.mins.z - reach);
+            let hi = self.column_of(r.maxs.x + reach, r.maxs.z + reach);
+            for tz in lo.1.div_euclid(TILE)..=hi.1.div_euclid(TILE) {
+                for tx in lo.0.div_euclid(TILE)..=hi.0.div_euclid(TILE) {
+                    if !self.tiles.contains_key(&(tx, tz)) {
+                        continue;
+                    }
+                    let bits = dirty.entry((tx, tz)).or_default();
+                    let (x0, z0) = (tx * TILE, tz * TILE);
+                    for iz in lo.1.max(z0)..=hi.1.min(z0 + TILE - 1) {
+                        for ix in lo.0.max(x0)..=hi.0.min(x0 + TILE - 1) {
+                            let i = ((iz - z0) * TILE + (ix - x0)) as usize;
+                            bits[i / 64] |= 1 << (i % 64);
+                        }
+                    }
+                }
+            }
+        }
+        for ((tx, tz), bits) in dirty {
+            let old = &self.tiles[&(tx, tz)];
+            let mut heights = Vec::with_capacity(old.heights.len());
+            let mut start = Vec::with_capacity(TILE_COLUMNS + 1);
+            for i in 0..TILE_COLUMNS {
+                start.push(heights.len() as u16);
+                if bits[i / 64] & (1 << (i % 64)) == 0 {
+                    heights.extend_from_slice(old.floors(i));
+                    continue;
+                }
+                let ix = tx * TILE + (i as i32 % TILE);
+                let iz = tz * TILE + (i as i32 / TILE);
+                let (x, z) = ((ix as f32 + 0.5) * c, (iz as f32 + 0.5) * c);
+                self.bake_column(world, x, z, &mut heights);
+                self.columns_baked += 1;
+            }
+            start.push(heights.len() as u16);
+            self.tiles.insert((tx, tz), Tile { heights, start });
+        }
     }
 
     fn filter() -> QueryFilter<'static> {
@@ -278,6 +375,7 @@ impl NavGrid {
             }
         }
         start.push(heights.len() as u16);
+        self.columns_baked += TILE_COLUMNS;
         self.tiles.insert((tx, tz), Tile { heights, start });
     }
 
@@ -293,8 +391,7 @@ impl NavGrid {
         }
         let s = &self.settings;
         let cos_slope = s.max_slope_deg.to_radians().cos() - 1e-4;
-        let bottom = b.mins.y - 0.5;
-        let mut y = b.maxs.y + 0.5;
+        let (mut y, bottom) = ray_span(b);
         let first = out.len();
         let filter = Self::filter();
         // Top down: each hit's surface, then on from just under it. A
@@ -335,17 +432,26 @@ impl NavGrid {
     /// step over the agent's middle.
     fn has_room(&self, world: &PhysicsWorld, x: f32, h: f32, z: f32) -> bool {
         let s = &self.settings;
+        // Rapier's `intersection_with_shape` walks its tree best first with
+        // a bound that never tightens, so it tests every collider the
+        // filter passes: a room test cost the whole scene (#1775). The
+        // plural form visits only the colliders whose boxes meet the shape's,
+        // and the callback stops it at the first that touches.
         let clear = |shape: &Cylinder, bottom: f32| {
             let at = Isometry::translation(x, bottom + shape.half_height, z);
-            self.pipeline
-                .intersection_with_shape(
-                    &world.rigid_body_set,
-                    &world.collider_set,
-                    &at,
-                    shape,
-                    Self::filter(),
-                )
-                .is_none()
+            let mut clear = true;
+            self.pipeline.intersections_with_shape(
+                &world.rigid_body_set,
+                &world.collider_set,
+                &at,
+                shape,
+                Self::filter(),
+                |_| {
+                    clear = false;
+                    false
+                },
+            );
+            clear
         };
         let lift = s.lift();
         let body = Cylinder::new((s.height - lift) * 0.5, s.radius);
@@ -648,6 +754,14 @@ impl NavGrid {
         }
         pulled
     }
+}
+
+/// Where a column's rays start and stop: half a metre over and under the
+/// fixed colliders' bounds, out to whole metres, so a change that leaves
+/// the bounds' heights within the same metres leaves every other column's
+/// rays, and their floors, as they were.
+fn ray_span(b: Aabb) -> (f32, f32) {
+    ((b.maxs.y + 0.5).ceil(), (b.mins.y - 0.5).floor())
 }
 
 /// An open floor in the search, cheapest first.

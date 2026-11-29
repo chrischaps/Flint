@@ -1,0 +1,38 @@
+# Comic panels (#880, ADR 0120; a package since #1739, ADR 0141 section 13):
+# a scene's `[panels]` table lays the frame out as a page, each panel a share
+# of it with its own camera and look, inked round on a paper gutter. A
+# standard package: on unless a game writes `panels = false`.
+#
+# Its crate is in this folder: crates/flint-panels. The layout (parsing,
+# editing, each panel's rectangle and camera) and the compositor that lays
+# the pictures on the page are the crate; `player` registers them as the
+# kernel's view composer (`Registry::view_composer`: every renderer a host
+# builds from the package list gets one, so the player, `flint render`, its
+# captures and `flint capture` all draw a page), with the subsystem that
+# takes the `panels` module's commands. The renderer keeps the drawing: each
+# panel is the whole frame again through `encode_to`, with the panel's
+# `ViewSlot` swapped in, and a frame with no composer, or one that lays out
+# no panel, is one view.
+
+[package]
+name = "panels"
+version = "0.1.0"
+tier = "standard"
+summary = "Comic panels: the frame laid out as a page of views, each with its own camera and look"
+engine = "^0.1"
+
+[build]
+features = ["panels"]
+
+[rust]
+player = "flint-panels"
+
+[provides]
+crates = ["flint-panels"]
+scene_tables = ["panels"]
+script_modules = ["panels"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with a `[panels]` table hears once that it is drawn as one view.
+[without]
+does = "draw as one view"

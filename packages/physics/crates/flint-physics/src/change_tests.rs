@@ -391,7 +391,8 @@ fn a_step_where_nothing_changed_resolves_and_remakes_nothing() {
             looks: 1,
             groups: 1,
             scales: 0,
-            shapes: 0
+            shapes: 0,
+            ..ColliderRereads::default()
         }
     );
     // A parent's scale asks each of its four children once
@@ -403,7 +404,8 @@ fn a_step_where_nothing_changed_resolves_and_remakes_nothing() {
             looks: 5,
             groups: 1,
             scales: 4,
-            shapes: 4
+            shapes: 4,
+            ..ColliderRereads::default()
         }
     );
 }
@@ -422,7 +424,8 @@ fn sensor_flags_only(sync: &PhysicsSync, world: &FlintWorld, physics: &mut Physi
             if collider.is_sensor() != wants_sensor {
                 collider.set_sensor(wants_sensor);
                 if fixed {
-                    physics.touch_static();
+                    let region = collider.compute_aabb();
+                    physics.touch_static(region);
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! - `PhysicsSystem` — the fixed-step simulation the player steps; its contacts go
 //!   into the caller's `EventBus`
 
+pub mod debug_view;
 pub mod layers;
 pub mod nav;
 /// The package's share of the player (#1617): what `[rust] player` names.
@@ -16,11 +17,15 @@ pub mod sync;
 pub mod world;
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod ccd_tests;
 #[cfg(test)]
 mod change_tests;
 #[cfg(test)]
 mod combine_tests;
+#[cfg(test)]
+mod debug_view_tests;
 #[cfg(test)]
 mod heightfield_tests;
 #[cfg(test)]
@@ -171,6 +176,10 @@ pub struct PhysicsSystem {
     frame_span: f32,
     /// What scripts asked of bodies' motion since the last step (#1761)
     pushes: push::Pushes,
+    /// The last step's time in Rapier and the steps taken since the scene
+    /// came up, for the F3 Physics panel (#1770)
+    last_step_ms: Option<f32>,
+    steps_taken: u64,
 }
 
 impl Default for PhysicsSystem {
@@ -188,6 +197,8 @@ impl PhysicsSystem {
             step_in_frame: 0,
             frame_span: 1.0,
             pushes: push::Pushes::default(),
+            last_step_ms: None,
+            steps_taken: 0,
         }
     }
 
@@ -652,6 +663,7 @@ impl PhysicsSystem {
         }
         self.sync.meshes.remove(&entity_id);
         self.sync.carried.remove(&entity_id);
+        self.sync.bodies_seen.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
     }
 
@@ -663,6 +675,8 @@ impl PhysicsSystem {
         self.physics_world = PhysicsWorld::new();
         self.sync.clear();
         self.pushes.clear();
+        self.last_step_ms = None;
+        self.steps_taken = 0;
     }
 
     /// Register a static trimesh collider from raw geometry
@@ -783,6 +797,10 @@ impl PhysicsSystem {
             self.sync.sync_to_rapier(world, &mut self.physics_world);
             self.sync.sync_joints(world, &mut self.physics_world);
 
+            // Body types, masses, dampings and gravity scales a script
+            // changed (#1773), before the kinematic poses read the types
+            self.sync.update_bodies(world, &mut self.physics_world);
+
             // Update kinematic bodies from ECS transforms (e.g., animated doors),
             // moving them an even share of the frame's motion per step
             self.sync.update_kinematic_bodies(
@@ -817,7 +835,10 @@ impl PhysicsSystem {
         // Step physics
         {
             flint_core::scope!("physics::step", self.physics_world.rigid_body_set.len());
+            let began = web_time::Instant::now();
             self.physics_world.step(dt as f32);
+            self.last_step_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
+            self.steps_taken += 1;
         }
 
         // This step's collisions and triggers, onto the caller's bus

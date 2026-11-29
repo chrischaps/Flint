@@ -237,6 +237,15 @@ impl Registry {
         self
     }
 
+    /// The run's view composer's maker (ADR 0141 section 13, #1739): what
+    /// draws the frame as several views on one page (comic panels). Every
+    /// host that builds a renderer makes one into it. One a run: a second
+    /// package's replaces the first's, with a warning.
+    pub fn view_composer(&mut self, make: flint_render::view_composer::MakeComposer) -> &mut Self {
+        self.render_features.set_composer(self.current, make);
+        self
+    }
+
     /// The run's debug HUD (#1559): what makes the F3/F4 panels, lays them
     /// out and drives the keys. One a run: a second package's replaces the
     /// first's, with a warning.
@@ -260,6 +269,47 @@ impl Registry {
     pub fn insert_point<T: Any + Send + Sync>(&mut self, value: T) -> &mut Self {
         self.points.insert(TypeId::of::<T>(), Box::new(value));
         self
+    }
+
+    /// This package's debug view (#1770): lines over the frame under a
+    /// `--debug-mode` name, in the player and `flint render`
+    /// ([`crate::debug_view`]). A name a shading mode or an earlier view
+    /// has is refused with a warning.
+    pub fn debug_view(
+        &mut self,
+        name: &'static str,
+        does: &'static str,
+        draw: crate::debug_view::DrawView,
+    ) -> &mut Self {
+        use crate::debug_view::{DebugView, DebugViews};
+        let package = self.current;
+        let taken = flint_render::DebugMode::named(name).is_some()
+            || self
+                .point::<DebugViews>()
+                .is_some_and(|views| views.named(name).is_some());
+        if taken {
+            tracing::warn!(
+                "debug view '{name}' ({package}) is already a --debug-mode name; left out"
+            );
+            return self;
+        }
+        if self.point::<DebugViews>().is_none() {
+            self.insert_point(DebugViews::default());
+        }
+        if let Some(views) = self.point_mut::<DebugViews>() {
+            views.0.push(DebugView {
+                package,
+                name,
+                does,
+                draw,
+            });
+        }
+        self
+    }
+
+    /// Every package's debug view, in registration order (#1770).
+    pub fn debug_views(&self) -> Option<&crate::debug_view::DebugViews> {
+        self.point::<crate::debug_view::DebugViews>()
     }
 
     /// A registration point an earlier package inserted, to fill; `None`

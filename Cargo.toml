@@ -242,6 +242,9 @@ flint-particles = { path = "packages/particles/crates/flint-particles" }
 # subsystem and the `terrain` module; `cli` the terrain editor; `render` the
 # chunks built into a renderer, which both turn on
 flint-terrain = { path = "packages/terrain/crates/flint-terrain", default-features = false }
+# The panels package (#1739): comic panels, the kernel's view composer;
+# `player` registers it with the subsystem and the `panels` module
+flint-panels = { path = "packages/panels/crates/flint-panels", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

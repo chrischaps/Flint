@@ -13,6 +13,10 @@ fn next_static_generation() -> u64 {
     NEXT_STATIC_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The most changes [`PhysicsWorld::static_changes_since`] remembers; a
+/// grid further behind than that bakes everything again (#1775).
+pub(crate) const STATIC_LOG: usize = 64;
+
 /// Wraps Rapier's physics pipeline and body/collider sets
 pub struct PhysicsWorld {
     pub(crate) rigid_body_set: RigidBodySet,
@@ -30,6 +34,12 @@ pub struct PhysicsWorld {
     /// Changes whenever a collider on a fixed body comes, goes or turns
     /// sensor: what a navigation grid is baked from (#969)
     pub(crate) static_generation: u64,
+    /// Where the fixed colliders changed, oldest first: each change's box
+    /// (world space) and the generation it made (#1775)
+    static_changes: std::collections::VecDeque<(u64, Aabb)>,
+    /// The generation `static_changes` is complete from: every change
+    /// since it is in the log
+    static_log_from: u64,
 
     /// Collision events from the last step
     collision_recv: crossbeam::channel::Receiver<CollisionEvent>,
@@ -44,6 +54,7 @@ impl PhysicsWorld {
         let (contact_force_send, contact_force_recv) = crossbeam::channel::unbounded();
         let event_handler = ChannelEventCollector::new(collision_send, contact_force_send);
 
+        let static_generation = next_static_generation();
         Self {
             rigid_body_set: RigidBodySet::new(),
             collider_set: ColliderSet::new(),
@@ -69,7 +80,9 @@ impl PhysicsWorld {
             multibody_joint_set: MultibodyJointSet::new(),
             ccd_solver: CCDSolver::new(),
             query_pipeline: QueryPipeline::new(),
-            static_generation: next_static_generation(),
+            static_generation,
+            static_changes: std::collections::VecDeque::new(),
+            static_log_from: static_generation,
             collision_recv,
             contact_force_recv,
             event_handler,
@@ -126,11 +139,16 @@ impl PhysicsWorld {
         collider: Collider,
         parent: RigidBodyHandle,
     ) -> ColliderHandle {
-        if self.is_fixed_body(parent) {
-            self.touch_static();
+        let fixed = self.is_fixed_body(parent);
+        let handle =
+            self.collider_set
+                .insert_with_parent(collider, parent, &mut self.rigid_body_set);
+        if fixed {
+            // Placed on its body by the insert
+            let region = self.collider_set[handle].compute_aabb();
+            self.touch_static(region);
         }
-        self.collider_set
-            .insert_with_parent(collider, parent, &mut self.rigid_body_set)
+        handle
     }
 
     /// A number that changes whenever the fixed colliders change (one
@@ -140,9 +158,41 @@ impl PhysicsWorld {
         self.static_generation
     }
 
-    /// The fixed colliders changed.
-    pub(crate) fn touch_static(&mut self) {
+    /// The fixed colliders changed within `region` (world space): a
+    /// collider there came, went, turned sensor or changed shape.
+    pub(crate) fn touch_static(&mut self, region: Aabb) {
         self.static_generation = next_static_generation();
+        self.static_changes
+            .push_back((self.static_generation, region));
+        if self.static_changes.len() > STATIC_LOG {
+            if let Some((generation, _)) = self.static_changes.pop_front() {
+                self.static_log_from = generation;
+            }
+        }
+    }
+
+    /// Where the fixed colliders changed since `generation`, one box a
+    /// change, for something baked from them at that generation (a
+    /// navigation grid) to redo only there. `None` when that generation
+    /// isn't one this world had, or is older than the log remembers
+    /// ([`STATIC_LOG`] changes): the caller starts again. Generations are
+    /// unique to the process, so one from another world is never taken
+    /// for this one's.
+    pub(crate) fn static_changes_since(&self, generation: u64) -> Option<Vec<Aabb>> {
+        if generation == self.static_log_from {
+            return Some(self.static_changes.iter().map(|&(_, b)| b).collect());
+        }
+        let at = self
+            .static_changes
+            .iter()
+            .position(|&(g, _)| g == generation)?;
+        Some(
+            self.static_changes
+                .iter()
+                .skip(at + 1)
+                .map(|&(_, b)| b)
+                .collect(),
+        )
     }
 
     fn is_fixed_body(&self, handle: RigidBodyHandle) -> bool {
@@ -162,7 +212,15 @@ impl PhysicsWorld {
     /// Remove a rigid body and its attached colliders
     pub fn remove_rigid_body(&mut self, handle: RigidBodyHandle) {
         if self.is_fixed_body(handle) {
-            self.touch_static();
+            let regions: Vec<Aabb> = self.rigid_body_set[handle]
+                .colliders()
+                .iter()
+                .filter_map(|&c| self.collider_set.get(c))
+                .map(|c| c.compute_aabb())
+                .collect();
+            for region in regions {
+                self.touch_static(region);
+            }
         }
         self.rigid_body_set.remove(
             handle,
@@ -177,7 +235,8 @@ impl PhysicsWorld {
     /// Remove a standalone collider
     pub fn remove_collider(&mut self, handle: ColliderHandle) {
         if self.is_fixed_collider(handle) {
-            self.touch_static();
+            let region = self.collider_set[handle].compute_aabb();
+            self.touch_static(region);
         }
         self.collider_set.remove(
             handle,

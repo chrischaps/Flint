@@ -20,6 +20,11 @@ the Flint checkout the script runs from, with no `repo` or `ref`, and it is
 exported from there, at the engine's own commit. Sun Prints, the site's
 user-style game, is one.
 
+A game may be one scene of its repo (#1803): `scene` names a .scene.toml in
+it, and export packs that scene and what it reaches, from the repo's root,
+instead of the whole repo. flint-demos, one repo holding many demos, is
+listed a card a demo this way.
+
 `--games-src DIR` packs from DIR/<id> folders already there instead of
 fetching, for trying a local checkout, and `--only id,id` builds just those
 games. docs/design/web.md has the rest.
@@ -81,6 +86,14 @@ def load_games(path):
                     sys.exit(f"{path}: {g['id']}: no {key} (or `path`, for a folder in this repo)")
             if not re.fullmatch(r"[0-9a-f]{40}", g["ref"]):
                 sys.exit(f"{path}: {g['id']}: ref must be a full commit SHA, not {g['ref']!r}")
+        scene = g.get("scene")
+        if scene is not None:
+            parts = Path(scene).parts
+            if not scene.endswith(".scene.toml") or Path(scene).is_absolute() or ".." in parts:
+                sys.exit(f"{path}: {g['id']}: scene {scene!r} must be a .scene.toml path inside the repo")
+            folder = local_folder(g) if g.get("path") is not None else None
+            if folder is not None and not (folder / scene).is_file():
+                sys.exit(f"{path}: {g['id']}: no scene {scene!r} in {g['path']}")
         seen.add(g["id"])
     return games
 
@@ -110,7 +123,11 @@ def export(flint, game, src, player, out):
     that is a path in the game's repo, not a URL, export copies next to the
     bundle (a game with no film on chaps.dev can ship one in its own repo,
     FlintKart #104)."""
-    cmd = [flint, "export", "web", str(src), "--out", str(out), "--player", str(player), "--name", game["id"]]
+    # One scene of the repo (#1803), or the repo whole
+    what = src / game["scene"] if game.get("scene") else src
+    if not what.exists():
+        sys.exit(f"{game['id']}: no {game['scene']} in {game.get('repo') or game.get('path')}")
+    cmd = [flint, "export", "web", str(what), "--out", str(out), "--player", str(player), "--name", game["id"]]
     for key in PUBLIC:
         if key != "id" and game.get(key):
             cmd += ["--meta", f"{key}={game[key]}"]

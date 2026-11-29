@@ -9,8 +9,8 @@
 # through them only as much as they let through. The oak itself is opaque
 # and writes depth, so the mask already left its trunk and crown alone.
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_veil_echo.scene.toml --no-grid --time 2 -o echo.png
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_veil_echo.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_veil_echo.scene.toml --no-grid --time 2 -o echo.png
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_veil_echo.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
 #
 # The echoes need a moment of the living clock to exist, hence `--time`.
 
