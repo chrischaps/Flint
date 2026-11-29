@@ -160,7 +160,7 @@ fn boxed(world: &mut FlintWorld, name: &str, half: f64) {
 /// The fixture scene whose folder the terrain's heightmap is found from.
 fn fixture_scene() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/scenes/style_terrain.scene.toml")
+        .join("../../tests/fixtures/scenes/terrain_grass.scene.toml")
 }
 
 /// A world with one heightmap terrain, 80 m square around the origin,

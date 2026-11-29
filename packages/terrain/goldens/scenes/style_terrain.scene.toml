@@ -1,8 +1,8 @@
 # Style Terrain: a hillside drawn in glyphs under props that stay smooth,
 # and a styled glass you look through (#310). It renders as is:
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_terrain.scene.toml --output terrain.png --no-grid
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_terrain.scene.toml --debug-mode style --output mask.png --no-grid
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/style_terrain.scene.toml --output terrain.png --no-grid
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/style_terrain.scene.toml --debug-mode style --output mask.png --no-grid
 #
 # The ground is a heightmap terrain with an ascii_style: its chunks go into
 # the style mask like any styled mesh, so ASCII draws the hills, and every
@@ -59,12 +59,12 @@ archetype = "terrain"
 [entities.ground.transform]
 position = [-32, 0, -32]
 [entities.ground.terrain]
-heightmap = "./terrain/heightmap.png"
-splat_map = "./terrain/splatmap.png"
-layer0_texture = "./terrain/grass.png"
-layer1_texture = "./terrain/dirt.png"
-layer2_texture = "./terrain/rock.png"
-layer3_texture = "./terrain/sand.png"
+heightmap = "../../../../tests/fixtures/scenes/terrain/heightmap.png"
+splat_map = "../../../../tests/fixtures/scenes/terrain/splatmap.png"
+layer0_texture = "../../../../tests/fixtures/scenes/terrain/grass.png"
+layer1_texture = "../../../../tests/fixtures/scenes/terrain/dirt.png"
+layer2_texture = "../../../../tests/fixtures/scenes/terrain/rock.png"
+layer3_texture = "../../../../tests/fixtures/scenes/terrain/sand.png"
 width = 64.0
 depth = 64.0
 height_scale = 6.0
@@ -85,7 +85,7 @@ archetype = "furniture"
 position = [-2.6, 2.72, 13.2]
 scale = [0.6, 0.6, 0.6]
 [entities.barrel.model]
-asset = "./models/barrel.glb"
+asset = "../../../../tests/fixtures/scenes/models/barrel.glb"
 
 [entities.table]
 archetype = "furniture"
@@ -93,7 +93,7 @@ archetype = "furniture"
 position = [0.6, 2.2, 15.0]
 rotation = [0, -20, 0]
 [entities.table.model]
-asset = "./models/table.glb"
+asset = "../../../../tests/fixtures/scenes/models/table.glb"
 
 # --- A styled transparent: the lens ---
 
