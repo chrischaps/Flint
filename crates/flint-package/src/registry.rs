@@ -237,6 +237,15 @@ impl Registry {
         self
     }
 
+    /// The run's view composer's maker (ADR 0141 section 13, #1739): what
+    /// draws the frame as several views on one page (comic panels). Every
+    /// host that builds a renderer makes one into it. One a run: a second
+    /// package's replaces the first's, with a warning.
+    pub fn view_composer(&mut self, make: flint_render::view_composer::MakeComposer) -> &mut Self {
+        self.render_features.set_composer(self.current, make);
+        self
+    }
+
     /// The run's debug HUD (#1559): what makes the F3/F4 panels, lays them
     /// out and drives the keys. One a run: a second package's replaces the
     /// first's, with a warning.

@@ -508,7 +508,7 @@ vars! {
     PANELS_DUMP = "FLINT_PANELS_DUMP", Tests,
         Kind::Path,
         default "none",
-        "flint-render's panels test writes a frame to this folder";
+        "the panels package's GPU test (flint-panels) writes a frame to this folder";
     CUBIC_MODEL = "FLINT_CUBIC_MODEL", Tests,
         Kind::Path,
         default "skipped",

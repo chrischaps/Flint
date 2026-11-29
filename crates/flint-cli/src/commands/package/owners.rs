@@ -583,10 +583,10 @@ fn the_inventory_sees_the_whole_tree() {
     assert!(inv.commands.len() >= 26);
     // The script API is this build's player's: a package's modules are
     // there exactly when flint-cli was built with it (#1333).
-    // 31 with no package at all, since particle (#1622), animation's two (#1620),
-    // physics' three (#1617), terrain (#1623), and audio and music (#1619)
-    // moved out
-    assert!(inv.script_modules.len() >= 31, "{:?}", inv.script_modules);
+    // 30 with no package at all, since particle (#1622), animation's two (#1620),
+    // physics' three (#1617), terrain (#1623), audio and music (#1619), and
+    // panels (#1739) moved out
+    assert!(inv.script_modules.len() >= 30, "{:?}", inv.script_modules);
     for (module, package) in [
         ("living", "living"),
         ("wooze", "living"),
@@ -597,6 +597,7 @@ fn the_inventory_sees_the_whole_tree() {
         ("conducted", "rhythm"),
         ("audio", "audio"),
         ("music", "music"),
+        ("panels", "panels"),
     ] {
         let built = package == "engine" || crate::commands::absent::built_with(package);
         assert_eq!(

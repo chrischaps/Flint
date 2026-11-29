@@ -218,6 +218,11 @@ impl Stage {
                     crate::points(),
                     "render",
                 ),
+                // and its view composer (ADR 0141 section 13): comic panels
+                composer: flint_package::render::RenderFeatures::composer_from_points(
+                    crate::points(),
+                    "render",
+                ),
             },
         );
         drop(made);

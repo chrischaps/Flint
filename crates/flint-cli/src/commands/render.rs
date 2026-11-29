@@ -837,10 +837,12 @@ fn set_up_capture(
     }
 
     renderer.set_post_process_config(setup.config);
-    // A scene laid out as comic panels (#880, ADR 0120); its scripts may cut
-    // between layouts as it plays
-    renderer.set_panels(
-        flint_render::panels::PanelLayout::from_scene_tables(&setup.scene_file.tables, &args.scene),
+    // The view composer's share of the scene (ADR 0141 section 13): a scene
+    // laid out as comic panels (the panels package's [panels]); its scripts
+    // may cut between layouts as it plays
+    renderer.bind_scene_views(
+        &setup.scene_file.tables,
+        &args.scene,
         setup.scene_file.post_process.as_ref(),
     );
     renderer.set_style_text_capture(setup.text_capture);
