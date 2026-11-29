@@ -46,13 +46,14 @@ pub struct TerrainGenerator;
 const MAX_RESOLUTION: u32 = 4096;
 
 /// The `[params]` keys a terrain spec has, besides `[meta]` and `[seed]`.
-const PARAM_TABLES: [&str; 6] = [
+const PARAM_TABLES: [&str; 7] = [
     "geometry",
     "height_layers",
     "splat_rules",
     "splat",
     "textures",
     "grass",
+    "scatter",
 ];
 
 /// A `.terrain.toml`'s text as a `terrain_v1` spec: `[meta]` and `[seed]`
@@ -420,10 +421,60 @@ pub fn param_schema() -> Json {
                     "layer3": texture_layer
                 }))
             })),
-            "grass": grass_schema()
+            "grass": grass_schema(),
+            "scatter": {
+                "type": "array",
+                "description": "What grows on the terrain (#1825): each rule places a model over the ground where its height, slope and layer allow, no two closer than `spacing`, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every placement. Not read by the bake",
+                "items": scatter_rule()
+            }
         },
         "additionalProperties": false
     })
+}
+
+/// One `[[scatter]]` rule (#1825): closed, and its `name` required. A
+/// model is a `model` name, or `models`: each a name or `{ asset, weight }`.
+fn scatter_rule() -> Json {
+    let model = json!({ "anyOf": [
+        { "type": "string" },
+        table("weighted model", "A model and how often it is picked against the rule's others", json!({
+            "asset": { "type": "string", "description": "The model's name, as a `model.asset`" },
+            "weight": { "type": "number", "exclusiveMinimum": 0.0, "default": 1.0, "description": "Its share of the picks" }
+        }))
+    ]});
+    let mut rule = table(
+        "scatter rule",
+        "A model placed over the ground by height, slope and layer",
+        json!({
+            "name": { "type": "string", "description": "The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`)" },
+            "model": { "type": "string", "description": "The model each placement draws, as a `model.asset` (a model file, or a spec's name)" },
+            "models": { "type": "array", "items": model, "description": "Several models, each a name or `{ asset, weight }`, picked by weight (with `model` at weight 1)" },
+            "density": { "type": "number", "exclusiveMinimum": 0.0, "default": 0.01, "description": "Placements a square metre where every test passes in full; a fading test thins it, and `spacing` caps it" },
+            "spacing": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.0, "description": "No two of the rule's placements closer than this, in metres" },
+            "height_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0, "description": "Lowest normalized height the rule places at" },
+            "height_max": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0, "description": "Highest normalized height the rule places at" },
+            "height_fade": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.1, "description": "The share of the height band each inner end fades over: 0.1 (a splat rule's) is a sharp treeline, 0.5 a forest that thins all the way up" },
+            "slope_min": { "type": "number", "minimum": 0.0, "description": "Gentlest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no floor" },
+            "slope_max": { "type": "number", "minimum": 0.0, "description": "Steepest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no ceiling" },
+            "layer": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The splat layer the ground must be painted. Unset: any" },
+            "layer_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5, "description": "The least share of the texel `layer` must have" },
+            "noise_amount": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "How much seeded noise breaks the density into clumps and glades" },
+            "noise_scale": { "type": "number", "exclusiveMinimum": 0.0, "default": 4.0, "description": "Noise features across the terrain" },
+            "scale": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0.0 }, "minItems": 2, "maxItems": 2, "default": [1.0, 1.0], "description": "The uniform scale, picked between the two" },
+            "yaw": { "type": "number", "minimum": 0.0, "default": 360.0, "description": "Turned about Y by up to this many degrees" },
+            "sink": { "type": "number", "default": 0.0, "description": "Sunk into the ground this many metres (times the scale)" },
+            "collider": { "anyOf": [
+                { "type": "boolean", "const": false },
+                table("trunk collider", "A static capsule standing on the ground, in the model's metres, scaled with it", json!({
+                    "radius": { "type": "number", "exclusiveMinimum": 0.0, "description": "The capsule's radius" },
+                    "height": { "type": "number", "exclusiveMinimum": 0.0, "description": "The capsule's height, from the ground up" }
+                }))
+            ], "default": false, "description": "A static collider on each placement: `{ radius, height }`, or `false` (the default) for none" },
+            "max": { "type": "integer", "minimum": 0, "description": "At most this many placements; the rest are left out. A terrain places at most 100,000, with a warning past it" }
+        }),
+    );
+    rule["required"] = json!(["name"]);
+    rule
 }
 
 #[cfg(test)]
@@ -575,6 +626,15 @@ height_min = 0.4
         full.splat_rules =
             vec![toml::from_str("layer = 1\nslope_min = 0.5\nslope_max = 2.0").unwrap()];
         full.grass = Some(GrassConfig::default());
+        // Every scatter key written, both model forms and the collider's
+        // table (#1825)
+        full.scatter = vec![toml::from_str(
+            "name = \"pines\"\nmodel = \"pine\"\n\
+             models = [\"fir\", { asset = \"spruce\", weight = 2.0 }]\n\
+             slope_min = 0.1\nslope_max = 0.9\nlayer = 0\nmax = 100\n\
+             collider = { radius = 0.3, height = 5.0 }",
+        )
+        .unwrap()];
         let layer = || {
             Some(flint_terrain::spec::TextureLayer {
                 path: "t.png".into(),

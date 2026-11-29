@@ -720,7 +720,7 @@ fn bind_capture_scene(
     args: &RenderArgs,
     ctx: &HeadlessContext,
     renderer: &mut SceneRenderer,
-    world: &flint_ecs::FlintWorld,
+    world: &mut flint_ecs::FlintWorld,
     scene_file: &flint_scene::SceneFile,
     binding: &flint_render::SceneBinding,
     packages: Option<&flint_core::package::InUse>,

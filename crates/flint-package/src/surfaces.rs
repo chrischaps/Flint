@@ -75,6 +75,10 @@ impl SurfaceGrid {
 pub struct Surfaces {
     pub meshes: Vec<SurfaceMesh>,
     pub grids: Vec<SurfaceGrid>,
+    /// Entities the change despawned (#1825: a rebake's old scatter): the
+    /// physics package removes their bodies, since a despawn is unheard.
+    /// Empty at a scene's entry.
+    pub gone: Vec<EntityId>,
 }
 
 /// The triangles of the meshes the asset makers made, by name: what the
