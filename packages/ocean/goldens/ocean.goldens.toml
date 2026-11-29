@@ -28,7 +28,10 @@ args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
 # the ocean never asking for its grab put 1.40% of the shoreline past 24
 # and 0.81% of the water bodies, and the hulls left out of the contact
 # foam 0.67% of theirs. Each fails this by three times or more; the kernel's
-# tolerance passed all but the shoreline, and that only on its mean
+# tolerance passed all but the shoreline, and that only on its mean. WARP
+# draws the water a little differently from a GPU (0.25% of the shoreline
+# past 24, a texel's noise across the waves), so each case has a
+# `.warp.png` blessed from CI's stylize-goldens-warp artifact
 [tolerance]
 level = 24
 share = 0.002
