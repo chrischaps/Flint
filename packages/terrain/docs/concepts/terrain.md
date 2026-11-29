@@ -310,7 +310,9 @@ A field left out is its recipe's when the terrain names one, and the default bel
 
 ## Grass
 
-Terrain can carry a GPU-instanced grass layer. Blades are scattered by a compute shader, drawn as crossed quads with wind sway and bend-on-contact, and cast into the two nearest shadow cascades. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
+Terrain can carry a GPU-instanced grass layer. A compute shader scatters **tufts**, each a handful of slim curved blades fanned from one root; gusts cross the field as waves, a passing foot bends it, and the blades near the camera cast shadows. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
+
+Far from the camera the tufts thin out while the ones left are drawn wider, so the field stays as full at 60 metres as at 6 for a fraction of the triangles, and a blade is never thinner than a pixel. Over the last stretch before `max_distance` the tufts sink into the ground, so the grass has no edge.
 
 ![Rolling meadow with instanced grass](../images/grass-meadow.png)
 
@@ -325,56 +327,96 @@ splat_map = "terrain/splatmap.png"
 width = 384.0
 depth = 384.0
 "grass.enabled" = true
-"grass.density" = 50.0
+"grass.preset" = "meadow"
+"grass.density" = 30.0
 "grass.max_distance" = 100.0
 "grass.fade_start" = 70.0
 "grass.blade_height" = 0.43
-"grass.color_base" = [0.12, 0.42, 0.08]
-"grass.color_tip" = [0.35, 0.72, 0.18]
+"grass.color_base" = [0.05, 0.18, 0.03]
+"grass.color_tip" = [0.17, 0.42, 0.08]
 "grass.wind_direction" = [0.8, 0.0, 0.6]
 "grass.wind_strength" = 0.09
 ```
 
+### From natural to toon
+
+`grass.preset` names a bundle of the keys below, and every key written beside it wins: a preset is where a field starts, never a lock. It leaves the field's colours, its reach, where it grows and the wind's direction alone, so a scene keeps its palette.
+
+| Preset | What it is |
+|--------|------------|
+| `meadow` | The defaults: a soft natural meadow, knee-high, lightly curved |
+| `lawn` | Short, dense and even, with little wind in it |
+| `wild` | Tall, bent over, patchy and half dry: an unmown field |
+| `tufts` | Separate tight tufts of pointed blades, softly shaded |
+| `toon` | Broad blunt blades in flat bands of colour, lit as one smooth surface |
+
+![The five grass presets on one hillside](../images/terrain-grass-presets.jpg)
+
+*The five presets on the same slope, with nothing else changed: `flint render scene.toml --sweep ground.terrain.grass.preset=meadow,lawn,wild,tufts,toon`.*
+
+Between them the look runs on a few keys. `blades`, `spread`, `blade_width`, `blade_taper`, `blade_curve` and `blade_lean` shape a tuft, from fine upright blades to broad leaves. `soft_shading` chooses between each blade catching the light on its own face (0, the realistic end) and the whole field lit as its ground lies (1, the painted end); `color_bands` cuts colour and light into flat steps. `patchiness` gathers height, dryness and tone into drifts `patch_size` across rather than varying tuft by tuft.
+
+**Colours are the grass's own, lit as the ground is.** Grass takes the sun as the ground under it does, so pick greens near your ground texture's: a natural green is about `[0.05, 0.16, 0.03]` at the root and `[0.17, 0.4, 0.08]` at the tip. A green that looks right as a flat swatch on a screen is far too bright in sunlight.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `grass.enabled` | bool | false | Turn the grass layer on |
-| `grass.density` | f32 | 8.0 | Blades per square metre |
-| `grass.max_distance` | f32 | 80.0 | Distance from the camera at which grass stops |
-| `grass.fade_start` | f32 | 60.0 | Distance where probabilistic thinning begins |
-| `grass.blade_width` | f32 | 0.08 | Blade width in metres |
-| `grass.blade_height` | f32 | 0.4 | Base blade height in metres |
-| `grass.height_variation` | f32 | 0.3 | Random height scale, 0 to 1 |
-| `grass.color_base` | vec3 | [0.15, 0.45, 0.1] | Colour at the root, linear RGB |
-| `grass.color_tip` | vec3 | [0.3, 0.7, 0.15] | Colour at the tip |
-| `grass.color_dry` | vec3 | [0.55, 0.5, 0.2] | Dry tint mixed in per blade |
-| `grass.dry_amount` | f32 | 0.15 | How much of the field is dry, 0 to 1 |
-| `grass.wind_direction` | vec3 | [1.0, 0.0, 0.3] | Wind direction in the XZ plane |
-| `grass.wind_speed` | f32 | 1.0 | Sway frequency multiplier |
-| `grass.wind_strength` | f32 | 0.15 | Maximum sway displacement in metres |
-| `grass.bend_radius` | f32 | 2.0 | Radius around an entity within which blades bend away |
-| `grass.bend_strength` | f32 | 0.8 | How far they bend, 0 to 1 |
+| `grass.preset` | string | "meadow" | A bundle of the keys below to start from: `meadow`, `lawn`, `wild`, `tufts` or `toon` |
+| `grass.density` | f32 | 16 | Tufts per square meter |
+| `grass.max_distance` | f32 | 80 | Meters from the camera where the grass ends |
+| `grass.fade_start` | f32 | 60 | Meters from the camera where tufts start sinking into the ground, gone by max_distance |
+| `grass.lod_distance` | f32 | 10 | Meters from the camera where tufts start thinning out, the ones left drawn wider so the cover holds; 0 never thins |
 | `grass.density_source` | string | "splat" | `splat` reads the splat map; `map` is reserved for a dedicated density texture |
-| `grass.density_layer` | i32 | 0 | Which splat channel drives density (0 = R, 1 = G, 2 = B, 3 = A) |
-| `grass.density_threshold` | f32 | 0.1 | Minimum splat weight before a blade may spawn |
-| `grass.wooze` | bool | false | Sway on the scene's `[wooze]` field instead of the wall clock, and comb the tips each beat. See [Woozy grass](procgen.md#woozy-grass) |
-| `grass.wooze_amplitude` | f32 | 0.12 | Metres a woozy blade's tip leans at full swing, times the field's amplitude. 0 keeps only the clock |
-| `grass.wooze_wavelength` | f32 | 2.5 | Metres from one combed patch to the next |
+| `grass.density_layer` | i32 | 0 | Which splat layer drives grass density, 0=R |
+| `grass.density_threshold` | f32 | 0.1 | Min splat weight to spawn grass 0..1 |
+| `grass.blades` | i32 | 4 | Blades in a tuft, 1 to 8 |
+| `grass.spread` | f32 | 0.85 | How far a tuft's blades stand from its root, as a share of the room between tufts: 0 a tight tuft, 1 an even field |
+| `grass.blade_width` | f32 | 0.03 | A blade's width at its widest, in meters |
+| `grass.blade_height` | f32 | 0.4 | Base blade height in meters |
+| `grass.height_variation` | f32 | 0.35 | Random height scale variation 0..1 |
+| `grass.blade_taper` | f32 | 0.35 | Where a blade narrows: 0 parallel sides and a blunt round tip, 1 a straight taper from root to point |
+| `grass.blade_curve` | f32 | 0.6 | How a blade leans: 0 straight as a spike, 1 upright at the root and curling over at the tip |
+| `grass.blade_lean` | f32 | 0.4 | How far blades lean out from their tuft, 0 bolt upright |
+| `grass.color_base` | vec3 | [0.05, 0.16, 0.03] | Dark base color (RGB linear) |
+| `grass.color_tip` | vec3 | [0.17, 0.4, 0.08] | Bright tip color (RGB linear) |
+| `grass.color_dry` | vec3 | [0.4, 0.34, 0.13] | Dry/dead tint (RGB linear) |
+| `grass.dry_amount` | f32 | 0.15 | Dry grass mix amount 0..1 |
+| `grass.patch_size` | f32 | 3 | Meters across a patch of taller or drier grass |
+| `grass.tone_variation` | f32 | 0.35 | How much tufts differ in brightness, 0 all one green |
+| `grass.patchiness` | f32 | 0.6 | How much height, dryness and tone gather in patches rather than varying tuft by tuft, 0..1 |
+| `grass.color_bands` | i32 | 0 | Flat steps of colour and light, for a toon look; 0 shades smoothly |
+| `grass.soft_shading` | f32 | 0.5 | 0 each blade catches the light on its own face, 1 the field is lit as one smooth surface |
+| `grass.root_shade` | f32 | 0.5 | How dark the grass is down among its roots, 0..1 |
+| `grass.translucency` | f32 | 0.5 | Light glowing through blades with the sun behind them, 0..1 |
+| `grass.gloss` | f32 | 0.2 | Sheen where blades catch the sun, 0 matt |
+| `grass.shadow_distance` | f32 | 25 | Meters from the camera within which blades cast shadows; 0 casts none |
+| `grass.wind_direction` | vec3 | [1, 0, 0.3] | Wind direction (XZ plane) |
+| `grass.wind_speed` | f32 | 1 | How fast gusts cross the field and blades flutter |
+| `grass.wind_strength` | f32 | 0.15 | Max sway displacement in meters |
+| `grass.gust_size` | f32 | 7 | Meters from one gust to the next |
+| `grass.bend_radius` | f32 | 2 | Entity bend influence radius in meters |
+| `grass.bend_strength` | f32 | 0.8 | Entity bend amount 0..1 |
+| `grass.wooze` | bool | false | Sway on the scene's `[wooze]` field: hold and glide with the trees, and comb the tips with the field's noise each beat (#252). See [Woozy grass](procgen.md#woozy-grass) |
+| `grass.wooze_amplitude` | f32 | 0.12 | Meters the tips lean at full swing on a woozy field, times the field's amplitude; 0 keeps only the clock |
+| `grass.wooze_wavelength` | f32 | 2.5 | Meters from one combed patch of grass to the next |
 
-![Grass density 5, 15, 45 and 90 blades a square metre on the same slope](../images/terrain-grass-density.jpg)
+![Grass density 5, 15, 45 and 90 tufts a square metre on the same slope](../images/terrain-grass-density.jpg)
 
-*`grass.density` at 5, 15, 45 and 90 blades a square metre, on Relief's grass slope: `flint render relief.scene.toml --set island.terrain.grass.density=<n>` for each, or `--sweep island.terrain.grass.density=5,15,45,90` for one sheet ([Sweeping an Entity's Field](../guides/headless-rendering.md#sweeping-an-entitys-field)).*
+*`grass.density` at 5, 15, 45 and 90 tufts a square metre on one slope: `flint render scene.toml --set ground.terrain.grass.density=<n>` for each, or `--sweep ground.terrain.grass.density=5,15,45,90` for one sheet ([Sweeping an Entity's Field](../guides/headless-rendering.md#sweeping-an-entitys-field)).*
 
 How it works, per frame:
 
-1. A **compute pass** walks the cells within `max_distance` of the camera on a grid whose spacing is `1 / sqrt(density)`, samples the splat map's `density_layer` at each cell, skips cells under `density_threshold`, applies a probabilistic falloff between `fade_start` and `max_distance`, and writes a 32-byte instance (position on the heightmap, rotation, height scale, packed tint) into a storage buffer, in grid order, so the buffer is the same every run (a count, a scan and a write; see [Grass on Any Ground](grass-ground.md)). A blade's root takes the heightmap's bilinear blend at its spot, the same blend `sample_height` makes, so the blades stand on the terrain's surface ([ADR 0098](https://github.com/chrischaps/Flint/blob/main/docs/adr/0098-grass-stands-on-blended-heights.md)).
-2. A **render pass** draws one shared blade mesh per instance. The vertex shader sways blades by a time-driven wind term (on the wall clock, or the wooze field's with `grass.wooze`) and pushes them away from up to eight entity positions within `bend_radius`; the fragment shader blends `color_base` to `color_tip` along the blade, mixes in `color_dry`, and shades with the same lighting levers and PCSS shadows as other geometry. The player feeds the camera position as the bend entity.
-3. The **shadow pass** renders the instances into the nearest two cascades, so grass darkens the ground under it.
+1. A **compute pass** walks the cells within `max_distance` of the camera on a grid whose spacing is `1 / sqrt(density)`, samples the splat map's `density_layer` at each cell and skips cells under `density_threshold`. Past `lod_distance` it keeps a share of the cells that falls as one over the distance, chosen evenly (every other cell each way for a quarter, never at random), and draws each tuft left as much wider, so the cover holds and a blade keeps the width on screen it had at `lod_distance`. From `fade_start` to `max_distance` a tuft's height runs down to nothing. It writes a 32-byte tuft (its root on the heightmap, rotation, height, width, how dry it is, its tone and the ground's slope under it) into a storage buffer, in grid order, so the buffer is the same every run (a count, a scan and a write; see [Grass on Any Ground](grass-ground.md)). A root takes the heightmap's bilinear blend at its spot, the same blend `sample_height` makes, so the grass stands on the terrain's surface ([ADR 0098](https://github.com/chrischaps/Flint/blob/main/docs/adr/0098-grass-stands-on-blended-heights.md)).
+2. A **render pass** draws each tuft's blades from one shared mesh, every blade a strip of real triangles. The vertex shader stands each blade in its tuft and bends it as an arc: its own lean, the wind (gusts carried downwind on the wall clock, or the wooze field's with `grass.wooze`), and a push away from up to eight entity positions within `bend_radius`. A blade keeps its length however it is bent. The fragment shader runs `color_base` to `color_tip` up the blade, lays `color_dry` over the dry patches, and lights it as the ground is lit, with the scene's shadows.
+3. The **shadow pass** draws the tufts within `shadow_distance` of the camera into the nearest cascades, as fewer and simpler blades than the picture's, so grass darkens the ground under it for a tenth of what the picture costs. At `shadow_distance = 0` it casts none.
+
+Its cost is its triangles and the pixels it covers, so the keys that buy speed are `density`, `blades`, `lod_distance` (nearer thins sooner), `max_distance` and `shadow_distance`. The design and its measurements are [ADR 0142](https://github.com/chrischaps/Flint/blob/main/docs/adr/0142-grass-is-tufts-of-blades-thinned-by-distance.md).
 
 The pipeline participates in MSAA when the player runs with `--msaa 4`, and grass appears in `flint render` snapshots at time zero, so the wind is frozen but the field is fully populated. `--time` sways it as the player would at that moment.
 
 The grass isn't tied to a terrain. A game with mesh ground gives it a density mask and a height instead: see [Grass on Any Ground](grass-ground.md).
 
-The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debug-panels.md)) exposes every field above live and can commit them back to the scene file, which is how the meadow demo's numbers were found.
+The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debug-panels.md)) exposes every field above live, with a preset picker, and can commit what you changed back to the scene file (only the keys that differ from what the file already reads, a preset as its name), which is how the meadow demo's numbers were found.
 
 ### Changing the grass and the ground while the game runs
 

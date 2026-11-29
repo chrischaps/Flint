@@ -26,7 +26,7 @@ roughness = { type = "f32", description = "PBR roughness factor 0.0-1.0 (the spe
 # The keys are flint-geometry's GRASS_KEYS; a test holds this list to them.
 "grass.enabled" = { type = "bool", description = "Enable grass rendering (default false)" }
 "grass.preset" = { type = "enum", values = ["meadow", "lawn", "wild", "tufts", "toon"], description = "A bundle of the keys below to start from, each key written beside it winning: meadow (the defaults), lawn (short, dense, even), wild (tall, bent over, patchy and half dry), tufts (separate tight tufts, softly shaded), toon (broad blunt blades in flat bands of colour) (default meadow)" }
-"grass.density" = { type = "f32", description = "Tufts per square meter (default 8)" }
+"grass.density" = { type = "f32", description = "Tufts per square meter (default 16)" }
 "grass.max_distance" = { type = "f32", description = "Meters from the camera where the grass ends (default 80)" }
 "grass.fade_start" = { type = "f32", description = "Meters from the camera where tufts start sinking into the ground, gone by max_distance (default 60)" }
 "grass.lod_distance" = { type = "f32", description = "Meters from the camera where tufts start thinning out, the ones left drawn wider so the cover holds; 0 never thins (default 10)" }
@@ -41,9 +41,9 @@ roughness = { type = "f32", description = "PBR roughness factor 0.0-1.0 (the spe
 "grass.blade_taper" = { type = "f32", description = "Where a blade narrows: 0 parallel sides and a blunt round tip, 1 a straight taper from root to point (default 0.35)" }
 "grass.blade_curve" = { type = "f32", description = "How a blade leans: 0 straight as a spike, 1 upright at the root and curling over at the tip (default 0.6)" }
 "grass.blade_lean" = { type = "f32", description = "How far blades lean out from their tuft, 0 bolt upright (default 0.4)" }
-"grass.color_base" = { type = "vec3", description = "Dark base color (RGB linear) (default [0.15, 0.45, 0.1])" }
-"grass.color_tip" = { type = "vec3", description = "Bright tip color (RGB linear) (default [0.3, 0.7, 0.15])" }
-"grass.color_dry" = { type = "vec3", description = "Dry/dead tint (RGB linear) (default [0.55, 0.5, 0.2])" }
+"grass.color_base" = { type = "vec3", description = "Dark base color (RGB linear) (default [0.05, 0.16, 0.03])" }
+"grass.color_tip" = { type = "vec3", description = "Bright tip color (RGB linear) (default [0.17, 0.4, 0.08])" }
+"grass.color_dry" = { type = "vec3", description = "Dry/dead tint (RGB linear) (default [0.4, 0.34, 0.13])" }
 "grass.dry_amount" = { type = "f32", description = "Dry grass mix amount 0..1 (default 0.15)" }
 "grass.patch_size" = { type = "f32", description = "Meters across a patch of taller or drier grass (default 3)" }
 "grass.tone_variation" = { type = "f32", description = "How much tufts differ in brightness, 0 all one green (default 0.35)" }

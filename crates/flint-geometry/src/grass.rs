@@ -553,7 +553,7 @@ impl From<GrassConfig> for toml::Table {
 
 grass_keys! {
     "Distribution" {
-        density: F32 = 8.0, [0.1, 80.0], "Density",
+        density: F32 = 16.0, [0.1, 80.0], "Density",
             "Tufts per square meter";
         max_distance: F32 = 80.0, [10.0, 500.0], "Max Distance",
             "Meters from the camera where the grass ends";
@@ -585,11 +585,11 @@ grass_keys! {
             "How far blades lean out from their tuft, 0 bolt upright";
     }
     "Colors" {
-        color_base: Rgb = [0.15, 0.45, 0.1], [0.0, 1.0], "Base Color",
+        color_base: Rgb = [0.05, 0.16, 0.03], [0.0, 1.0], "Base Color",
             "Dark base color (RGB linear)";
-        color_tip: Rgb = [0.3, 0.7, 0.15], [0.0, 1.0], "Tip Color",
+        color_tip: Rgb = [0.17, 0.4, 0.08], [0.0, 1.0], "Tip Color",
             "Bright tip color (RGB linear)";
-        color_dry: Rgb = [0.55, 0.5, 0.2], [0.0, 1.0], "Dry Color",
+        color_dry: Rgb = [0.4, 0.34, 0.13], [0.0, 1.0], "Dry Color",
             "Dry/dead tint (RGB linear)";
         dry_amount: F32 = 0.15, [0.0, 1.0], "Dry Amount",
             "Dry grass mix amount 0..1";
@@ -690,14 +690,14 @@ mod tests {
     fn default_config_has_grass_disabled() {
         let cfg = GrassConfig::default();
         assert!(!cfg.enabled);
-        assert_eq!(cfg.density, 8.0);
+        assert_eq!(cfg.density, 16.0);
         assert_eq!(cfg.density_source, DensitySource::Splat);
         assert_eq!(cfg.preset, GrassPreset::Meadow);
     }
 
     #[test]
     fn capacity_is_the_smaller_of_ground_and_thinned_view_disc() {
-        let cfg = GrassConfig::default(); // density 8, max_distance 80, lod 10
+        let cfg = GrassConfig::default(); // density 16, max_distance 80, lod 10
                                           // A small ground: half its area, as before
         assert_eq!(
             cfg.instance_capacity(64.0, 64.0),
@@ -705,7 +705,7 @@ mod tests {
         );
         // A ground kilometres wide: only the disc round the camera, and
         // of that only what the thinning keeps
-        let whole = (8.0 * std::f32::consts::PI * 80.0 * 80.0 * 1.1).ceil() as u32;
+        let whole = (16.0 * std::f32::consts::PI * 80.0 * 80.0 * 1.1).ceil() as u32;
         let thinned = cfg.instance_capacity(6000.0, 6000.0);
         assert!(thinned < whole / 3, "{thinned} of {whole}");
         // ...which a sum of rings agrees with
@@ -717,7 +717,7 @@ mod tests {
             rings += f64::from(cfg.lod_keep(mid) * 2.0 * std::f32::consts::PI * mid * step);
             r += step;
         }
-        let summed = (8.0 * rings * 1.1) as f32;
+        let summed = (16.0 * rings * 1.1) as f32;
         assert!(
             (thinned as f32 - summed).abs() < summed * 0.01,
             "{thinned} against {summed}"
@@ -753,7 +753,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(cfg.density, 8.0);
+        assert_eq!(cfg.density, 16.0);
         assert_eq!(cfg.max_distance, 80.0);
         assert_eq!(cfg.fade_start, 60.0);
         assert_eq!(cfg.blade_height, 0.4);
@@ -828,9 +828,9 @@ some_key_of_a_later_engine = 1
 
     #[test]
     fn max_instances_estimate() {
-        let cfg = GrassConfig::default(); // density = 8.0
-                                          // 256 * 256 * 8 * 0.5 = 262144
-        assert_eq!(cfg.max_instances(256.0, 256.0), 262144);
+        let cfg = GrassConfig::default(); // density = 16.0
+                                          // 256 * 256 * 16 * 0.5 = 524288
+        assert_eq!(cfg.max_instances(256.0, 256.0), 524288);
     }
 
     #[test]

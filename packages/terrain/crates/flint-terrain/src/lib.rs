@@ -180,7 +180,7 @@ mod tests {
             assert_eq!(terrain.heightmap_path, "h.png");
             let grass = GrassConfig::from_component(&world.view(id, comp::TERRAIN), false);
             assert!(grass.enabled);
-            assert_eq!(grass.density, 8.0);
+            assert_eq!(grass.density, 16.0);
             assert_eq!(grass.color_tip, GrassConfig::default().color_tip);
         }
         let said: Vec<String> = world
