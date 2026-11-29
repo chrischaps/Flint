@@ -3771,7 +3771,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
         &mut renderer,
         gpu.device,
         gpu.queue,
-        &world,
+        &mut world,
         &mut bound,
     );
     assert_eq!(terrain.map(|t| t.entity), Some(ground));
@@ -3968,7 +3968,11 @@ fn a_styled_billboard_is_masked_where_it_draws() {
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        // The billboard is the sprite package's to read (#1665)
+        RendererConfig {
+            features: vec![Box::new(flint_sprite::SpriteFeature::new())],
+            ..Default::default()
+        },
     );
     renderer.set_debug_mode(flint_render::DebugMode::StyleMask);
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());

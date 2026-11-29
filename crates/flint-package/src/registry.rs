@@ -520,7 +520,7 @@ impl Registry {
     pub fn read_ground(
         &self,
         packages: Option<&InUse>,
-        ctx: &crate::bind::GroundCtx,
+        ctx: &mut crate::bind::GroundCtx,
     ) -> Option<crate::bind::SceneGround> {
         crate::bind::read_with(self.ground_readers.iter().copied(), packages, ctx)
     }

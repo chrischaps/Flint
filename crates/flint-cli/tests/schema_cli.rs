@@ -317,6 +317,16 @@ fn the_json_schema_validates_every_example_scene() {
 
     let mut scenes = Vec::new();
     scenes_under(&repo().join("tests/fixtures/scenes"), &mut scenes);
+    // And the scenes only a package's goldens load (#1745, #1665)
+    for package in std::fs::read_dir(repo().join("packages"))
+        .unwrap()
+        .flatten()
+    {
+        let goldens = package.path().join("goldens/scenes");
+        if goldens.is_dir() {
+            scenes_under(&goldens, &mut scenes);
+        }
+    }
     assert!(scenes.len() > 25, "only {} fixture scenes", scenes.len());
     let mut failures = Vec::new();
     for scene in &scenes {

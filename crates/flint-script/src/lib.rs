@@ -263,6 +263,7 @@ impl ScriptSystem {
             actions_just_pressed: snapshot_actions(input, false),
             actions_just_released: snapshot_actions_released(input),
             action_values: snapshot_action_values(input),
+            action_vec2s: snapshot_action_vec2s(input),
             any_just_pressed: input.any_just_pressed(),
             last_device: input.last_device().as_str().to_string(),
             gamepad_connected: input.gamepad_connected(),
@@ -938,6 +939,20 @@ fn snapshot_action_values(input: &InputState) -> std::collections::HashMap<Strin
         }
     }
     map
+}
+
+/// The `axis2d` actions pushed this frame (#1820).
+fn snapshot_action_vec2s(input: &InputState) -> std::collections::HashMap<String, (f64, f64)> {
+    input
+        .config()
+        .actions
+        .iter()
+        .filter(|(_, cfg)| cfg.kind == flint_runtime::ActionKind::Axis2d)
+        .filter_map(|(name, _)| {
+            let (x, y) = input.action_vec2(name);
+            (x != 0.0 || y != 0.0).then(|| (name.clone(), (x as f64, y as f64)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -1834,6 +1834,14 @@ fn render_stats_overlay(
                     format_count(stats.grass_instances)
                 ));
             }
+            // Repeated meshes drawn a batch at a time (#1824)
+            if stats.instanced_batches > 0 {
+                ui.label(format!(
+                    "Instanced: {} copies in {} draws",
+                    format_count(stats.instanced_copies),
+                    stats.instanced_batches
+                ));
+            }
             // Style chain memory (#302): every target, and how
             // many are full output size (FXAA's included)
             if stats.style_targets > 0 {

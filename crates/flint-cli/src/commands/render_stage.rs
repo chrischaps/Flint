@@ -115,7 +115,7 @@ impl Stage {
         scene: StageScene,
     ) -> Result<Self> {
         let StageScene {
-            world,
+            mut world,
             scene_file,
             binding,
             index,
@@ -230,11 +230,11 @@ impl Stage {
         renderer.set_pass_knobs(args.measure.pass_knobs.knobs()?);
 
         // The scene bound, its levers set (#739), as the one-renderer path does
-        bind_capture_scene(
+        let ground = bind_capture_scene(
             args,
             ctx,
             &mut renderer,
-            &world,
+            &mut world,
             &scene_file,
             binding,
             packages.as_ref(),
@@ -250,6 +250,10 @@ impl Stage {
         let wants_living = living_wanted(&world);
         let mut game = HeadlessGame::new(world, &args.scene, config.project.clone());
         game.set_packages(packages);
+        // The ground the bind made, kept as the player keeps it (#1731), so
+        // the terrain's subsystem, built below, hands the scripts the ground
+        // and `terrain_height` reads what the player reads
+        game.keep_scene_ground(ground);
 
         // Living props (#216), and the procgen assets their scene asks for, before the
         // model loader as in the player: catalog > procgen > file. A build

@@ -17,15 +17,20 @@
 use crate::assets::Gpu;
 use flint_core::package::InUse;
 use flint_ecs::FlintWorld;
-pub use flint_geometry::ground::SceneGround;
+/// The scene's ground, and what it is at a point (#1819): a package reads
+/// it from its fixed step as `ctx.resources.get::<SceneGround>()` and asks
+/// [`SceneGround::at`] for the height, normal and layer weights there.
+pub use flint_geometry::ground::{GroundPoint, SceneGround, SplatWeights};
 use flint_render::BoundScene;
 
 /// What a binder is lent: the renderer the scene was just bound into, the
 /// world, and what the bind made of it (its grass, which a binder's yields
-/// to and fills).
+/// to and fills). The world is lent to write (#1825): a binder may spawn
+/// what its component makes (the terrain's scatter), after the scene's own
+/// entities and before the host loads the models, so they draw and stand.
 pub struct BindCtx<'a> {
     pub gpu: Gpu<'a>,
-    pub world: &'a FlintWorld,
+    pub world: &'a mut FlintWorld,
     pub bound: &'a mut BoundScene,
 }
 
@@ -36,23 +41,24 @@ pub type BindScene = fn(&mut BindCtx) -> Option<SceneGround>;
 /// What a ground reader is lent (#1343): the world, and where the scene's
 /// files are found. No renderer: a host binds none (`flint playtest`
 /// without `--render`, a headless test), so the scene is drawn nowhere but
-/// still has the ground its package would have bound.
+/// still has the ground its package would have bound, and what the binder
+/// would have spawned (#1825: the terrain's scatter, its trunks' colliders).
 pub struct GroundCtx<'a> {
-    pub world: &'a FlintWorld,
+    pub world: &'a mut FlintWorld,
     pub scope: &'a flint_core::project::AssetScope,
 }
 
 /// A package's ground for a scene no renderer binds: the same
 /// [`SceneGround`] its [`BindScene`] hands back, made with no GPU, so
 /// physics' heightfield and `terrain_height` are what the player's are.
-pub type ReadGround = fn(&GroundCtx) -> Option<SceneGround>;
+pub type ReadGround = fn(&mut GroundCtx) -> Option<SceneGround>;
 
 /// `readers` of the packages `packages` lets in (`None`: every one), each
 /// asked in turn; the last ground one hands back, as [`bind_with`] keeps.
 pub fn read_with(
     readers: impl IntoIterator<Item = (&'static str, ReadGround)>,
     packages: Option<&InUse>,
-    ctx: &GroundCtx,
+    ctx: &mut GroundCtx,
 ) -> Option<SceneGround> {
     let mut ground = None;
     for (package, read) in readers {

@@ -274,6 +274,48 @@ density = 45.0
 flint check scenes/island.scene.toml      # the terrain against its recipe, and the recipe against its format
 ```
 
+## What Grows On It
+
+Nobody should write two thousand tree entities by hand. A recipe's `[[scatter]]` rules place its trees and rocks by the same tests its splat rules paint with: height, slope and layer (Flint#1825). Each placement is spawned when the scene loads, as a child of the terrain, and drawn and stood on like any model:
+
+```toml
+# land/pine_slope.terrain.toml
+[[scatter]]
+name = "pines"                   # seeds the rule, and names its trees
+model = "pine"                   # a model.asset: models/pine.glb, or a spec's name
+density = 0.05                   # placements a square metre where every test passes in full
+spacing = 3.0                    # no two closer, in metres
+height_max = 0.8                 # the treeline, in normalized height
+height_fade = 0.7                # thin over most of the band: a forest that thins with altitude
+slope_max = 0.9                  # rise over run, as a splat rule's
+noise_amount = 0.6               # clumps and glades
+scale = [0.7, 1.35]              # a uniform scale, picked between the two
+sink = 0.15                      # metres into the ground, so a trunk on a slope shows no gap
+collider = { radius = 0.25, height = 5.0 }   # a static capsule from the ground up
+
+[[scatter]]
+name = "boulders"
+models = ["rock_a", { asset = "rock_b", weight = 3 }]
+layer = 2                        # only where the splat map is rock...
+layer_min = 0.6                  # ...for at least this much of the texel
+density = 0.004
+spacing = 6.0
+```
+
+![A mountainside the recipe forested: pines thick on the valley's meadow, thinning up the slope to the treeline, none on the ridge](../images/terrain-scatter-forest.jpg)
+
+*The terrain package's golden `terrain-forest`: one `[[scatter]]` rule, 391 pines, and no tree in the scene file.*
+
+**A rule's tests are a splat rule's.** `height_min` / `height_max` are normalized heights (0 the lowest point, 1 the summit), `slope_min` / `slope_max` rise over run, and each fades its density toward its edges as a splat rule fades its weight; `height_fade` is how much of the band each inner end fades over (0.1, a splat rule's edge, is a sharp treeline). `layer` keeps a rule to ground the splat map paints that layer, and `noise_amount` and `noise_scale` break the density into clumps. `yaw` turns each placement about Y by up to that many degrees (360 unless said), and `max` caps a rule's count (a terrain places at most 100,000, with a warning past it).
+
+**The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
+
+**Trunks a skier hits.** `collider = { radius, height }` gives each placement a static body and a `capsule` standing on the ground, in the model's metres and scaled with it; `collider = false` (the default) gives none, for distant or decorative rules. A playtest stands on them as the window does: `crates/flint-cli/tests/terrain_scatter_cli.rs` throws a ball at a trunk and it stops short of the trunk's axis by the two radii. **Colliders cost a step.** Measured in a release build of `flint playtest` on a 160 m slope with 20 falling balls (RTX 5070 laptop, a busy machine): the scene loads in 2 ms bare, 23 ms with 5,000 placements and no colliders, 45 ms with them; a frame of one physics step is 0.2 ms bare, 0.3 ms with 5,000 placements and no colliders, and 1.7 to 2.9 ms with 5,000 trunk colliders, about the same with nothing moving. Give colliders to the trees a player can reach, and `collider = false` to a second rule for the rest.
+
+**Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
+
+**`flint check` holds them as it holds the rest of the recipe.** A key a rule doesn't read is a `bad-terrain-spec` warning naming what was meant (`scatter[0].spacnig`), a model neither a file nor a spec is a `missing-asset` error at the rule, and a rule with no model, two rules of one name, an empty band or `collider = true` (which has no size) are warnings. `flint gen --describe terrain_v1` lists every key.
+
 ## Texture Tiling
 
 Layer textures are **tiled** across the terrain surface based on world position, not the terrain UV. The `texture_tile` field controls how many times the texture repeats per 100 world units:
@@ -469,6 +511,8 @@ fn on_update() {
 }
 ```
 
+It gives the same answer in `flint-player`, `flint playtest` and `flint render --scripts`, so a capture draws a camera that follows the ground where the player draws it.
+
 This is useful for:
 
 - **NPC placement** --- keep characters on the ground
@@ -477,6 +521,46 @@ This is useful for:
 - **Vegetation scattering** --- place objects at correct heights
 
 The function uses bilinear interpolation on the heightmap data, matching the rendered surface exactly wherever the terrain entity's `transform.position` puts it: a terrain centred at `[-128, 0, -128]` answers for world (0, 0) with the height at the middle of its map, and one sunk to y = -51 answers 51 m lower. A point off the map reads the nearest edge's height. It returns 0.0 if no terrain is loaded.
+
+### The surface at a point: normal, slope and layers
+
+Three more functions say what the ground *is* there. A ski needs them for its edge angle and its snow, and a footstep for its sound:
+
+```rust
+fn on_update() {
+    let me = self_entity();
+    let pos = get_position(me);
+
+    let n = terrain_normal(pos.x, pos.z);       // #{x, y, z}, unit length, pointing up
+    let steep = terrain_slope(pos.x, pos.z);    // degrees from level
+    let under = terrain_surface(pos.x, pos.z);  // #{weights: [w0, w1, w2, w3], layer}
+
+    if under.layer == 3 && steep > 30.0 {
+        // ice on a steep pitch: the edges lose their bite
+    }
+}
+```
+
+- **`terrain_normal(x, z)`** is the normal the drawn mesh shades with: the vertex normals of the triangle the point lies in, blended as the GPU blends them, then normalized. Straight up (`#{x: 0, y: 1, z: 0}`) when no terrain is loaded.
+- **`terrain_slope(x, z)`** is the angle between that normal and straight up. It is 0 on level ground and 45 where the ground rises a metre every metre. It returns 0.0 when no terrain is loaded.
+- **`terrain_surface(x, z)`** gives the splat map's four layer weights there, red to alpha, as `weights`. Each weight is 0..1, and a painted or baked map's sum to about 1. They are bilinear between the map's texel centres, which is where the renderer samples them, and they hold at the edge's texels past the map. `layer` is the index of the heaviest weight, the first of a tie. A terrain with no splat map is all layer 0. With no terrain, the weights are all 0.0 and `layer` is -1.
+
+Like `terrain_height`, they give the same answers in `flint-player`, `flint playtest` and `flint render --scripts`, and they follow the terrain's transform. Off the map they read the nearest edge.
+
+A package asks the same thing from Rust, once a fixed step, in one call: the scene's ground is in the run's resources.
+
+```rust
+use flint_package::bind::SceneGround;
+
+fn fixed_update(&mut self, ctx: &mut FixedCtx) {
+    let Some(ground) = ctx.resources.get::<SceneGround>() else { return };
+    let p = ground.at(x, z);  // a GroundPoint
+    let (height, normal, weights) = (p.height, p.normal, p.weights);
+    let (slope, layer) = (p.slope_degrees(), p.layer());
+}
+```
+
+`SceneGround::height`, `normal` and `weights` answer one part each. The script functions are these same calls, so a script and a package read one surface.
 
 ## Rendering
 

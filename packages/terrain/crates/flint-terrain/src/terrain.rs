@@ -251,24 +251,19 @@ impl Terrain {
         (vertices, triangles)
     }
 
-    /// The chunks' vertices as one grid of heights, for a physics
-    /// heightfield (#1219). Neighbouring chunks share their edge vertices,
-    /// so the grid is `chunks_x * resolution + 1` columns (along X) by
-    /// `chunks_z * resolution + 1` rows (along Z), each height exactly the
-    /// one [`trimesh_data`](Self::trimesh_data) puts there. Each quad of the
-    /// mesh is split along the diagonal from its (x0, z0) corner to its
-    /// (x1, z1) corner, which a heightfield must do too to match it.
     /// The kernel's ground (#1623) for this terrain, made from `config`, of
     /// the entity `entity` named `name`, its grid's first corner at
-    /// `origin`: what a host stands the scene on (physics' heightfield) and
-    /// `terrain_height` samples. The renderer's bind and a host without one
-    /// (#1343) both make it here, so the two are one surface.
+    /// `origin`, painted with `splat`: what a host stands the scene on
+    /// (physics' heightfield) and the `terrain` module samples. The
+    /// renderer's bind and a host without one (#1343) both make it here, so
+    /// the two are one surface.
     pub fn ground(
         &self,
         entity: flint_core::EntityId,
         name: &str,
         config: &TerrainConfig,
         origin: [f32; 3],
+        splat: Option<flint_geometry::ground::SplatWeights>,
     ) -> flint_geometry::ground::SceneGround {
         flint_geometry::ground::SceneGround {
             entity,
@@ -279,9 +274,17 @@ impl Terrain {
             size: [config.width, config.depth],
             height_scale: config.height_scale,
             chunks: self.chunks.len(),
+            splat,
         }
     }
 
+    /// The chunks' vertices as one grid of heights, for a physics
+    /// heightfield (#1219). Neighbouring chunks share their edge vertices,
+    /// so the grid is `chunks_x * resolution + 1` columns (along X) by
+    /// `chunks_z * resolution + 1` rows (along Z), each height exactly the
+    /// one [`trimesh_data`](Self::trimesh_data) puts there. Each quad of the
+    /// mesh is split along the diagonal from its (x0, z0) corner to its
+    /// (x1, z1) corner, which a heightfield must do too to match it.
     pub fn height_grid(&self) -> HeightGrid {
         let Some(first) = self.chunks.first() else {
             return HeightGrid {

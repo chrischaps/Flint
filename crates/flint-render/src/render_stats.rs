@@ -51,6 +51,11 @@ pub struct RenderStats {
     pub kinds: Vec<KindStats>,
     pub grass_instances: u32,
     pub grass_draw_calls: u32,
+    /// The scene pass's instanced draws (#1824), one a mesh and material,
+    /// each counted once in `draw_calls`.
+    pub instanced_batches: u32,
+    /// The copies those draws drew: `entity_draws` holds them one each.
+    pub instanced_copies: u32,
     // Shadow pass (estimated)
     pub shadow_draw_calls: u32,
     pub shadow_triangles: u32,

@@ -6,11 +6,12 @@
 //! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): the first `terrain`'s chunks, material and grass built into the renderer, and its [`SceneGround`] handed back |
 //! | a scene no renderer binds (`flint playtest` without `--render`, #1343) | [`scene::read_ground`](crate::scene::read_ground), the kernel's ground reader (`Registry::ground_reader`): the same [`SceneGround`] made with no GPU |
 //! | the player, after the bind or the read | physics' static heightfield over the ground's grid (the physics package's, #1617) |
-//! | the scene's build | the [`TerrainSubsystem`], which hands `terrain_height` the ground the host kept in its resources |
+//! | the scene's build | the [`TerrainSubsystem`], which hands the `terrain` module (`terrain_height`, `terrain_normal`, `terrain_slope`, `terrain_surface`) the ground the host kept in its resources |
+//! | a package's fixed step (#1819) | the same ground, `ctx.resources.get::<SceneGround>()`: [`SceneGround::at`] is height, normal and layer weights at a point in one call |
 //!
 //! Every scene builds the subsystem, so `terrain_height` answers 0.0 in a
-//! scene without a terrain, as it always did, and a capture (which binds no
-//! ground into its game's resources) reads 0.0 too.
+//! scene without a terrain, as it always did. A capture keeps its bind's
+//! ground (#1731), so it reads what the player reads.
 
 mod live;
 mod module;
@@ -23,7 +24,7 @@ use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
 pub use live::live_fields;
-pub use module::{TerrainHeight, TerrainModule, TERRAIN_MODULE};
+pub use module::{TerrainGround, TerrainModule, TERRAIN_MODULE};
 
 pub use crate::PACKAGE_NAME;
 
@@ -65,7 +66,7 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
 /// The ground reader (#1343): the ground [`bind`] would hand back, for a
 /// host with no renderer (`flint playtest` without `--render`), so its
 /// player stands on the terrain and `terrain_height` answers as in a window.
-pub fn read_ground(ctx: &GroundCtx) -> Option<SceneGround> {
+pub fn read_ground(ctx: &mut GroundCtx) -> Option<SceneGround> {
     crate::scene::read_ground(ctx.world, &ctx.scope.project, &ctx.scope.scene_dir)
 }
 
@@ -88,7 +89,7 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
 /// Every scene has one: `terrain_height` is any scene's. In the player,
 /// one whose terrain is made from its recipe watches it (#1697).
 pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
-    let height = TerrainHeight::of(ctx.resources.get::<SceneGround>());
+    let height = TerrainGround::of(ctx.resources.get::<SceneGround>());
     ctx.script.set_module_state(height);
     let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
     let live = live::LiveTerrain::of(ctx.world, ctx.project, scene_dir);
@@ -147,7 +148,7 @@ impl Subsystem for TerrainSubsystem {
 
     /// The scene's heights go with it.
     fn scene_unloading(&mut self, ctx: &mut SceneCtx) {
-        ctx.script.set_module_state(TerrainHeight::default());
+        ctx.script.set_module_state(TerrainGround::default());
         self.watch = None;
     }
 }

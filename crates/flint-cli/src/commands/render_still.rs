@@ -170,12 +170,13 @@ pub(super) fn render_still(
     // Parts skipped or repeated by label (#1317)
     renderer.set_pass_knobs(args.measure.pass_knobs.knobs()?);
 
-    // The scene bound, its levers set (#739), as every stage does
-    bind_capture_scene(
+    // The scene bound, its levers set (#739), as every stage does. A still
+    // runs no scripts, so nothing reads the ground it hands back
+    let _ground = bind_capture_scene(
         args,
         ctx,
         &mut renderer,
-        &world,
+        &mut world,
         &scene_file,
         binding,
         packages.as_ref(),

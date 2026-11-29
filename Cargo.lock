@@ -2259,6 +2259,7 @@ dependencies = [
  "flint-pixels",
  "flint-scene",
  "flint-schema",
+ "flint-sprite",
  "flint-terrain",
  "image",
  "libloading",

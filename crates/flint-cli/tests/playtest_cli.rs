@@ -1498,3 +1498,151 @@ fn a_pad_reads_a_harder_hit_from_a_higher_drop() {
     assert!((f("high_pad_x") - 4.0).abs() < 1e-3, "{d:#}");
     assert_eq!(log["high_pad_by"], "high_ball", "{d:#}");
 }
+
+/// #1820's third box: a playtest that sweeps a stick through an `axis2d`
+/// action, and pulls a curved trigger, writes the same bytes twice. Every
+/// frame's push is kept in the store, so the two reports differ if any
+/// frame read the stick differently.
+#[test]
+fn a_stick_sweep_replays_byte_identical() {
+    let dir = project(
+        "stick-sweep",
+        "fn on_update() {\n\
+         \x20   let v = action_vec2(\"lean\");\n\
+         \x20   let sweep = persist_get(\"sweep\");\n\
+         \x20   if sweep == () { sweep = []; }\n\
+         \x20   if v.x != 0.0 || v.y != 0.0 { sweep.push([v.x, v.y]); }\n\
+         \x20   persist_set(\"sweep\", sweep);\n\
+         \x20   test_log(\"edge\", action_value(\"edge\"));\n\
+         }\n",
+        "0.5 stick LeftStick 0.95 0\n\
+         0.5 stick LeftStick 0 0.95 1\n\
+         1.5 stick LeftStick -0.95 0 1\n\
+         2.5 pull RightTrigger2 0.5\n\
+         2.6 expect log edge == 0.25\n",
+    );
+    std::fs::write(
+        dir.join("stick.input.toml"),
+        "version = 1\n\
+         [actions.lean]\nkind = \"axis2d\"\n\
+         bindings = [{ type = \"gamepad_stick\", stick = \"LeftStick\" }]\n\
+         [actions.edge]\nkind = \"axis1d\"\n\
+         bindings = [{ type = \"gamepad_button\", button = \"RightTrigger2\", curve = 2.0 }]\n",
+    )
+    .unwrap();
+    let scene = std::fs::read_to_string(dir.join("game.scene.toml")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        scene.replace(
+            "name = \"Game\"\n",
+            "name = \"Game\"\ninput_config = \"stick.input.toml\"\n",
+        ),
+    )
+    .unwrap();
+
+    let mut reports = Vec::new();
+    for n in 0..2 {
+        let report = dir.join(format!("run{n}.json"));
+        let report_arg = report.to_string_lossy().into_owned();
+        let (out, d) = playtest(&dir, &["--exit-after", "3", "--report", &report_arg]);
+        assert!(out.status.success(), "{d:#}");
+        if n == 0 {
+            let sweep = d["persist"]["sweep"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the sweep is kept: {d:#}"));
+            // From 0.5 s to 2.5 s at 60 frames a second, every frame pushed
+            assert!(sweep.len() >= 115, "{} frames pushed", sweep.len());
+            let at = |i: usize| {
+                let p = sweep[i].as_array().unwrap();
+                (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())
+            };
+            // The sweep starts along +x (its first frame already a step
+            // into the glide) and ends past the outer edge along -x, full
+            let (x, y) = at(0);
+            assert!(x > 0.95 && (0.0..0.05).contains(&y), "({x}, {y})");
+            let (x, y) = at(sweep.len() - 1);
+            assert!((x + 1.0).abs() < 1e-5 && y.abs() < 1e-5, "({x}, {y})");
+            // And the angle only ever turns one way through the sweep
+            let angles: Vec<f64> = (0..sweep.len()).map(|i| at(i).1.atan2(at(i).0)).collect();
+            assert!(angles.windows(2).all(|w| w[1] >= w[0] - 1e-9), "{angles:?}");
+        }
+        reports.push(std::fs::read(&report).unwrap());
+    }
+    assert!(
+        reports[0] == reports[1],
+        "two runs differ:\n{}\n---\n{}",
+        String::from_utf8_lossy(&reports[0]),
+        String::from_utf8_lossy(&reports[1])
+    );
+}
+
+/// #1777: a barrel a script spawns mid-run with `model.asset` and a dynamic
+/// `convex` collider rests on its hull, as the scene's own barrel does. The
+/// scene's read (`scene_read`) asks only about the entities the scene file
+/// has, so before this the spawned one was a box of its `size`: 1 m here,
+/// scaled by 0.2, which rests 0.10 m above the slab against the hull's
+/// 0.19 (the fixture barrel is 1.93 m tall at scale 1).
+const BARREL_DROPPER: &str = r#"
+let dropped = false;
+fn on_update() {
+    if dropped || total_time() < 0.5 { return; }
+    dropped = true;
+    let id = spawn_entity("thrown");
+    set_field(id, "transform", "position", [0.0, 3.0, 0.0]);
+    set_field(id, "transform", "scale", [0.2, 0.2, 0.2]);
+    set_field(id, "model", "asset", "barrel");
+    set_field(id, "rigidbody", "body_type", "dynamic");
+    set_field(id, "collider", "shape", "convex");
+    set_field(id, "collider", "size", [1.0, 1.0, 1.0]);
+}
+"#;
+
+#[test]
+fn a_barrel_a_script_spawns_rests_on_its_convex_hull() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spawned-barrel");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::copy(
+        repo().join("tests/fixtures/scenes/models/barrel.glb"),
+        dir.join("models/barrel.glb"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/dropper.rhai"), BARREL_DROPPER).unwrap();
+    // A slab with its top at y = 0.5, the scene's own barrel at x = 4 (the
+    // one the scene's read hands over), and the script that drops another
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Barrels\"\n\n\
+         [entities.slab]\n[entities.slab.transform]\nscale = [12.0, 1.0, 6.0]\n\
+         [entities.slab.rigidbody]\nbody_type = \"static\"\n\
+         [entities.slab.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.placed]\n[entities.placed.transform]\nposition = [4.0, 3.0, 0.0]\n\
+         scale = [0.2, 0.2, 0.2]\n\
+         [entities.placed.model]\nasset = \"barrel\"\n\
+         [entities.placed.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.placed.collider]\nshape = \"convex\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.dropper]\n[entities.dropper.script]\nsource = \"dropper.rhai\"\n",
+    )
+    .unwrap();
+    // On its hull each rests near 0.5 + 0.193 = 0.69; as a box, 0.60
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.4 expect no entities where transform.position.y < -100\n\
+         3.5 expect placed transform.position.y > 0.66\n\
+         3.5 expect placed transform.position.y < 0.72\n\
+         3.5 expect thrown transform.position.y > 0.66\n\
+         3.5 expect thrown transform.position.y < 0.72\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // Neither barrel fell back to its box
+    let said = d["warnings"]["messages"].to_string();
+    assert!(!said.contains("no triangles"), "{said}");
+}

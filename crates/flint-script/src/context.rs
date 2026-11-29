@@ -56,6 +56,8 @@ pub struct InputSnapshot {
     pub actions_just_pressed: HashSet<String>,
     pub actions_just_released: HashSet<String>,
     pub action_values: std::collections::HashMap<String, f64>,
+    /// Each `axis2d` action pushed this frame, `(x, y)` (#1820).
+    pub action_vec2s: std::collections::HashMap<String, (f64, f64)>,
     /// Any raw key/mouse/gamepad press this frame (unbound keys included)
     pub any_just_pressed: bool,
     /// Device of the most recent deliberate input: "keyboard" | "mouse" |

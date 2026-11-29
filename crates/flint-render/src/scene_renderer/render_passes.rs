@@ -94,6 +94,11 @@ pub(super) enum MainPipe {
         woozy: bool,
         double_sided: bool,
     },
+    /// An opaque mesh's batch (#1824): every copy the pass draws of it, in
+    /// one draw where its first is.
+    MeshInstanced {
+        double_sided: bool,
+    },
     /// A blended mesh; alpha draws its back faces first, then its front.
     MeshBlended {
         woozy: bool,
@@ -137,6 +142,7 @@ impl MainPipe {
             | MainPipe::TerrainDebug
             | MainPipe::TerrainUnderLines
             | MainPipe::Line
+            | MainPipe::MeshInstanced { .. }
             | MainPipe::SkinnedSoftEdge
             | MainPipe::Billboard
             | MainPipe::Echo { .. } => false,
@@ -167,6 +173,10 @@ impl MainPipe {
                 woozy: false,
                 double_sided: false,
             } => "pbr",
+            MainPipe::MeshInstanced { double_sided: true } => "pbr instanced double-sided",
+            MainPipe::MeshInstanced {
+                double_sided: false,
+            } => "pbr instanced",
             MainPipe::MeshBlended { woozy: true, mode } => match mode {
                 M::Alpha => "wooze alpha (back, then front)",
                 M::Additive => "wooze additive",
@@ -255,6 +265,14 @@ impl MainPipe {
             } else {
                 &m.pipeline
             }),
+            MainPipe::MeshInstanced { double_sided } => {
+                let i = p.instanced.as_deref()?;
+                one(if double_sided {
+                    &i.pipeline_double_sided
+                } else {
+                    &i.pipeline
+                })
+            }
             MainPipe::MeshBlended { woozy: true, mode } => {
                 wooze(p.wooze_standard.as_deref()?, mode)
             }
@@ -330,6 +348,11 @@ pub(super) enum CasterPipe {
         woozy: bool,
         double_sided: bool,
     },
+    /// An opaque mesh's batch (#1824): every copy the view takes, in one
+    /// draw (`render_shadow_pass` draws it, not [`draw_caster`]).
+    MeshInstanced {
+        double_sided: bool,
+    },
 }
 
 impl CasterPipe {
@@ -393,6 +416,10 @@ impl CasterPipe {
                 woozy: false,
                 double_sided: false,
             } => "skinned shadow",
+            CasterPipe::MeshInstanced { double_sided: true } => "shadow instanced double-sided",
+            CasterPipe::MeshInstanced {
+                double_sided: false,
+            } => "shadow instanced",
         }
     }
 
@@ -450,6 +477,9 @@ impl CasterPipe {
                 };
                 (p, &sp.draw_bind_group)
             }
+            // Its group 0 is the instancing's: a batch is drawn whole by
+            // the pass, never one caster at a time
+            CasterPipe::MeshInstanced { .. } => return None,
         })
     }
 }
@@ -623,6 +653,23 @@ impl<'p> BoundPipeline<'p> {
     }
 }
 
+/// One caster's slot of the shadow pass's shared uniforms, in `view`.
+fn gather_caster(
+    draw_uniforms: &mut Vec<ShadowDrawUniforms>,
+    draw_wooze: &mut Vec<(u32, crate::wooze_pipeline::ShallowWoozeUniforms)>,
+    view: &ShadowView,
+    item: &DrawItem,
+    caster: &Caster<'_>,
+) {
+    if let Some(wooze) = item.wooze() {
+        draw_wooze.push((draw_uniforms.len() as u32, *wooze));
+    }
+    draw_uniforms.push(ShadowDrawUniforms {
+        light_view_proj: view.view_proj,
+        model: caster.model(),
+    });
+}
+
 /// Draw one caster into a cascade, at the next slot of the shared uniforms.
 fn draw_caster<'p>(
     pass: &mut wgpu::RenderPass<'_>,
@@ -688,7 +735,15 @@ impl SceneRenderer {
             );
             for (item, caster) in shadow_casters(&self.draws, &self.terrain.draws) {
                 let woozy = item.wooze().is_some() && woozy_pass;
-                let name = CasterPipe::of(&caster, woozy).name();
+                let pipe = match &caster {
+                    Caster::Mesh(d) if self.instancing.shadow_batched(item) => {
+                        CasterPipe::MeshInstanced {
+                            double_sided: d.double_sided,
+                        }
+                    }
+                    _ => CasterPipe::of(&caster, woozy),
+                };
+                let name = pipe.name();
                 if !drawn.sees(&caster) {
                     logged
                         .culled
@@ -840,26 +895,57 @@ impl SceneRenderer {
         let mut draw_uniforms: Vec<ShadowDrawUniforms> = Vec::new();
         // Shallow wooze's drift, for the slots whose casters have any (#215).
         let mut draw_wooze = Vec::new();
+        // Each view's batches (#1824) take a slot each, after the terrain's
+        // casters, where the draws below draw them; their members none
+        let batched = self.instancing.shadow_on;
+        self.instancing.begin_shadows();
+        let terrain = &self.terrain.draws;
         for drawn in &layers {
+            let stepped = SteppedPass::Shadow(drawn.layer);
             for view in &drawn.views {
-                for (item, caster) in shadow_casters(&self.draws, &self.terrain.draws) {
-                    if !caster.visible(&view.frustum)
-                        || !self.draws.within(item, SteppedPass::Shadow(drawn.layer))
-                    {
+                let mut casters = shadow_casters(&self.draws, terrain).peekable();
+                while casters
+                    .peek()
+                    .is_some_and(|(item, _)| item.slot() == Slot::Layer(Layer::Terrain))
+                {
+                    let (item, caster) = casters.next().expect("peeked");
+                    if caster.visible(&view.frustum) && self.draws.within(item, stepped) {
+                        gather_caster(&mut draw_uniforms, &mut draw_wooze, view, item, &caster);
+                    }
+                }
+                let draws = &self.draws;
+                self.instancing.add_shadow_view(
+                    draws,
+                    |item| {
+                        shadow_caster(item, terrain).is_some_and(|c| c.visible(&view.frustum))
+                            && draws.within(item, stepped)
+                    },
+                    || {
+                        draw_uniforms.push(ShadowDrawUniforms {
+                            light_view_proj: view.view_proj,
+                            model: identity_matrix(),
+                        });
+                        draw_uniforms.len() as u32 - 1
+                    },
+                );
+                for (item, caster) in casters {
+                    if batched && item.instance.is_some() {
                         continue;
                     }
-                    if let Some(wooze) = item.wooze() {
-                        draw_wooze.push((draw_uniforms.len() as u32, *wooze));
+                    if caster.visible(&view.frustum) && self.draws.within(item, stepped) {
+                        gather_caster(&mut draw_uniforms, &mut draw_wooze, view, item, &caster);
                     }
-                    draw_uniforms.push(ShadowDrawUniforms {
-                        light_view_proj: view.view_proj,
-                        model: caster.model(),
-                    });
                 }
             }
         }
         shadow_pass.ensure_draw_capacity(device, draw_uniforms.len() as u32);
         shadow_pass.write_draw_uniforms(queue, &draw_uniforms, &draw_wooze);
+        self.instancing.finish_shadows(
+            device,
+            queue,
+            shadow_pass.instanced.as_ref().map(|i| &i.layout),
+            &shadow_pass.draw_buffer,
+        );
 
         // Grass casts into the nearest cascades, each through a view
         // buffer and bind group kept across frames (#139; they were made
@@ -930,6 +1016,7 @@ impl SceneRenderer {
         // The point's six faces are one pass, a viewport each.
         let marks = crate::gpu_labels::draws();
         let mut draw_label = DrawLabel::default();
+        let mut view_index = 0usize;
         for drawn in &layers {
             let cascade = drawn.layer;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1034,7 +1121,55 @@ impl SceneRenderer {
                     bound = BoundPipeline::default();
                 }
 
+                // The view's batches (#1824), each every copy it takes in one
+                // draw, at the uniform slot the gather gave it
+                let runs = self
+                    .instancing
+                    .shadow_views
+                    .get(view_index)
+                    .cloned()
+                    .unwrap_or_default();
+                view_index += 1;
+                if let (Some((bind, slots)), Some(inst)) = (
+                    self.instancing.shadow_binds(),
+                    shadow_pass.instanced.as_ref(),
+                ) {
+                    let statics = self.draws.layer(Layer::OpaqueStatic);
+                    for run in &self.instancing.shadow_runs[runs] {
+                        let b = &self.instancing.batches[run.batch as usize];
+                        let lead =
+                            &statics[self.instancing.members[b.slots.start as usize] as usize];
+                        group.enter(&mut pass, lead);
+                        if marks {
+                            self.draws.mark_batch(
+                                &mut pass,
+                                &mut draw_label,
+                                lead,
+                                run.copies.len(),
+                            );
+                        }
+                        bound.set(
+                            &mut pass,
+                            if b.double_sided {
+                                &inst.pipeline_double_sided
+                            } else {
+                                &inst.pipeline
+                            },
+                        );
+                        let offset = (run.uniform_slot as u64 * SHADOW_DRAW_STRIDE) as u32;
+                        pass.set_bind_group(0, bind, &[offset]);
+                        pass.set_vertex_buffer(0, b.vertex_buffer.slice(..));
+                        pass.set_vertex_buffer(1, slots.slice(..));
+                        pass.set_index_buffer(b.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..b.index_count, 0, run.copies.clone());
+                        next_slot = run.uniform_slot + 1;
+                    }
+                }
+
                 for (item, caster) in casters {
+                    if batched && item.instance.is_some() {
+                        continue;
+                    }
                     if casts(item, &caster) {
                         group.enter(&mut pass, item);
                         if marks {
@@ -1118,14 +1253,27 @@ impl SceneRenderer {
             camera_pos,
             _pad: 0.0,
         };
+        // A batch's copy (#1824) reads its matrices from the instance array,
+        // so its own slot goes unwritten, unless the style albedo draws
+        // every opaque mesh again this frame or the selection outline draws
+        // it (selected since the batches were found)
+        let albedo = self
+            .styles
+            .any_uses_albedo(&self.postprocess_config, &self.style_mask.ids);
+        let selected = self.selection_set();
         for item in self.draws.iter() {
             match &item.draw {
                 Draw::Static(draw) => {
                     if !item.drawn() {
                         continue;
                     }
-                    let uniforms = transform(draw.model, draw.model_inv_transpose);
-                    put(&draw.transform, &uniforms, item.wooze());
+                    let own = !self.instancing.scene_batched(item)
+                        || albedo
+                        || item.entity.is_some_and(|e| selected.contains(&e));
+                    if own {
+                        let uniforms = transform(draw.model, draw.model_inv_transpose);
+                        put(&draw.transform, &uniforms, item.wooze());
+                    }
                     draw.material_buffer
                         .write_flags(queue, debug_mode_u32, tonemapping_u32);
                 }
@@ -1700,12 +1848,25 @@ impl SceneRenderer {
         let mut label = DrawLabel::default();
         let mut state = MainPassState::default();
         state.bound.twins = twins;
-        for item in items.iter().filter(|i| i.drawn()) {
+        for (index, item) in items.iter().enumerate().filter(|(_, i)| i.drawn()) {
             let listed = self.main_pass_draws(item);
             if let Some(twins) = twins {
                 if !listed || !self.twinned(item, twins) {
                     continue;
                 }
+            }
+            // A batch's member (#1824): the batch draws once, at the first
+            // of its members this camera draws, and its others not at all
+            if let Some(member) = item.instance.filter(|_| self.instancing.scene_on) {
+                let batch = &self.instancing.batches[member.batch as usize];
+                if batch.lead == Some(index as u32) {
+                    if marks {
+                        self.draws
+                            .mark_batch(render_pass, &mut label, item, batch.scene.len());
+                    }
+                    self.draw_batch(render_pass, member.batch, &mut state);
+                }
+                continue;
             }
             if marks && listed {
                 self.draws.mark(render_pass, &mut label, item);
@@ -1868,6 +2029,11 @@ impl SceneRenderer {
                 }
                 MainPipe::Line
             }
+            Draw::Static(d) if opaque && self.instancing.scene_batched(item) => {
+                MainPipe::MeshInstanced {
+                    double_sided: d.double_sided,
+                }
+            }
             Draw::Static(d) if opaque => MainPipe::Mesh {
                 woozy: woozy_static,
                 double_sided: d.double_sided,
@@ -2018,6 +2184,32 @@ impl SceneRenderer {
         }
     }
 
+    /// One batch (#1824) in the scene pass: every copy this camera draws,
+    /// each its slot of the instance array by the scene's slot list.
+    fn draw_batch<'a>(
+        &'a self,
+        render_pass: &mut wgpu::RenderPass<'a>,
+        batch: u32,
+        state: &mut MainPassState<'a>,
+    ) {
+        let b = &self.instancing.batches[batch as usize];
+        let (Some((bind, slots)), Some(MainPipelines { front, .. })) = (
+            self.instancing.scene_binds(),
+            MainPipe::MeshInstanced {
+                double_sided: b.double_sided,
+            }
+            .pipelines(&self.pipelines),
+        ) else {
+            return;
+        };
+        state.bound.set(render_pass, front);
+        render_pass.set_bind_group(0, bind, &[]);
+        render_pass.set_bind_group(1, &*b.material_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, b.vertex_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, slots.slice(..));
+        render_pass.set_index_buffer(b.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        render_pass.draw_indexed(0..b.index_count, 0, b.scene.clone());
+    }
     /// Each style id's screen bounds this frame (#385): the projected world
     /// bounds of exactly the draws the mask draws for it (terrain chunks in
     /// view, opaque and transparent models and boxes, skinned meshes as

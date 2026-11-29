@@ -14,7 +14,7 @@
 //! makes the heightfield of. A spec that no longer reads keeps the terrain
 //! as it was, with a warning.
 
-use crate::player::TerrainHeight;
+use crate::player::TerrainGround;
 use crate::scene::build_terrain;
 use crate::source::{self, made_from, Recipe, SpecSource};
 use flint_core::components as comp;
@@ -131,6 +131,15 @@ impl SpecWatch {
         let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) else {
             return None;
         };
+        // What grows on it, again (#1825): the old placements despawned
+        // (their bodies with them, below), the new ones spawned, whose
+        // models the player loads this frame as any spawn's and whose
+        // bodies physics makes at its next sync
+        let mut gone = Vec::new();
+        for id in crate::scatter::scattered_children(ctx.world, self.entity, &self.name) {
+            gone.extend(ctx.world.despawn(id).unwrap_or_default());
+        }
+        crate::scene::scatter(ctx.world, self.entity, &self.name, &made);
         let (loaded, _grass) = build_terrain(
             renderer,
             device,
@@ -143,10 +152,11 @@ impl SpecWatch {
         );
         let ground = loaded.ground();
         ctx.script
-            .set_module_state(TerrainHeight::of(Some(&ground)));
+            .set_module_state(TerrainGround::of(Some(&ground)));
         ctx.resources.insert(Surfaces {
             meshes: Vec::new(),
             grids: vec![SurfaceGrid::of_ground(&ground)],
+            gone,
         });
         ctx.resources.insert(ground);
         tracing::info!(target: "player", "[terrain] '{}' rebuilt from {words}", self.name);
