@@ -1,4 +1,0 @@
-### `flint edit` draws a scene's `spline_mesh` track, and the track editor's road follows its handles (#1441)
-**Package.** engine
-**What changed.** The scene viewer and the track editor (`flint edit <scene> [--spline]`, window and `--render` alike) now sweep every `spline_mesh` as `flint play` and `flint render` do; a viewer still of a scene is `flint render`'s byte for byte. Before, they drew the spline's centreline over a track that wasn't there. In the track editor, moving, inserting or deleting a control point (or undoing) sweeps the meshes on that spline again from the points in hand, before anything is saved. A save from the track editor now keeps each point's `gap_after` and `attrs` and writes `[sampling] spacing` as read (it dropped the first two and wrote `0.75` as `0.8`).
-**What to do.** Nothing.
