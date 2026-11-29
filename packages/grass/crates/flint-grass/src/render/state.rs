@@ -48,7 +48,7 @@ pub(crate) struct GrassRenderer {
     pub(crate) render_instance_bind_group: Option<wgpu::BindGroup>,
     pub(crate) entity_buffer: Option<wgpu::Buffer>,
     pub(crate) entity_count: u32,
-    pub(crate) config: Option<flint_geometry::grass::GrassConfig>,
+    pub(crate) config: Option<crate::config::GrassConfig>,
     pub(crate) terrain_offset: [f32; 3],
     pub(crate) terrain_width: f32,
     pub(crate) terrain_depth: f32,
@@ -76,7 +76,7 @@ impl GrassFeature {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        config: &flint_geometry::grass::GrassConfig,
+        config: &crate::config::GrassConfig,
         heightmap_data: &[f32],
         heightmap_width: u32,
         heightmap_depth: u32,
@@ -136,7 +136,7 @@ impl GrassFeature {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        config: &flint_geometry::grass::GrassConfig,
+        config: &crate::config::GrassConfig,
         ground: &GrassGround,
     ) -> Result<(), String> {
         ground.validate()?;
@@ -253,7 +253,7 @@ impl GrassFeature {
     fn install_grass(
         &mut self,
         device: &wgpu::Device,
-        config: &flint_geometry::grass::GrassConfig,
+        config: &crate::config::GrassConfig,
         hm_view: &wgpu::TextureView,
         splat_view: &wgpu::TextureView,
         terrain_offset: [f32; 3],
@@ -532,7 +532,7 @@ impl GrassFeature {
     /// If the new config needs more instances than the buffer holds (a
     /// higher density or a longer `max_distance`), the buffer is
     /// reallocated before the next dispatch.
-    pub fn set_grass_config(&mut self, config: flint_geometry::grass::GrassConfig) {
+    pub fn set_grass_config(&mut self, config: crate::config::GrassConfig) {
         let capacity = config.instance_capacity(self.state.terrain_width, self.state.terrain_depth);
         if self.state.instance_buffer.is_some() && capacity > self.state.max_instances {
             self.state.needs_realloc = true;
@@ -546,7 +546,7 @@ impl GrassFeature {
     pub fn reload_grass_config(
         &mut self,
         device: &wgpu::Device,
-        config: flint_geometry::grass::GrassConfig,
+        config: crate::config::GrassConfig,
     ) {
         let grass_pipeline = match &self.pipeline {
             Some(p) => p.clone(),
@@ -668,7 +668,7 @@ impl GrassFeature {
     }
 
     /// Read-only access to the current grass config (if loaded).
-    pub fn grass_config(&self) -> Option<&flint_geometry::grass::GrassConfig> {
+    pub fn grass_config(&self) -> Option<&crate::config::GrassConfig> {
         self.state.config.as_ref()
     }
 
@@ -804,7 +804,7 @@ impl GrassFeature {
             height_at_corners: !self.state.on_ground as u32,
             group_count,
             lod_distance: config.lod_distance,
-            lod_falloff: flint_geometry::grass::LOD_FALLOFF,
+            lod_falloff: crate::config::LOD_FALLOFF,
             patch_size: config.patch_size,
             patchiness: config.patchiness.clamp(0.0, 1.0),
             _pad1: 0.0,

@@ -30,10 +30,10 @@ pub use pipeline::{
     BLADE_TRIANGLES, MAX_GRASS_ENTITIES,
 };
 
+use crate::config::GrassConfig;
 use flint_core::components as comp;
 use flint_core::field_frame::ShallowWoozeDraw;
 use flint_ecs::FlintWorld;
-use flint_geometry::grass::GrassConfig;
 use flint_render::feature::*;
 use flint_render::gpu_counts::CountedQueue;
 use pipeline::{GrassDrawArgsPair, GrassPipeline};

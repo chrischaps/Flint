@@ -344,6 +344,17 @@ fn diagnose_entities(
     // out (#1581): the component loads, and nothing reads the field
     if let Some(in_use) = registry.packages() {
         found.extend(unlisted_fields(scene, in_use));
+        // A field the left-out package declares too (a terrain's
+        // `grass.*`, the grass package's schema part since #1863) is in no
+        // schema here: its `unlisted-package` names the fix, so it isn't
+        // also an `unknown-field` hinting at a schema layer
+        found.retain(|d| {
+            d.code != codes::UNKNOWN_FIELD
+                || !matches!((&d.component, &d.field), (Some(c), Some(f))
+                    if in_use
+                        .left_out_owner(flint_core::package::Kind::Field, &format!("{c}.{f}"))
+                        .is_some())
+        });
     }
     // A loop of parents needs the whole scene to see, and no schema
     if lookup.is_some() {

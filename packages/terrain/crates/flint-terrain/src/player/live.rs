@@ -15,10 +15,11 @@
 //! Comparing costs three table lookups a frame, and nothing is written
 //! unless a value moved. The terrain's `grass.*` keys are read again the
 //! same way by the grass package's `[with.terrain]` part (#1742), which
-//! grows the terrain's grass.
+//! grows the terrain's grass, and which names them live here (#1863:
+//! [`TerrainLiveFields`]).
 
 use crate::source::SpecSource;
-use crate::{GrassConfig, TerrainConfig};
+use crate::{TerrainConfig, TerrainLiveFields};
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -27,14 +28,15 @@ use std::path::Path;
 
 /// What scripts can change on a terrain while the game runs: the
 /// `terrain` module's `terrain_live_fields()`, in the order a script
-/// meets them in a scene file. The material's three, then every grass key
-/// there is (`GrassConfig::fields`, #1788), since the grass is read again
-/// whole: a new grass key is live the day it is in the list.
-pub fn live_fields() -> Vec<String> {
+/// meets them in a scene file. The material's three, then what other
+/// packages' parts read again each frame (`others`): with the grass
+/// package, every grass key there is (#1788, #1863), since its part reads
+/// the grass again whole.
+pub fn live_fields(others: &TerrainLiveFields) -> Vec<String> {
     ["texture_tile", "metallic", "roughness"]
         .into_iter()
         .map(str::to_string)
-        .chain(GrassConfig::fields())
+        .chain(others.0.iter().cloned())
         .collect()
 }
 

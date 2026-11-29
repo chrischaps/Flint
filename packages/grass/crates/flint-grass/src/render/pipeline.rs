@@ -542,7 +542,7 @@ impl GrassVertex {
     }
 }
 
-pub use flint_geometry::grass::MAX_BLADES;
+pub use crate::config::MAX_BLADES;
 
 /// How far up a blade each pair of its edge vertices sits, below the tip
 /// at 1: closer together toward the tip, where the blade curls and narrows.

@@ -1121,11 +1121,11 @@ fn part_of_a_grass_mask_repaints_in_place() {
     // (at (10, 10, 10)) looks down on.
     const N: u32 = 64;
     let bare = vec![0u8; (N * N) as usize];
-    let config = flint_terrain::GrassConfig {
+    let config = flint_grass::GrassConfig {
         enabled: true,
         density: 20.0,
         max_distance: 60.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
     let ground = flint_grass::render::GrassGround {
         origin: [-10.0, -10.0],
@@ -1203,12 +1203,12 @@ fn grown_blades(
     blades
 }
 
-fn grass_config() -> flint_terrain::GrassConfig {
-    flint_terrain::GrassConfig {
+fn grass_config() -> flint_grass::GrassConfig {
+    flint_grass::GrassConfig {
         enabled: true,
         density: 20.0,
         max_distance: 60.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     }
 }
 
@@ -1388,19 +1388,19 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
     };
     const DENSITY: f32 = 16.0;
     const REACH: f32 = 25.0;
-    let thinning = flint_terrain::GrassConfig {
+    let thinning = flint_grass::GrassConfig {
         enabled: true,
         density: DENSITY,
         lod_distance: 15.0,
         max_distance: 80.0,
         fade_start: 70.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
     let in_reach = |blade: &flint_grass::render::GrassInstanceGpu| {
         let [x, _, z] = blade.position;
         (x * x + z * z).sqrt() < REACH
     };
-    let mut grow = |config: &flint_terrain::GrassConfig| {
+    let mut grow = |config: &flint_grass::GrassConfig| {
         renderer
             .grass()
             .set_grass_ground(gpu.device, gpu.queue, config, &wide_meadow())
@@ -1417,7 +1417,7 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
     };
 
     // Never thinned: every cell's tuft, each at its own width
-    let never = flint_terrain::GrassConfig {
+    let never = flint_grass::GrassConfig {
         lod_distance: 0.0,
         ..thinning.clone()
     };
@@ -1513,7 +1513,7 @@ fn tufts_sink_into_the_ground_over_the_fade() {
         target: flint_core::Vec3::new(0.0, 1.0, 40.0),
         ..Camera::default()
     };
-    let config = flint_terrain::GrassConfig {
+    let config = flint_grass::GrassConfig {
         enabled: true,
         density: 8.0,
         // Neither thinned nor varied: the fade is all that sizes a tuft
@@ -1521,7 +1521,7 @@ fn tufts_sink_into_the_ground_over_the_fade() {
         height_variation: 0.0,
         fade_start: 20.0,
         max_distance: 40.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
     renderer
         .grass()
@@ -2652,7 +2652,6 @@ fn a_sculpted_terrain_reloads_its_chunks() {
         layer_surfaces: Default::default(),
         metallic: 0.0,
         roughness: 0.8,
-        grass: None,
         lod_distance: 0.0,
     };
     let chunks = |heights: &[f32]| {

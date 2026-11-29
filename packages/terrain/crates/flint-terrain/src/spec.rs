@@ -1,6 +1,5 @@
 //! Terrain spec format — `.terrain.toml` parsing and serialization
 
-use crate::grass_config::GrassConfig;
 use flint_core::vfs;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -21,8 +20,12 @@ pub struct TerrainSpec {
     pub splat_rules: Vec<SplatRule>,
     #[serde(default)]
     pub splat: SplatConfig,
-    #[serde(default)]
-    pub grass: Option<GrassConfig>,
+    /// `[grass]`: the grass package's table (#1863), carried as written.
+    /// The terrain reads none of it: the grass package's `[with.terrain]`
+    /// part grows the terrain's grass from it, and `flint check` holds its
+    /// keys to the `grass.*` fields that part adds to the terrain's schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass: Option<toml::Table>,
     /// What grows on the ground (#1825): trees and rocks placed by the
     /// splat rules' height and slope tests and by layer, spawned as the
     /// terrain's children at its bind ([`crate::scatter`]).
@@ -1389,15 +1392,22 @@ density_source = "splat"
 density_layer = 0
 density_threshold = 0.15
 "#;
-        let spec: TerrainSpec = toml::from_str(toml_str).unwrap();
-        let grass = spec.grass.expect("grass section should be present");
-        assert!(grass.enabled);
-        assert_eq!(grass.density, 12.0);
-        assert_eq!(grass.max_distance, 100.0);
-        assert_eq!(grass.blade_height, 0.6);
-        assert_eq!(grass.wind_strength, 0.2);
-        assert_eq!(grass.density_layer, 0);
-        assert_eq!(grass.density_threshold, 0.15);
+        let (spec, issues) = TerrainSpec::parse_checked(toml_str).unwrap();
+        // The grass package's table, kept as written and read by nothing
+        // here (#1863): no key of it is the terrain's to call unread
+        assert!(issues.is_empty(), "{issues:?}");
+        let grass = spec.grass.clone().expect("grass section should be present");
+        assert_eq!(grass.len(), 8);
+        assert_eq!(grass["enabled"].as_bool(), Some(true));
+        assert_eq!(
+            flint_core::toml_util::toml_f64(&grass["density"]),
+            Some(12.0)
+        );
+        assert_eq!(grass["density_source"].as_str(), Some("splat"));
+        // And written back as it was, not filled with every default
+        let back = toml::to_string(&spec).unwrap();
+        let again: TerrainSpec = toml::from_str(&back).unwrap();
+        assert_eq!(again.grass.as_ref(), Some(&grass));
     }
 
     #[test]

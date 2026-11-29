@@ -11,8 +11,8 @@
 # `player` part registers it for every host's renderer (the command line's
 # points copy it from there), with the subsystem (the benders, a terrain's
 # live `grass.*`) and the F3 Grass panel at the kernel's `ScenePanels`
-# point. The settings, `GrassConfig`, are flint-geometry's plain data, which
-# a terrain's recipe and component carry too.
+# point. The settings, `GrassConfig` (its keys and presets), are this
+# crate's with no feature on (#1863).
 
 [package]
 name = "grass"
@@ -29,8 +29,10 @@ player = "flint-grass"
 
 # With the terrain package listed too (ADR 0137 decision 9): a terrain's
 # grass, grown on the ground its binder made (a ground grower), and its
-# `grass.*` read again each frame. The launchers turn the feature on when a
-# game lists both.
+# `grass.*` read again each frame and listed as live. The launchers turn the
+# feature on when a game lists both. Its schema half is
+# `schemas/with/terrain/` (#1863): the `grass.*` fields of the terrain's
+# component, which a project reads only when it has both packages.
 [with.terrain]
 features = ["flint-grass/terrain"]
 

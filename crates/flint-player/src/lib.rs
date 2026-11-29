@@ -45,9 +45,9 @@ pub use flint_geometry::water_body::{
     river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex,
 };
 pub use flint_script::{Projector, ScreenPoint, View};
-// The ground and the grass settings: flint-geometry's plain data (#1615,
-// #1623), which the terrain package and a game's own ground both make
-pub use flint_geometry::{grass::GrassConfig, ground::GroundField, heightmap::Heightmap};
+// The ground: flint-geometry's plain data (#1615, #1623), which the terrain
+// package and a game's own ground both make
+pub use flint_geometry::{ground::GroundField, heightmap::Heightmap};
 pub use hitch_args::{HitchArgs, HitchClass, HitchGate};
 pub use load_args::LoadReportArgs;
 pub use pass_knob_args::PassKnobArgs;

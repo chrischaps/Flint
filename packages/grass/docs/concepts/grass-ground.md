@@ -50,7 +50,7 @@ A game that builds its own world sets the ground from a `PlayerExtension`, throu
 
 ```rust
 use flint_grass::render::{GrassFeature, GrassGround, GrassHeight};
-use flint_player::GrassConfig;
+use flint_grass::GrassConfig;
 
 let Some(gpu) = ctx.gpu.as_mut() else { return };
 let Some(grass) = gpu.renderer.feature_mut::<GrassFeature>() else { return };

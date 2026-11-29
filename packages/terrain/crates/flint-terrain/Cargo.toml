@@ -20,14 +20,15 @@ player = ["render", "dep:flint-package", "dep:flint-script", "dep:rhai"]
 # on the kernel's `TerrainEditors` point. flint-cli's `terrain` turns it on.
 cli = [
     "render", "dep:flint-package", "dep:flint-viewer", "dep:anyhow", "dep:clap",
-    "dep:winit", "dep:egui",
+    "dep:winit", "dep:egui", "dep:flint-schema",
 ]
 
 # The kernel only (#1624's rule): flint-package is the Package API.
 [dependencies]
 flint-core = { workspace = true }
 flint-ecs = { workspace = true }
-# The plain data the renderer reads (#1615): `TerrainChunk` and `GrassConfig`
+# The plain data the renderer reads (#1615): `TerrainChunk` (the grass's
+# settings are the grass package's since #1863)
 flint-geometry = { workspace = true }
 image = { workspace = true }
 serde = { workspace = true }
@@ -51,6 +52,9 @@ anyhow = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+# `flint check` holds a recipe's `[grass]` to the schema's `grass.*` fields
+# (#1863), which flint-package's check already links
+flint-schema = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The render half's WGSL against its Rust structs (#1740)

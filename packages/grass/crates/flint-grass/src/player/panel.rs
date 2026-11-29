@@ -5,13 +5,13 @@
 //! scene's grass is the bind's, after the panels' point is asked), and
 //! hands the feature each edit.
 
-use crate::render::GrassFeature;
-use flint_core::components as comp;
-use flint_ecs::FlintWorld;
-use flint_geometry::grass::{
+use crate::config::{
     GrassConfig, GrassKey, GrassKind, GrassPreset, GrassValue, ENABLED_FIELD, GRASS_KEYS,
     PRESET_FIELD,
 };
+use crate::render::GrassFeature;
+use flint_core::components as comp;
+use flint_ecs::FlintWorld;
 use flint_package::panels::{DebugPanel, PanelCtx};
 use flint_scene::SceneDocument;
 use flint_widgets::{drag_f32, drag_vec3, drag_xyz};
@@ -30,7 +30,7 @@ pub fn for_scene(world: &FlintWorld) -> Option<Box<dyn DebugPanel>> {
 }
 
 /// The F3 grass panel. Its rows are the grass keys' own list
-/// (`flint_geometry::grass::GRASS_KEYS`, #1788): a row a key, under its
+/// (`crate::config::GRASS_KEYS`, #1788): a row a key, under its
 /// group's heading, dragged over the key's range, so a new key is in the
 /// panel, its copied TOML and its commit the day it is in the list.
 pub struct GrassDebugPanel {

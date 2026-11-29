@@ -267,8 +267,9 @@ Each `[[params.control_points]]` entry:
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `geometry` | table |  | The terrain's size and the maps' resolution |
-| `grass` | table |  | The terrain component's GPU grass (see the book's Terrain page). Not read by the bake; leave it out unless the terrain should grow grass |
+| `grass` | table |  | The grass package's grass on this terrain (see the book's Terrain page): each key is the terrain component's grass.<key>, which `flint schema terrain` lists. Not read by the bake; leave it out unless the terrain should grow grass |
 | `height_layers` | array of tables |  | The height recipe, run in order on a grid starting at 0: `noise` adds fractal noise, `flatten` pulls heights toward a level, `erosion` wears them, `falloff` says where the land is (an island, a coast) |
+| `scatter` | array of tables |  | What grows on the terrain (#1825): each rule places a model over the ground where its height, slope and layer allow, no two closer than `spacing`, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every placement. Not read by the bake |
 | `splat` | table |  | What the splat rules leave undecided |
 | `splat_rules` | array of tables |  | Paint the four surface layers: each texel takes every rule whose height and slope it fits, weighted toward the middle of the rule's band, and the weights are normalized. A texel no rule covers is `[splat] fallback`'s (layer 0 unless it says) |
 | `textures` | table |  | The terrain component's surface textures and material; not read by the bake |
@@ -283,32 +284,29 @@ The `[params.geometry]` table:
 | `resolution` | integer 2–4096 | `256` | Texels a side of both maps |
 | `width` | number > 0 | `256.0` | Metres across (x) |
 
-The `[params.grass]` table:
+Each `[[params.scatter]]` entry:
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
-| `bend_radius` | number | `2.0` |  |
-| `bend_strength` | number | `0.800000011920929` |  |
-| `blade_height` | number | `0.4000000059604645` |  |
-| `blade_width` | number | `0.07999999821186066` |  |
-| `color_base` | list of numbers |  |  |
-| `color_dry` | list of numbers |  |  |
-| `color_tip` | list of numbers |  |  |
-| `density` | number | `8.0` |  |
-| `density_layer` | integer ≥ 0 | `0` |  |
-| `density_source` | `splat` \| `map` | `"splat"` |  |
-| `density_threshold` | number | `0.10000000149011612` |  |
-| `dry_amount` | number | `0.15000000596046448` |  |
-| `enabled` | bool | `false` |  |
-| `fade_start` | number | `60.0` |  |
-| `height_variation` | number | `0.30000001192092896` |  |
-| `max_distance` | number | `80.0` |  |
-| `wind_direction` | list of numbers |  |  |
-| `wind_speed` | number | `1.0` |  |
-| `wind_strength` | number | `0.15000000596046448` |  |
-| `wooze` | bool | `false` |  |
-| `wooze_amplitude` | number | `0.11999999731779099` |  |
-| `wooze_wavelength` | number | `2.5` |  |
+| `collider` | `false` or table | `false` | A static collider on each placement: `{ radius, height }`, or `false` (the default) for none |
+| `density` | number > 0 | `0.01` | Placements a square metre where every test passes in full; a fading test thins it, and `spacing` caps it |
+| `height_fade` | number 0–1 | `0.1` | The share of the height band each inner end fades over: 0.1 (a splat rule's) is a sharp treeline, 0.5 a forest that thins all the way up |
+| `height_max` | number 0–1 | `1.0` | Highest normalized height the rule places at |
+| `height_min` | number 0–1 | `0.0` | Lowest normalized height the rule places at |
+| `layer` | integer 0–3 |  | The splat layer the ground must be painted. Unset: any |
+| `layer_min` | number 0–1 | `0.5` | The least share of the texel `layer` must have |
+| `max` | integer ≥ 0 |  | At most this many placements; the rest are left out. A terrain places at most 100,000, with a warning past it |
+| `model` | string |  | The model each placement draws, as a `model.asset` (a model file, or a spec's name) |
+| `models` | list of strings |  | Several models, each a name or `{ asset, weight }`, picked by weight (with `model` at weight 1) |
+| `name` | string | required | The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`) |
+| `noise_amount` | number ≥ 0 | `0.0` | How much seeded noise breaks the density into clumps and glades |
+| `noise_scale` | number > 0 | `4.0` | Noise features across the terrain |
+| `scale` | list of numbers | `[1.0, 1.0]` | The uniform scale, picked between the two |
+| `sink` | number | `0.0` | Sunk into the ground this many metres (times the scale) |
+| `slope_max` | number ≥ 0 |  | Steepest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no ceiling |
+| `slope_min` | number ≥ 0 |  | Gentlest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no floor |
+| `spacing` | number > 0 | `2.0` | No two of the rule's placements closer than this, in metres |
+| `yaw` | number ≥ 0 | `360.0` | Turned about Y by up to this many degrees |
 
 The `[params.splat]` table:
 
@@ -351,28 +349,40 @@ The `[params.textures.layers.layer0]` table:
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `label` | string |  | What the layer is (grass, rock); names its share of the splat map |
+| `normal` | string |  | The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823) |
 | `path` | string |  | The layer's albedo texture |
+| `roughness` | number 0–1 |  | The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness` |
+| `triplanar` | bool | `false` | Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823) |
 
 The `[params.textures.layers.layer1]` table:
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `label` | string |  | What the layer is (grass, rock); names its share of the splat map |
+| `normal` | string |  | The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823) |
 | `path` | string |  | The layer's albedo texture |
+| `roughness` | number 0–1 |  | The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness` |
+| `triplanar` | bool | `false` | Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823) |
 
 The `[params.textures.layers.layer2]` table:
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `label` | string |  | What the layer is (grass, rock); names its share of the splat map |
+| `normal` | string |  | The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823) |
 | `path` | string |  | The layer's albedo texture |
+| `roughness` | number 0–1 |  | The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness` |
+| `triplanar` | bool | `false` | Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823) |
 
 The `[params.textures.layers.layer3]` table:
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `label` | string |  | What the layer is (grass, rock); names its share of the splat map |
+| `normal` | string |  | The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823) |
 | `path` | string |  | The layer's albedo texture |
+| `roughness` | number 0–1 |  | The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness` |
+| `triplanar` | bool | `false` | Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823) |
 
 ### `texture_v1` (image set, written as PNGs)
 

@@ -41,7 +41,9 @@ impl Package for GrassPackage {
             .scene_subsystem(for_scene)
             .when_left_out(left_out);
         #[cfg(feature = "terrain")]
-        registry.ground_grower(crate::terrain::grow);
+        registry
+            .ground_grower(crate::terrain::grow)
+            .run_resources(crate::terrain::lend_live_fields);
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
             panels.0.push((PACKAGE_NAME, panel::for_scene));
         }
@@ -202,7 +204,7 @@ impl Subsystem for GrassSubsystem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flint_geometry::grass::GrassConfig;
+    use crate::config::GrassConfig;
 
     fn benders(subsystem: &GrassSubsystem) -> Vec<[f32; 3]> {
         subsystem.input.benders.iter().map(|b| b.position).collect()

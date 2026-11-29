@@ -1,0 +1,54 @@
+# The grass package's `[with.terrain]` part of the schema (#1863): a
+# terrain's grass, added to the terrain package's `terrain` component. The
+# resolver brings this folder only when a project has both packages, after
+# every package's own schemas, so with `grass = false` a terrain's
+# `grass.*` keys are fields no schema declares, and `flint check` says so.
+#
+# Each key is the recipe's `[grass]` key of the same name, else the
+# reader's default. None carries a `default` (#1697: a key the scene leaves
+# out is the recipe's); each description ends with the number
+# `GrassConfig::default()` holds. The keys are `flint_grass::config`'s
+# GRASS_KEYS, and `config::tests` holds this list to them.
+[component.terrain]
+extend = true
+
+[component.terrain.fields]
+"grass.enabled" = { type = "bool", description = "Enable grass rendering (default false)" }
+"grass.preset" = { type = "enum", values = ["meadow", "lawn", "wild", "tufts", "toon"], description = "A bundle of the keys below to start from, each key written beside it winning: meadow (the defaults), lawn (short, dense, even), wild (tall, bent over, patchy and half dry), tufts (separate tight tufts, softly shaded), toon (broad blunt blades in flat bands of colour) (default meadow)" }
+"grass.density" = { type = "f32", description = "Tufts per square meter (default 16)" }
+"grass.max_distance" = { type = "f32", description = "Meters from the camera where the grass ends (default 80)" }
+"grass.fade_start" = { type = "f32", description = "Meters from the camera where tufts start sinking into the ground, gone by max_distance (default 60)" }
+"grass.lod_distance" = { type = "f32", description = "Meters from the camera where tufts start thinning out, the ones left drawn wider so the cover holds; 0 never thins (default 10)" }
+"grass.density_source" = { type = "string", description = "Density source: splat or map (default splat)" }
+"grass.density_layer" = { type = "i32", description = "Which splat layer drives grass density, 0=R (default 0)" }
+"grass.density_threshold" = { type = "f32", description = "Min splat weight to spawn grass 0..1 (default 0.1)" }
+"grass.blades" = { type = "i32", description = "Blades in a tuft, 1 to 8 (default 4)" }
+"grass.spread" = { type = "f32", description = "How far a tuft's blades stand from its root, as a share of the room between tufts: 0 a tight tuft, 1 an even field (default 0.85)" }
+"grass.blade_width" = { type = "f32", description = "A blade's width at its widest, in meters (default 0.03)" }
+"grass.blade_height" = { type = "f32", description = "Base blade height in meters (default 0.4)" }
+"grass.height_variation" = { type = "f32", description = "Random height scale variation 0..1 (default 0.35)" }
+"grass.blade_taper" = { type = "f32", description = "Where a blade narrows: 0 parallel sides and a blunt round tip, 1 a straight taper from root to point (default 0.35)" }
+"grass.blade_curve" = { type = "f32", description = "How a blade leans: 0 straight as a spike, 1 upright at the root and curling over at the tip (default 0.6)" }
+"grass.blade_lean" = { type = "f32", description = "How far blades lean out from their tuft, 0 bolt upright (default 0.4)" }
+"grass.color_base" = { type = "vec3", description = "Dark base color (RGB linear) (default [0.05, 0.16, 0.03])" }
+"grass.color_tip" = { type = "vec3", description = "Bright tip color (RGB linear) (default [0.17, 0.4, 0.08])" }
+"grass.color_dry" = { type = "vec3", description = "Dry/dead tint (RGB linear) (default [0.4, 0.34, 0.13])" }
+"grass.dry_amount" = { type = "f32", description = "Dry grass mix amount 0..1 (default 0.15)" }
+"grass.patch_size" = { type = "f32", description = "Meters across a patch of taller or drier grass (default 3)" }
+"grass.tone_variation" = { type = "f32", description = "How much tufts differ in brightness, 0 all one green (default 0.35)" }
+"grass.patchiness" = { type = "f32", description = "How much height, dryness and tone gather in patches rather than varying tuft by tuft, 0..1 (default 0.6)" }
+"grass.color_bands" = { type = "i32", description = "Flat steps of colour and light, for a toon look; 0 shades smoothly (default 0)" }
+"grass.soft_shading" = { type = "f32", description = "0 each blade catches the light on its own face, 1 the field is lit as one smooth surface (default 0.5)" }
+"grass.root_shade" = { type = "f32", description = "How dark the grass is down among its roots, 0..1 (default 0.5)" }
+"grass.translucency" = { type = "f32", description = "Light glowing through blades with the sun behind them, 0..1 (default 0.5)" }
+"grass.gloss" = { type = "f32", description = "Sheen where blades catch the sun, 0 matt (default 0.2)" }
+"grass.shadow_distance" = { type = "f32", description = "Meters from the camera within which blades cast shadows; 0 casts none (default 25)" }
+"grass.wind_direction" = { type = "vec3", description = "Wind direction (XZ plane) (default [1, 0, 0.3])" }
+"grass.wind_speed" = { type = "f32", description = "How fast gusts cross the field and blades flutter (default 1)" }
+"grass.wind_strength" = { type = "f32", description = "Max sway displacement in meters (default 0.15)" }
+"grass.gust_size" = { type = "f32", description = "Meters from one gust to the next (default 7)" }
+"grass.bend_radius" = { type = "f32", description = "Entity bend influence radius in meters (default 2)" }
+"grass.bend_strength" = { type = "f32", description = "Entity bend amount 0..1 (default 0.8)" }
+"grass.wooze" = { type = "bool", description = "Sway on the scene's [wooze] field: hold and glide with the trees, and comb the tips with the field's noise each beat (#252) (default false)" }
+"grass.wooze_amplitude" = { type = "f32", description = "Meters the tips lean at full swing on a woozy field, times the field's amplitude; 0 keeps only the clock (default 0.12)" }
+"grass.wooze_wavelength" = { type = "f32", description = "Meters from one combed patch of grass to the next (default 2.5)" }

@@ -515,7 +515,7 @@ The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debu
 
 ### Changing the grass and the ground while the game runs
 
-A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: every `grass.*` key above, `texture_tile`, `metallic` and `roughness`.
+A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: `texture_tile`, `metallic` and `roughness`, and every `grass.*` key above when the game has the grass package.
 
 ```rust
 fn on_update() {
@@ -697,8 +697,9 @@ Terrain is fully cleared and reloaded during [scene transitions](scripting.md). 
 Terrain is the `terrain` package (`packages/terrain/`), its one crate `flint-terrain`. The engine names no terrain code: the package registers its parts, and the plain data on either side is the kernel's.
 
 - **`flint-terrain`** --- the package's crate. With no feature it is pure data (no GPU dependency): heightmap reading, the spec format and its bake, chunked mesh geometry (positions, normals, UVs, indices). Its `render` part builds a scene's terrain into the renderer; its `player` part registers that as a *scene binder*, which every host runs right after binding a scene (the player, the scene viewer and `flint render`), a *ground reader*, which makes the same ground with no GPU for a host that binds no renderer (`flint playtest` without `--render`), and the `terrain` script module; its `cli` part is the terrain editor.
-- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the grass settings (`GrassConfig`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
-- **`flint-render`** --- `TerrainPipeline` and `terrain_shader.wgsl`. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738). `GrassPipeline` with `grass_compute.wgsl` and `grass_render.wgsl` owns the grass layer; `flint-terrain` only holds its `GrassConfig`.
+- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
+- **`flint-render`** --- the render-feature seam the terrain's pipeline and `terrain_shader.wgsl` draw through. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738).
+- **The grass package** (`flint-grass`) --- the grass on a terrain, its part *with* terrain: its settings (`GrassConfig`), its pipelines, the terrain component's `grass.*` fields (a schema part the project reads only when it has both packages) and the recipe's `[grass]`, which the terrain carries without reading. A game with `grass = false` draws its terrain bare, and `flint check` names any `grass.*` key it still writes.
 - **`flint-physics`** --- `register_static_heightfield()` takes the ground's grid (the chunks' vertices as one grid) for collision; the player registers it from the `SceneGround`, so physics reads no terrain files and the terrain names no physics crate. A rebaked recipe hands physics the kernel's `Surfaces` again, and physics makes that entity's heightfield anew.
 - **`terrain_height(x, z)`** --- the package's `terrain` script module, which reads the ground the player kept for the scene.
 - **`flint-procgen`** --- `terrain_v1`, which `flint gen x.terrain.toml` runs, is the procgen package's part *with* terrain: a game that lists both has it.

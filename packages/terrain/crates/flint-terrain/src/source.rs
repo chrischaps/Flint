@@ -1,9 +1,10 @@
 //! A terrain made from its recipe at load (#1697).
 //!
 //! A `terrain` component may name its `.terrain.toml` (`spec`). The recipe
-//! is then the terrain's source: its `[geometry]`, `[textures]` and
-//! `[grass]` are the terrain's settings (a key written on the component
-//! wins: [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), and its
+//! is then the terrain's source: its `[geometry]` and `[textures]` are the
+//! terrain's settings (a key written on the component wins:
+//! [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), its `[grass]`
+//! the grass package's to read (#1863), and its
 //! height layers and splat rules are baked through [`bake`](crate::bake)
 //! into the two maps the scene used to name as PNGs.
 //!
@@ -24,7 +25,7 @@
 
 use crate::bake::{height_samples, TerrainMaps};
 use crate::spec::{SpecIssue, TerrainSpec};
-use crate::{GrassConfig, Heightmap, HeightmapFiles, TerrainConfig};
+use crate::{Heightmap, HeightmapFiles, TerrainConfig};
 use flint_core::project::Project;
 use flint_core::ContentHash;
 use std::path::{Path, PathBuf};
@@ -421,7 +422,6 @@ impl SplatMap {
 #[derive(Debug, Clone)]
 pub struct MadeTerrain {
     pub config: TerrainConfig,
-    pub grass: GrassConfig,
     pub heightmap: Heightmap,
     pub splat: SplatMap,
     /// The recipe it was made from, when it names one.
@@ -476,15 +476,11 @@ pub fn made_from(
     project: &Project,
     scene_dir: &Path,
 ) -> Result<MadeTerrain, String> {
-    let (base, grass_base) = match &recipe {
-        Some(recipe) => (
-            TerrainConfig::from_spec(&recipe.source, scene_dir),
-            recipe.source.spec.grass.clone().unwrap_or_default(),
-        ),
-        None => (TerrainConfig::default(), GrassConfig::default()),
+    let base = match &recipe {
+        Some(recipe) => TerrainConfig::from_spec(&recipe.source, scene_dir),
+        None => TerrainConfig::default(),
     };
     let config = TerrainConfig::over(view, base);
-    let grass = GrassConfig::over(view, &grass_base);
 
     let heightmap = if !config.heightmap_path.is_empty() {
         let path = project.file_or_beside("terrain heightmap", &config.heightmap_path, scene_dir);
@@ -504,7 +500,6 @@ pub fn made_from(
     };
     Ok(MadeTerrain {
         config,
-        grass,
         heightmap,
         splat,
         recipe,

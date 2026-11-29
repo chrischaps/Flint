@@ -9,7 +9,8 @@
 //!   binder, so the order the packages register in doesn't matter): its
 //!   heights, size, origin, height scale and splat weights, which the
 //!   ground carries (#1819), and the terrain's `grass.*` over its recipe's
-//!   `[grass]` (#1697), read through flint-terrain's own readers;
+//!   `[grass]` (#1697): the terrain finds and reads the recipe, and carries
+//!   its `[grass]` unread for this part to read (#1863);
 //! - at run time ([`LiveGrass`], the grass subsystem's at `Stage::Sync`):
 //!   the `grass.*` keys a script changed (#1698), and the grass grown again
 //!   on a rebaked ground (#1697: the terrain's watch puts a new ground in).
@@ -17,12 +18,12 @@
 //! One grass field a scene (ADR 0089): a `grass_ground`, which the grass
 //! feature grew at the bind, replaces a terrain's grass.
 
+use crate::config::GrassConfig;
 use crate::render::{BoundGrass, GrassFeature};
 use flint_core::components as comp;
 use flint_core::project::Project;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_geometry::grass::GrassConfig;
 use flint_package::bind::{BindCtx, SceneGround};
 use flint_render::SceneRenderer;
 use flint_terrain::source::{spec_path, SpecSource};
@@ -44,18 +45,27 @@ pub fn config_of(
 }
 
 /// The recipe's `[grass]` (#1697), what a key the component leaves out
-/// reads as: the spec read again, not baked.
+/// reads as: the spec read again, not baked. A table that doesn't read
+/// (a key of the wrong type) is the defaults, said once a read.
 fn base_of(
     world: &FlintWorld,
     entity: EntityId,
     project: &Project,
     scene_dir: &Path,
 ) -> GrassConfig {
-    spec_path(&world.view(entity, comp::TERRAIN), project, scene_dir)
+    let Some((path, table)) = spec_path(&world.view(entity, comp::TERRAIN), project, scene_dir)
         .and_then(Result::ok)
-        .and_then(|path| SpecSource::read(&path).ok())
-        .and_then(|source| source.spec.grass.clone())
-        .unwrap_or_default()
+        .and_then(|path| Some((path.clone(), SpecSource::read(&path).ok()?.spec.grass?)))
+    else {
+        return GrassConfig::default();
+    };
+    GrassConfig::try_from(table).unwrap_or_else(|e| {
+        tracing::warn!(
+            "{}: [grass] {e}; the terrain grows the default grass",
+            flint_core::project::shown(&path)
+        );
+        GrassConfig::default()
+    })
 }
 
 /// The ground grower: the terrain's grass on the ground its binder made,
@@ -132,6 +142,15 @@ fn grow_on(
         component: comp::TERRAIN,
     }));
     grew
+}
+
+/// Each run's resources: the terrain's `grass.*` keys, which [`LiveGrass`]
+/// reads again each frame, are live, so the terrain's
+/// `terrain_live_fields()` lists them (#1863; the terrain names none).
+pub fn lend_live_fields(resources: &mut flint_core::resources::Resources) {
+    resources
+        .get_or_insert_with(flint_terrain::TerrainLiveFields::default)
+        .add(GrassConfig::fields());
 }
 
 /// The terrain's grass as the renderer last drew it, read again each frame.
