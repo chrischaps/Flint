@@ -2,7 +2,7 @@
 
 use super::common_args::load_scene;
 use anyhow::{Context, Result};
-use flint_core::toml_util::toml_f32;
+use flint_geometry::spline_file::SplineFile;
 use flint_viewer::spline_editor::{ControlPoint, SplineEditorConfig};
 use std::path::Path;
 
@@ -79,72 +79,34 @@ pub fn editor(
     let spline_path =
         spline_file_path.context("No entity with a `spline` component found in the scene")?;
 
-    // Parse control points from the spline TOML file
-    let content = std::fs::read_to_string(&spline_path)
-        .with_context(|| format!("Failed to read spline file: {}", spline_path))?;
-    let value: toml::Value =
-        toml::from_str(&content).with_context(|| "Failed to parse spline TOML")?;
-
-    let spline_section = value
-        .get("spline")
-        .context("Missing [spline] section in spline file")?;
-    let closed = spline_section
-        .get("closed")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let name = spline_section
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&spline_name)
-        .to_string();
-
-    let spacing = value
-        .get("sampling")
-        .and_then(|s| s.get("spacing"))
-        .and_then(toml_f32)
-        .unwrap_or(2.0);
-
-    let points_arr = value
-        .get("control_points")
-        .and_then(|v| v.as_array())
-        .context("Missing [[control_points]] in spline file")?;
-
-    let mut control_points = Vec::new();
-    for pt in points_arr {
-        let pos = pt
-            .get("position")
-            .and_then(|v| v.as_array())
-            .context("Control point missing position")?;
-        if pos.len() < 3 {
-            continue;
-        }
-        let x = toml_f32(&pos[0]).unwrap_or(0.0);
-        let y = toml_f32(&pos[1]).unwrap_or(0.0);
-        let z = toml_f32(&pos[2]).unwrap_or(0.0);
-        let twist = pt.get("twist").and_then(toml_f32).unwrap_or(0.0);
-
-        control_points.push(ControlPoint {
-            position: [x, y, z],
-            twist,
-        });
-    }
+    // The file as the renderer reads it (#1441): the points with their
+    // gaps and attributes, which the track is swept along while edited, so
+    // the editor's path and the drawn one are one reading
+    let file = SplineFile::read(Path::new(&spline_path)).map_err(anyhow::Error::msg)?;
+    // `[spline] name`, which only the editor's save keeps
+    let name = std::fs::read_to_string(&spline_path)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .and_then(|v| v.get("spline")?.get("name")?.as_str().map(String::from))
+        .unwrap_or_else(|| spline_name.clone());
 
     tracing::info!(
         target: "viewer",
-        "Loaded {} control points from {} (closed={}, spacing={:.1})",
-        control_points.len(),
+        "Loaded {} control points from {} (closed={}, spacing={})",
+        file.control_points.len(),
         spline_path,
-        closed,
-        spacing
+        file.closed,
+        file.spacing
     );
 
     // Build editor config
     let editor_config = SplineEditorConfig {
-        control_points,
-        closed,
-        spacing,
+        control_points: ControlPoint::of_file(&file),
+        closed: file.closed,
+        spacing: file.spacing,
         name,
         file_path: spline_path,
+        entity: spline_name,
     };
 
     // Launch viewer in editor mode with file watching enabled

@@ -583,9 +583,9 @@ fn the_inventory_sees_the_whole_tree() {
     assert!(inv.commands.len() >= 26);
     // The script API is this build's player's: a package's modules are
     // there exactly when flint-cli was built with it (#1333).
-    // 28 with no package at all, since particle (#1622), animation's two (#1620),
-    // physics' three (#1617), terrain (#1623), audio and music (#1619),
-    // panels (#1739), and sprite's `sprite` and `screen_ui` (#1665) moved out
+    // 30 with no package at all, since particle (#1622), animation's two (#1620),
+    // physics' three (#1617), terrain (#1623), audio and music (#1619), and
+    // panels (#1739) moved out; 28 since two more left the base set (#1872)
     assert!(inv.script_modules.len() >= 28, "{:?}", inv.script_modules);
     for (module, package) in [
         ("living", "living"),

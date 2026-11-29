@@ -480,17 +480,10 @@ impl PlayerApp {
             let note = n.gpu.map_or(String::new(), |g| {
                 super::perf::gpu_vsync_note(present, g.mean_ms as f32, avg_ms as f32)
             });
+            // The last is the GPU memory the renderer holds as the run ends
+            // (#1091), the report's `gpu_memory` (#1429)
             for line in n.lines(&note) {
                 tracing::info!(target: "report", "{line}");
-            }
-            // The GPU memory the renderer holds as the run ends (#1091)
-            if let (Some(r), Some(ctx)) = (&self.scene_renderer, &self.render_context) {
-                let device = flint_render::gpu_counts::device_memory(&ctx.device);
-                tracing::info!(target: "report",
-                    "[perf] GPU memory at exit: {}",
-                    super::perf::gpu_memory_part(&r.gpu_memory(), device)
-                        .trim_start_matches("gpu mem ")
-                );
             }
             // That GPU total leaves out the scopes that read zero (#1316)
             if n.gpu.is_some() {

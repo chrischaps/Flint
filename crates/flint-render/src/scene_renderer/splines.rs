@@ -73,6 +73,16 @@ struct MeshDef {
     collider: bool,
 }
 
+/// A spline a host holds in memory and draws in place of its file: the
+/// track editor's, whose points move before they are saved (#1441).
+#[derive(Clone, Copy)]
+pub struct HeldSpline<'a> {
+    /// The entity whose `spline` this is.
+    pub entity: &'a str,
+    /// Its points, as the host holds them.
+    pub file: &'a SplineFile,
+}
+
 /// Load every `spline` of the scene and sweep every `spline_mesh` along
 /// its spline, uploading the meshes to `renderer` and giving each entity
 /// (or chunk) a `model.asset` naming its mesh. Files are found by the
@@ -83,6 +93,20 @@ pub fn load_scene_splines(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+) -> LoadedSplines {
+    load_scene_splines_holding(scene_path, world, renderer, device, queue, None)
+}
+
+/// [`load_scene_splines`], with `held`'s entity swept along the points
+/// the host holds rather than its file's (the track editor's load and
+/// reload, so unsaved edits stay on screen; #1441).
+pub fn load_scene_splines_holding(
+    scene_path: &str,
+    world: &mut FlintWorld,
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    held: Option<HeldSpline>,
 ) -> LoadedSplines {
     let scene_dir = Path::new(scene_path)
         .parent()
@@ -105,39 +129,151 @@ pub fn load_scene_splines(
         else {
             continue;
         };
-        let path = project.file_or_beside("spline file", &file_rel, scene_dir);
-        let file = match SplineFile::read(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                tracing::warn!("spline '{name}': {e}");
-                continue;
+        let read;
+        let file = match held.filter(|h| h.entity == name) {
+            Some(held) => held.file,
+            None => {
+                let path = project.file_or_beside("spline file", &file_rel, scene_dir);
+                read = match SplineFile::read(&path) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        tracing::warn!("spline '{name}': {e}");
+                        continue;
+                    }
+                };
+                &read
             }
         };
-        let samples = file.samples();
-        let gaps = file.gap_ranges();
-        tracing::debug!(
-            "spline '{name}': {} control points, {} samples ({})",
-            file.control_points.len(),
-            samples.len(),
-            if file.closed { "closed" } else { "open" }
-        );
-        store_spline_data(world, *id, &samples, file.closed, &file.attr_spans());
-        splines.insert(
-            name.clone(),
-            SampledSpline {
-                samples,
-                closed: file.closed,
-                spacing: file.spacing,
-                gaps,
-            },
-        );
+        splines.insert(name.clone(), sample(world, *id, name, file));
         loaded.splines += 1;
     }
 
     // ── The meshes swept along them ──
-    for (id, name) in &entities {
+    let mut cx = SweepCx {
+        scene_dir,
+        project: &project,
+        renderer,
+        device,
+        queue,
+    };
+    sweep_meshes(&mut cx, world, &entities, &splines, None, &mut loaded);
+
+    if loaded.splines > 0 || loaded.meshes > 0 {
+        tracing::info!(
+            "splines: {} paths, {} meshes swept",
+            loaded.splines,
+            loaded.meshes
+        );
+    }
+    loaded
+}
+
+/// Sweep again only what follows `held`'s entity, along the points the
+/// host holds: the track editor's, as a point moves (#1441). Its
+/// `spline_data` is stored anew and each mesh following it uploaded again
+/// under its name (a chunked one's old chunks despawned first, since their
+/// count may change); no file is read and nothing else is touched.
+pub fn sweep_held_spline(
+    scene_path: &str,
+    world: &mut FlintWorld,
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    held: HeldSpline,
+) -> LoadedSplines {
+    let scene_dir = Path::new(scene_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let project = Project::for_scene(Path::new(scene_path));
+    let mut loaded = LoadedSplines::default();
+    let Some(id) = world.get_id(held.entity) else {
+        return loaded;
+    };
+    let mut splines = HashMap::new();
+    splines.insert(
+        held.entity.to_string(),
+        sample(world, id, held.entity, held.file),
+    );
+    loaded.splines = 1;
+    let entities: Vec<(EntityId, String)> = world
+        .all_entities()
+        .into_iter()
+        .map(|e| (e.id, e.name))
+        .collect();
+    let mut cx = SweepCx {
+        scene_dir,
+        project: &project,
+        renderer,
+        device,
+        queue,
+    };
+    sweep_meshes(
+        &mut cx,
+        world,
+        &entities,
+        &splines,
+        Some(held.entity),
+        &mut loaded,
+    );
+    loaded
+}
+
+/// A path sampled, its samples stored on its entity as `spline_data`.
+fn sample(world: &mut FlintWorld, id: EntityId, name: &str, file: &SplineFile) -> SampledSpline {
+    let samples = file.samples();
+    tracing::debug!(
+        "spline '{name}': {} control points, {} samples ({})",
+        file.control_points.len(),
+        samples.len(),
+        if file.closed { "closed" } else { "open" }
+    );
+    store_spline_data(world, id, &samples, file.closed, &file.attr_spans());
+    SampledSpline {
+        gaps: file.gap_ranges(),
+        samples,
+        closed: file.closed,
+        spacing: file.spacing,
+    }
+}
+
+/// What a sweep uploads to and finds its textures by.
+struct SweepCx<'a> {
+    scene_dir: &'a Path,
+    project: &'a Project,
+    renderer: &'a mut SceneRenderer,
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+}
+
+/// Sweep each `spline_mesh` of `entities` along its spline in `splines`;
+/// with `only`, just the meshes following that spline, whose chunks from
+/// an earlier sweep are despawned first.
+fn sweep_meshes(
+    cx: &mut SweepCx,
+    world: &mut FlintWorld,
+    entities: &[(EntityId, String)],
+    splines: &HashMap<String, SampledSpline>,
+    only: Option<&str>,
+    loaded: &mut LoadedSplines,
+) {
+    let (scene_dir, project, device, queue) = (cx.scene_dir, cx.project, cx.device, cx.queue);
+    let renderer = &mut *cx.renderer;
+    for (id, name) in entities {
         if world.get_component(*id, components::SPLINE_MESH).is_none() {
             continue;
+        }
+        if let Some(only) = only {
+            if world.view(*id, components::SPLINE_MESH).opt_str("spline") != Some(only) {
+                continue;
+            }
+            let chunks: Vec<EntityId> = world
+                .get_children(*id)
+                .into_iter()
+                .filter(|c| world.get_component(*c, components::SPLINE_CHUNK).is_some())
+                .collect();
+            for chunk in chunks {
+                let _ = world.despawn(chunk);
+            }
         }
         let Some(def) = mesh_def(world, *id) else {
             continue;
@@ -250,15 +386,6 @@ pub fn load_scene_splines(
         }
         loaded.meshes += 1;
     }
-
-    if loaded.splines > 0 || loaded.meshes > 0 {
-        tracing::info!(
-            "splines: {} paths, {} meshes swept",
-            loaded.splines,
-            loaded.meshes
-        );
-    }
-    loaded
 }
 
 /// Read a `spline_mesh`, reporting each mistake once (ADR 0115). `None`
