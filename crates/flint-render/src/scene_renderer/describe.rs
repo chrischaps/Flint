@@ -319,9 +319,6 @@ impl SceneRenderer {
                         _ => self.main_pipe(item).map_or("", |p| p.name()),
                     };
                     pass.draws.push(self.logged_draw(item, None, pipeline));
-                } else if let Draw::Terrain(_) = item.draw {
-                    pass.culled
-                        .push(self.logged_draw(item, Some("frustum"), ""));
                 }
             }
             // What the main pass draws between the list's layers
@@ -405,11 +402,7 @@ impl SceneRenderer {
         }
         let lod = match &item.draw {
             Draw::Static(d) => d.lod,
-            Draw::Skinned(_)
-            | Draw::Echo(_)
-            | Draw::Billboard(_)
-            | Draw::Terrain(_)
-            | Draw::Feature(_) => None,
+            Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) | Draw::Feature(_) => None,
         };
         let Some(lod) = lod else {
             return Some("lod");
@@ -454,14 +447,6 @@ impl SceneRenderer {
                 None,
             ),
             Draw::Billboard(_) => (None, None, 2, 1, false, Some("billboard quad".to_string())),
-            Draw::Terrain(n) => {
-                let t = self
-                    .terrain
-                    .draws
-                    .get(*n as usize)
-                    .map_or(0, |d| d.index_count / 3);
-                (None, None, t, 1, false, Some(format!("terrain chunk {n}")))
-            }
             Draw::Feature(d) => match &d.mesh {
                 Some(m) => (
                     key(&m.vertex),

@@ -51,14 +51,19 @@ fn viewer_state(scene: &str) -> ViewerState {
     }
 }
 
-/// The renderer the viewer makes, its scene staged as the viewer stages it.
+/// The renderer the viewer makes, its scene staged as the viewer stages it:
+/// with the terrain package's render feature (#1740), as `renderer_config`
+/// makes it from the CLI's points.
 fn staged(
     state: &mut ViewerState,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (SceneRenderer, Option<flint_package::bind::SceneGround>) {
-    let mut renderer =
-        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
+    let config = RendererConfig {
+        features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+        ..Default::default()
+    };
+    let mut renderer = SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, config);
     let config = ModelLoadConfig::from_scene_path(&state.scene_path);
     let binding = scene_binding(&state.scene_path);
     let (_, terrain) = stage_scene(
@@ -193,7 +198,8 @@ fn the_viewer_draws_a_scenes_terrain_in_the_style_mask() {
     let (mut renderer, terrain) = staged(&mut state, device, queue);
     let terrain = terrain.expect("the viewer loaded the scene's terrain");
     assert_eq!(state.world.get_name(terrain.entity), Some("ground"));
-    assert_eq!(renderer.collect_stats().terrain_total_chunks, 16);
+    let feature = renderer.feature::<flint_terrain::render::TerrainFeature>();
+    assert_eq!(feature.map(|t| t.total_chunks()), Some(16));
 
     // Drawn and in the mask: its rows change when its style goes, as only a
     // masked entity's do (with no terrain, both frames show sky there)

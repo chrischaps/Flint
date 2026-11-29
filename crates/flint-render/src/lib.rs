@@ -75,7 +75,6 @@ pub(crate) mod style_albedo;
 pub mod style_mask;
 pub mod stylize;
 mod surface_frame;
-pub(crate) mod terrain_pipeline;
 mod texture_cache;
 mod trusted_shader;
 pub mod view_composer;
@@ -125,7 +124,7 @@ pub use scene_renderer::{
     load_grass_ground_in, load_scene_grass_ground, load_scene_splines, BoundGrass, BoundScene,
     DrawControls, DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture,
     LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
-    SceneRenderer, SplineCollider, SteppedPass, TerrainSplat, View2d, DEFAULT_CLEAR_COLOR,
+    SceneRenderer, SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
 };
 /// The most bones one skinned mesh's buffer holds.
 pub use skinned_pipeline::MAX_BONES;
@@ -280,12 +279,6 @@ mod tests {
     fn billboard_shader_wgsl_parses() {
         let source = include_str!("billboard_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("billboard_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn terrain_shader_wgsl_parses() {
-        let source = crate::wgsl_sources::TERRAIN;
-        naga::front::wgsl::parse_str(source).expect("terrain_shader.wgsl failed to parse");
     }
 
     #[test]

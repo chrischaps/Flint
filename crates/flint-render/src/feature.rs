@@ -57,6 +57,14 @@ pub use crate::pipeline::TransformUniforms;
 pub use crate::primitives::Vertex;
 pub use crate::scene_renderer::Blend;
 
+/// The inverse transpose of a model matrix's upper 3x3, embedded in a 4x4,
+/// as the core's own draws compute [`TransformUniforms::model_inv_transpose`]
+/// (#1740): a feature's mesh that writes its own transform takes the same
+/// bits.
+pub fn inverse_transpose(model: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    crate::scene_renderer::mat4_inv_transpose(model)
+}
+
 /// One package's render half (ADR 0141 section 1).
 pub trait RenderFeature: Any + Send {
     /// The package's name: its capture section's key, its F4 section's
@@ -257,9 +265,9 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-/// Particles took theirs, `Blended(30)`, with them (#1738).
-pub const RESERVED_RANKS: [(Band, &str); 7] = [
-    (Band::Ground(10), "heightmap chunks"),
+/// Particles took theirs, `Blended(30)`, with them (#1738), and the
+/// heightmap chunks `Ground(10)` (#1740).
+pub const RESERVED_RANKS: [(Band, &str); 6] = [
     (Band::Ground(20), "grass"),
     (Band::Water(10), "the ocean"),
     (Band::Opaque(10), "opaque skinned meshes"),
@@ -314,6 +322,21 @@ pub struct KindAnswers {
     pub styled: bool,
     /// The selection outline draws it.
     pub selectable: bool,
+    /// What the wireframe views draw it as (#1740): the overlay over the
+    /// lit scene, and the wireframe-only view.
+    pub wireframe: Lines,
+}
+
+/// What the wireframe views draw a kind's items as (#1740).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lines {
+    /// Nothing: it has no lines of its own.
+    None,
+    /// The feature draws them through
+    /// [`draw_items`](RenderFeature::draw_items) with
+    /// [`PassKind::Wireframe`], its items the camera draws, in the list's
+    /// order (terrain's chunk edges, #1692).
+    Own,
 }
 
 /// How a kind's items are ordered for each camera.
@@ -455,6 +478,13 @@ pub enum PassKind {
     /// The style veil ([`targets::style_veil`]): single-sample, the scene's
     /// depth read-only.
     StyleVeil,
+    /// A wireframe view's lines (#1740), for a kind whose
+    /// [`wireframe`](KindAnswers::wireframe) is `Own`: in the scene pass
+    /// (its targets and sample count), after the meshes' overlay lines, or
+    /// first in the wireframe-only view, where `depth_first` asks for the
+    /// items' depth before their lines (so a hill hides what is behind
+    /// it). The lights are bound at group 2.
+    Wireframe { depth_first: bool },
 }
 
 /// The core's three shared layouts a feature's pipelines take groups 0 and
@@ -552,6 +582,10 @@ pub struct PrepareCx<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub layouts: FeatureLayouts<'a>,
+    /// The debug view the frame is drawn in (#1740): what a feature builds
+    /// a debug view's pipelines for the first frame it meets one, as
+    /// terrain's are (#1692).
+    pub debug: crate::DebugMode,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
 }
 
@@ -573,6 +607,8 @@ pub struct CameraCx<'a> {
     pub up: [f32; 3],
     /// The debug view (`DebugMode::as_u32`): 0 lit.
     pub debug_mode: u32,
+    /// The debug view itself (#1740): the wireframe views are 0 above.
+    pub debug: crate::DebugMode,
     /// Whether a shader tonemaps itself (1: no HDR chain).
     pub tonemapping: u32,
 }

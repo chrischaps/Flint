@@ -28,7 +28,6 @@ mod sky;
 mod splines;
 mod stats;
 mod style_mask;
-mod terrain;
 mod views;
 mod water;
 
@@ -42,10 +41,10 @@ pub(crate) use features::ItemSink;
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
+pub(crate) use helpers::mat4_inv_transpose;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
 pub use splines::{load_scene_splines, LoadedSplines, SplineCollider};
-pub use terrain::TerrainSplat;
 
 pub use lights::LightingLevers;
 use skinning::{CachedBoneBind, SHADOW_BONE_KEY};
@@ -587,8 +586,6 @@ pub struct SceneRenderer {
     selection_outline: Option<crate::selection_outline::SelectionOutline>,
     /// The procedural sky and the texture skybox (ADR 0118, #736).
     sky: sky::SkyRenderer,
-    /// The loaded terrain's chunk draws and material (ADR 0118, #736).
-    terrain: terrain::TerrainRenderer,
     camera_frustum: Option<crate::frustum::Frustum>,
     /// Draws the last `render_to` set aside by level of detail
     lod_culled: u32,
@@ -858,7 +855,6 @@ impl SceneRenderer {
             entity_children: HashMap::new(),
             selection_outline: None,
             sky,
-            terrain: Default::default(),
             camera_frustum: None,
             lod_culled: 0,
             gpu_timer: None,
@@ -925,128 +921,6 @@ impl SceneRenderer {
             grass_wooze: None,
             device_lost: false,
         }
-    }
-
-    /// Load terrain chunks and create GPU resources for terrain rendering.
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_terrain(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-        splat: terrain::TerrainSplat<'_>,
-        layer_paths: &[String; 4],
-        scene_dir: &Path,
-    ) {
-        let scope = self.asset_scope();
-        self.terrain.load_terrain(
-            device,
-            queue,
-            self.pipelines.terrain.as_deref(),
-            &mut self.texture_cache,
-            &self.layouts.transform_bind_group_layout,
-            &scope,
-            chunks,
-            transform,
-            texture_tile,
-            metallic,
-            roughness,
-            splat,
-            layer_paths,
-            scene_dir,
-        );
-    }
-
-    /// Reload only the terrain geometry (vertex/index buffers) without rebuilding
-    /// the material bind group. Used for brush sculpting where only the mesh changes.
-    pub fn reload_terrain_geometry(
-        &mut self,
-        device: &wgpu::Device,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-    ) {
-        self.terrain.reload_terrain_geometry(
-            device,
-            &self.layouts.transform_bind_group_layout,
-            chunks,
-            transform,
-        );
-    }
-
-    /// Load terrain from raw data (heightmap-generated chunks + raw splat RGBA).
-    /// Like `load_terrain()` but accepts raw splat data instead of a file path.
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_terrain_from_data(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-        splat_data: &[u8],
-        splat_res: u32,
-        layer_paths: &[String; 4],
-        spec_dir: &Path,
-    ) {
-        self.terrain.load_terrain_from_data(
-            device,
-            queue,
-            self.pipelines.terrain.as_deref(),
-            &mut self.texture_cache,
-            &self.layouts.transform_bind_group_layout,
-            chunks,
-            transform,
-            texture_tile,
-            metallic,
-            roughness,
-            splat_data,
-            splat_res,
-            layer_paths,
-            spec_dir,
-        );
-    }
-
-    /// Name the entity the loaded terrain belongs to (#310): a
-    /// `style_mask` (or a style's own component) on it, or on an ancestor,
-    /// then masks the terrain's chunks like any styled mesh. Hosts call it
-    /// beside [`load_terrain`](Self::load_terrain); `None` leaves the
-    /// terrain unmasked, as it was before. Public since #1615: the terrain
-    /// package builds the terrain (its scene binder, #1623).
-    pub fn set_terrain_entity(&mut self, entity: Option<flint_core::EntityId>) {
-        self.terrain.entity = entity;
-    }
-
-    /// Change the loaded terrain's material at run time (#1698): its
-    /// `texture_tile`, `metallic` and `roughness`, written into the
-    /// uniform every chunk shares, so the next frame draws them. One
-    /// 12-byte write, no new buffer or bind group; nothing with no terrain.
-    pub fn set_terrain_material(
-        &mut self,
-        queue: &wgpu::Queue,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-    ) {
-        if let Some(buf) = &self.terrain.material_buffer {
-            // texture_tile, metallic, roughness lead TerrainUniforms;
-            // the per-frame tonemapping flag at byte 12 is left as it is
-            queue.write_buffer_counted(
-                buf,
-                0,
-                bytemuck::cast_slice(&[texture_tile, metallic, roughness]),
-            );
-        }
-    }
-
-    /// Clear terrain draw calls (for scene transitions)
-    pub fn clear_terrain(&mut self) {
-        self.terrain.clear();
     }
 
     /// Upload an entity's bone matrices to the GPU.
@@ -1350,8 +1224,6 @@ impl SceneRenderer {
             return;
         }
         self.draws.clear_extracted();
-        self.draws
-            .sync_terrain(self.terrain.draws.len(), self.terrain.entity);
         self.sprite2d_batches.clear();
         self.wireframe_overlay_draws.clear();
         self.normal_arrow_draws.clear();
@@ -1592,15 +1464,6 @@ impl SceneRenderer {
             self.pipelines.ensure_instanced(device, &self.layouts);
             if let Some(sp) = &mut self.shadow_pass {
                 sp.ensure_instanced(device);
-            }
-        }
-
-        // A debug view of a terrain (#1692): its pipelines and, for the two
-        // wireframes, each chunk shape's edges, made the first frame one draws
-        if !self.terrain.draws.is_empty() && (need_overlay || self.debug_state.mode.as_u32() != 0) {
-            self.pipelines.ensure_terrain_debug(device);
-            if need_overlay {
-                self.terrain.ensure_wires(device);
             }
         }
 

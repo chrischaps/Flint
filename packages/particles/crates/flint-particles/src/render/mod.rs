@@ -58,6 +58,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::Own,
     styled: false,
     selectable: false,
+    wireframe: Lines::None,
 }];
 
 /// The file a capture keeps the frame's packed instances in.
@@ -249,6 +250,8 @@ impl RenderFeature for ParticlesFeature {
                     Some(v) => &v.style_alpha,
                     None => return,
                 },
+                // It answered no lines
+                PassKind::Wireframe { .. } => return,
             };
             cx.pass.set_pipeline(pipeline);
             cx.pass

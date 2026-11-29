@@ -199,7 +199,6 @@ impl SceneRenderer {
             self.set_environment(env);
         }
         self.archetype_visuals = binding.archetype_visuals.clone();
-        self.clear_terrain();
         self.unload_grass();
 
         let project = &binding.assets.project;

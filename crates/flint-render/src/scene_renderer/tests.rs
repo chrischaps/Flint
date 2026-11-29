@@ -144,9 +144,6 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
     let bools = [false, true];
     let modes = [BlendMode::Alpha, BlendMode::Additive, BlendMode::Multiply];
     let mut main = vec![
-        MainPipe::Terrain,
-        MainPipe::TerrainDebug,
-        MainPipe::TerrainUnderLines,
         MainPipe::Line,
         MainPipe::SkinnedSoftEdge,
         MainPipe::Billboard,
@@ -198,7 +195,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    // The particles' four are their feature's since #1738; #1824 added the
-    // instanced pair to each pass
-    assert_eq!(names.len(), 30 + 10);
+    // The particles' four are their feature's since #1738, the terrain's
+    // three since #1740; #1824 added the instanced pair to each pass
+    assert_eq!(names.len(), 27 + 10);
 }
