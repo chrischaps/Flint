@@ -1406,3 +1406,95 @@ fn a_crate_frozen_lifted_and_let_go_falls_from_where_it_was_left() {
     assert!(v0 < -4.0, "falling when switched: {d:#}");
     assert!((v1 - v0).abs() < 0.2, "{v0} m/s then {v1} m/s: {d:#}");
 }
+
+/// #1772: a pad's `on_collision(other, contact)` reads how hard a ball hit
+/// it. Two 1 kg balls fall onto two pads, one from 0.5 m and one from 2 m;
+/// each pad logs the first hit's impulse and where and which way it was
+/// pushed. The bell's old one-argument `on_collision(other)` still rings.
+const PAD: &str = r#"
+fn on_collision(other, contact) {
+    let me = entity_name(self_entity());
+    if persist_get(me) != true {
+        persist_set(me, true);
+        test_log(me + "_impulse", contact.impulse);
+        test_log(me + "_ny", contact.ny);
+        test_log(me + "_x", contact.x);
+        test_log(me + "_y", contact.y);
+        test_log(me + "_by", entity_name(other));
+    }
+}
+"#;
+
+const BELL: &str = r#"
+fn on_collision(other) {
+    persist_set("bell", true);
+}
+"#;
+
+#[test]
+fn a_pad_reads_a_harder_hit_from_a_higher_drop() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("contact_impulse");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let pad = |name: &str, x: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x}, -0.5, 0.0]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"static\"\n\
+             [entities.{name}.collider]\nshape = \"box\"\nsize = [2.0, 1.0, 2.0]\n\
+             [entities.{name}.script]\nsource = \"pad.rhai\"\n\n"
+        )
+    };
+    // A ball's bottom `h` over its pad: its centre is h + 0.1
+    let ball = |name: &str, x: f32, h: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x}, {}, 0.0]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"dynamic\"\nmass = 1.0\n\
+             [entities.{name}.collider]\nshape = \"sphere\"\nsize = [0.2, 0.2, 0.2]\n\n",
+            h + 0.1
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Pads\"\n\n{}{}{}{}{}\
+         [entities.bell]\n[entities.bell.transform]\nposition = [8.0, -0.5, 0.0]\n\
+         [entities.bell.rigidbody]\nbody_type = \"static\"\n\
+         [entities.bell.collider]\nshape = \"box\"\nsize = [2.0, 1.0, 2.0]\n\
+         [entities.bell.script]\nsource = \"bell.rhai\"\n",
+        pad("low_pad", 0.0),
+        pad("high_pad", 4.0),
+        ball("low_ball", 0.0, 0.5),
+        ball("high_ball", 4.0, 2.0),
+        ball("bell_ball", 8.0, 0.3),
+    );
+    std::fs::write(dir.join("game.scene.toml"), scene).unwrap();
+    std::fs::write(dir.join("scripts/pad.rhai"), PAD).unwrap();
+    std::fs::write(dir.join("scripts/bell.rhai"), BELL).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "1.5 expect persist high_pad == true\n\
+         1.5 expect persist low_pad == true\n\
+         1.5 expect persist bell == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "1.6", "--frame-step", "0.0166667"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = &d["log"];
+    let f = |k: &str| log[k].as_f64().unwrap_or_else(|| panic!("no {k}: {d:#}"));
+    let (low, high) = (f("low_pad_impulse"), f("high_pad_impulse"));
+    eprintln!("low pad {low:.3} N s, high pad {high:.3} N s");
+    // Twice the speed from four times the height: about m v, 3.1 and 6.3
+    assert!(high > 1.7 * low, "high {high}, low {low}");
+    assert!(
+        (low - 3.13).abs() < 0.4 && (high - 6.26).abs() < 0.7,
+        "{low} {high}"
+    );
+    // Each pad is pushed down, away from the ball, where the ball landed
+    for pad in ["low_pad", "high_pad"] {
+        assert!((f(&format!("{pad}_ny")) + 1.0).abs() < 1e-3, "{d:#}");
+        assert!(f(&format!("{pad}_y")).abs() < 0.05, "{d:#}");
+    }
+    assert!((f("high_pad_x") - 4.0).abs() < 1e-3, "{d:#}");
+    assert_eq!(log["high_pad_by"], "high_ball", "{d:#}");
+}

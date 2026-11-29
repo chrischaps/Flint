@@ -27,11 +27,12 @@ pub struct ScriptInstance {
     /// this script's entity.
     pub(crate) top_level_pending: bool,
     pub source_path: String,
-    /// Which callbacks the engine calls on this script, by [`Callback`]:
-    /// those it defines at the table's argument count ([`scan`]). One
-    /// defined at another count is reported at load and left out, never
-    /// called (#700).
-    pub(crate) defines: [bool; Callback::COUNT],
+    /// Which callbacks the engine calls on this script, by [`Callback`],
+    /// and with how many arguments: those it defines at a count the table
+    /// accepts ([`scan`]), the largest when it defines several. One defined
+    /// at another count is reported at load and left out, never called
+    /// (#700).
+    pub(crate) defines: [Option<u8>; Callback::COUNT],
     /// Whether the script may call `complete_transition()`: it names the
     /// function, or imports a module that might (#362). A scene transition
     /// no loaded script can complete moves on by itself.
@@ -61,7 +62,14 @@ impl ScriptInstance {
     /// Whether the engine calls `callback` on this script: it defines it,
     /// at the argument count the engine calls it with.
     pub fn defines(&self, callback: Callback) -> bool {
-        self.defines[callback as usize]
+        self.defines[callback as usize].is_some()
+    }
+
+    /// How many arguments the engine calls `callback` with on this script:
+    /// the count its definition takes (`on_collision(other)` is 1,
+    /// `on_collision(other, contact)` 2, #1772), `None` when it defines none.
+    pub fn takes(&self, callback: Callback) -> Option<usize> {
+        self.defines[callback as usize].map(usize::from)
     }
 
     /// Who this script is, on `entity`, in what it prints.
@@ -319,7 +327,7 @@ impl CallbackProblem<'_> {
             CallbackProblem::Arity { name, params, spec } => format!(
                 "`fn {name}` has {params} parameter{}; the engine calls it with {}, so it never runs",
                 if *params == 1 { "" } else { "s" },
-                spec.arity()
+                spec.arities()
             ),
             CallbackProblem::Unknown { name, .. } => {
                 format!("`fn {name}` is not a callback, and nothing in this script calls it")
@@ -362,7 +370,7 @@ pub(crate) fn callback_problems<'a>(
             // the name at the right count is the one called
             let called = ast
                 .iter_functions()
-                .any(|g| g.name == f.name && g.params.len() == spec.arity());
+                .any(|g| g.name == f.name && spec.accepts(g.params.len()));
             if !called {
                 out.push(CallbackProblem::Arity {
                     name: f.name,
@@ -387,12 +395,14 @@ pub(crate) fn callback_problems<'a>(
 
 /// Which callbacks `ast` defines at the engine's argument count, warning
 /// (once a load or reload) for each [`CallbackProblem`].
-fn scan(ast: &AST, source_path: &str) -> [bool; Callback::COUNT] {
-    let mut defines = [false; Callback::COUNT];
+fn scan(ast: &AST, source_path: &str) -> [Option<u8>; Callback::COUNT] {
+    let mut defines = [None; Callback::COUNT];
     for f in ast.iter_functions() {
         if let Some(callback) = Callback::named(f.name) {
-            if f.params.len() == callback.spec().arity() {
-                defines[callback as usize] = true;
+            let n = f.params.len();
+            if callback.spec().accepts(n) {
+                let takes = &mut defines[callback as usize];
+                *takes = Some(takes.map_or(n as u8, |m: u8| m.max(n as u8)));
             }
         }
     }

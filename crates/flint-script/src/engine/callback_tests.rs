@@ -5,6 +5,7 @@
 use super::*;
 use flint_core::callbacks::Callback;
 use flint_ecs::FlintWorld;
+use flint_runtime::GameEvent;
 use std::sync::{Arc, Mutex};
 use test_support::{probe_float, scripted};
 
@@ -182,4 +183,76 @@ fn a_reload_fixes_or_breaks_a_callback() {
     let broken = engine.compile("fn on_update(dt) {}").unwrap();
     engine.scripts.get_mut(&id).unwrap().hot_reload(broken);
     assert!(!engine.scripts[&id].defines(Callback::Update));
+}
+
+/// `on_collision(other, contact)` (#1772): a script that takes the contact
+/// reads where and how hard, its normal pushing it away from the other; one
+/// that takes only `other` is called as it always was; three parameters is
+/// no count the engine calls with.
+#[test]
+fn a_collision_callback_takes_the_contact_when_it_asks_for_it() {
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let (ball, log) = load(
+        &mut engine,
+        &mut world,
+        r#"fn on_collision(other, contact) {
+            let me = self_entity();
+            set_field(me, "probe", "lx", contact.impulse);
+            set_field(me, "probe", "ty", contact.ny);
+            set_field(me, "probe", "coh", contact.x);
+        }"#,
+    );
+    assert!(!log.contains("warning"), "{log}");
+    assert_eq!(engine.scripts[&ball].takes(Callback::Collision), Some(2));
+
+    let bar = scripted(&mut world, "bar", "bar.rhai");
+    let ast = engine
+        .compile(r#"fn on_collision(other) { set_field(self_entity(), "probe", "npulses", 1.0); }"#)
+        .unwrap();
+    engine.add_script(bar, ast, "bar.rhai".into());
+    assert_eq!(engine.scripts[&bar].takes(Callback::Collision), Some(1));
+
+    // The physics side: the ball (a) landed on the bar (b), the normal from
+    // a towards b pointing down
+    let contact = flint_runtime::Contact {
+        point: [1.5, 0.0, -2.0],
+        normal: [0.0, -1.0, 0.0],
+        impulse: 3.25,
+    };
+    let events = [GameEvent::CollisionStarted {
+        entity_a: ball,
+        entity_b: bar,
+        contact: Some(contact),
+    }];
+    engine.process_events(&events, &mut world);
+    assert_eq!(probe_float(&world, ball, "lx"), 3.25);
+    assert_eq!(
+        probe_float(&world, ball, "ty"),
+        1.0,
+        "pushed up, off the bar"
+    );
+    assert_eq!(probe_float(&world, ball, "coh"), 1.5);
+    assert_eq!(
+        probe_float(&world, bar, "npulses"),
+        1.0,
+        "the old form still runs"
+    );
+
+    // An event nothing measured reads as a contact of zeros
+    let events = [GameEvent::CollisionStarted {
+        entity_a: bar,
+        entity_b: ball,
+        contact: None,
+    }];
+    engine.process_events(&events, &mut world);
+    assert_eq!(probe_float(&world, ball, "lx"), 0.0);
+
+    let (mut engine, mut world) = (ScriptEngine::new(), FlintWorld::new());
+    let (id, log) = load(&mut engine, &mut world, "fn on_collision(a, b, c) {}");
+    assert!(
+        log.contains("`fn on_collision` has 3 parameters; the engine calls it with 1 or 2, so it never runs (`fn on_collision(other_id, contact)`)"),
+        "{log}"
+    );
+    assert!(!engine.scripts[&id].defines(Callback::Collision));
 }
