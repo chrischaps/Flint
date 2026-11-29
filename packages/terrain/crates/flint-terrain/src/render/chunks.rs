@@ -95,6 +95,14 @@ pub(crate) struct TerrainRenderer {
     /// The levels a chunk has (each the same), which an item's number
     /// counts by: chunk `n`'s level `l` is item `n * stride + l`.
     pub(crate) stride: u32,
+    /// The level each chunk was last drawn at (#1861), by the camera
+    /// `TerrainFeature::camera` saw last; `None` before its first frame.
+    /// The next frame's bands hold it past its switch by the margin.
+    /// `upload_chunks` forgets it.
+    pub(crate) drawn: Vec<Option<u8>>,
+    /// `drawn` as `prepare` read it: what this frame's bands are held by,
+    /// so every camera of the frame asks the switch the core was handed.
+    pub(crate) held: Vec<Option<u8>>,
 }
 
 /// One triangle list the terrain's chunks are drawn with, and its edges.
@@ -350,9 +358,6 @@ impl TerrainRenderer {
         self.layer_roughness.map(|r| r.unwrap_or(roughness))
     }
 
-    /// One draw per chunk, placed by `transform`: its vertex, index and
-    /// transform buffers and its transform bind group, and its bounds in
-    /// the world for culling. Replaces every draw; the material stays.
     /// One draw per chunk, placed by `transform`: its vertex and transform
     /// buffers, its transform bind group, each level's index buffer (one,
     /// the chunk's triangles, unless `lod_distance` is set: #1822), and its
@@ -478,6 +483,8 @@ impl TerrainRenderer {
             });
         }
         self.stride = self.draws.iter().map(|d| d.levels.len()).max().unwrap_or(1) as u32;
+        self.drawn = vec![None; self.draws.len()];
+        self.held.clear();
     }
 
     /// The index of `triangles` among the shapes, added if it is new.
@@ -545,6 +552,8 @@ impl TerrainRenderer {
         self.entity = None;
         self.lod_distance = 0.0;
         self.stride = 1;
+        self.drawn.clear();
+        self.held.clear();
         self.material_bind_group = None;
         self.material_buffer = None;
         self.layered = false;

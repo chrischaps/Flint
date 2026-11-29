@@ -1,0 +1,42 @@
+# The switch margin's walk (#1861): the seams golden's hills
+# (`packages/terrain/goldens/scenes/lod.terrain.toml`, `lod_distance = 90`)
+# with a camera walked by `scripts/lod_walk.rhai` from the `walker`'s
+# position to (0, 70, 100), the golden's camera. A chunk keeps the level it
+# was drawn at until the camera is 1/16 of `lod_distance` past its switch,
+# so walked in from farther the last frame draws coarser than a camera that
+# stood there all along, and walked out from nearer, finer:
+#
+#   flint render tests/fixtures/scenes/terrain/lod_walk.scene.toml --scripts \
+#       --time 0..1 -o walk/f-%05d.png --set walker.transform.position=0,70,115
+
+[scene]
+name = "Seams, walked"
+version = "1.0"
+description = "The seams golden's hills, the camera walked onto its pose (#1861)"
+
+[camera]
+position = [0.0, 70.0, 100.0]
+target = [0.0, 56.0, -60.0]
+fov = 55.0
+far = 1200.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.6, 0.35, -0.7]
+color = [1.0, 0.86, 0.68]
+intensity = 3.4
+
+[entities.hills]
+archetype = "terrain"
+[entities.hills.transform]
+position = [-256, 0, -256]
+[entities.hills.terrain]
+spec = "../../../../packages/terrain/goldens/scenes/lod.terrain.toml"
+lod_distance = 90.0
+
+[entities.walker]
+[entities.walker.transform]
+position = [0.0, 70.0, 100.0]
+[entities.walker.script]
+source = "lod_walk.rhai"

@@ -155,11 +155,14 @@ pub fn load_particle_effects_from_world(
 mod tests {
     use super::*;
 
+    /// The package's golden scenes, which carry its effects since #1812:
+    /// the crate is `packages/particles/crates/flint-particles`, they are
+    /// `packages/particles/goldens/scenes` (#1860).
     fn demo_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../../tests/fixtures/scenes")
+            .join("../../goldens/scenes")
             .canonicalize()
-            .expect("the fixture scenes' folder")
+            .expect("the particles package's golden scenes")
     }
 
     #[test]

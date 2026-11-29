@@ -1122,6 +1122,10 @@ impl RenderFeature for OceanFeature {
 
     /// The tint the frame drew over the component's and the hulls' given
     /// velocities, by name; `None` when it had neither.
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
     fn capture_input(
         &self,
         inputs: &FeatureInputs<'_>,

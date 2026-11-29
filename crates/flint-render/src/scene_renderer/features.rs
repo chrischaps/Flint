@@ -937,6 +937,17 @@ impl super::SceneRenderer {
             .map(|(_, texture)| texture)
     }
 
+    /// What each feature says a replay of `world`'s frame draws fresh,
+    /// in the features' order (#1882): `frame_replay::fresh_only`'s
+    /// share from the packages.
+    pub(crate) fn features_fresh_only(&self, world: &flint_ecs::FlintWorld) -> Vec<String> {
+        self.features
+            .list
+            .iter()
+            .flat_map(|f| f.fresh_only(world))
+            .collect()
+    }
+
     /// What each feature starts once the frame is submitted.
     pub(super) fn features_submitted(&mut self) {
         for feature in &mut self.features.list {
@@ -1224,6 +1235,10 @@ mod tests {
         ) -> Vec<String> {
             Vec::new()
         }
+        fn fresh_only(&self, _: &flint_ecs::FlintWorld) -> Vec<String> {
+            Vec::new()
+        }
+
         fn capture_input(
             &self,
             _: &FeatureInputs<'_>,

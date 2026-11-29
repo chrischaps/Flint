@@ -13,8 +13,12 @@
 //! scene names reach, each mapped to its owner by the package manifests.
 //! [`misplaced`] holds a list to it: the kernel's list may reach no
 //! package, and a package's reaches its own package and only what that
-//! one requires. So a case that would draw a package's feature can't sit
-//! in the list a build with no feature runs.
+//! one requires, and the packages its `[suite] with` names (#1811: grass's
+//! cases that draw a skinned YBot are `grass-with-rig.goldens.toml`, with
+//! `with = ["rig"]`), which a build must have too to run it. So a case
+//! that would draw a package's feature can't sit in the list a build
+//! without that feature runs. A model's parts count as uses too: a glTF
+//! with skins is the rig's (`[provides] model_parts`).
 
 use super::package::used::{scan, Found};
 use flint_core::package::{Packages, Tier};
@@ -83,13 +87,15 @@ const NAMED_KINDS: &[AssetKind] = &[
 ];
 
 /// The files a case reads, from `root` with `/`: its scene, and every file
-/// a string in it names, as a path (from the naming file's folder, or from
+/// a string in it names, as a path (from the naming file's folder, the
+/// scene's, as a prefab's `./models/..` is read at load, #1811, or from
 /// `root`) or by the asset search's name for a prefab, effect, script,
 /// spec or wooze preset (`template = "stylize_props"`), on through the
 /// TOML files those are.
 pub fn reached_files(root: &Path, scene: &str) -> Vec<String> {
     let scene_file = normal(&root.join(scene));
     let scope = AssetScope::for_scene(&scene_file);
+    let scene_dir = scene_file.parent().unwrap_or(root).to_path_buf();
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut queue = vec![scene_file];
     while let Some(file) = queue.pop() {
@@ -122,7 +128,8 @@ pub fn reached_files(root: &Path, scene: &str) -> Vec<String> {
                 &[]
             };
             let named = kinds.iter().filter_map(|kind| found(&scope, *kind, s));
-            for candidate in [base.join(s), root.join(s)].into_iter().chain(named) {
+            let paths = [base.join(s), scene_dir.join(s), root.join(s)];
+            for candidate in paths.into_iter().chain(named) {
                 let candidate = normal(&candidate);
                 if candidate.is_file() {
                     queue.push(candidate);
@@ -227,12 +234,13 @@ pub fn with_requires(package: &str, packages: &Packages) -> BTreeSet<String> {
     have
 }
 
-/// Why case `name`, in the list of `package` (`None`: the kernel's), is in
-/// the wrong list, given what it `uses` ([`case_uses`]): `None` when it is
-/// where it belongs.
+/// Why case `name`, in the list of `package` (`None`: the kernel's) whose
+/// `[suite] with` names `with`, is in the wrong list, given what it `uses`
+/// ([`case_uses`]): `None` when it is where it belongs.
 pub fn misplaced(
     name: &str,
     package: Option<&str>,
+    with: &[String],
     uses: &BTreeMap<String, Vec<String>>,
     packages: &Packages,
 ) -> Option<String> {
@@ -263,11 +271,15 @@ pub fn misplaced(
             ))
         }
         Some(own) => {
-            let have = with_requires(own, packages);
+            let mut have = with_requires(own, packages);
+            for w in with {
+                have.extend(with_requires(w, packages));
+            }
             if let Some(p) = uses.keys().find(|p| !have.contains(*p)) {
                 return Some(format!(
                     "case '{name}' is in `{own}`'s list but uses the `{p}` package ({}), \
-                     which `{own}` doesn't require: move it to {}",
+                     which `{own}` doesn't require: move it to {}, or to a list of \
+                     `{own}`'s whose [suite] says `with = [\"{p}\"]`",
                     said(p),
                     home(p)
                 ));
@@ -286,8 +298,8 @@ pub fn misplaced(
 mod tests {
     use super::*;
 
-    /// A throwaway engine: a kernel and two packages, `glow` (a component
-    /// and a scene table) and `halo`, which requires it.
+    /// A throwaway engine: a kernel and two packages, `glow` (a component,
+    /// a scene table and a model's skins) and `halo`, which requires it.
     fn engine(dir: &Path) -> Packages {
         let write = |rel: &str, text: &str| {
             let path = dir.join(rel);
@@ -303,7 +315,7 @@ mod tests {
             "packages/glow/package.toml",
             "[package]\nname = \"glow\"\nversion = \"0.1.0\"\ntier = \"standard\"\n\
              summary = \"g\"\nengine = \"^0.1\"\n\n[provides]\ncomponents = [\"glow_field\"]\n\
-             scene_tables = [\"glow\"]\n",
+             scene_tables = [\"glow\"]\nmodel_parts = [\"skin\"]\n",
         );
         write(
             "packages/halo/package.toml",
@@ -350,7 +362,7 @@ mod tests {
 
         let lit = case_uses(&dir, "scenes/lit.scene.toml", &packages);
         assert_eq!(lit.keys().collect::<Vec<_>>(), ["glow"], "{lit:?}");
-        let why = misplaced("lit", None, &lit, &packages).expect("refused");
+        let why = misplaced("lit", None, &[], &lit, &packages).expect("refused");
         assert!(why.contains("kernel's list"), "{why}");
         assert!(why.contains("`glow`"), "{why}");
         assert!(
@@ -363,17 +375,108 @@ mod tests {
         );
 
         // In glow's own list it is at home
-        assert_eq!(misplaced("lit", Some("glow"), &lit, &packages), None);
+        assert_eq!(misplaced("lit", Some("glow"), &[], &lit, &packages), None);
         // ...and in halo's, which requires glow, but uses nothing of halo
-        let why = misplaced("lit", Some("halo"), &lit, &packages).unwrap();
+        let why = misplaced("lit", Some("halo"), &[], &lit, &packages).unwrap();
         assert!(why.contains("uses nothing of `halo`"), "{why}");
 
         // A scene of the kernel's alone is the kernel's, and no package's
         let plain = case_uses(&dir, "scenes/plain.scene.toml", &packages);
         assert!(plain.is_empty(), "{plain:?}");
-        assert_eq!(misplaced("plain", None, &plain, &packages), None);
-        let why = misplaced("plain", Some("glow"), &plain, &packages).unwrap();
+        assert_eq!(misplaced("plain", None, &[], &plain, &packages), None);
+        let why = misplaced("plain", Some("glow"), &[], &plain, &packages).unwrap();
         assert!(why.contains("it is the kernel's"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A GLB with `json` as its JSON chunk and no binary one.
+    fn glb(json: &str) -> Vec<u8> {
+        let mut chunk = json.as_bytes().to_vec();
+        while !chunk.len().is_multiple_of(4) {
+            chunk.push(b' ');
+        }
+        let mut out = b"glTF".to_vec();
+        out.extend(2u32.to_le_bytes());
+        out.extend((12 + 8 + chunk.len() as u32).to_le_bytes());
+        out.extend((chunk.len() as u32).to_le_bytes());
+        out.extend(0x4E4F_534Au32.to_le_bytes());
+        out.extend(chunk);
+        out
+    }
+
+    /// A skinned model is a use (#1811): a glTF with skins draws only with
+    /// the package whose `model_parts` lists `skin` (the rig's), and the
+    /// prefab names it from the scene's folder, as the loader reads it. The
+    /// same model without skins is the kernel's.
+    #[test]
+    fn a_skinned_model_is_its_package_s_use() {
+        let dir = scratch("skin");
+        let packages = engine(&dir);
+        std::fs::create_dir_all(dir.join("scenes/prefabs")).unwrap();
+        std::fs::create_dir_all(dir.join("scenes/models")).unwrap();
+        std::fs::write(
+            dir.join("scenes/models/bot.glb"),
+            glb(r#"{"asset":{"version":"2.0"},"skins":[{"joints":[0]}],"nodes":[{}]}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("scenes/models/crate.glb"),
+            glb(r#"{"asset":{"version":"2.0"},"nodes":[{}]}"#),
+        )
+        .unwrap();
+        for (name, model) in [("bot", "bot"), ("crate", "crate")] {
+            std::fs::write(
+                dir.join(format!("scenes/prefabs/{name}.prefab.toml")),
+                format!(
+                    "[prefab]\nname = \"{name}\"\n\n[entities.it.model]\nasset = \"./models/{model}.glb\"\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join(format!("scenes/{name}.scene.toml")),
+                format!(
+                    "[scene]\nname = \"{name}\"\n\n[prefabs.{name}]\ntemplate = \"./prefabs/{name}.prefab.toml\"\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let bot = case_uses(&dir, "scenes/bot.scene.toml", &packages);
+        assert_eq!(
+            bot.get("glow").map(Vec::as_slice),
+            Some(&["model part `skin` in scenes/models/bot.glb".to_string()][..]),
+            "{bot:?}"
+        );
+        let why = misplaced("bot", None, &[], &bot, &packages).expect("refused");
+        assert!(why.contains("`glow`"), "{why}");
+        assert_eq!(misplaced("bot", Some("glow"), &[], &bot, &packages), None);
+        let crate_uses = case_uses(&dir, "scenes/crate.scene.toml", &packages);
+        assert!(crate_uses.is_empty(), "{crate_uses:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list's `with` (#1811): a case of halo's list that also reaches a
+    /// package halo doesn't require is refused, unless the list's `[suite]
+    /// with` names that package.
+    #[test]
+    fn a_list_with_another_package_may_reach_it() {
+        let dir = scratch("with");
+        let packages = engine(&dir);
+        std::fs::write(
+            dir.join("ring.scene.toml"),
+            "[scene]\nname = \"Ring\"\n\n[glow]\nbloom = 1.0\n\n[entities.r.halo_ring]\nradius = 1.0\n",
+        )
+        .unwrap();
+        let uses = case_uses(&dir, "ring.scene.toml", &packages);
+        // From glow's list halo isn't reached by requires...
+        let why = misplaced("ring", Some("glow"), &[], &uses, &packages).unwrap();
+        assert!(why.contains("with = [\"halo\"]"), "{why}");
+        // ...but a glow list with halo holds it
+        let with = ["halo".to_string()];
+        assert_eq!(
+            misplaced("ring", Some("glow"), &with, &uses, &packages),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -391,11 +494,11 @@ mod tests {
         .unwrap();
         let uses = case_uses(&dir, "ring.scene.toml", &packages);
         assert_eq!(uses.keys().collect::<Vec<_>>(), ["glow", "halo"]);
-        assert_eq!(misplaced("ring", Some("halo"), &uses, &packages), None);
+        assert_eq!(misplaced("ring", Some("halo"), &[], &uses, &packages), None);
         // From the kernel's list it is sent to halo, which brings glow
-        let why = misplaced("ring", None, &uses, &packages).unwrap();
+        let why = misplaced("ring", None, &[], &uses, &packages).unwrap();
         assert!(why.contains("packages/halo/goldens/"), "{why}");
-        let why = misplaced("ring", Some("glow"), &uses, &packages).unwrap();
+        let why = misplaced("ring", Some("glow"), &[], &uses, &packages).unwrap();
         assert!(why.contains("doesn't require"), "{why}");
         assert!(why.contains("packages/halo/goldens/"), "{why}");
         assert_eq!(
@@ -419,11 +522,20 @@ mod tests {
             let text = std::fs::read_to_string(list).unwrap();
             let doc: toml::Table = text.parse().unwrap();
             let package = doc["suite"].get("package").and_then(|p| p.as_str());
+            let with: Vec<String> = doc["suite"]
+                .get("with")
+                .and_then(|w| w.as_array())
+                .map(|w| {
+                    w.iter()
+                        .filter_map(|p| p.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
             for case in doc["case"].as_array().unwrap() {
                 let name = case["name"].as_str().unwrap();
                 let scene = case["scene"].as_str().unwrap();
                 let uses = case_uses(&root, scene, &packages);
-                problems.extend(misplaced(name, package, &uses, &packages));
+                problems.extend(misplaced(name, package, &with, &uses, &packages));
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));

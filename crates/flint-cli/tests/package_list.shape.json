@@ -24,7 +24,8 @@
     "commands": "array",
     "flags": "array",
     "specs": "array",
-    "fields": "array"
+    "fields": "array",
+    "model_parts": "array"
   },
   "packages": [
     ["engine", "kernel"],

@@ -458,6 +458,15 @@ impl RenderFeature for GrassFeature {
     /// (the lent input's, else living's beat), and the benders. `None` for a
     /// frame that has none of them, so a capture of a still writes no
     /// section.
+    /// A ground's mask, repainted at runtime (`update_grass_mask`), is
+    /// the scene's at load in a replay.
+    fn fresh_only(&self, world: &FlintWorld) -> Vec<String> {
+        if world.entities_with_component(comp::GRASS_GROUND).is_empty() {
+            return Vec::new();
+        }
+        vec!["grass_ground: mask repaints since load (update_grass_mask)".into()]
+    }
+
     fn capture_input(
         &self,
         inputs: &FeatureInputs<'_>,

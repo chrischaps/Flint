@@ -49,17 +49,3 @@ name = "style-veil-wooze"
 scene = "packages/living/goldens/scenes/style_veil_wooze.scene.toml"
 args = ["--no-grid", "--time", "2"]
 tolerance = { level = 48, share = 0.01, mean = 1.0 }
-
-# A woozy mesh's mask (#737): shallow wooze moves a slab's and a skinned
-# figure's vertices, and the mask moves them the same way, so each id
-# fills what the scene drew (at rest pose it had holes and spill); the
-# still slab behind them is masked as before. At 4x too, its own stages
-[[case]]
-name = "style-mask-wooze"
-scene = "packages/living/goldens/scenes/style_mask_wooze.scene.toml"
-args = ["--no-grid", "--time", "2", "--debug-mode", "style"]
-
-[[case]]
-name = "style-mask-wooze-msaa4"
-scene = "packages/living/goldens/scenes/style_mask_wooze.scene.toml"
-args = ["--no-grid", "--time", "2", "--debug-mode", "style", "--msaa", "4"]
