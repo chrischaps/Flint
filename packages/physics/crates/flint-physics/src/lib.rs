@@ -17,6 +17,8 @@ pub mod sync;
 pub mod world;
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod ccd_tests;
 #[cfg(test)]
 mod change_tests;
@@ -661,6 +663,7 @@ impl PhysicsSystem {
         }
         self.sync.meshes.remove(&entity_id);
         self.sync.carried.remove(&entity_id);
+        self.sync.bodies_seen.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
     }
 
@@ -793,6 +796,10 @@ impl PhysicsSystem {
             // Sync any new entities to Rapier, then any joints whose bodies now exist
             self.sync.sync_to_rapier(world, &mut self.physics_world);
             self.sync.sync_joints(world, &mut self.physics_world);
+
+            // Body types, masses, dampings and gravity scales a script
+            // changed (#1773), before the kinematic poses read the types
+            self.sync.update_bodies(world, &mut self.physics_world);
 
             // Update kinematic bodies from ECS transforms (e.g., animated doors),
             // moving them an even share of the frame's motion per step
