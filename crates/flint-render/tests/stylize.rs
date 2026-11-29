@@ -3751,13 +3751,17 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
     let mut world = FlintWorld::new();
     let ground = flat_terrain(&mut world, 40.0);
     boxed(&mut world, "cube", 2.5, 2.5, None);
+    // With the terrain package's feature, which draws its chunks (#1740)
     let mut renderer = SceneRenderer::new_headless(
         gpu.device,
         gpu.queue,
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+            ..Default::default()
+        },
     );
     // Binding the scene and then its terrain loads the terrain and names it
     // for the mask (#739; the terrain package's since #1615). The scene is

@@ -2999,18 +2999,15 @@ fn render_stats_overlay(
                     if stats.skinned_draws > 0 {
                         ui.label(format!("Skinned: {}", stats.skinned_draws));
                     }
-                    ui.label(format!(
-                        "Terrain: {}/{} chunks",
-                        stats.terrain_draws, stats.terrain_total_chunks
-                    ));
                     if stats.transparent_draws > 0 {
                         ui.label(format!("Transparent: {}", stats.transparent_draws));
                     }
                     if stats.billboard_draws > 0 {
                         ui.label(format!("Billboards: {}", stats.billboard_draws));
                     }
-                    // Each render feature kind's draws (#1738: particles'), and
-                    // what a feature's place lists (#1665: sprite batches)
+                    // Each render feature kind's draws (#1738: particles';
+                    // #1740: the terrain's chunks), and what a feature's place
+                    // lists (#1665: sprite batches)
                     for kind in &stats.kinds {
                         ui.label(format!(
                             "{}: {} ({} tris)",

@@ -1,5 +1,7 @@
 //! The loaded terrain, owned by [`TerrainRenderer`] (ADR 0118, #736): its
-//! per-chunk draws and the one material bind group they share.
+//! per-chunk draws and the one material bind group they share. The terrain
+//! feature's state since #1740 (flint-render's `scene_renderer/terrain.rs`
+//! before), which pushes one item a chunk each frame.
 //!
 //! Three loaders write it. The two full ones (`load_terrain`, which finds
 //! the splat map by asset search, and `load_terrain_from_data`, which takes
@@ -8,17 +10,15 @@
 //! three, the brush-sculpt `reload_terrain_geometry` too, make the chunk
 //! draws in [`TerrainRenderer::upload_chunks`] (#918).
 
-use super::helpers::mat4_inv_transpose;
-use crate::gpu_counts::CountedDevice;
-use crate::pipeline::TransformUniforms;
-use crate::terrain_pipeline::{
-    TerrainDrawCall, TerrainFrameFlags, TerrainPipeline, TerrainUniforms,
-};
-use crate::texture_cache::TextureCache;
+use super::pipeline::{TerrainDrawCall, TerrainFrameFlags, TerrainPipeline, TerrainUniforms};
 use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
+use flint_render::feature::{inverse_transpose, TransformUniforms, Vertex};
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::TextureCache;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Where a terrain's splat map comes from (#1697): a file the scene names,
 /// found by the project's search, or the pixels a recipe's bake made.
@@ -35,7 +35,7 @@ pub enum TerrainSplat<'a> {
 }
 
 /// The texture cache's name for the terrain's splat map.
-const SPLAT: &str = "terrain_splat";
+pub(crate) const SPLAT: &str = "terrain_splat";
 /// The texture cache's names for the four layers the splat map blends.
 const LAYERS: [&str; 4] = [
     "terrain_layer0",
@@ -56,14 +56,11 @@ pub(crate) struct TerrainRenderer {
     /// `upload_material`; a geometry reload keeps it.
     pub(crate) material_bind_group: Option<wgpu::BindGroup>,
     pub(crate) material_buffer: Option<wgpu::Buffer>,
-    /// Chunks the last full load made, for stats.
+    /// Chunks the last full load made, for stats (a frame's drawn ones are
+    /// its `Terrain` kind's row of `RenderStats::kinds`).
     pub(crate) total_chunks: u32,
-    /// Chunks the last frame drew after culling, for stats.
-    pub(crate) visible_chunks: u32,
     /// The entity the loaded terrain belongs to, so a `style_mask` on it
-    /// masks the chunks (#310). Set by [`SceneRenderer::set_terrain_entity`].
-    ///
-    /// [`SceneRenderer::set_terrain_entity`]: super::SceneRenderer::set_terrain_entity
+    /// masks the chunks (#310). Set by `TerrainFeature::set_entity`.
     pub(crate) entity: Option<flint_core::EntityId>,
     /// Each distinct triangle list among the chunks, kept once (a terrain's
     /// chunks share one: the same grid, raised differently), with its edges
@@ -90,8 +87,8 @@ impl TerrainRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: Option<&TerrainPipeline>,
-        texture_cache: &mut Option<TextureCache>,
+        tp: &TerrainPipeline,
+        tc: &mut TextureCache,
         transform_layout: &wgpu::BindGroupLayout,
         scope: &AssetScope,
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
@@ -103,9 +100,6 @@ impl TerrainRenderer {
         layer_paths: &[String; 4],
         scene_dir: &Path,
     ) {
-        let (Some(tp), Some(tc)) = (pipeline, texture_cache.as_mut()) else {
-            return;
-        };
         // A terrain loaded again (its recipe rebaked, #1697, or another
         // scene's) takes its own maps, not the cache's last ones
         tc.remove_texture(SPLAT);
@@ -163,8 +157,8 @@ impl TerrainRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: Option<&TerrainPipeline>,
-        texture_cache: &mut Option<TextureCache>,
+        tp: &TerrainPipeline,
+        tc: &mut TextureCache,
         transform_layout: &wgpu::BindGroupLayout,
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
@@ -176,10 +170,6 @@ impl TerrainRenderer {
         layer_paths: &[String; 4],
         spec_dir: &Path,
     ) {
-        let (Some(tp), Some(tc)) = (pipeline, texture_cache.as_mut()) else {
-            return;
-        };
-
         tc.remove_texture(SPLAT);
         let _ = tc.upload_rgba(
             device, queue, SPLAT, splat_res, splat_res, splat_data, false,
@@ -291,12 +281,12 @@ impl TerrainRenderer {
         self.grid = [extent(|p| p.0), extent(|p| p.1)];
 
         let model = transform.to_matrix();
-        let model_inv_transpose = mat4_inv_transpose(&model);
+        let model_inv_transpose = inverse_transpose(&model);
         let offset = [model[3][0], model[3][1], model[3][2]];
 
         for chunk in chunks {
-            let vertices: Vec<crate::primitives::Vertex> = (0..chunk.positions.len())
-                .map(|i| crate::primitives::Vertex {
+            let vertices: Vec<Vertex> = (0..chunk.positions.len())
+                .map(|i| Vertex {
                     position: chunk.positions[i],
                     normal: chunk.normals[i],
                     color: [1.0, 1.0, 1.0, 1.0],
@@ -345,11 +335,11 @@ impl TerrainRenderer {
 
             let shape = self.shape_of(&chunk.indices);
             self.draws.push(TerrainDrawCall {
-                vertex_buffer,
-                index_buffer,
+                vertex_buffer: Arc::new(vertex_buffer),
+                index_buffer: Arc::new(index_buffer),
                 index_count: chunk.indices.len() as u32,
                 transform_buffer,
-                transform_bind_group,
+                transform_bind_group: Arc::new(transform_bind_group),
                 model,
                 model_inv_transpose,
                 aabb_min: std::array::from_fn(|k| chunk.aabb_min[k] + offset[k]),
@@ -376,7 +366,7 @@ impl TerrainRenderer {
     /// buffer.
     pub(crate) fn ensure_wires(&mut self, device: &wgpu::Device) {
         for shape in self.shapes.iter_mut().filter(|s| s.wire.is_none()) {
-            let lines = crate::primitives::triangles_to_wireframe_indices(&shape.triangles);
+            let lines = flint_render::triangles_to_wireframe_indices(&shape.triangles);
             let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                 label: Some("Terrain Chunk Wire Index Buffer"),
                 contents: bytemuck::cast_slice(&lines),

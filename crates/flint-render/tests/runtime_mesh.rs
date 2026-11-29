@@ -2525,8 +2525,26 @@ fn a_sculpted_terrain_reloads_its_chunks() {
     // bump's flank, where the stroke tilts the ground.
     let camera = looking_at([10.0, 0.0, 10.0], true);
     let transform = flint_core::Transform::default();
+    // The terrain package's feature draws it (#1740), as the editor's does
+    use flint_terrain::render::TerrainFeature;
+    let make = || {
+        SceneRenderer::new_headless(
+            gpu.device,
+            gpu.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(TerrainFeature::new())],
+                ..Default::default()
+            },
+        )
+    };
     let full_load = |renderer: &mut SceneRenderer, heights: &[f32]| {
-        renderer.load_terrain_from_data(
+        let terrain = renderer
+            .feature_mut::<TerrainFeature>()
+            .expect("the feature");
+        terrain.load_from_data(
             gpu.device,
             gpu.queue,
             &chunks(heights),
@@ -2541,16 +2559,19 @@ fn a_sculpted_terrain_reloads_its_chunks() {
         );
     };
 
-    let mut renderer = gpu.renderer();
+    let mut renderer = make();
     full_load(&mut renderer, &flat);
     gpu.frame(&mut renderer, &world, &camera);
     let before = gpu.centre_pixel();
-    renderer.reload_terrain_geometry(gpu.device, &chunks(&sculpted), &transform);
+    renderer
+        .feature_mut::<TerrainFeature>()
+        .expect("the feature")
+        .reload_geometry(gpu.device, &chunks(&sculpted), &transform);
     gpu.frame(&mut renderer, &world, &camera);
     let after = gpu.centre_pixel();
     assert_ne!(before, after, "the stroke left the terrain as it was");
 
-    let mut fresh = gpu.renderer();
+    let mut fresh = make();
     full_load(&mut fresh, &sculpted);
     gpu.frame(&mut fresh, &world, &camera);
     assert_eq!(

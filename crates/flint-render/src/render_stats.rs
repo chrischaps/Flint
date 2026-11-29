@@ -38,16 +38,16 @@ pub struct RenderStats {
     /// their draw distance (#56), not by the frustum.
     pub lod_culled_draws: u32,
     pub skinned_draws: u32,
-    pub terrain_draws: u32,
-    pub terrain_total_chunks: u32,
     pub transparent_draws: u32,
     pub billboard_draws: u32,
     /// Each render feature kind's draws and triangles (#1738: the particles
-    /// package's `Particles`), in the renderer's kind order, then what a
-    /// feature's band places list by what they draw (#1665: the sprite
-    /// package's `Sprite batch`, once the frame's `sprite_batches`); a kind
-    /// with no draw this frame is left out. Its draws are in `draw_calls`,
-    /// and a kind's in `entity_draws` or `transparent_draws` too.
+    /// package's `Particles`; #1740: the terrain package's `Terrain`, a
+    /// chunk the draw, where `terrain_draws` was), in the renderer's kind
+    /// order, then what a feature's band places list by what they draw
+    /// (#1665: the sprite package's `Sprite batch`, once the frame's
+    /// `sprite_batches`); a kind with no draw this frame is left out. Its
+    /// draws are in `draw_calls`, and a kind's in `entity_draws` or
+    /// `transparent_draws` too.
     pub kinds: Vec<KindStats>,
     pub grass_instances: u32,
     pub grass_draw_calls: u32,
@@ -138,8 +138,6 @@ mod tests {
         assert_eq!(stats.fps, 0.0);
         assert_eq!(stats.draw_calls, 0);
         assert_eq!(stats.triangles, 0);
-        assert_eq!(stats.terrain_draws, 0);
-        assert_eq!(stats.terrain_total_chunks, 0);
         assert_eq!(stats.resolution, [0, 0]);
     }
 }

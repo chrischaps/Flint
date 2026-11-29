@@ -552,6 +552,24 @@ What it doesn't do yet, filed for this epic: a feature kind's scene draws
 are untimed by `--draw-times` and left out of the overdraw view
 (`draw_kind` skips both), which the core's particle layer had.
 
+**As built (#1740): terrain, the first `AsMesh` kind.**
+`flint_terrain::render::TerrainFeature` is one kind, `Terrain` at
+`Ground(10)` (the core's old rank, freed in `RESERVED_RANKS`): an item a
+chunk, `Cull::Bounds`, `shadow` and `geometry` `AsMesh` through its
+`MeshRef`, styled, selectable, no input (the binder loads it through
+`feature_mut`). Its WGSL composes the prelude into the bytes `wgsl!` made.
+Every golden is byte-identical (134 cases), and 44 of 44 A/B images
+against main's binary. Two amendments:
+
+1. **A kind's lines** (`KindAnswers::wireframe: Lines`, `None | Own`):
+   the wireframe views hand an `Own` kind its drawn items through
+   `draw_items(PassKind::Wireframe { depth_first }, ..)` (terrain's chunk
+   edges, #1692).
+2. **The debug view in the contexts** (`PrepareCx::debug`,
+   `CameraCx::debug`): terrain builds its debug views at `prepare` the
+   first frame one meets it and picks them at its draw. (`debug_mode`'s
+   `as_u32` is 0 for the wireframe views, so the enum is lent.)
+
 ### 10. Quality keys, F4 rows and GPU timer scopes
 
 - **Knobs are descriptors**, as the post effects are (#741):

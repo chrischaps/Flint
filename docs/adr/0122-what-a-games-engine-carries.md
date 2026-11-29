@@ -45,10 +45,10 @@ carries, with a decision on moving the heavy part out of the subtree.
    |---|---|---|
    | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984, 107 since #1753 | 168.8 MB; 158.0 at #984; 97.0 at #1753 |
    | the examples (gone since #984) | 52 MB | 45.3 MB |
-   | the book (`docs/`), its own repository since #1753 | 78 MB, 11 since #1753 (what stays: packages' pages, notes, ADRs) | 70.2 MB; 9.5 at #1753 |
+   | the book (`docs/`), its own repository since #1753 | 78 MB, 11 since #1753 (what stays: packages' pages, notes, ADRs), 14 since #1842 | 70.2 MB; 9.5 at #1753; 11.0 at #1842 |
    | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984 | 23.4 MB; 45.7 at #984 |
    | `showcase_game/` | 16 MB, 18 since #984 | 13.8 MB; 16.2 at #984 |
-   | the engine proper (crates, schemas, styles, scripts, tools) | 20 MB, 23 since #1303, 25 since #1599 | 16.1 MB; 20.5 at #1303; 23.1 at #1599 |
+   | the engine proper (crates, schemas, styles, scripts, tools) | 20 MB, 23 since #1303, 25 since #1599, 28 since #1842 | 16.1 MB; 20.5 at #1303; 23.1 at #1599; 25.2 at #1842 |
    | one file | 8 MB | `MetalRoughSpheres.glb` excepted (11 MB of Khronos geometry) |
    | one texture, loose or in a `.glb` | 2048 texels a side, 3 MB | |
 
@@ -256,3 +256,36 @@ environment page, the crate table, docs-check over its pages) run in the
 book's CI against Flint's `main`, on every push there and nightly, instead
 of failing the Flint PR that made a page stale. A change the book describes
 gets a companion PR there (`docs/CLAUDE.md`).
+
+### Both full again, both raised (#1842, 2026-11-29)
+
+On main 2a4c6945 the engine area is 25,155,438 bytes and the book's
+11,004,185, each over its budget, so `scripts/ci.sh` stopped at size-check on
+`main` and on every branch cut from it. The engine crossed with #1834 (the
+terrain's normal, slope and layer weights) and kept growing by its code:
+#1836's instancing and #1841's scatter since. The book crossed because Phase
+4a (#1734) moves each feature's page into its package (`packages/<name>/docs/`,
+#1563), where it counts here for the first time: 9.35 MB of the area is the
+packages' pages already, the notes and ADRs the other 1.65.
+
+What Phase 4a still moves, measured in flint-book: the ocean and grass
+pages (29 KB together; comic panels' already moved) and their images,
+`ocean-hero`, `water-bodies`, `render-mode-underwater`, `grass-ground` and
+`grass-meadow`: 5.16 MB as the book stores them, about 1.7 MB as the
+128-colour palettes the book's images are packed to (#1741's two ocean
+images went from 2.1 to 0.67 MB that way). An image only a package's pages
+show lives in that package's `docs/images/` (`docs/CLAUDE.md`).
+
+| | Measured (main 2a4c6945) | Budget before | Budget after |
+|---|---|---|---|
+| the engine proper | 25.16 MB | 25 MB | **28 MB** |
+| the book's area | 11.00 MB | 11 MB | **14 MB** |
+| the whole tree | 99.99 MB | 107 MB | 107 MB |
+
+Chris decided to raise both (2026-11-29). The engine's goes by the rule, the
+measurement and about a tenth. The book's is the measurement, Phase 4a's
+pages and palette images, and about a tenth of that. The whole tree's budget
+stays: with 7 MB left it is now the tighter of the two tripwires, which is
+what the last section asked of it, the one that catches bulk whichever area
+it lands in. An image moved at its full size, not packed, is what would
+reach it first.
