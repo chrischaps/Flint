@@ -352,6 +352,8 @@ A field left out is its recipe's when the terrain names one, and the default bel
 
 ## Grass
 
+The grass is grown by the grass package's `[with.terrain]` part (#1742), so with `grass = false` under `[packages]` a terrain grows no grass and its `grass.*` keys draw nothing ([Grass on Any Ground](grass-ground.md)).
+
 Terrain can carry a GPU-instanced grass layer. A compute shader scatters **tufts**, each a handful of slim curved blades fanned from one root; gusts cross the field as waves, a passing foot bends it, and the blades near the camera cast shadows. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
 
 Far from the camera the tufts thin out while the ones left are drawn wider, so the field stays as full at 60 metres as at 6 for a fraction of the triangles, and a blade is never thinner than a pixel. Over the last stretch before `max_distance` the tufts sink into the ground, so the grass has no edge.
