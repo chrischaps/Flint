@@ -300,6 +300,110 @@ fn a_perf_report_holds_the_numbers_the_lines_print() {
     );
     assert!(!m["build_profile"].as_str().unwrap().is_empty(), "{m}");
     line("[perf] report:");
+
+    // The GPU memory at exit is the line's figures (#1429)
+    let mem = &r["gpu_memory"];
+    let mb = |k: &str| format!("{:.1}", mem[k].as_f64().unwrap());
+    let mut words = format!(
+        "[perf] GPU memory at exit: textures {} MB (scene {} style {} shadow {} model {} glyph {}) meshes {} MB",
+        mb("textures_mb"),
+        mb("scene_targets_mb"),
+        mb("style_targets_mb"),
+        mb("shadow_maps_mb"),
+        mb("model_textures_mb"),
+        mb("glyph_atlases_mb"),
+        mb("meshes_mb")
+    );
+    if mem["device_buffers_mb"].is_number() {
+        words.push_str(&format!(
+            " device {}/{} MB",
+            mb("device_buffers_mb"),
+            mb("device_textures_mb")
+        ));
+    }
+    assert_eq!(line("[perf] GPU memory at exit:"), words);
+    // A plain run names no knobs
+    assert!(r.get("pass_knobs").is_none(), "{text}");
+
+    // A run with a pass knob says so, and the compare won't put it beside
+    // the plain run (#1429)
+    let knobbed = flint_until_it_ends(
+        &game,
+        &[
+            "play",
+            "scenes/main.scene.toml",
+            "--exit-after",
+            "3",
+            "--frame-step",
+            "0.0166667",
+            "--perf-report",
+            "out/knobbed.json",
+            "--repeat-pass",
+            "Scene:3",
+            "--width",
+            "192",
+            "--height",
+            "108",
+            "--music-volume",
+            "0",
+            "--sfx-volume",
+            "0",
+            "--no-activate",
+        ],
+    );
+    assert!(
+        knobbed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&knobbed.stderr)
+    );
+    let k: Value =
+        serde_json::from_str(&std::fs::read_to_string(game.join("out/knobbed.json")).unwrap())
+            .unwrap();
+    assert_eq!(k["pass_knobs"], "repeating Scene x3", "{k}");
+    let Some(python) = python() else {
+        eprintln!("skipping perf-compare: no python on the PATH");
+        return;
+    };
+    let compare = |extra: &[&str]| {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/perf-compare.py");
+        Command::new(&python)
+            .arg(script)
+            .args([
+                game.join("out/report.json").as_os_str(),
+                game.join("out/knobbed.json").as_os_str(),
+            ])
+            .args(extra)
+            .output()
+            .expect("perf-compare runs")
+    };
+    let refused = compare(&[]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("pass knobs: none against repeating Scene x3"),
+        "{said}"
+    );
+    // Forced, each header line names the knobs it ran with
+    let forced = compare(&["--force"]);
+    let out = String::from_utf8_lossy(&forced.stdout);
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("new ") && l.ends_with("pass knobs: repeating Scene x3")),
+        "{out}"
+    );
+}
+
+/// The Python that runs the repo's scripts, if there is one
+fn python() -> Option<String> {
+    ["python3", "python"]
+        .into_iter()
+        .map(str::to_string)
+        .find(|p| {
+            Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
 }
 
 /// #1157's scene: it authors blueprint; its director cuts to graphite at

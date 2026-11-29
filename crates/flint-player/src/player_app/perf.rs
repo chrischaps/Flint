@@ -625,24 +625,11 @@ pub(crate) fn gpu_memory_part(
     m: &flint_render::gpu_counts::GpuMemory,
     device: Option<(u64, u64)>,
 ) -> String {
-    let mut part = format!(
-        "gpu mem textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB",
-        mb(m.textures()),
-        mb(m.scene_targets),
-        mb(m.style_targets),
-        mb(m.shadow_maps),
-        mb(m.model_textures),
-        mb(m.glyph_atlases),
-        mb(m.mesh_buffers)
-    );
-    if let Some((buffers, textures)) = device {
-        part.push_str(&format!(
-            " device {:.1}/{:.1} MB",
-            mb(buffers),
-            mb(textures)
-        ));
-    }
-    part
+    // The exit line's and the report's words too (#1429)
+    format!(
+        "gpu mem {}",
+        super::perf_report::GpuMemory::of(m, device).words()
+    )
 }
 
 /// Where the GPU's own times come from, said on the readout.

@@ -658,7 +658,12 @@ pub(super) fn time_gpu(
         say!("{line}");
     }
     if let Some(path) = json {
-        let doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        let mut doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        // What `--skip-pass` / `--repeat-pass` did to the frame, so the
+        // compare won't read a knobbed run as the scene's (#1429)
+        if let (Some(knobs), Some(doc)) = (renderer.pass_knobs(), doc.as_object_mut()) {
+            doc.insert("pass_knobs".into(), knobs.describe().into());
+        }
         std::fs::write(path, serde_json::to_string_pretty(&doc)?)
             .context(format!("Failed to write {path}"))?;
         say!("Wrote GPU timing to {path}");
