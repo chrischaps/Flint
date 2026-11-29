@@ -40,7 +40,9 @@ flint-runtime = { workspace = true }
 flint-render = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 toml = { workspace = true }
-bytemuck = { workspace = true }
+# `alloc` for `ParticleFrame::read`'s `pod_collect_to_vec`: asked for here,
+# not borrowed from wgpu's, so the crate builds alone (#1860)
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 serde = { workspace = true }
 tracing = { workspace = true }
 # The parts' kernel crates: the Package API (its subsystem, contexts,
