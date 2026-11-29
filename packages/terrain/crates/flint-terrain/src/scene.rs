@@ -21,6 +21,7 @@ use crate::{GrassConfig, Heightmap, Terrain, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_ecs::FlintWorld;
+use flint_geometry::ground::SplatWeights;
 use flint_render::{BoundGrass, BoundScene, SceneRenderer, TerrainSplat};
 use std::path::PathBuf;
 
@@ -39,14 +40,21 @@ pub struct LoadedTerrain {
     /// The recipe it was made from (#1697), as the project's search found
     /// it: what the player's subsystem watches.
     pub spec: Option<PathBuf>,
+    /// Its splat map's weights (#1819), which the ground carries.
+    pub splat: Option<SplatWeights>,
 }
 
 impl LoadedTerrain {
     /// The kernel's ground (#1623): what the host is handed, for physics'
     /// heightfield, `terrain_height` and what `flint render` says.
     pub fn ground(&self) -> flint_geometry::ground::SceneGround {
-        self.terrain
-            .ground(self.entity, &self.name, &self.config, self.offset)
+        self.terrain.ground(
+            self.entity,
+            &self.name,
+            &self.config,
+            self.offset,
+            self.splat.clone(),
+        )
     }
 }
 
@@ -96,7 +104,11 @@ pub fn read_ground(
         made.heightmap.width,
         made.heightmap.depth,
     );
-    Some(terrain.ground(entity, &name, &made.config, pos))
+    let splat = made.splat.weights(project, scene_dir).unwrap_or_else(|e| {
+        tracing::warn!("terrain splat map: {e}");
+        None
+    });
+    Some(terrain.ground(entity, &name, &made.config, pos, splat))
 }
 
 /// Load the first `terrain` entity of `world` into `renderer`: its chunks,
@@ -198,13 +210,13 @@ pub fn build_terrain(
     // A style_mask on the terrain entity masks its chunks (#310)
     renderer.set_terrain_entity(Some(entity));
 
+    // The weights the ground carries (#1819) and the grass grows over
+    let weights = splat_pixels(&splat, project, scene_dir, grass_free && grass.enabled);
     let mut bound_grass = None;
     if grass_free {
         if grass.enabled {
-            if let Some((rgba, sw, sh)) = splat_pixels(&splat, project, scene_dir) {
-                load_terrain_grass(
-                    renderer, device, queue, &grass, &heightmap, &config, pos, &rgba, sw, sh,
-                );
+            if let Some(w) = &weights {
+                load_terrain_grass(renderer, device, queue, &grass, &heightmap, &config, pos, w);
             }
             // The terrain's grass is in only when its splat map loaded
             if renderer.grass_config().is_some() {
@@ -241,6 +253,7 @@ pub fn build_terrain(
         config,
         offset: pos,
         spec: recipe.map(|r| r.source.path),
+        splat: weights,
     };
     (loaded, bound_grass)
 }
@@ -289,40 +302,35 @@ pub fn grow_terrain_grass(
     let pos = world
         .view(entity, comp::TRANSFORM)
         .vec3("position", [0.0; 3]);
-    let Some((rgba, sw, sh)) = splat_pixels(&splat, &scope.project, scene_dir) else {
+    let Some(weights) = splat_pixels(&splat, &scope.project, scene_dir, true) else {
         return false;
     };
     load_terrain_grass(
-        renderer, device, queue, grass, heightmap, &config, pos, &rgba, sw, sh,
+        renderer, device, queue, grass, heightmap, &config, pos, &weights,
     );
     renderer.grass_config().is_some()
 }
 
-/// The splat map's RGBA8 weights and size, which the grass grows over: the
-/// bake's, or the file's (warned when it doesn't read, and then none).
+/// The splat map's weights: the bake's, or the file's. When the grass
+/// `needs` them, one that doesn't read, or isn't there, is warned.
 fn splat_pixels(
     splat: &SplatMap,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-) -> Option<(Vec<u8>, u32, u32)> {
-    match splat {
-        SplatMap::Baked(maps) => Some((maps.splat.clone(), maps.resolution, maps.resolution)),
-        SplatMap::File(name) => {
-            let path = project.file_or_beside("terrain splat map", name, scene_dir);
-            match flint_render::open_image(&path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    Some((rgba.into_raw(), w, h))
-                }
-                Err(_) => {
-                    tracing::warn!("Grass enabled but splat map not found at {path:?}");
-                    None
-                }
+    needs: bool,
+) -> Option<SplatWeights> {
+    match splat.weights(project, scene_dir) {
+        Ok(Some(weights)) => Some(weights),
+        Ok(None) => {
+            if needs {
+                tracing::warn!("Grass enabled but the terrain has no splat map");
             }
+            None
         }
-        SplatMap::None => {
-            tracing::warn!("Grass enabled but the terrain has no splat map");
+        Err(e) => {
+            if needs {
+                tracing::warn!("Grass enabled but the splat map didn't read: {e}");
+            }
             None
         }
     }
@@ -338,9 +346,7 @@ fn load_terrain_grass(
     heightmap: &Heightmap,
     config: &TerrainConfig,
     pos: [f32; 3],
-    splat_rgba: &[u8],
-    sw: u32,
-    sh: u32,
+    splat: &SplatWeights,
 ) {
     renderer.load_grass(
         device,
@@ -349,9 +355,9 @@ fn load_terrain_grass(
         &heightmap.clone_heights(),
         heightmap.width,
         heightmap.depth,
-        splat_rgba,
-        sw,
-        sh,
+        &splat.rgba,
+        splat.width,
+        splat.height,
         pos,
         config.width,
         config.depth,
