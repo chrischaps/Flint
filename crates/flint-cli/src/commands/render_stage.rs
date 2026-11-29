@@ -115,7 +115,7 @@ impl Stage {
         scene: StageScene,
     ) -> Result<Self> {
         let StageScene {
-            world,
+            mut world,
             scene_file,
             binding,
             index,
@@ -234,7 +234,7 @@ impl Stage {
             args,
             ctx,
             &mut renderer,
-            &world,
+            &mut world,
             &scene_file,
             binding,
             packages.as_ref(),

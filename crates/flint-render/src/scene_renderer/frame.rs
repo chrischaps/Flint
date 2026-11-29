@@ -518,6 +518,24 @@ impl SceneRenderer {
         // and what a replay hides (#1089), out of every pass
         self.draws.cull_hidden();
 
+        // The batches' switches for this camera and their matrices on the
+        // GPU (#1824): a replay's controls step draws one by one, so under
+        // them every member draws as itself
+        let stepped = self.draws.has_controls();
+        self.instancing.set_on(
+            !stepped && self.pipelines.instanced.is_some(),
+            !stepped
+                && self
+                    .shadow_pass
+                    .as_ref()
+                    .is_some_and(|sp| sp.instanced.is_some()),
+        );
+        self.instancing.upload(
+            device,
+            queue,
+            self.pipelines.instanced.as_ref().map(|p| &p.group_layout),
+        );
+
         let camera_pos = camera.position_array();
         let debug_mode_u32 = self.debug_state.mode.as_u32();
         let wireframe_only = self.debug_state.mode == DebugMode::WireframeOnly;
@@ -597,6 +615,20 @@ impl SceneRenderer {
         self.cull_draws_to_camera();
         // and, replaying, the scene pass's draws past its limit (#1089)
         self.cut_draws_to_limit();
+        // This camera's copies of each batch, as the culls left them (#1824)
+        let identity = super::helpers::identity_matrix();
+        self.instancing.prepare_scene(
+            device,
+            queue,
+            &self.draws,
+            &TransformUniforms {
+                view_proj,
+                model: identity,
+                model_inv_transpose: identity,
+                camera_pos,
+                _pad: 0.0,
+            },
+        );
 
         // All scene pipelines target Rgba16Float, so we always render to the HDR
         // buffer and composite to sRGB.

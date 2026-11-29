@@ -35,6 +35,10 @@
 //! and `drifted` come on, so the woozy stages read the same transform and
 //! the same products. The plain modules keep those lines as comments, so a
 //! scene with no woozy draw compiles what it did.
+//!
+//! An instanced module (#1824) is the same with `//FLINT_INSTANCE `
+//! ([`instanced`]): mesh_vertex.wgsl's `instances` and its copies of the
+//! products, the PBR and shadow shaders' instanced entry points.
 
 /// One shader: the shared files named, then its own, as one `&'static str`.
 macro_rules! wgsl {
@@ -130,6 +134,18 @@ pub(crate) fn woozy(source: &str) -> String {
     source.replace(WOOZE_SWITCH, "")
 }
 
+/// The prefix an instanced module's lines lose (#1824): mesh_vertex.wgsl's
+/// `instances` and `instance_world_of`, `vs_instanced`, `vs_shadow_instanced`.
+pub(crate) const INSTANCE_SWITCH: &str = "//FLINT_INSTANCE ";
+
+/// `source` with its instanced lines on. A switched line that is the
+/// prefix alone (trimmed) is a blank line.
+pub(crate) fn instanced(source: &str) -> String {
+    source
+        .replace(INSTANCE_SWITCH, "")
+        .replace(INSTANCE_SWITCH.trim_end(), "")
+}
+
 /// The main pass's woozy vertex stages (#215), `vs_wooze` and
 /// `vs_skinned_wooze`, over [`SCENE`]'s and [`SKINNED`]'s fragment stages.
 pub(crate) fn wooze_vertex() -> String {
@@ -213,6 +229,7 @@ mod tests {
                 "selection_mask.wgsl (woozy)",
                 crate::selection_outline::mask_source(true),
             ),
+            ("shader.wgsl (instanced)", instanced(SCENE)),
         ]);
         out
     }
@@ -229,6 +246,7 @@ mod tests {
         ] {
             module(name, source);
         }
+        module("shadow_shader.wgsl (instanced)", &instanced(SHADOW));
     }
 
     /// #1244's done-when: the transform is declared in one file, and every

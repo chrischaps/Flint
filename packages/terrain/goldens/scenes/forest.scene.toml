@@ -1,0 +1,46 @@
+# Pine Slope (#1825): a terrain made from its recipe, and the forest the
+# recipe's `[[scatter]]` places on it, thick in the valley and thinning
+# toward the ridge, off the steep ground. Nothing here names a tree: they
+# are the terrain's children, spawned at its bind.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/forest.scene.toml --output forest.png --no-grid
+#
+# The ball over the trunk at (-62.2, 0, -72.5) is flint-cli's
+# tests/terrain_scatter_cli.rs's: it falls onto the trunk's capsule, not
+# the ground, in a playtest.
+
+[scene]
+name = "Pine Slope"
+version = "1.0"
+description = "A mountainside forest placed by the terrain's recipe (#1825)"
+
+[camera]
+position = [0.0, 46.0, -104.0]
+target = [0.0, 18.0, 0.0]
+fov = 55.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.62, 0.72, 0.84]
+fog_density = 0.0012
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.36, 0.70, 1.0]
+horizon_color = [0.62, 0.74, 0.88, 1.0]
+haze_color = [0.80, 0.86, 0.94, 0.3]
+cloud_coverage = 0.3
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.55, -0.75]
+color = [1.0, 0.92, 0.80]
+intensity = 3.4
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-80, 0, -80]
+[entities.mountain.terrain]
+spec = "forest.terrain.toml"

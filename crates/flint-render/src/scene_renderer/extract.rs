@@ -748,6 +748,7 @@ impl SceneRenderer {
             );
             let casts_shadow = Self::ecs_casts_shadow(world, entity_id);
             draw.double_sided = gpu_mesh.material.double_sided;
+            draw.model_mesh = true;
             draw.world_aabb = Some(transform_aabb(
                 &model_matrix,
                 gpu_mesh.aabb_min,

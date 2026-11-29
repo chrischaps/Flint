@@ -3,11 +3,13 @@
 use flint_core::{FlintError, Result};
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use web_time::Instant;
 
 use crate::debug_keys::DebugKeysConfig;
+use crate::response::{radial_deadzone, ResponseCurve};
 use crate::touch_controls::{TouchControls, TouchControlsConfig};
 use winit::keyboard::KeyCode;
 
@@ -98,6 +100,9 @@ pub enum ActionKind {
     #[default]
     Button,
     Axis1d,
+    /// A direction and how far: a stick's push (#1820), read with
+    /// [`InputState::action_vec2`]. Its bindings are `gamepad_stick`s.
+    Axis2d,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -169,10 +174,16 @@ pub enum Binding {
         #[serde(default = "default_scale")]
         scale: f32,
     },
+    /// A pad button; an analog one (a trigger) reads its travel, past
+    /// `deadzone` (default 0) and shaped by `curve` (#1820).
     GamepadButton {
         button: String,
         #[serde(default)]
         gamepad: GamepadSelector,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        deadzone: f32,
+        #[serde(default, skip_serializing_if = "ResponseCurve::is_linear")]
+        curve: ResponseCurve,
     },
     GamepadAxis {
         axis: String,
@@ -188,6 +199,35 @@ pub enum Binding {
         threshold: Option<f32>,
         #[serde(default)]
         direction: Option<AxisDirection>,
+        /// After the dead zone, before `invert`, `direction` and `threshold`.
+        #[serde(default, skip_serializing_if = "ResponseCurve::is_linear")]
+        curve: ResponseCurve,
+    },
+    /// A stick as one push for an `axis2d` action (#1820): `stick =
+    /// "LeftStick"` (its `X` and `Y` axes) or two axes, `x` and `y`. The dead
+    /// zone is round: 0 within `deadzone` of the centre, 1 at `outer`, the
+    /// length between shaped by `curve`, along the push's own angle.
+    GamepadStick {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stick: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<String>,
+        #[serde(default)]
+        gamepad: GamepadSelector,
+        #[serde(default = "default_deadzone")]
+        deadzone: f32,
+        #[serde(default = "default_outer_deadzone")]
+        outer: f32,
+        #[serde(default = "default_scale")]
+        scale: f32,
+        #[serde(default)]
+        invert_x: bool,
+        #[serde(default)]
+        invert_y: bool,
+        #[serde(default, skip_serializing_if = "ResponseCurve::is_linear")]
+        curve: ResponseCurve,
     },
     TouchZone {
         zone: String,
@@ -240,6 +280,8 @@ fn ui_actions() -> Vec<(&'static str, Vec<Binding>)> {
     let pad = |button: &str| Binding::GamepadButton {
         button: button.into(),
         gamepad: GamepadSelector::Any,
+        deadzone: 0.0,
+        curve: ResponseCurve::LINEAR,
     };
     let stick = |axis: &str, direction: AxisDirection| Binding::GamepadAxis {
         axis: axis.into(),
@@ -249,6 +291,7 @@ fn ui_actions() -> Vec<(&'static str, Vec<Binding>)> {
         invert: false,
         threshold: Some(0.5),
         direction: Some(direction),
+        curve: ResponseCurve::LINEAR,
     };
     use AxisDirection::{Negative, Positive};
     vec![
@@ -294,6 +337,16 @@ fn default_scale() -> f32 {
 
 fn default_deadzone() -> f32 {
     0.15
+}
+
+/// Where a stick's push reads 1: a little in from the rim, which a worn
+/// stick or a round gate may never quite reach.
+fn default_outer_deadzone() -> f32 {
+    0.95
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl InputConfig {
@@ -401,6 +454,7 @@ impl InputConfig {
             }
             for binding in &cfg.bindings {
                 validate_binding(binding, action)?;
+                validate_binding_kind(cfg.kind, binding, action)?;
             }
         }
         if let Some(touch) = &self.touch_controls {
@@ -586,6 +640,13 @@ impl InputState {
         mode: RebindMode,
     ) -> Result<()> {
         validate_binding(&binding, action)?;
+        let kind = self
+            .config
+            .actions
+            .get(action)
+            .map(|cfg| cfg.kind)
+            .unwrap_or_else(|| infer_action_kind_for_new_action(&binding));
+        validate_binding_kind(kind, &binding, action)?;
 
         match mode {
             RebindMode::Replace => {
@@ -1078,8 +1139,17 @@ impl InputState {
             .collect()
     }
 
+    /// An action's value: an `axis2d` action's is how far it's pushed,
+    /// the length of [`InputState::action_vec2`].
     pub fn action_value(&self, action: &str) -> f32 {
         self.evaluate_action(action).value
+    }
+
+    /// An `axis2d` action's push, `(x, y)` (#1820): its sticks' pushes
+    /// summed, each through its round dead zone and curve. Any other
+    /// action reads `(action_value, 0)`; an unbound one `(0, 0)`.
+    pub fn action_vec2(&self, action: &str) -> (f32, f32) {
+        self.evaluate_action(action).vec
     }
 
     /// Get all registered action names (alias for `all_action_names`)
@@ -1116,21 +1186,22 @@ impl InputState {
             return EvaluatedAction::default();
         };
 
-        let mut value: f32 = match cfg.kind {
-            ActionKind::Button => 0.0,
-            ActionKind::Axis1d => 0.0,
-        };
+        let mut value: f32 = 0.0;
+        let mut vec = (0.0_f32, 0.0_f32);
         let mut just_pressed = false;
         let mut just_released = false;
 
         for binding in &cfg.bindings {
-            let binding_value = self.binding_value(binding);
             match cfg.kind {
                 ActionKind::Button => {
-                    value = value.max(binding_value.abs());
+                    value = value.max(self.binding_value(binding).abs());
                 }
                 ActionKind::Axis1d => {
-                    value += binding_value;
+                    value += self.binding_value(binding);
+                }
+                ActionKind::Axis2d => {
+                    let (x, y) = self.binding_vec2(binding);
+                    vec = (vec.0 + x, vec.1 + y);
                 }
             }
 
@@ -1147,12 +1218,17 @@ impl InputState {
             match cfg.kind {
                 ActionKind::Button => value = value.max(touch.abs()),
                 ActionKind::Axis1d => value += touch,
+                ActionKind::Axis2d => {}
             }
         }
 
+        match cfg.kind {
+            ActionKind::Axis2d => value = (vec.0 * vec.0 + vec.1 * vec.1).sqrt(),
+            _ => vec = (value, 0.0),
+        }
         let pressed = match cfg.kind {
             ActionKind::Button => value >= 0.5,
-            ActionKind::Axis1d => value.abs() > 0.001,
+            ActionKind::Axis1d | ActionKind::Axis2d => value.abs() > 0.001,
         };
 
         // Fallback for non-discrete analog sources.
@@ -1166,6 +1242,7 @@ impl InputState {
 
         EvaluatedAction {
             value,
+            vec,
             pressed,
             just_pressed,
             just_released,
@@ -1193,7 +1270,12 @@ impl InputState {
                 Some("y") => self.mouse_wheel_delta.1 * *scale,
                 _ => 0.0,
             },
-            Binding::GamepadButton { button, gamepad } => {
+            Binding::GamepadButton {
+                button,
+                gamepad,
+                deadzone,
+                curve,
+            } => {
                 // Return analog value if available (e.g. trigger pressure),
                 // otherwise fall back to digital 0/1 from button_down state.
                 let analog = self
@@ -1202,7 +1284,7 @@ impl InputState {
                     .filter(|((id, name), _)| selector_matches(*gamepad, *id) && name == button)
                     .map(|(_, v)| *v)
                     .reduce(f32::max);
-                if let Some(val) = analog {
+                let raw = if let Some(val) = analog {
                     val
                 } else {
                     self.gamepad_buttons_down
@@ -1210,7 +1292,8 @@ impl InputState {
                         .any(|(id, pressed_button)| {
                             selector_matches(*gamepad, *id) && pressed_button == button
                         }) as i32 as f32
-                }
+                };
+                curve.signed(apply_deadzone(raw, *deadzone))
             }
             Binding::GamepadAxis {
                 axis,
@@ -1220,12 +1303,13 @@ impl InputState {
                 invert,
                 threshold,
                 direction,
+                curve,
             } => {
                 let filtered = self.filtered_gamepad_axis_value(
                     &self.gamepad_axes,
                     *gamepad,
                     axis,
-                    *deadzone,
+                    (*deadzone, curve),
                     *invert,
                     *direction,
                 );
@@ -1238,6 +1322,10 @@ impl InputState {
                 } else {
                     filtered * *scale
                 }
+            }
+            Binding::GamepadStick { .. } => {
+                let (x, y) = self.binding_vec2(binding);
+                (x * x + y * y).sqrt()
             }
             Binding::TouchZone { zone, scale } => {
                 let any_in_zone = self
@@ -1272,7 +1360,9 @@ impl InputState {
             Binding::MouseButton { button } => parse_mouse_button(button)
                 .map(|btn| self.mouse_buttons_just_pressed.contains(&btn))
                 .unwrap_or(false),
-            Binding::GamepadButton { button, gamepad } => self
+            Binding::GamepadButton {
+                button, gamepad, ..
+            } => self
                 .gamepad_buttons_just_pressed
                 .iter()
                 .any(|(id, pressed_button)| {
@@ -1285,6 +1375,7 @@ impl InputState {
                 invert,
                 threshold,
                 direction,
+                curve,
                 ..
             } => {
                 let Some(threshold) = threshold else {
@@ -1294,7 +1385,7 @@ impl InputState {
                     &self.gamepad_axes,
                     *gamepad,
                     axis,
-                    *deadzone,
+                    (*deadzone, curve),
                     *invert,
                     *direction,
                 );
@@ -1302,7 +1393,7 @@ impl InputState {
                     &self.last_frame_gamepad_axes,
                     *gamepad,
                     axis,
-                    *deadzone,
+                    (*deadzone, curve),
                     *invert,
                     *direction,
                 );
@@ -1330,7 +1421,9 @@ impl InputState {
             Binding::MouseButton { button } => parse_mouse_button(button)
                 .map(|btn| self.mouse_buttons_just_released.contains(&btn))
                 .unwrap_or(false),
-            Binding::GamepadButton { button, gamepad } => self
+            Binding::GamepadButton {
+                button, gamepad, ..
+            } => self
                 .gamepad_buttons_just_released
                 .iter()
                 .any(|(id, released_button)| {
@@ -1343,6 +1436,7 @@ impl InputState {
                 invert,
                 threshold,
                 direction,
+                curve,
                 ..
             } => {
                 let Some(threshold) = threshold else {
@@ -1352,7 +1446,7 @@ impl InputState {
                     &self.gamepad_axes,
                     *gamepad,
                     axis,
-                    *deadzone,
+                    (*deadzone, curve),
                     *invert,
                     *direction,
                 );
@@ -1360,7 +1454,7 @@ impl InputState {
                     &self.last_frame_gamepad_axes,
                     *gamepad,
                     axis,
-                    *deadzone,
+                    (*deadzone, curve),
                     *invert,
                     *direction,
                 );
@@ -1381,7 +1475,7 @@ impl InputState {
         axis_map: &HashMap<(u32, String), f32>,
         selector: GamepadSelector,
         axis: &str,
-        deadzone: f32,
+        (deadzone, curve): (f32, &ResponseCurve),
         invert: bool,
         direction: Option<AxisDirection>,
     ) -> f32 {
@@ -1402,7 +1496,7 @@ impl InputState {
         let Some(mut value) = selected else {
             return 0.0;
         };
-        value = apply_deadzone(value, deadzone);
+        value = curve.signed(apply_deadzone(value, deadzone));
         if invert {
             value = -value;
         }
@@ -1412,11 +1506,97 @@ impl InputState {
             None => value,
         }
     }
+
+    /// A binding's push for an `axis2d` action; only a stick has one.
+    fn binding_vec2(&self, binding: &Binding) -> (f32, f32) {
+        let Binding::GamepadStick {
+            gamepad,
+            deadzone,
+            outer,
+            scale,
+            invert_x,
+            invert_y,
+            curve,
+            ..
+        } = binding
+        else {
+            return (0.0, 0.0);
+        };
+        let Some((x_axis, y_axis)) = binding.stick_axes() else {
+            return (0.0, 0.0);
+        };
+        let (x, y) = self.stick_push(*gamepad, &x_axis, &y_axis);
+        let (x, y) = radial_deadzone(x, y, *deadzone, *outer, curve);
+        let sign = |inverted: bool| if inverted { -1.0 } else { 1.0 };
+        (x * sign(*invert_x) * scale, y * sign(*invert_y) * scale)
+    }
+
+    /// A stick's raw push, both axes from one pad: the pad pushed furthest
+    /// when the selector takes any.
+    fn stick_push(&self, selector: GamepadSelector, x_axis: &str, y_axis: &str) -> (f32, f32) {
+        if self.gamepads_held {
+            return (0.0, 0.0);
+        }
+        let mut pads: Vec<u32> = self
+            .gamepad_axes
+            .keys()
+            .filter(|(id, name)| {
+                selector_matches(selector, *id) && (name == x_axis || name == y_axis)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        // In pad order, so two pads pushed equally read the same every run.
+        pads.sort_unstable();
+        pads.dedup();
+        let mut best = (0.0_f32, 0.0_f32);
+        let mut best_length = -1.0_f32;
+        for id in pads {
+            let read = |axis: &str| {
+                self.gamepad_axes
+                    .iter()
+                    .find(|((pad, name), _)| *pad == id && name == axis)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(0.0)
+            };
+            let push = (read(x_axis), read(y_axis));
+            let length = push.0 * push.0 + push.1 * push.1;
+            if length > best_length {
+                best = push;
+                best_length = length;
+            }
+        }
+        best
+    }
+}
+
+impl Binding {
+    /// A stick binding's two axes: `stick`'s `X` and `Y`, else `x` and `y`.
+    pub fn stick_axes(&self) -> Option<(Cow<'_, str>, Cow<'_, str>)> {
+        let Binding::GamepadStick { stick, x, y, .. } = self else {
+            return None;
+        };
+        match (stick, x, y) {
+            (Some(stick), None, None) => Some(match stick.as_str() {
+                "LeftStick" => (Cow::Borrowed("LeftStickX"), Cow::Borrowed("LeftStickY")),
+                "RightStick" => (Cow::Borrowed("RightStickX"), Cow::Borrowed("RightStickY")),
+                other => (
+                    Cow::Owned(format!("{other}X")),
+                    Cow::Owned(format!("{other}Y")),
+                ),
+            }),
+            (None, Some(x), Some(y)) => {
+                Some((Cow::Borrowed(x.as_str()), Cow::Borrowed(y.as_str())))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct EvaluatedAction {
     value: f32,
+    /// An `axis2d` action's push; `(value, 0)` for the others.
+    vec: (f32, f32),
     pressed: bool,
     just_pressed: bool,
     just_released: bool,
@@ -1446,6 +1626,7 @@ fn infer_action_kind_for_new_action(binding: &Binding) -> ActionKind {
     match binding {
         Binding::MouseDelta { .. } | Binding::MouseWheel { .. } => ActionKind::Axis1d,
         Binding::GamepadAxis { threshold, .. } if threshold.is_none() => ActionKind::Axis1d,
+        Binding::GamepadStick { .. } => ActionKind::Axis2d,
         _ => ActionKind::Button,
     }
 }
@@ -1490,18 +1671,51 @@ fn validate_binding(binding: &Binding, action_name: &str) -> Result<()> {
                 )));
             }
         }
-        Binding::GamepadButton { button, .. } => {
+        Binding::GamepadButton {
+            button,
+            deadzone,
+            curve,
+            ..
+        } => {
             if button.trim().is_empty() {
                 return Err(FlintError::RuntimeError(format!(
                     "action '{action_name}' has empty gamepad button binding"
                 )));
             }
+            check_deadzone(*deadzone, action_name)?;
+            check_curve(curve, action_name)?;
+        }
+        Binding::GamepadStick {
+            deadzone,
+            outer,
+            scale,
+            curve,
+            ..
+        } => {
+            if binding.stick_axes().is_none() {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has a gamepad_stick binding that names neither a stick (stick = \"LeftStick\") nor its two axes (x and y), or names both"
+                )));
+            }
+            check_deadzone(*deadzone, action_name)?;
+            if !outer.is_finite() || *outer <= *deadzone || *outer > 1.0 {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has invalid outer deadzone {outer}, expected ({deadzone}, 1]"
+                )));
+            }
+            if !scale.is_finite() {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has non-finite scale"
+                )));
+            }
+            check_curve(curve, action_name)?;
         }
         Binding::GamepadAxis {
             axis,
             deadzone,
             scale,
             threshold,
+            curve,
             ..
         } => {
             if axis.trim().is_empty() {
@@ -1509,11 +1723,8 @@ fn validate_binding(binding: &Binding, action_name: &str) -> Result<()> {
                     "action '{action_name}' has empty gamepad axis binding"
                 )));
             }
-            if !deadzone.is_finite() || *deadzone < 0.0 || *deadzone >= 1.0 {
-                return Err(FlintError::RuntimeError(format!(
-                    "action '{action_name}' has invalid deadzone {deadzone}, expected [0, 1)"
-                )));
-            }
+            check_deadzone(*deadzone, action_name)?;
+            check_curve(curve, action_name)?;
             if !scale.is_finite() {
                 return Err(FlintError::RuntimeError(format!(
                     "action '{action_name}' has non-finite scale"
@@ -1546,6 +1757,38 @@ fn validate_binding(binding: &Binding, action_name: &str) -> Result<()> {
     Ok(())
 }
 
+fn check_deadzone(deadzone: f32, action_name: &str) -> Result<()> {
+    if !deadzone.is_finite() || !(0.0..1.0).contains(&deadzone) {
+        return Err(FlintError::RuntimeError(format!(
+            "action '{action_name}' has invalid deadzone {deadzone}, expected [0, 1)"
+        )));
+    }
+    Ok(())
+}
+
+fn check_curve(curve: &ResponseCurve, action_name: &str) -> Result<()> {
+    curve
+        .check()
+        .map_err(|why| FlintError::RuntimeError(format!("action '{action_name}': {why}")))
+}
+
+/// A stick drives an `axis2d` action and nothing else does (#1820): an
+/// `axis2d` action's value is a direction, which a key or one axis hasn't.
+fn validate_binding_kind(kind: ActionKind, binding: &Binding, action_name: &str) -> Result<()> {
+    let stick = matches!(binding, Binding::GamepadStick { .. });
+    match (kind, stick) {
+        (ActionKind::Axis2d, false) => Err(FlintError::RuntimeError(format!(
+            "action '{action_name}' is axis2d, which only gamepad_stick bindings drive; got {}",
+            binding_label(binding)
+        ))),
+        (ActionKind::Button | ActionKind::Axis1d, true) => Err(FlintError::RuntimeError(format!(
+            "action '{action_name}' binds a stick ({}); give it kind = \"axis2d\" and read it with action_vec2",
+            binding_label(binding)
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// How a binding reads to a player: `W`, `LShift`, `Mouse1`, `Pad:South`,
 /// `Pad:LeftStickX-` (what `primary_binding_label` and the controls line
 /// say, #716)
@@ -1561,6 +1804,11 @@ pub fn binding_label(binding: &Binding) -> String {
         Binding::MouseDelta { axis, .. } => format!("Mouse {}", axis.to_uppercase()),
         Binding::MouseWheel { axis, .. } => format!("Wheel {}", axis.to_uppercase()),
         Binding::GamepadButton { button, .. } => format!("Pad:{button}"),
+        Binding::GamepadStick { stick, x, y, .. } => match (stick, x, y) {
+            (Some(stick), _, _) => format!("Pad:{stick}"),
+            (None, Some(x), Some(y)) => format!("Pad:{x}/{y}"),
+            _ => "Pad:stick".into(),
+        },
         Binding::GamepadAxis {
             axis,
             direction,
@@ -2471,3 +2719,7 @@ radius = 30
         assert_eq!(input.touch_controls().opacity(), 0.5);
     }
 }
+
+#[cfg(test)]
+#[path = "stick_tests.rs"]
+mod stick_tests;

@@ -89,12 +89,15 @@ fn first_terrain(
 /// scene on (`flint playtest` without `--render`): physics' heightfield and
 /// `terrain_height` are then the player's to the vertex.
 pub fn read_ground(
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
 ) -> Option<flint_geometry::ground::SceneGround> {
     flint_core::scope!("read_terrain_ground");
     let (entity, name, made) = first_terrain(world, project, scene_dir)?;
+    // What grows on it, as the bind spawns it (#1825): its trunks stand in
+    // a playtest as in a window
+    scatter(world, entity, &name, &made);
     let terrain = Terrain::generate(&made.heightmap, &made.config);
     // Only the position: a terrain is never rotated or scaled
     let pos = world
@@ -112,6 +115,40 @@ pub fn read_ground(
     Some(terrain.ground(entity, &name, &made.config, pos, splat))
 }
 
+/// A terrain's `[[scatter]]` placed and spawned as its children
+/// ([`crate::scatter`]), and said: a line with each rule's count, a warning
+/// for a rule capped and for names already taken. Nothing for a terrain
+/// with no recipe or no rule. Returns the ids spawned.
+pub fn scatter(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+) -> Vec<EntityId> {
+    let (Some(report), Some(recipe)) = (
+        crate::scatter::scatter_made(world, entity, name, made),
+        &made.recipe,
+    ) else {
+        return Vec::new();
+    };
+    for capped in report.scattered.capped.iter().filter(|c| c.by_limit) {
+        tracing::warn!(
+            "Terrain '{name}': scatter rule '{}' stopped at {} placements: a terrain places at most {}",
+            capped.rule,
+            capped.kept,
+            crate::scatter::SCATTER_LIMIT
+        );
+    }
+    if let Some(first) = report.spawned.taken_names.first() {
+        tracing::warn!(
+            "Terrain '{name}': {} scatter placements left out, their names taken (the first: {first})",
+            report.spawned.taken_names.len()
+        );
+    }
+    tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
+    report.spawned.ids
+}
+
 /// Load the first `terrain` entity of `world` into `renderer`: its chunks,
 /// its material, and its grass when `grass.enabled` and the splat map loads,
 /// and mark it as the entity a `style_mask` on it masks (#310). Files are
@@ -127,12 +164,15 @@ pub fn bind_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     bound: &mut BoundScene,
 ) -> Option<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
+    // What grows on it (#1825): spawned before the host loads the scene's
+    // models, so they draw, and before physics builds, so they stand
+    scatter(world, entity, &name, &made);
     if let Some(ground) = &bound.grass {
         if made.grass.enabled {
             tracing::warn!(

@@ -32,6 +32,7 @@ pub mod player;
 pub mod procgen;
 #[cfg(feature = "render")]
 pub mod render;
+pub mod scatter;
 #[cfg(feature = "render")]
 pub mod scene;
 pub mod source;

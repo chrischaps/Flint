@@ -3775,7 +3775,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
         &mut renderer,
         gpu.device,
         gpu.queue,
-        &world,
+        &mut world,
         &mut bound,
     );
     assert_eq!(terrain.map(|t| t.entity), Some(ground));
