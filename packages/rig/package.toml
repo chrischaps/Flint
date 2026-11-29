@@ -43,6 +43,10 @@ components = ["skeleton", "ik_two_bone", "bone_probe"]
 # `flint edit` on a `.glb` / `.gltf` opens its previewer, the hidden alias
 # below
 commands = ["preview"]
+# A glTF model with skins draws only through GPU skinning, this package's
+# render feature (#1744): a scene or prefab that names one uses the rig
+# (`flint package used`, and where a golden case belongs, #1811)
+model_parts = ["skin"]
 
 # What a player built without it still knows (ADR 0137 decision 8).
 [without]

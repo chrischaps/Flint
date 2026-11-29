@@ -174,10 +174,20 @@ pub enum Kind {
     /// gives its meaning (`music_session.chart`, rhythm's, #1581): a scene
     /// that writes it uses this package.
     Field,
+    /// A part of a glTF model that draws only with this package, one of
+    /// [`MODEL_PARTS`] (`skin`, the rig's, #1811): a scene or prefab whose
+    /// model has one uses it.
+    ModelPart,
 }
 
+/// The parts of a glTF model the package scan reads off its file
+/// (`flint package used`, the goldens' placement check): `skin`, a model
+/// with skins, which only a build with GPU skinning draws (#1744, #1811).
+/// The package that draws one lists it under `[provides] model_parts`.
+pub const MODEL_PARTS: &[&str] = &["skin"];
+
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Crate,
         Kind::Component,
         Kind::Archetype,
@@ -187,6 +197,7 @@ impl Kind {
         Kind::Flag,
         Kind::Spec,
         Kind::Field,
+        Kind::ModelPart,
     ];
 
     /// Its key in `[provides]`: `scene_tables`.
@@ -201,6 +212,7 @@ impl Kind {
             Kind::Flag => "flags",
             Kind::Spec => "specs",
             Kind::Field => "fields",
+            Kind::ModelPart => "model_parts",
         }
     }
 
@@ -216,6 +228,7 @@ impl Kind {
             Kind::Flag => "flag",
             Kind::Spec => "spec",
             Kind::Field => "field",
+            Kind::ModelPart => "model part",
         }
     }
 }
@@ -241,6 +254,10 @@ pub struct Provides {
     /// `<component>.<field>` (`music_session.chart`, #1581): a scene that
     /// writes one needs this package, though the component is the other's.
     pub fields: Vec<String>,
+    /// The parts of a glTF model only it draws, each one of
+    /// [`MODEL_PARTS`] (`skin`, #1811): a scene whose model has one needs
+    /// this package.
+    pub model_parts: Vec<String>,
 }
 
 impl Provides {
@@ -255,6 +272,7 @@ impl Provides {
             Kind::Flag => &self.flags,
             Kind::Spec => &self.specs,
             Kind::Field => &self.fields,
+            Kind::ModelPart => &self.model_parts,
         }
     }
 
@@ -278,6 +296,7 @@ impl Provides {
             Kind::Flag => &mut self.flags,
             Kind::Spec => &mut self.specs,
             Kind::Field => &mut self.fields,
+            Kind::ModelPart => &mut self.model_parts,
         }
     }
 }

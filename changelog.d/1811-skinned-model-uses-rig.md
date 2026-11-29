@@ -1,0 +1,4 @@
+### `flint package used` names `rig` for a skinned model, and golden lists take `[suite] with` (#1811)
+**Package.** engine
+**What changed.** A glTF model with skins draws only through GPU skinning, the rig package's render feature. `flint package used` now reads each `.glb` and `.gltf` it finds, and lists `rig` for one with skins (`model part `skin``). A manifest declares this with the new `[provides] model_parts` key, which rig uses (`model_parts = ["skin"]`). A golden list's `[suite]` may name `with = ["<package>"]`: the other packages its cases draw. The list runs only in a build that has all of them, and the engine's placement check allows them. The engine's own goldens that draw the skinned YBot moved to the rig package's lists, byte for byte.
+**What to do.** A game with skinned characters and `rig = false` should delete that line; `flint package used` names the model files that need it.
