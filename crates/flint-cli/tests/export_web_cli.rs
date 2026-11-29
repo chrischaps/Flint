@@ -255,3 +255,82 @@ fn refuses_what_it_should_not_touch() {
     assert!(text(&out).contains("missing.glb"), "{}", text(&out));
     assert!(!g.join("dist/web").exists(), "nothing written");
 }
+
+/// #1803: one scene of a project holding several (flint-demos' shape)
+/// exports alone: only what it reaches is packed, keyed from the project's
+/// root; its id is its stem and its title its `[scene] name`, never the
+/// root `bundle.toml`'s words for the whole project; a poster is a path from
+/// the root; and `--scene` is refused beside a scene.
+#[test]
+fn one_scene_of_a_many_demo_project_exports_alone() {
+    let dir = scratch("one-scene");
+    let dist = player(&dir.join("dist"));
+    let repo = dir.join("demos-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("flint.toml"), "[project]\nid = \"many\"\n").unwrap();
+    std::fs::write(
+        repo.join("bundle.toml"),
+        "name = \"many\"\n[web]\ntitle = \"Every demo\"\n",
+    )
+    .unwrap();
+    for (demo, name) in [("lantern", "A Lantern"), ("raft", "A Raft")] {
+        game(&repo.join("demos").join(demo), name, None);
+    }
+    let web = repo.join("demos/lantern/web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("poster.jpg"), b"\xff\xd8\xff").unwrap();
+    let scene = repo.join("demos/lantern/scenes/main.scene.toml");
+    let scene_arg = scene.to_string_lossy().into_owned();
+    let site = dir.join("site");
+    let site_arg = site.to_string_lossy().into_owned();
+
+    let refused = flint(&["export", "web", &scene_arg, "--scene", "x.scene.toml"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused).contains("is the scene already"),
+        "{}",
+        text(&refused)
+    );
+
+    let out = flint(&[
+        "export",
+        "web",
+        &scene_arg,
+        "--out",
+        &site_arg,
+        "--player",
+        &dist,
+        "--name",
+        "lantern",
+        "--meta",
+        "poster=demos/lantern/web/poster.jpg",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let pack = site.join("games/lantern/lantern.flintpack");
+    let bundle = flint_core::bundle::Bundle::parse(std::fs::read(&pack).unwrap()).unwrap();
+    let names: Vec<&str> = bundle.files().map(|(p, _)| p).collect();
+    assert!(
+        names.contains(&"demos/lantern/scenes/main.scene.toml"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|p| p.starts_with("demos/raft/")),
+        "only the scene's reach is packed: {names:?}"
+    );
+    assert!(site.join("games/lantern/poster.jpg").is_file());
+    assert_eq!(
+        listing(&site),
+        serde_json::json!({ "games": [{
+            "id": "lantern",
+            "title": "A Lantern",
+            "poster": "games/lantern/poster.jpg",
+        }] })
+    );
+
+    // With no --name, the scene's stem; with no --out, dist/web beside it
+    let alone = flint(&["export", "web", &scene_arg, "--player", &dist]);
+    assert!(alone.status.success(), "{}", text(&alone));
+    assert!(repo
+        .join("demos/lantern/scenes/dist/web/games/main/main.flintpack")
+        .is_file());
+}

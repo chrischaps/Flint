@@ -329,6 +329,21 @@ The demo bundle was large because the tavern's `wooden_bench.glb` (31 MB) and
 (3.6 MB and a 1.9 MB `wood_planks.jpg`). The packer doesn't drop files no
 scene reads.
 
+**One scene of a project** (#1803): `flint export web <x.scene.toml>` packs
+that scene and what it reaches from its project's root (`flint bundle
+<scene>`, #382), so a repo of many demos ships each on its own; the id is
+the scene's stem, the title its `[scene] name`, and the root `bundle.toml`'s
+`name` and `[web]` are left to the whole project. `games.toml`'s `scene`
+key is that path in a repo, and `build.py` exports `<repo>/<scene>`.
+flint-demos is listed that way, six cards from one pin. Checked (2026-11-28,
+build.py `--only` the six from flint-demos `1e7a176`): Plaintext 1.44 MB,
+Kindling 1.32, Understudy 11.91, Relief 7.47, the Luminarium 10.92,
+Murmuration 0.42, each with its poster, and each plays in `flint-player
+--bundle` from its pack alone. Two gaps it found: a terrain spec's layer
+textures were never packed (#1802, `check/references.rs` now reads
+`.terrain.toml`), and a scene path a script builds at run time is out of
+the packer's sight, so a game writes such paths out whole.
+
 ## Flint Kart (#104)
 
 Flint Kart (chrischaps/FlintKart) is the second game on the site, and the
