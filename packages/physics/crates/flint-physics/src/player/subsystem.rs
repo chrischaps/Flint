@@ -4,7 +4,7 @@
 //! `super`).
 
 use super::colliders::{self, Colliders};
-use super::module::{BodyPush, PHYSICS, PHYSICS_2D};
+use super::module::{BodyPush, SetGravity, PHYSICS, PHYSICS_2D};
 use super::nav_module::NAV;
 use crate::{of_mut, CollisionLayers, PhysicsSystem, StaticHeightfield};
 use flint_core::frame_notes::{self, NoteKind};
@@ -78,9 +78,14 @@ fn enter_scene(ctx: &mut SceneCtx) {
     // The project's collision layers and the mesh colliders' triangles,
     // before physics makes the scene's bodies (each a frame note, #1092)
     frame_notes::timed(NoteKind::PhysicsBuild, String::new, || prepare(ctx));
+    // The scene's gravity, over the project's, over Earth's (#1774): at the
+    // entry only, so a chunk's load keeps what a script set since
+    let project = ctx.project.physics_gravity.map(|g| g.get());
+    let gravity = crate::gravity::of_scene(project, ctx.tables);
     let Some(physics) = of_mut(ctx.resources) else {
         return;
     };
+    physics.set_gravity(gravity);
     frame_notes::timed(NoteKind::PhysicsBuild, String::new, || {
         if let Err(e) = physics.initialize(ctx.world) {
             tracing::warn!("Failed to initialize physics: {e:#}");
@@ -260,6 +265,12 @@ impl Subsystem for PhysicsSubsystem {
         let ScriptCommand::Module(command) = command else {
             return false;
         };
+        if let Some(g) = command.payload::<SetGravity>() {
+            if let Some(physics) = of_mut(ctx.resources) {
+                physics.set_gravity(g.0);
+            }
+            return true;
+        }
         let Some(p) = command.payload::<BodyPush>() else {
             return false;
         };

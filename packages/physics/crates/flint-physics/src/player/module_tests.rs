@@ -323,3 +323,47 @@ fn get_velocity_reads_the_last_step() {
     assert!((spin - 1f64.to_degrees()).abs() < 0.01, "{spin} deg/s");
     assert_eq!(read[2].clone().into_string().unwrap(), "()");
 }
+
+/// `set_gravity` (#1774) queues the package's command for this frame's
+/// steps, and a number that isn't finite is a script error; `get_gravity`
+/// reads the world's, `()` with no physics lent.
+#[test]
+fn set_gravity_queues_the_world_change_and_get_gravity_reads_it() {
+    let mut world = FlintWorld::new();
+    let mut physics = PhysicsSystem::new();
+    physics.set_gravity([0.0, -1.62, 0.0]);
+    let resources = lent(physics);
+    let mut system = system(true);
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    {
+        let _scope = system.state_scope(&mut sm, &mut store, &resources);
+        let (y, err) = system.with_world(&mut world, |rhai| {
+            let y: f64 = rhai
+                .eval("set_gravity(2, -3.71, 0.0); get_gravity().y")
+                .unwrap();
+            let err = rhai
+                .run("set_gravity(0.0, 1.0 / 0.0, 0.0)")
+                .unwrap_err()
+                .to_string();
+            (y, err)
+        });
+        assert!((y + 1.62).abs() < 1e-6, "the world's until the step: {y}");
+        assert!(err.contains("not three finite numbers"), "{err}");
+    }
+    let before = system.drain_before_steps();
+    assert_eq!(before.len(), 1, "{before:?}");
+    let flint_script::context::ScriptCommand::Module(command) = &before[0] else {
+        panic!("a module command: {:?}", before[0]);
+    };
+    assert_eq!(command.function(), "set_gravity");
+    assert!(command.is_before_steps());
+    let g = command.payload::<super::module::SetGravity>().unwrap();
+    assert_eq!(g.0, [2.0, -3.71, 0.0]);
+
+    let none = Resources::new();
+    let _scope = system.state_scope(&mut sm, &mut store, &none);
+    let kind: String = system.with_world(&mut world, |rhai| {
+        rhai.eval("type_of(get_gravity())").unwrap()
+    });
+    assert_eq!(kind, "()");
+}

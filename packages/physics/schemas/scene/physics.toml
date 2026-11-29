@@ -1,0 +1,15 @@
+# A scene's `[physics]` table (#1774): what the scene says about its physics
+# world as a whole, over the project's `[project.physics]`.
+#
+#   [physics]
+#   gravity = [0, -1.62, 0]     # the Moon: a body falls 0.81 m in its first second
+#
+# Unsaid, the scene takes the project's gravity, else Earth's (9.81 down). A
+# script changes it while the scene plays with `set_gravity(x, y, z)`, until
+# the next scene.
+
+[table.physics]
+description = "A scene's [physics] table: its physics world's settings, over the project's [project.physics]."
+
+[table.physics.fields]
+gravity = { type = "vec3", description = "The world's gravity, metres a second a second ([0, -1.62, 0] is the Moon's). Unset: the project's [project.physics] gravity, else [0, -9.81, 0]. A character controller falls by its y" }

@@ -1039,6 +1039,106 @@ fn thrown_ball_run(name: &str, frame_step: &str) -> Value {
     d
 }
 
+/// #1774: a ball dropped from rest, the fall and the world's gravity read
+/// at 1 s; then `set_gravity(0, 0, 0)` and its velocity read twice, which
+/// no pull changes between.
+const MOON_DROP: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    if persist_get("timed") != true && total_time() >= 1.0 {
+        test_log("t", total_time());
+        test_log("fell", 100.0 - get_position(ball).y);
+        test_log("g", get_gravity().y);
+        set_gravity(0.0, 0.0, 0.0);
+        persist_set("timed", true);
+    }
+    if persist_get("v1") != true && total_time() >= 1.5 {
+        test_log("vy_at_1_5", get_velocity(ball).y);
+        persist_set("v1", true);
+    }
+    if persist_get("v2") != true && total_time() >= 2.0 {
+        test_log("vy_at_2", get_velocity(ball).y);
+        test_log("g_after", get_gravity().y);
+        persist_set("v2", true);
+    }
+}
+"#;
+
+/// A drop scene with `table` as its own lines and `manifest` as the
+/// project's `flint.toml`, played for 2.2 s: its log.
+fn moon_drop_run(name: &str, table: &str, manifest: &str) -> Value {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("flint.toml"), manifest).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Drop\"\n\n{table}\n\
+             [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 100.0, 0.0]\n\
+             [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+             [entities.dropper]\n[entities.dropper.script]\nsource = \"game.rhai\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), MOON_DROP).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "2.1 expect persist v2 == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.2", "--strict"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    d["log"].clone()
+}
+
+/// The issue's done-when, through the player: a scene with
+/// `[physics] gravity = [0, -1.62, 0]` drops a body 1.62/2 m in its first
+/// second (0.8235 by Rapier's semi-implicit steps, within a step of the
+/// read's time); the project's `[project.physics] gravity` is the fall
+/// where the scene says none, and the scene's wins over it; and a script's
+/// `set_gravity` holds from the next step.
+#[test]
+fn a_scene_on_the_moon_drops_a_body_0_81_m_in_its_first_second() {
+    let moon_table = "[physics]\ngravity = [0, -1.62, 0]\n";
+    let mars = "[project.physics]\ngravity = [0.0, -3.71, 0.0]\n";
+    for (name, table, manifest, g) in [
+        ("moon_scene", moon_table, "", -1.62),
+        ("mars_project", "", mars, -3.71),
+        ("moon_over_mars", moon_table, mars, -1.62),
+        ("earth", "", "", -9.81),
+    ] {
+        let log = moon_drop_run(name, table, manifest);
+        let t = log["t"].as_f64().unwrap();
+        let fell = log["fell"].as_f64().unwrap();
+        let read = log["g"].as_f64().unwrap();
+        eprintln!("{name}: fell {fell:.4} m by t = {t:.4} s under {read}");
+        assert!((read - g).abs() < 1e-5, "{name}: get_gravity {read}");
+        // n steps of 1/60 fall g dt² n(n+1)/2; on_update reads after the
+        // last frame's steps, about t * 60 of them
+        let fits = [59.0, 60.0, 61.0]
+            .iter()
+            .any(|n: &f64| (fell + g * n * (n + 1.0) / 7200.0).abs() < 2e-3);
+        assert!(fits, "{name}: fell {fell} m by {t} s under {g}");
+        if name == "moon_scene" {
+            assert!((fell - 0.81).abs() < 0.03, "about 1.62/2: {fell}");
+        }
+        let (v1, v2) = (
+            log["vy_at_1_5"].as_f64().unwrap(),
+            log["vy_at_2"].as_f64().unwrap(),
+        );
+        assert!(
+            (v1 - v2).abs() < 1e-5,
+            "{name}: no pull after set_gravity: {v1} then {v2}"
+        );
+        assert_eq!(log["g_after"].as_f64().unwrap(), 0.0, "{name}");
+    }
+}
+
 #[test]
 fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps() {
     const G: f64 = 9.81;

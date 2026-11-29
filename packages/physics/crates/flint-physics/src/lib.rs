@@ -6,6 +6,7 @@
 //! - `PhysicsSystem` — the fixed-step simulation the player steps; its contacts go
 //!   into the caller's `EventBus`
 
+pub mod gravity;
 pub mod layers;
 pub mod nav;
 /// The package's share of the player (#1617): what `[rust] player` names.
@@ -21,6 +22,8 @@ mod ccd_tests;
 mod change_tests;
 #[cfg(test)]
 mod combine_tests;
+#[cfg(test)]
+mod gravity_tests;
 #[cfg(test)]
 mod heightfield_tests;
 #[cfg(test)]
@@ -292,6 +295,24 @@ impl PhysicsSystem {
     /// controller's fall, #1618).
     pub fn gravity(&self) -> Vector<Real> {
         self.physics_world.gravity
+    }
+
+    /// Set the world's gravity, metres a second a second (#1774): the
+    /// project's `[project.physics] gravity`, a scene's `[physics] gravity`,
+    /// a script's `set_gravity`. Every dynamic body is woken, since one at
+    /// rest would otherwise sleep through a pull that turned sideways. A
+    /// world [`clear`](Self::clear)ed for the next scene is Earth's again.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        let gravity = Vector::new(gravity[0], gravity[1], gravity[2]);
+        if self.physics_world.gravity == gravity {
+            return;
+        }
+        self.physics_world.gravity = gravity;
+        for (_, body) in self.physics_world.rigid_body_set.iter_mut() {
+            if body.is_dynamic() {
+                body.wake_up(true);
+            }
+        }
     }
 
     /// A kinematic body its controller moves itself (first-person's player,

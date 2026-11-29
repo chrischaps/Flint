@@ -114,6 +114,7 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     noted("apply_force", "physics doesn't step in a capture"),
     noted("apply_torque_impulse", "physics doesn't step in a capture"),
     noted("apply_torque", "physics doesn't step in a capture"),
+    noted("set_gravity", "physics doesn't step in a capture"),
 ];
 
 /// What a capture asks of its scene's subsystems (#1252), handed to each
