@@ -176,9 +176,19 @@ fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
         "metallic" => float(spec.metallic),
         "roughness" => float(spec.roughness),
         _ => {
-            let layer = key.strip_prefix("layer")?.strip_suffix("_texture")?;
-            let path = &spec.layer_textures[layer.parse::<usize>().ok()?];
-            (!path.is_empty()).then(|| toml::Value::String(path.clone()))
+            let (layer, what) = key.strip_prefix("layer")?.split_once('_')?;
+            let layer = layer.parse::<usize>().ok()?;
+            let surface = spec.layer_surfaces.get(layer)?;
+            let path = |p: &String| (!p.is_empty()).then(|| toml::Value::String(p.clone()));
+            match what {
+                "texture" => path(&spec.layer_textures[layer]),
+                "normal" => path(&surface.normal),
+                // A layer the recipe gives no roughness takes the terrain's:
+                // the component's is then no second copy
+                "roughness" => surface.roughness.and_then(float),
+                "triplanar" => Some(toml::Value::Boolean(surface.triplanar)),
+                _ => None,
+            }
         }
     }
 }
@@ -192,7 +202,7 @@ fn agrees(
     project: &Project,
     scene_dir: &Path,
 ) -> bool {
-    if !key.ends_with("_texture") {
+    if !key.ends_with("_texture") && !key.ends_with("_normal") {
         return reads_same(written, theirs);
     }
     let (Some(a), Some(b)) = (written.as_str(), theirs.as_str()) else {

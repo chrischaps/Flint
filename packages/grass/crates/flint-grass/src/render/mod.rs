@@ -313,20 +313,39 @@ impl RenderFeature for GrassFeature {
             && from.is_some_and(|from| from < reach)
     }
 
-    fn listed(&self, place: Place) -> Option<Listed> {
-        if !matches!(place, Place::Scene(_)) || !self.drawing() {
-            return None;
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &flint_ecs::FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+
+    /// One draw, its tufts (#1742): the description's `Grass`, a replay's
+    /// draw limit and timer, and the stats' row; none while it draws none.
+    fn listed(&self, place: Place, list: &mut dyn FnMut(Listed)) -> bool {
+        if !matches!(place, Place::Scene(_)) {
+            return false;
         }
-        // Each tuft is its blades (the far ones fold some away in the
-        // vertex shader, which the count doesn't see)
-        let blades = self.state.config.as_ref().map_or(0, |c| c.blades);
-        let instances = self.state.instance_count;
-        Some(Listed {
-            kind: LABEL,
-            pipeline: NAME,
-            instances,
-            triangles: instances * blades * BLADE_TRIANGLES,
-        })
+        if self.drawing() {
+            // Each tuft is its blades (the far ones fold some away in the
+            // vertex shader, which the count doesn't see)
+            let blades = self.state.config.as_ref().map_or(0, |c| c.blades);
+            let instances = self.state.instance_count;
+            list(Listed {
+                what: LABEL,
+                pipeline: NAME,
+                instances,
+                triangles: instances * blades * BLADE_TRIANGLES,
+            });
+        }
+        true
     }
 
     fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>) {
@@ -371,19 +390,29 @@ impl RenderFeature for GrassFeature {
                 pass.draw_indexed_indirect(args, GrassDrawArgsPair::SHADOW_OFFSET);
             }
             Place::Scene(_) => {
-                let pass = &mut *cx.pass;
-                // Group 0: the grass's own view uniforms
-                if let Some(transform_bg) = &self.state.transform_bind_group {
-                    pass.set_bind_group(0, transform_bg, &[]);
+                // Its one listed draw, unless a replay's draw limit cuts it
+                if cx.listed_limit == 0 {
+                    return;
                 }
-                pass.set_pipeline(&gp.render_pipeline);
-                pass.set_bind_group(1, render_bg, &[]);
-                pass.set_bind_group(2, cx.lights, &[]);
-                pass.set_bind_group(3, instance_bg, &[]);
-                pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
-                pass.set_index_buffer(gp.blade_index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-                // The count is the compute pass's, culled to the view (ADR 0092)
-                pass.draw_indexed_indirect(args, 0);
+                let lights = cx.lights;
+                let transform_bg = self.state.transform_bind_group.as_ref();
+                cx.timed(|pass| {
+                    // Group 0: the grass's own view uniforms
+                    if let Some(transform_bg) = transform_bg {
+                        pass.set_bind_group(0, transform_bg, &[]);
+                    }
+                    pass.set_pipeline(&gp.render_pipeline);
+                    pass.set_bind_group(1, render_bg, &[]);
+                    pass.set_bind_group(2, lights, &[]);
+                    pass.set_bind_group(3, instance_bg, &[]);
+                    pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        gp.blade_index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint16,
+                    );
+                    // The count is the compute pass's, culled to the view (ADR 0092)
+                    pass.draw_indexed_indirect(args, 0);
+                });
             }
             Place::BeforeShadows | Place::AfterScene | Place::OverFrame => {}
         }

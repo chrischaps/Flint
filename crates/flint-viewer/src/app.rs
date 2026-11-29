@@ -3008,7 +3008,8 @@ fn render_stats_overlay(
                         ui.label(format!("Billboards: {}", stats.billboard_draws));
                     }
                     // Each render feature kind's draws (#1738: particles';
-                    // #1740: the terrain's chunks)
+                    // #1740: the terrain's chunks), and what a feature's place
+                    // lists (#1665: sprite batches)
                     for kind in &stats.kinds {
                         ui.label(format!(
                             "{}: {} ({} tris)",
@@ -3016,9 +3017,6 @@ fn render_stats_overlay(
                             kind.draws,
                             format_count(kind.triangles)
                         ));
-                    }
-                    if stats.sprite_batches > 0 {
-                        ui.label(format!("Sprites: {}", stats.sprite_batches));
                     }
                     // A feature's listed draw's instances (#1742: the grass package's tufts)
                     for kind in stats.kinds.iter().filter(|k| k.instances > 0) {

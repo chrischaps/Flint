@@ -480,9 +480,24 @@ impl RenderFeature for Toy {
                     mesh: Some(m.mesh.clone()),
                     bounds: Some(m.bounds),
                     triangles: 0,
+                    lod: None,
                 },
             );
         }
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
@@ -519,8 +534,8 @@ impl RenderFeature for Toy {
         true
     }
 
-    fn listed(&self, _: Place) -> Option<Listed> {
-        None
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
     }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {

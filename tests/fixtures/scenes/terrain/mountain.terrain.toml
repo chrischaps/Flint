@@ -1,0 +1,98 @@
+# Long Fall (#1822): a 2 km mountainside at 1 m texels, the size a skier's
+# slope is in the backcountry epic (#1818): 2049² heights, 32 x 32 chunks of
+# 64 quads, 4.2M vertices. The terrain package's distance LOD is measured
+# on it (`long_fall.scene.toml` beside it; the numbers are in
+# packages/terrain/crates/flint-terrain/CLAUDE.md).
+
+[meta]
+name = "long_fall"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 18
+
+[geometry]
+width = 2048.0
+depth = 2048.0
+height_scale = 520.0
+resolution = 2049
+chunk_resolution = 64
+
+[textures]
+texture_tile = 160.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "grass.png"
+[textures.layers.layer1]
+path = "dirt.png"
+[textures.layers.layer2]
+path = "rock.png"
+[textures.layers.layer3]
+path = "sand.png"
+
+# One long fall along -Z: the gradient lifts the far end, hills and ridged
+# spurs break it up, and the small octaves are the bumps a skier reads
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 7
+frequency = 2.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.3
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 5
+frequency = 3.0
+lacunarity = 2.1
+persistence = 0.45
+amplitude = 0.22
+blend = "add"
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 1.0
+blend = "add"
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 12
+talus_angle = 0.7
+strength = 0.3
+
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 0.5
+slope_max = 0.7
+noise_amount = 0.2
+noise_scale = 5.0
+
+[[splat_rules]]
+layer = 1
+height_min = 0.3
+height_max = 0.85
+slope_max = 1.1
+noise_amount = 0.2
+
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.6
+
+[[splat_rules]]
+layer = 3
+height_min = 0.8
+height_max = 1.0
+slope_max = 0.6

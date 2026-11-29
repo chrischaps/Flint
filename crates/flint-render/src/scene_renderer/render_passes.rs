@@ -13,7 +13,6 @@ use crate::gpu_counts::CountedQueue;
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::pipeline::TransformUniforms;
 use crate::shadow::{ShadowDrawUniforms, SHADOW_DRAW_STRIDE};
-use crate::sprite2d_pipeline::Sprite2dUniforms;
 
 /// Which slice of the main pass to render: the opaque scene (sky, terrain,
 /// grass, meshes, billboards, the grid), the ocean, and the rest (2D
@@ -1012,6 +1011,8 @@ impl SceneRenderer {
                         view_proj: view.view_proj,
                         shadow_layer: Some(cascade),
                         queue: Some(queue),
+                        listed_limit: usize::MAX,
+                        times: None,
                     };
                     self.features.list[p.feature as usize].draw(Place::InShadows, &mut cx);
                     feature_group.close(&mut pass);
@@ -1221,18 +1222,6 @@ impl SceneRenderer {
                 _pad: 0.0,
             };
             put(&draw.transform, &uniforms, None);
-        }
-
-        // Update sprite2d uniforms with view_proj
-        if let Some(sp) = &self.pipelines.sprite2d {
-            if !self.sprite2d_batches.is_empty() {
-                let sprite2d_uniforms = Sprite2dUniforms { view_proj };
-                queue.write_buffer_counted(
-                    &sp.uniform_buffer,
-                    0,
-                    bytemuck::cast_slice(&[sprite2d_uniforms]),
-                );
-            }
         }
 
         // Update normal arrow transforms
@@ -1480,14 +1469,6 @@ impl SceneRenderer {
             Some((t, d)) => (Some(t), Some(d)),
             None => (None, None),
         };
-        // The pipeline a draw outside the list's items binds: its twin in
-        // the overdraw view, where one with none draws nothing
-        let pick = |p: &'a wgpu::RenderPipeline| match twins {
-            Some(t) => t.get(p),
-            None => Some(p),
-        };
-        // The frame's draw times count only the frame's own pass (#1203)
-        let timer = twins.is_none().then_some(&self.draw_times);
         // The list's order (ADR 0141 section 2): each band's slots, the
         // features' kinds and places among the core's by rank. A band draws
         // in its phase: the ground and the opaque meshes before the ocean's
@@ -1505,7 +1486,7 @@ impl SceneRenderer {
                 Slot::Layer(layer) => self.draw_layer(render_pass, layer, twins),
                 Slot::Kind(kind) => self.draw_kind(render_pass, kind, twins),
                 Slot::Placed { feature, band } => {
-                    self.draw_placed(render_pass, feature, band, twins, timer)
+                    self.draw_placed(render_pass, feature, band, twins)
                 }
                 // Ocean rendering (after all opaque — writes depth so fog applies;
                 // group 3 holds the grab-pass snapshots, or dummies when disabled)
@@ -1528,36 +1509,6 @@ impl SceneRenderer {
                             ),
                         }
                         group.close(render_pass);
-                    }
-                }
-                // 2D sprites (after billboards, instanced batched rendering)
-                Slot::Sprites => {
-                    if let Some(sp) = &self.pipelines.sprite2d {
-                        if !self.sprite2d_batches.is_empty() {
-                            let group = PassGroup::open(render_pass, "2D sprites");
-                            let pipeline = pick(&sp.pipeline);
-                            if let Some(p) = pipeline {
-                                render_pass.set_pipeline(p);
-                            }
-                            render_pass.set_index_buffer(
-                                sp.quad_index_buffer.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            render_pass.set_bind_group(0, &sp.uniform_bind_group, &[]);
-                            let drawn = self.draws.sprites_drawn();
-                            for batch in self.sprite2d_batches.iter().take(drawn) {
-                                let slot = timer.and_then(|t| t.before(render_pass));
-                                render_pass.set_bind_group(1, &batch.instance_bind_group, &[]);
-                                render_pass.set_bind_group(2, &batch.texture_bind_group, &[]);
-                                if pipeline.is_some() {
-                                    render_pass.draw_indexed(0..6, 0, 0..batch.instance_count);
-                                }
-                                if let Some(t) = timer {
-                                    t.after(render_pass, slot);
-                                }
-                            }
-                            group.close(render_pass);
-                        }
                     }
                 }
             }
@@ -1732,6 +1683,8 @@ impl SceneRenderer {
             view_proj: self.features.view_proj,
             shadow_layer: None,
             queue: None,
+            listed_limit: usize::MAX,
+            times: None,
         };
         self.feature_of(first)
             .draw_items(PassKind::Scene, &mut cx, &run);
@@ -1740,30 +1693,32 @@ impl SceneRenderer {
     }
 
     /// A feature's draw at a scene band that is no item (ADR 0141): inside
-    /// a debug group of its place's label, the lights put back after.
+    /// a debug group of its place's label, the lights put back after. A
+    /// place that lists its draws (#1665: the sprite package's batches)
+    /// and lists none this frame opens nothing; under a replay's draw limit
+    /// it draws only the listed draws within it, each timed when the replay
+    /// times the pass's draws.
     fn draw_placed<'a>(
         &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
         feature: u16,
         band: crate::feature::Band,
         twins: Option<&'a Twins>,
-        timer: Option<&'a super::draw_times::DrawTimes>,
     ) {
         if twins.is_some() {
             return;
         }
         let place = Place::Scene(band);
-        let f = &self.features.list[feature as usize];
-        if matches!(f.records(place), Records::Idle(_)) {
+        let this = &self.features.list[feature as usize];
+        // Idle this frame: no group, nothing listed (#1742)
+        if matches!(this.records(place), Records::Idle(_)) {
             return;
         }
-        // A draw it lists (#1742: the grass package's blades) is timed, and
-        // a replay's draw limit may cut it
-        let listed = f.listed(place).is_some();
-        if listed && self.draws.placed_cut(feature, band) {
+        let mut listed = 0usize;
+        if this.listed(place, &mut |_| listed += 1) && listed == 0 {
             return;
         }
-        let timer = timer.filter(|_| listed);
+        let slot = Slot::Placed { feature, band };
         for p in self
             .features
             .places
@@ -1771,18 +1726,16 @@ impl SceneRenderer {
             .filter(|p| p.feature == feature && p.place == place)
         {
             let group = PassGroup::open(render_pass, p.label);
-            let slot = timer.and_then(|t| t.before(render_pass));
             let mut cx = PassCx {
                 pass: &mut *render_pass,
                 lights: &self.lights.bind_group,
                 view_proj: self.features.view_proj,
                 shadow_layer: None,
                 queue: None,
+                listed_limit: self.draws.placed_drawn(slot),
+                times: Some(&self.draw_times),
             };
-            f.draw(place, &mut cx);
-            if let Some(t) = timer {
-                t.after(render_pass, slot);
-            }
+            this.draw(place, &mut cx);
             render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
             group.close(render_pass);
         }
@@ -1799,16 +1752,9 @@ impl SceneRenderer {
     /// `log_scene_draws` lists them. Nothing without one.
     pub(super) fn cut_draws_to_limit(&mut self) {
         flint_core::scope!("cut_draws_to_limit");
-        let sprites = if self.pipelines.sprite2d.is_some() {
-            self.sprite2d_batches.len()
-        } else {
-            0
-        };
-        // Each feature's scene place that lists a draw this frame (#1742)
         let features = &self.features;
-        let listed =
-            |feature: u16, band: crate::feature::Band| features.listed_at(feature, band).is_some();
-        self.draws.cut_to_limit(main_pass_draws, listed, sprites);
+        self.draws
+            .cut_to_limit(main_pass_draws, |slot| features.listed_count(slot));
     }
 
     /// The pipeline the main pass draws `item` through (#1151), by its

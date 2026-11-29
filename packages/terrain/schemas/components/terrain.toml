@@ -13,6 +13,7 @@ width = { type = "f32", description = "World X extent in units (the spec's, else
 depth = { type = "f32", description = "World Z extent in units (the spec's, else 256)" }
 height_scale = { type = "f32", description = "Maximum Y height, heightmap 1.0 maps to this (the spec's, else 50)" }
 chunk_resolution = { type = "i32", description = "Quads per chunk edge (the spec's, else 64)" }
+lod_distance = { type = "f32", description = "Distance LOD (#1822): metres from the camera within which a chunk draws every vertex; out to twice that it draws every second, past that every fourth, with skirts so no seam opens; the switches scale with the quality key lod_scale. 0 draws every chunk whole (default 0)" }
 texture_tile = { type = "f32", description = "UV tiling factor for layer textures (the spec's, else 16)" }
 splat_map = { type = "asset", kind = "files", description = "Path to RGBA splat map PNG; with a spec, used in place of the bake's" }
 layer0_texture = { type = "asset", kind = "files", description = "Texture for splat R channel, e.g. grass (the spec's, else none)" }
@@ -21,6 +22,20 @@ layer2_texture = { type = "asset", kind = "files", description = "Texture for sp
 layer3_texture = { type = "asset", kind = "files", description = "Texture for splat A channel, e.g. sand (the spec's, else none)" }
 metallic = { type = "f32", description = "PBR metallic factor 0.0-1.0 (the spec's, else 0)" }
 roughness = { type = "f32", description = "PBR roughness factor 0.0-1.0 (the spec's, else 0.85)" }
+# Each layer's surface past its colour (#1823). Set none and the terrain
+# draws through the plain shader, as it did before them.
+layer0_normal = { type = "asset", kind = "files", description = "Tangent-space normal map for the splat R layer (green up, as glTF's), blended by the splat weights: ripples, crust, strata (#1823) (the spec's, else none)" }
+layer1_normal = { type = "asset", kind = "files", description = "Tangent-space normal map for the splat G layer (green up, as glTF's), blended by the splat weights: ripples, crust, strata (#1823) (the spec's, else none)" }
+layer2_normal = { type = "asset", kind = "files", description = "Tangent-space normal map for the splat B layer (green up, as glTF's), blended by the splat weights: ripples, crust, strata (#1823) (the spec's, else none)" }
+layer3_normal = { type = "asset", kind = "files", description = "Tangent-space normal map for the splat A layer (green up, as glTF's), blended by the splat weights: ripples, crust, strata (#1823) (the spec's, else none)" }
+layer0_roughness = { type = "f32", description = "Roughness of the splat R layer 0.0-1.0, blended by the splat weights: low for ice, high for powder (#1823) (the spec's; without either, the terrain's roughness)" }
+layer1_roughness = { type = "f32", description = "Roughness of the splat G layer 0.0-1.0, blended by the splat weights: low for ice, high for powder (#1823) (the spec's; without either, the terrain's roughness)" }
+layer2_roughness = { type = "f32", description = "Roughness of the splat B layer 0.0-1.0, blended by the splat weights: low for ice, high for powder (#1823) (the spec's; without either, the terrain's roughness)" }
+layer3_roughness = { type = "f32", description = "Roughness of the splat A layer 0.0-1.0, blended by the splat weights: low for ice, high for powder (#1823) (the spec's; without either, the terrain's roughness)" }
+layer0_triplanar = { type = "bool", description = "Sample the splat R layer from all three world axes, so it doesn't stretch on cliffs and steep slopes (#1823) (the spec's, else false)" }
+layer1_triplanar = { type = "bool", description = "Sample the splat G layer from all three world axes, so it doesn't stretch on cliffs and steep slopes (#1823) (the spec's, else false)" }
+layer2_triplanar = { type = "bool", description = "Sample the splat B layer from all three world axes, so it doesn't stretch on cliffs and steep slopes (#1823) (the spec's, else false)" }
+layer3_triplanar = { type = "bool", description = "Sample the splat A layer from all three world axes, so it doesn't stretch on cliffs and steep slopes (#1823) (the spec's, else false)" }
 
 # Grass (#1788): each the spec's [grass] key of the same name, else the default.
 # The keys are flint-geometry's GRASS_KEYS; a test holds this list to them.

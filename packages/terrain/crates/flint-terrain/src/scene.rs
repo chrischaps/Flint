@@ -222,6 +222,8 @@ pub fn build_terrain(
     // ground is still the host's
     match renderer.feature_mut::<TerrainFeature>() {
         Some(feature) => {
+            // Distance LOD (#1822): the levels and skirts are made at the load
+            feature.set_lod_distance(config.lod_distance);
             feature.load(
                 device,
                 queue,
@@ -233,6 +235,7 @@ pub fn build_terrain(
                 config.roughness,
                 splat_arg,
                 &config.layer_textures,
+                &config.layer_surfaces,
                 scene_dir,
             );
             // A style_mask on the terrain entity masks its chunks (#310)

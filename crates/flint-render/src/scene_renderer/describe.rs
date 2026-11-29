@@ -323,37 +323,31 @@ impl SceneRenderer {
             }
             // What the main pass draws between the list's layers
             match slot {
-                Slot::Sprites if self.pipelines.sprite2d.is_some() => {
-                    let drawn = self.draws.sprites_drawn();
-                    for (i, batch) in self.sprite2d_batches.iter().enumerate() {
-                        let mut d =
-                            self.extra_draw("Sprite batch", "sprite2d", batch.instance_count);
-                        d.draw.triangles = batch.instance_count * 2;
+                // A feature's draws at a band that lists them (#1665: the
+                // sprite package's batches; #1742: the grass package's
+                // blades), each a draw of the pass
+                Slot::Placed { .. } if self.features.lists(slot) => {
+                    let drawn = self.draws.placed_drawn(slot);
+                    let mut i = 0;
+                    self.features.listed_at(slot, |l| {
+                        let mut d = self.extra_draw(l.what, l.pipeline, l.instances);
+                        d.draw.triangles = l.triangles;
                         if i < drawn {
                             pass.draws.push(d);
                         } else {
                             d.draw.culled = Some("past the draw limit".into());
                             pass.culled.push(d);
                         }
-                    }
+                        i += 1;
+                    });
                 }
-                // A feature's draw at a band that is no item: a draw it lists
-                // (#1742: the grass package's blades), else the pass's `also`;
-                // nothing for a place idle this frame
+                // A feature's draw at a band that is no item and lists none:
+                // the pass's `also`; nothing for a place idle this frame
+                // (#1742)
                 Slot::Placed { feature, band } => {
                     let place = crate::feature::Place::Scene(band);
                     let f = &self.features.list[feature as usize];
                     if matches!(f.records(place), crate::feature::Records::Idle(_)) {
-                        continue;
-                    }
-                    if let Some(listed) = f.listed(place) {
-                        let mut d = self.extra_draw(listed.kind, listed.pipeline, listed.instances);
-                        if self.draws.placed_cut(feature, band) {
-                            d.draw.culled = Some("past the draw limit".into());
-                            pass.culled.push(d);
-                        } else {
-                            pass.draws.push(d);
-                        }
                         continue;
                     }
                     placed.extend(
@@ -364,7 +358,7 @@ impl SceneRenderer {
                             .map(|p| p.label),
                     );
                 }
-                Slot::Sprites | Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
+                Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
             }
         }
         let mut also = vec!["Sky"];
@@ -496,7 +490,7 @@ impl SceneRenderer {
         }
     }
 
-    /// A draw that isn't a list item (a feature's listed draw, a 2D sprite batch).
+    /// A draw that isn't a list item (a feature's listed draw).
     fn extra_draw(&self, kind: &str, pipeline: &str, instances: u32) -> LoggedDraw {
         LoggedDraw {
             entity: None,

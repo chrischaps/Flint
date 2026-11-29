@@ -161,24 +161,29 @@ impl SceneRenderer {
             }
         }
         let transparent_draws = blended_draws;
-        let sprite_batches = self.sprite2d_batches.len() as u32;
-        // The features' listed scene draws (#1742: the grass package's
-        // blades), a draw each, after the kinds
+
+        // What a feature's band places list (#1665: the sprite package's
+        // batches; #1742: the grass package's blades, with its tufts as
+        // `instances`), a row of `kinds` by what they draw
         let mut listed_draws = 0u32;
-        for (feature, band) in self.draws.order().iter().filter_map(|(_, s)| match s {
-            Slot::Placed { feature, band } => Some((*feature, *band)),
-            _ => None,
-        }) {
-            if let Some(listed) = self.features.listed_at(feature, band) {
+        for &(_, slot) in self.draws.order() {
+            self.features.listed_at(slot, |l| {
                 listed_draws += 1;
-                triangles += listed.triangles;
-                kinds.push(crate::render_stats::KindStats {
-                    name: listed.kind.to_string(),
-                    draws: 1,
-                    triangles: listed.triangles,
-                    instances: listed.instances,
-                });
-            }
+                triangles += l.triangles;
+                match kinds.iter_mut().find(|k| k.name == l.what) {
+                    Some(k) => {
+                        k.draws += 1;
+                        k.triangles += l.triangles;
+                        k.instances += l.instances;
+                    }
+                    None => kinds.push(crate::render_stats::KindStats {
+                        name: l.what.to_string(),
+                        draws: 1,
+                        triangles: l.triangles,
+                        instances: l.instances,
+                    }),
+                }
+            });
         }
 
         // A batch's copies are one draw (#1824)
@@ -188,12 +193,7 @@ impl SceneRenderer {
             + skinned_draws
             + transparent_draws
             + billboard_draws
-            + sprite_batches
             + listed_draws;
-
-        // Sprites: instanced quads (2 triangles per instance)
-        let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
-        triangles += sprite_instances * 2;
 
         // Shadow stats: estimate as main pass × the views drawn (the
         // cascades, a spot's, #504, and a point light's six faces, #1112),
@@ -222,7 +222,6 @@ impl SceneRenderer {
             transparent_draws,
             billboard_draws,
             kinds,
-            sprite_batches,
             instanced_batches,
             instanced_copies,
             shadow_draw_calls,

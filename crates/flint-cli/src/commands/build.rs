@@ -1351,6 +1351,7 @@ mod tests {
                 "procgen",
                 "rhythm",
                 "rig",
+                "sprite",
                 "terrain",
                 "vehicle"
             ]
@@ -1375,6 +1376,7 @@ mod tests {
                 "procgen",
                 "rhythm",
                 "rig",
+                "sprite",
                 "terrain",
                 "vehicle"
             ]

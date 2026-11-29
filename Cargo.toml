@@ -248,6 +248,10 @@ flint-panels = { path = "packages/panels/crates/flint-panels", default-features 
 # The grass package (#1742): `render` its feature, `player` its registration,
 # `terrain` and `living` its parts with those packages
 flint-grass = { path = "packages/grass/crates/flint-grass", default-features = false }
+# The sprite package (#1665): the sprite component and its 2D UI, the 2D
+# sprite pass as a render feature; `player` registers it with the `sprite`
+# and `screen_ui` modules
+flint-sprite = { path = "packages/sprite/crates/flint-sprite", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

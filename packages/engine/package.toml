@@ -5,7 +5,7 @@
 # animation with #1620, particles with #1622, physics with #1617, rig with
 # #1621, terrain with #1623, first-person with #1618, audio with #1619), and
 # the render features that live inside flint-render until Phase 4 (ocean,
-# stylize; panels left with #1739, grass with #1742). Each list is grouped by the
+# stylize; panels left with #1739, sprites with #1665, grass with #1742). Each list is grouped by the
 # package it will become, so the split is a move of lines.
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
@@ -30,8 +30,7 @@ components = [
     # kernel
     "transform", "visibility", "bounds", "model", "material",
     "material_overrides", "light", "sky", "lod", "asset_def", "script",
-    "interactable", "camera_tuning", "screen_anchor", "ui_fill", "ui_text",
-    "sprite", "parallax", "spline", "spline_mesh",
+    "interactable", "camera_tuning", "spline", "spline_mesh",
     "motion_hold",
     # ocean
     "ocean", "ocean_contact", "water_body",
@@ -40,7 +39,7 @@ components = [
 ]
 archetypes = [
     # kernel
-    "sprite", "character",
+    "character",
 ]
 scene_tables = [
     # kernel
@@ -50,7 +49,7 @@ script_modules = [
     # kernel
     "entity", "event", "input", "log", "math", "time", "scene", "state",
     "data", "persistence", "camera", "camera_2d", "camera_rig", "draw",
-    "draw_world", "ui", "screen_ui", "touch", "sprite", "view",
+    "draw_world", "ui", "touch", "view",
     "post_process", "quality", "test", "expression", "chunk", "spline",
     "field",
     # ocean

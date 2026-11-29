@@ -92,6 +92,8 @@ mod tests {
                 "texture_tile" => float(config.texture_tile),
                 "metallic" => float(config.metallic),
                 "roughness" => float(config.roughness),
+                k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
+                "lod_distance" => float(config.lod_distance),
                 _ => grass.get(key.strip_prefix("grass.")?).cloned(),
             }
         };
@@ -124,7 +126,7 @@ mod tests {
             );
             held += 1;
         }
-        assert!(held >= 27, "only {held} described defaults found");
+        assert!(held >= 28, "only {held} described defaults found");
         // Every grass key a reader takes is a field here (#1788), so
         // `flint render --set`, `flint schema` and `flint check` know it
         for field in GrassConfig::fields() {
@@ -169,6 +171,50 @@ mod tests {
         let recipe = made.recipe.unwrap();
         assert_eq!(recipe.seed, 3);
         assert!(matches!(made.splat, source::SplatMap::Baked(_)));
+    }
+
+    /// A layer's surface (#1823) layers as its texture does: the recipe's
+    /// `[textures.layers.layerN]` `normal` (a path from the spec's folder),
+    /// `roughness` and `triplanar`, each under the component's key of the
+    /// same layer, and the spec reads with nothing unread.
+    #[test]
+    fn a_layers_surface_is_its_recipes_under_the_components_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("flint-terrain-surface-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("land")).unwrap();
+        let recipe = "[meta]\nname = \"snow\"\n[geometry]\nresolution = 9\n\
+             [textures]\nroughness = 0.9\n\
+             [textures.layers.layer0]\npath = \"powder.png\"\nnormal = \"ripples_normal.png\"\n\
+             [textures.layers.layer1]\npath = \"ice.png\"\nroughness = 0.12\n\
+             [textures.layers.layer2]\npath = \"rock.png\"\ntriplanar = true\n\
+             [textures.layers.layer3]\npath = \"crust.png\"\ntriplanar = false\n\
+             [[height_layers]]\nop = \"noise\"\noctaves = 2\n";
+        std::fs::write(dir.join("land/snow.terrain.toml"), recipe).unwrap();
+        let (_, issues) = spec::TerrainSpec::parse_checked(recipe).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+
+        let project = flint_core::project::Project::for_scene(&dir.join("snow.scene.toml"));
+        let (world, id) = world_with(
+            comp::TERRAIN,
+            "spec = \"land/snow.terrain.toml\"\nlayer1_roughness = 0.05\n\
+             layer2_triplanar = false\nlayer3_normal = \"crust_normal.png\"",
+        );
+        let made = source::make_terrain(&world.view(id, comp::TERRAIN), &project, &dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let [powder, ice, rock, crust] = &made.config.layer_surfaces;
+        assert_eq!(powder.normal, "./land/ripples_normal.png");
+        assert_eq!((powder.roughness, powder.triplanar), (None, false));
+        assert_eq!(ice.roughness, Some(0.05), "the component's");
+        assert!(
+            !rock.triplanar,
+            "the component's false over the recipe's true"
+        );
+        assert_eq!(
+            crust.normal, "crust_normal.png",
+            "the component's, from the scene"
+        );
+        assert_eq!(made.config.roughness, 0.9);
+        assert!(rock.is_plain(), "turned off, it asks for nothing");
     }
 
     #[test]
@@ -219,9 +265,11 @@ mod tests {
             texture_tile: 1.0,
             splat_map_path: String::new(),
             layer_textures: [String::new(), String::new(), String::new(), String::new()],
+            layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         let terrain = Terrain::generate(&hm, &config);
@@ -262,9 +310,11 @@ mod tests {
             texture_tile: 1.0,
             splat_map_path: String::new(),
             layer_textures: [String::new(), String::new(), String::new(), String::new()],
+            layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         // At the origin (0,0), height should be 0.5 * 40.0 = 20.0
@@ -286,9 +336,11 @@ mod tests {
             texture_tile: 1.0,
             splat_map_path: String::new(),
             layer_textures: [String::new(), String::new(), String::new(), String::new()],
+            layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         let terrain = Terrain::generate(&hm, &config);

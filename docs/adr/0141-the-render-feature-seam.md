@@ -592,10 +592,12 @@ to `packages/grass/goldens/`. What the move needed:
    (`casts_into(layer, from)`, `from` where a sun cascade begins), asked
    once a layer, so the layer's `also` is what drew; `PassCx::queue` there
    for the view the feature writes.
-3. **A scene place's listed draw** (`listed(place) -> Option<Listed>`), the
-   `listed: n` section 3 sketched: the description's draw, the draw
-   limit's count and cut, the draw timer's slot and the stats' row
-   (`KindStats::instances`, where `grass_instances` was).
+3. **A scene place's listed draw**, through the sprites' `listed(place,
+   list)` (#1665, which landed first; this branch had built a one-draw
+   `Option<Listed>` and merged onto it): one `Grass` draw of its tufts,
+   none while it draws none, its scene draw skipped at a
+   `PassCx::listed_limit` of 0 and wrapped in `PassCx::timed`. The stats'
+   row gained `KindStats::instances`, where `grass_instances` was.
 4. **The camera at encoder places** (`EncodeCx::camera`, `size`,
    `sun_shadows`): the compute scatters for the view before the shadows,
    culled past the sun's reach.
@@ -720,7 +722,7 @@ frame byte for byte, and with no composer every golden is byte-identical.
 | `ocean` (new) | `ocean_pipeline.rs`, `ocean_shader.wgsl`, `grab_blit_shader.wgsl`, `water_body.rs`, `WaterRenderer`, `OceanGrab`; `ocean`, `ocean_contact`, `water_body`; the `ocean` script module | standard |
 | `grass` (new) | `grass_pipeline.rs`, both grass WGSL files, `GrassRenderer`, `grass_ground.rs`, `GrassConfig`; `grass_ground`; `[with.terrain]`, `[with.living]` | standard |
 | `panels` (new) | `panels.rs`, `scene_renderer/panels.rs`, `PanelCompositor`, the `panels` table and script module | standard |
-| `sprite` (#1665) | `sprite2d_pipeline.rs`, `sprite2d_shader.wgsl`, the `Sprites` band | standard |
+| `sprite` (#1665) | `sprite2d_pipeline.rs`, `sprite2d_shader.wgsl`, the `Sprites` band; `sprite`, `parallax`, `screen_anchor`, `ui_fill`, `ui_text`; the `sprite` and `screen_ui` script modules (as built, section 16) | standard, exists |
 | *kernel* | `Static`, `Billboard`, the sky, skybox, lights, shadows, MSAA, the vertex stages, ground fog and the fog veil, the post chain, the style frame (section 15), world lines, the grid, the selection outline | |
 
 Ground fog and its veil stay in the core's post chain. They pull no
@@ -826,6 +828,54 @@ A mesh-deform rig (ADR 0139 section 13) bends a sprite mesh by bones. In
 | Input | rig's palettes, already lent for 3D skinning |
 | Capture | rig's section holds the palettes; `rig-2d` has the mesh, from the scene |
 | Gaps | the 2D-draw point is #1665's to add; the skeleton of bone entities is #1625's (ADR 0139 section 13) |
+
+**As built (#1665): sprites, the first feature with no draw kind.** The
+`sprite` package (`packages/sprite/crates/flint-sprite`) takes the 2D
+pipeline and its WGSL (byte for byte), the batching, every read of a
+`sprite` and of its 2D UI, and the `sprite` and `screen_ui` script
+modules. Its components are `sprite`, `parallax`, `screen_anchor`,
+`ui_fill` and `ui_text`, since the last four draw only through its pass;
+the archetype `sprite` goes with them. `camera_2d` and `View2d` stay the
+kernel's (the camera is the core's), as do the texture cache, the
+`ui_text` fonts' glyph atlases (ASCII's too) and `BitmapFont`, whose
+`layout_text` now returns plain `Glyph`s. `flipbook` requires `sprite`.
+Three amendments, each a required trait method (every feature answers):
+
+- **A feature that draws entities**: `entity_components()` and
+  `entity(&mut EntityCx, world, id, matrix) -> bool`. The core's walk of
+  the world hands it each entity with one of those components that it drew
+  no model for, in the walk's order and with the matrix it is drawn with
+  (held on twos), before the `bounds` fallback; `true` takes the entity.
+  So a sprite on a model still draws the model, a sprite never gets a
+  bounds box, and billboards keep the walk's order. `EntityCx` lends the
+  texture cache, the 2D view and the fonts, and `billboard(&Billboard)`
+  pushes the kernel's `Billboard` kind: the `sprite` component's billboard
+  mode (its default) is the package's to read and the kernel's to draw, so
+  the style mask, both veils and the selection outline need nothing new,
+  and a project with `sprite = false` draws no billboard either. A split
+  view's other side walks again with no `prepare`, so a walk is numbered
+  (`EntityCx::walk`, `PrepareCx::walk`).
+- **`listed(place, list) -> bool`**, the section's `listed: n`: a band
+  place hands each draw it makes (`Listed { what, pipeline, instances,
+  triangles }`), which the description, a replay's draw limit
+  (`PassCx::listed_limit`), its draw timer (`PassCx::timed`) and the stats
+  (a `RenderStats::kinds` row, where `sprite_batches` was) count; `false` is
+  the pass's `also`, for grass and the ocean.
+- **`PrepareCx::textures`**, the renderer's texture cache, which the
+  batches bind.
+
+The place is `Scene(Sprites(10))` with the core's old label, `2D sprites`,
+so the pass knobs, F2 and RenderDoc name it as before. **The 2D-draw point
+(decision 16)** is `flint_sprite::render::Layered2d`, added with
+`renderer.feature_mut::<SpriteFeature>().add_layered(..)`: each frame its
+`LayerDraw`s (a layer each) split the batches where they fall, and each
+draws after the sprites on its layer or under it and before those over it,
+with group 0 the 2D view; with none added the batches are what they were.
+The overdraw view draws no band place yet, so a replay's overdraw no longer
+counts the 2D batches (#1851). Every sprite scene and the kernel's
+and the sprite package's goldens are byte-identical with a binary built
+before the change (24 renders of the examples' sprite, billboard, 2D UI and
+font scenes and the 2d template, with and without `--scripts`).
 
 ## Alternatives considered
 

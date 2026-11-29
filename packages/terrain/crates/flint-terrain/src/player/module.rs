@@ -215,9 +215,11 @@ mod tests {
             texture_tile: 1.0,
             splat_map_path: String::new(),
             layer_textures: Default::default(),
+            layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 1.0,
             grass: None,
+            lod_distance: 0.0,
         }
     }
 

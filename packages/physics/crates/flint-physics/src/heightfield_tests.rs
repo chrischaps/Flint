@@ -20,9 +20,11 @@ fn config(width: f32, depth: f32, height_scale: f32, res: u32) -> TerrainConfig 
         texture_tile: 1.0,
         splat_map_path: String::new(),
         layer_textures: Default::default(),
+        layer_surfaces: Default::default(),
         metallic: 0.0,
         roughness: 1.0,
         grass: None,
+        lod_distance: 0.0,
     }
 }
 
