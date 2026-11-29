@@ -430,6 +430,86 @@ fn image_sets_name_their_maps() {
     );
 }
 
+/// #1769: with no renderer only what a `mesh` or `convex` collider takes its
+/// triangles from is asked for: its `collider.model`, else its entity's
+/// `model.asset`, as physics reads them. A box collider's model, a runtime
+/// model, a name with no spec and one already made are left alone, and a
+/// name two colliders share is made once.
+#[test]
+fn a_scene_nobody_draws_asks_only_for_its_colliders_triangles() {
+    let src = source(&[
+        ("rock", "mock"),
+        ("hull", "mock"),
+        ("crate", "mock"),
+        ("made", "mock"),
+    ]);
+    let mut resolver = resolver_for(&src);
+    let mut world = FlintWorld::new();
+    let thing = |world: &mut FlintWorld, name: &str, model: &str, collider: &str| {
+        let id = world.spawn(name).unwrap();
+        let model: toml::Value = toml::from_str(model).unwrap();
+        world.set_component(id, comp::MODEL, model).unwrap();
+        let collider: toml::Value = toml::from_str(collider).unwrap();
+        world.set_component(id, comp::COLLIDER, collider).unwrap();
+    };
+    thing(
+        &mut world,
+        "boulder",
+        "asset = \"rock\"",
+        "shape = \"mesh\"",
+    );
+    thing(
+        &mut world,
+        "pebble",
+        "asset = \"rock\"",
+        "shape = \"convex\"",
+    );
+    let hull = "shape = \"convex\"\nmodel = \"hull\"";
+    thing(&mut world, "tree", "asset = \"birch\"", hull);
+    thing(&mut world, "box", "asset = \"crate\"", "shape = \"box\"");
+    let runtime = "asset = \"crate\"\nruntime = true";
+    thing(&mut world, "upload", runtime, "shape = \"mesh\"");
+    thing(&mut world, "file", "asset = \"birch\"", "shape = \"mesh\"");
+    thing(&mut world, "again", "asset = \"made\"", "shape = \"mesh\"");
+    let mut made = flint_package::surfaces::MadeTriangles::default();
+    let one = (vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+    flint_package::assets::MadeMeshes::made(&mut made, "made", one.0, one.1);
+
+    let config = config();
+    let names = |ids: Option<&[EntityId]>, made: &flint_package::surfaces::MadeTriangles| {
+        collider_requests(&world, ids, &config, &resolver, made)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(None, &made), ["rock", "hull"]);
+    // A spawn's alone (#1107's late models)
+    let tree = world.get_id("tree").unwrap();
+    assert_eq!(names(Some(&[tree]), &made), ["hull"]);
+
+    // Made, each is the generator's triangles, and nothing is uploaded
+    let requests = collider_requests(&world, None, &config, &resolver, &made);
+    let mut sink = TrianglesOnly { config: &config };
+    let mut recording = Recording {
+        sink: &mut sink,
+        colliders: &mut made,
+    };
+    let results = resolve(
+        &requests,
+        &mut resolver,
+        &mut recording,
+        ProcGenMode::Immediate,
+    );
+    assert!(
+        results.iter().all(|(_, o)| *o == Outcome::Generated),
+        "{results:?}"
+    );
+    for name in ["rock", "hull"] {
+        let triangles = made.get(name).unwrap().triangles.len();
+        assert_eq!(triangles, 12, "{name}: the mock cube");
+    }
+}
+
 /// An entity whose `collider` of `shape` names `model`, drawing nothing.
 fn collider_world(shape: &str, model: &str) -> FlintWorld {
     let mut world = FlintWorld::new();

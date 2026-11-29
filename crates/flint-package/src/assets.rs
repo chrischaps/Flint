@@ -20,7 +20,16 @@
 //!
 //! And [`AssetMaker::pending`], asked when physics wants a model's
 //! triangles: a name still being made has none yet.
+//!
+//! A scene no renderer binds (`flint playtest` without `--render`, #1769)
+//! has none of the first three: nothing is drawn. It still stands on its
+//! made meshes, so the kernel calls [`AssetMaker::colliders`] there in
+//! their place, at the scene's load and for entities spawned since,
+//! lending a [`ColliderMake`]: the triangles a `mesh` or `convex` collider
+//! names, made with no GPU, as the terrain's ground reader makes its
+//! ground (#1343).
 
+use crate::surfaces::MadeTriangles;
 use crate::{Registry, Resources};
 use flint_core::package::InUse;
 use flint_core::project::Project;
@@ -98,6 +107,21 @@ pub struct FrameMake<'a> {
     pub colliders: &'a mut dyn MadeMeshes,
 }
 
+/// What a maker is lent where no renderer binds the scene (#1769): only
+/// the triangles the scene's `mesh` and `convex` colliders name are wanted,
+/// and nothing is drawn.
+pub struct ColliderMake<'a> {
+    pub world: &'a FlintWorld,
+    pub scene_path: &'a str,
+    /// The model loader's search: a catalog name is the catalog's file, a
+    /// name with a file but a spec that fails is the file's.
+    pub config: &'a ModelLoadConfig,
+    /// The triangles made so far this run (a name already here needn't be
+    /// made again), and where new ones go.
+    pub colliders: &'a mut MadeTriangles,
+    pub resources: &'a mut Resources,
+}
+
 /// What a maker is lent once, before the first scene's assets.
 pub struct RunStart<'a> {
     pub resources: &'a mut Resources,
@@ -124,6 +148,12 @@ pub trait AssetMaker: Sync {
 
     /// Each frame, before `Stage::MadeAssets`: what a queue finished goes up.
     fn frame(&self, _ctx: &mut FrameMake) {}
+
+    /// A scene no renderer binds (#1769): make the triangles of the names
+    /// the `mesh` and `convex` colliders of `ids` ask for (`None`: the
+    /// whole scene, at its load), with no GPU, into `ctx.colliders`.
+    /// Physics then takes them as it takes a drawn mesh's.
+    fn colliders(&self, _ctx: &mut ColliderMake, _ids: Option<&[EntityId]>) {}
 
     /// Whether `name` is still being made (queued behind a placeholder).
     fn pending(&self, _resources: &Resources, _name: &str) -> bool {

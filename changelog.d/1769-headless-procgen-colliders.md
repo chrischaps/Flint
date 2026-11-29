@@ -1,0 +1,4 @@
+### `flint playtest` without `--render` stands a `mesh` or `convex` collider on its procgen triangles (#1769)
+**Package.** procgen
+**What changed.** A headless playtest opens no renderer, so it never generated procgen models: a `mesh` or `convex` collider whose triangles come from a spec (its `collider.model`, else its entity's `model.asset`) fell back to a box of `size` with only a warning. A swept marble track was a 1 m box, and every marble fell off it while the run passed. Now the procgen package makes those specs' triangles without a GPU, with nothing drawn, at the scene's load and for entities spawned later. So physics in a headless playtest is the physics `flint-player` and `flint playtest --render` run. Plugin packages get a new `AssetMaker::colliders` hook, called where no renderer binds the scene.
+**What to do.** Nothing. A check that added `--render` only to get these colliders can drop it.
