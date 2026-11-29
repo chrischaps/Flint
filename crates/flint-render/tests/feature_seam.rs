@@ -532,6 +532,19 @@ impl RenderFeature for Toy {
         self.log().places.push(format!("{place:?}{layer}"));
     }
 
+    fn grab(&self, _: &mut EncodeCx<'_>) {
+        self.log().places.push("Grab".into());
+    }
+
+    /// It draws at each of its in-pass places every frame
+    fn draws_at(&self, _: Place) -> bool {
+        true
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
     }
@@ -1413,4 +1426,200 @@ fn each_view_draws_the_toy_through_its_own() {
     assert_eq!(renderer.views_kept(), 2);
     let composer = renderer.view_composer::<TwoViews>().unwrap();
     assert_eq!(composer.composed, [2, 2]);
+}
+
+// ── The refraction grab (#1741) ───────────────────────────────────────
+
+/// What the grabber is lent: ask for the grab this frame.
+struct AsksGrab;
+
+static GRABBER_PLACES: [PlaceAt; 2] = [
+    PlaceAt {
+        place: Place::Scene(Band::Water(10)),
+        label: "Grabber water",
+    },
+    PlaceAt {
+        place: Place::Grab,
+        label: "Grabber grab",
+    },
+];
+
+/// A feature of places alone, the ocean's shape: it asks for the grab
+/// when lent [`AsksGrab`], and logs what it was told and when.
+#[derive(Default)]
+struct Grabber {
+    asked: bool,
+    log: std::sync::Mutex<Vec<String>>,
+}
+
+fn grabber(_: &FeatureCx) -> Box<dyn RenderFeature> {
+    Box::new(Grabber::default())
+}
+
+impl Grabber {
+    fn said(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl RenderFeature for Grabber {
+    fn name(&self) -> &'static str {
+        "grabber"
+    }
+    fn kinds(&self) -> &'static [KindAnswers] {
+        &[]
+    }
+    fn places(&self) -> &'static [PlaceAt] {
+        &GRABBER_PLACES
+    }
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
+    fn build_pipelines(&mut self, _: &PipelineCx<'_>) {}
+    fn new_view(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+    fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+    fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {}
+    fn prepare(&mut self, cx: &mut PrepareCx<'_>, _: &FlintWorld, inputs: &FeatureInputs<'_>) {
+        self.log.lock().unwrap().clear();
+        self.asked = inputs.get::<AsksGrab>().is_some();
+        if self.asked {
+            cx.ask_grab();
+        }
+    }
+    fn camera(&mut self, cx: &CameraCx<'_>) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("camera grab={}", cx.grab));
+    }
+    fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
+    fn grab(&self, cx: &mut EncodeCx<'_>) {
+        self.log.lock().unwrap().push(format!(
+            "grab target={} depth={} size={:?}",
+            cx.target.is_some(),
+            cx.depth.is_some(),
+            cx.size
+        ));
+    }
+    fn draw(&self, place: Place, _: &mut PassCx<'_, '_>) {
+        self.log.lock().unwrap().push(format!("{place:?}"));
+    }
+    fn draws_at(&self, _: Place) -> bool {
+        self.asked
+    }
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+    fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
+    fn submitted(&mut self) {}
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
+        None
+    }
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn capture_input(
+        &self,
+        _: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        _: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+    fn restore_input(
+        &self,
+        _: InputSection<'_>,
+        _: &FlintWorld,
+        _: &InputFiles,
+    ) -> Option<OwnedInput> {
+        None
+    }
+    fn knobs(&self) -> &'static [Knob] {
+        &[]
+    }
+    fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
+        None
+    }
+}
+
+/// #1741: a feature that asks for the refraction grab has the scene pass
+/// split around it: the camera is told it runs, the grab records between
+/// the opaque part and the `Water` band with the scene's colour, depth and
+/// size, and the description names the split. A frame that doesn't ask is
+/// one pass, and its water place is passed over and left out of the
+/// description.
+#[test]
+fn a_feature_that_asks_for_the_grab_splits_the_scene_pass_around_it() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy, grabber]);
+    let toy_input = ToyInput { tint: RED };
+    let asks = AsksGrab;
+
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&toy_input);
+    inputs.features.give(&asks);
+    renderer.describe_next_frame();
+    gpu.frame_with(&mut renderer, &world, &inputs);
+    let d = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .unwrap();
+    assert_eq!(
+        renderer.feature::<Grabber>().unwrap().said(),
+        [
+            "camera grab=true".to_string(),
+            format!("grab target=true depth=true size=({SIZE}, {SIZE})"),
+            "Scene(Water(10))".to_string(),
+        ]
+    );
+    let scene = d.pass("Scene").unwrap();
+    assert_eq!(
+        scene.render_passes,
+        [
+            "Render Pass A (before the grab)",
+            "Grabber grab",
+            "Render Pass B (after the grab)"
+        ],
+        "{scene:?}"
+    );
+    assert!(
+        scene.also.iter().any(|a| a == "Grabber water"),
+        "{:?}",
+        scene.also
+    );
+
+    // Not asked: one pass, no grab, no water
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&toy_input);
+    renderer.describe_next_frame();
+    gpu.frame_with(&mut renderer, &world, &inputs);
+    let d = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .unwrap();
+    assert_eq!(
+        renderer.feature::<Grabber>().unwrap().said(),
+        ["camera grab=false"]
+    );
+    let scene = d.pass("Scene").unwrap();
+    assert_eq!(scene.render_passes, ["Render Pass"]);
+    assert!(!scene.also.iter().any(|a| a == "Grabber water"));
 }

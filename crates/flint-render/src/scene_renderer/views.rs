@@ -5,7 +5,7 @@
 //! Each view is drawn by [`SceneRenderer::encode_to`], with the view's
 //! camera, into a picture of the view's size. What the frame keeps at its
 //! size (the HDR chain and the style targets in `PostProcessResources`, the
-//! MSAA targets, the ocean's grab, the scaled depth, the style mask's and
+//! MSAA targets, the scaled depth, the style mask's and
 //! albedo's passes, the selection mask, each render feature's own) is a
 //! [`ViewSlot`] each view holds its own of and swaps in around its draw, so
 //! a style sees the view's size, depth and camera and keeps its history per
@@ -30,7 +30,6 @@ use std::collections::HashMap;
 pub(crate) struct ViewSlot {
     postprocess_resources: Option<PostProcessResources>,
     msaa: super::msaa::MsaaView,
-    ocean_grab: super::water::OceanGrab,
     scaled_depth: Option<std::sync::Arc<crate::render_scale::ScaledDepth>>,
     depth_upscale: Option<crate::render_scale::DepthUpscale>,
     surface_size: (u32, u32),
@@ -431,7 +430,6 @@ impl SceneRenderer {
             &mut slot.postprocess_resources,
         );
         self.msaa.swap_view(&mut slot.msaa);
-        self.water.swap_grab(&mut slot.ocean_grab);
         swap(&mut self.scaled_depth, &mut slot.scaled_depth);
         swap(&mut self.depth_upscale, &mut slot.depth_upscale);
         swap(&mut self.surface_size, &mut slot.surface_size);

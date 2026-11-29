@@ -26,16 +26,26 @@ have: base, new, the change, and whether that change is past the noise.
 - the change of `--control METRIC`, a metric the change can't have touched
   (a GPU pass it doesn't draw): what the machine moved by between the runs.
 
-A change below it is said `within noise`, never as a delta to trust. The
+A change below it is said `within noise`, never as a delta to trust.
+
+**GPU memory** (`gpu_memory.*_mb`, #1429: the `[perf] GPU memory at exit`
+figures) is no timing: the same scene at the same size holds the same
+bytes, so `--noise` and `--control` don't apply to it. Its floor is
+`0.1 MB`, the line's own grain, or the runs' range where a merged report
+has one, and a change past it is listed as `grew` or `shrank`: a render
+target or a cache that grew shows here though no frame got slower. The
 book's profiling guide measured identical binaries 8% apart on a shared
 machine; one run each is weak evidence, and the script says so. Taking
 base and new in turns (base, new, base) and a `--control` are what make a
 smaller change believable. A worst frame (`max_ms`) is one frame: it is
 listed with `--all`, never on its own as a finding.
 
-**Refusals** (exit 2): reports whose adapter, backend, resolution or build
-profile differ, or of two kinds (a player report and a `--gpu-time` file),
-unless `--force`. A debug and a release frame time compare with nothing.
+**Refusals** (exit 2): reports whose adapter, backend, resolution, build
+profile or pass knobs differ, or of two kinds (a player report and a
+`--gpu-time` file), unless `--force`. A debug and a release frame time
+compare with nothing, and a run with `--repeat-pass SSAO:4` is not the
+game's frame (#1429): its `pass_knobs` names what it did, and each
+report's header line says so.
 
 **The gate** (exit 1): each `--metric` (default `frame.p50_ms`, or
 `gpu.frame.p50_ms` for `--gpu-time` files) that is worse by more than
@@ -137,7 +147,18 @@ def metrics(doc: dict) -> dict[str, float]:
     for key in ("after_start", "per_minute", "startup"):
         if isinstance(hitches.get(key), (int, float)):
             out[f"hitches.{key}"] = float(hitches[key])
+    # The GPU memory at the exit (#1429); a device total is null on the web
+    for key, v in (doc.get("gpu_memory") or {}).items():
+        if isinstance(v, (int, float)):
+            out[f"gpu_memory.{key}"] = float(v)
     return out
+
+
+def knobs(doc: dict) -> str:
+    """What `--skip-pass` / `--repeat-pass` did to the frame (#1429), or
+    `none`: a report written before #1429, or of a run with no knobs, has
+    no `pass_knobs`."""
+    return doc.get("pass_knobs") or "none"
 
 
 def machine(doc: dict) -> dict:
@@ -149,6 +170,7 @@ def machine(doc: dict) -> dict:
             "backend": a.get("backend"),
             "resolution": f"{doc.get('width')}x{doc.get('height')}",
             "build profile": doc.get("build_profile"),
+            "pass knobs": knobs(doc),
         }
     m = doc.get("machine") or {}
     return {
@@ -156,6 +178,7 @@ def machine(doc: dict) -> dict:
         "backend": m.get("backend"),
         "resolution": f"{m.get('width')}x{m.get('height')}",
         "build profile": m.get("build_profile"),
+        "pass knobs": knobs(doc),
     }
 
 
@@ -172,6 +195,9 @@ def describe(path: str, doc: dict) -> str:
     runs = doc.get("runs")
     if runs:
         extra += f", least of {runs['count']} runs"
+    # A knobbed run is not the game's frame: said where its numbers are named
+    if doc.get("pass_knobs"):
+        extra += f", pass knobs: {doc['pass_knobs']}"
     return (
         f"{path}: {who} {m['build profile'] or '?'}{at}, {m['adapter'] or '?'} "
         f"({m['backend'] or '?'}), {m['resolution']}{extra}"
@@ -255,6 +281,14 @@ def is_count(name: str) -> bool:
     return name.startswith("hitches.") and not name.endswith("per_minute")
 
 
+# The least change of GPU memory worth a word: the exit line's grain
+FLOOR_MB = 0.1
+
+
+def is_memory(name: str) -> bool:
+    return name.startswith("gpu_memory.")
+
+
 # A run whose gated metric reads this many times the least was disturbed
 DISTURBED = 1.5
 
@@ -304,22 +338,34 @@ def compare(args: argparse.Namespace) -> int:
     for n in names:
         delta = b[n] - a[n]
         rel = delta / a[n] if a[n] else None
+        memory = is_memory(n)
         floors = {
-            "--noise": args.noise * abs(a[n]),
-            # Below a timer's grain, or one hitch either way
-            "the least step": FLOOR_MS if n.endswith("_ms") else FLOOR_COUNT if is_count(n) else 0.0,
+            # Below a timer's grain, one hitch either way, or the memory
+            # line's 0.1 MB
+            "the least step": FLOOR_MB
+            if memory
+            else FLOOR_MS
+            if n.endswith("_ms")
+            else FLOOR_COUNT
+            if is_count(n)
+            else 0.0,
         }
+        # Timing noise: memory doesn't move with the machine's load
+        if not memory:
+            floors["--noise"] = args.noise * abs(a[n])
         for which, doc in (("base runs", base), ("new runs", new)):
             r = run_range(doc, n)
             if r is not None:
                 floors[which] = r
-        if control_rel is not None:
+        if control_rel is not None and not memory:
             floors["control"] = control_rel * abs(a[n])
         floor_from = max(floors, key=floors.get)
         floor = floors[floor_from]
         worse = delta > 0 if lower_is_better(n) else delta < 0
         if abs(delta) <= floor:
             verdict = "within noise"
+        elif memory:
+            verdict = "grew" if delta > 0 else "shrank"
         elif n.endswith("_ms"):
             verdict = "slower" if worse else "faster"
         elif n.endswith(".fps"):
@@ -382,7 +428,7 @@ def compare(args: argparse.Namespace) -> int:
     print("new  " + describe(args.new, new))
     if differ:
         print("forced past: " + ", ".join(f"{k} {mb[k]} / {mn[k]}" for k in differ))
-    floor_words = [f"{args.noise:.0%} (--noise)", f"{FLOOR_MS} ms or one hitch"]
+    floor_words = [f"{args.noise:.0%} (--noise)", f"{FLOOR_MS} ms or one hitch", f"{FLOOR_MB} MB of memory"]
     if base.get("runs") or new.get("runs"):
         floor_words.append("each metric's run-to-run range")
     if control_rel is not None:

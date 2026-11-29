@@ -181,7 +181,7 @@ impl DebugHud for Hud {
             let Some(id) = view.world.get_id(ocean_panel.entity_name()) else {
                 continue;
             };
-            let ocean = view.world.view(id, flint_geometry::components::OCEAN);
+            let ocean = view.world.view(id, crate::OCEAN);
             if !ocean.exists() {
                 continue;
             }
@@ -222,12 +222,9 @@ impl DebugHud for Hud {
 /// The ocean tuning panel, if the scene has an `ocean` component.
 fn ocean_panel(scene: &HudScene) -> Option<Box<dyn DebugPanel>> {
     let world = scene.world;
-    let &id = world
-        .entities_with_component(flint_geometry::components::OCEAN)
-        .iter()
-        .next()?;
+    let &id = world.entities_with_component(crate::OCEAN).iter().next()?;
     let name = world.get_name(id)?.to_string();
-    let ocean = world.view(id, flint_geometry::components::OCEAN);
+    let ocean = world.view(id, crate::OCEAN);
     if !ocean.exists() {
         return None;
     }

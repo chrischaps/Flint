@@ -38,6 +38,7 @@ CLAUDE.md asks.
 | **Test fixtures** | | | |
 | `make_sphere_glb.py` | `demo/models/Sphere.glb`, a UV sphere for the ASCII edge tests (#267) | | standard library |
 | `test-models/double_sided_card.py` | `tests/fixtures/models/DoubleSidedCard.glb`, the glTF `doubleSided` fixture (#623) | | standard library |
+| `test-models/unindexed.py` | `tests/fixtures/models/Unindexed.glb`, a primitive with no `indices` and one of two vertices, no triangle (#1342) | | standard library |
 | `test-models/double_sided_palm.py` | `demo/models/palm_{two,one}_sided.glb` for `demo/double_sided.scene.toml` (#623) | | standard library |
 | **The showcase film** | | | |
 | `flint-examples/film/` | Not here: the film's scenes, shot list, score (`music.py`, `score.py`, `synth.py`) and editor (`cut.py`, `check_cut.py`) are flint-examples' (#984, #1195; its `CLAUDE.md`) | `flint capture`, `flint music render` | numpy, scipy, Pillow, ffmpeg |

@@ -1856,6 +1856,8 @@ mod tests {
     const AUDIO: &str = "engine/packages/audio/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
     const PANELS: &str = "engine/packages/panels/schemas";
+    // A standard package (#1741): in unless a list says `ocean = false`
+    const OCEAN: &str = "engine/packages/ocean/schemas";
     const RIG: &str = "engine/packages/rig/schemas";
     // A standard package (#1665): in unless a list says `sprite = false`
     const SPRITE: &str = "engine/packages/sprite/schemas";
@@ -1884,8 +1886,8 @@ mod tests {
         let listed = package_game("listed", Some("living = \"*\"\n"), "");
         let gathered = gather_game(&args(&listed)).unwrap();
         // Animation, flipbook (#1620), particles (#1622), physics (#1617), rig
-        // (#1621), terrain (#1623), first person (#1618), panels (#1739) and
-        // sprite (#1665) are standard: in unless set false
+        // (#1621), terrain (#1623), first person (#1618), panels (#1739),
+        // ocean (#1741) and sprite (#1665) are standard: in unless set false
         assert_eq!(
             gathered.schemas,
             [
@@ -1895,6 +1897,7 @@ mod tests {
                 FIRST_PERSON,
                 FLIPBOOK,
                 LIVING,
+                OCEAN,
                 PANELS,
                 PARTICLES,
                 PHYSICS,
@@ -1920,6 +1923,7 @@ mod tests {
                 AUDIO,
                 FIRST_PERSON,
                 FLIPBOOK,
+                OCEAN,
                 PANELS,
                 PARTICLES,
                 PHYSICS,
@@ -1934,6 +1938,7 @@ mod tests {
                 && !k.starts_with(&format!("{AUDIO}/"))
                 && !k.starts_with(&format!("{FIRST_PERSON}/"))
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
+                && !k.starts_with(&format!("{OCEAN}/"))
                 && !k.starts_with(&format!("{PANELS}/"))
                 && !k.starts_with(&format!("{RIG}/"))
                 && !k.starts_with(&format!("{SPRITE}/"))
@@ -1952,6 +1957,7 @@ mod tests {
                 && !k.contains("packages/audio/")
                 && !k.contains("packages/first-person/")
                 && !k.contains("packages/flipbook/")
+                && !k.contains("packages/ocean/")
                 && !k.contains("packages/panels/")
                 && !k.contains("packages/rig/")
                 && !k.contains("packages/sprite/")
@@ -2030,6 +2036,7 @@ mod tests {
                 FLIPBOOK,
                 LIVING,
                 MUSIC,
+                OCEAN,
                 PANELS,
                 PARTICLES,
                 PHYSICS,

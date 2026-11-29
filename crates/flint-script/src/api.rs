@@ -38,7 +38,6 @@ mod log;
 mod math;
 #[cfg(test)]
 mod naming_tests;
-mod ocean;
 mod opts;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
@@ -106,7 +105,6 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     style::register(api);
     style_field::register(api);
     spline::register(api);
-    ocean::register(api);
     chunk::register(api);
     scene::register(api);
     state::register(api);

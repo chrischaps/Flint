@@ -50,7 +50,6 @@ pub mod look;
 pub mod look_fade;
 pub mod model_loader;
 pub mod motion_hold;
-pub(crate) mod ocean_pipeline;
 pub mod orbit_controller;
 pub mod palette;
 pub mod pass_knobs;
@@ -77,7 +76,6 @@ mod surface_frame;
 mod texture_cache;
 mod trusted_shader;
 pub mod view_composer;
-pub mod water_body;
 pub mod wgsl;
 mod wgsl_sources;
 mod wooze_pipeline;
@@ -107,7 +105,6 @@ pub use grass_pipeline::{GrassEntityPosition, GrassGround, GrassHeight, GrassIns
 pub use ground_fog::GroundFog;
 pub use hdr_output::{HdrTone, HdrWish, OutputChoice};
 pub use headless::HeadlessContext;
-pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
@@ -123,10 +120,11 @@ pub use quality::{gpu_info, GpuInfo, QualitySettings, QualityValue};
 pub use render_scale::{clamp_render_scale, scaled_size, MIN_RENDER_SCALE};
 pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
-    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, BoundGrass, BoundScene,
-    DrawControls, DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture,
-    LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
-    SceneRenderer, SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, load_scene_splines_holding,
+    sweep_held_spline, BoundGrass, BoundScene, DrawControls, DrawLimit, DrawTimesRead, FrameHost,
+    FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers, LoadedGrassGround, LoadedSplines,
+    LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider, SteppedPass, View2d,
+    DEFAULT_CLEAR_COLOR,
 };
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
@@ -135,7 +133,6 @@ pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};
 pub use texture_cache::{memoize_mip_chains, open_image, TextureCache, KEPT_TEXTURE_LABEL};
 pub use trusted_shader::TrustedShader;
-pub use water_body::{river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex};
 pub use wooze_pipeline::{ShallowWoozeDraw, WAVELENGTH_MIN};
 /// How far a world line's ends are pulled toward the eye, as a share of
 /// their distance (ADR 0083), so a line or text lying on a surface
@@ -279,22 +276,6 @@ mod tests {
     fn billboard_shader_wgsl_parses() {
         let source = include_str!("billboard_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("billboard_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn ocean_shader_wgsl_parses_and_validates() {
-        // Validated too: a failure here would otherwise only show as the
-        // pipeline's catch_unwind quietly turning the ocean (and every water
-        // body) off.
-        let source = crate::wgsl_sources::OCEAN;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("ocean_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("ocean_shader.wgsl failed validation");
     }
 
     #[test]

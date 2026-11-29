@@ -83,6 +83,17 @@ args = ["--no-grid", "--debug-mode", "metalrough"]
 # with chunks at all three levels, where a slit between two levels would
 # show the sky. The tolerance is tight on purpose: the same frame drawn with
 # no skirts puts 153 pixels past 48 levels (0.066%), and this fails past 46.
+# The Mountain from the top (#1826): the package's example slope, all of
+# the epic's terrain at once. The bowl and its apron below, the glade, the
+# forest's 2,000-odd pines placed by the recipe and drawn as one instanced
+# batch, the snow's four layers, the chunks at three levels. Its scene names
+# the example's recipe itself (not a copy), so an edit to the slope moves
+# this golden
+[[case]]
+name = "terrain-mountain"
+scene = "packages/terrain/goldens/scenes/mountain.scene.toml"
+args = ["--no-grid"]
+
 [[case]]
 name = "terrain-lod-seams"
 scene = "packages/terrain/goldens/scenes/lod.scene.toml"

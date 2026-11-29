@@ -59,13 +59,17 @@ pub(crate) struct FeatureSet {
     /// The input sections of the frame last prepared, when it was kept,
     /// described or captured: `describe_frame`'s `features.<name>.input`.
     pub frame_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// A feature asked for the refraction grab this frame
+    /// ([`PrepareCx::ask_grab`](crate::feature::PrepareCx::ask_grab), #1741).
+    pub grab_asked: bool,
+    /// The grab runs this frame: asked, through the HDR chain, shaded.
+    pub grab_this_frame: bool,
 }
 
 /// The core's own parts at a band's ranks, in the scene pass's order.
 fn reserved(band: Band) -> Option<Slot> {
     Some(match band {
         Band::Ground(20) => Slot::Grass,
-        Band::Water(10) => Slot::Water,
         _ => return None,
     })
 }
@@ -100,7 +104,6 @@ const CORE_LABELS: &[&str] = &[
     "SSAO",
     "Volumetric",
     "Sky",
-    "Water",
 ];
 
 impl FeatureSet {
@@ -633,6 +636,7 @@ impl super::SceneRenderer {
             // capture's, taken by `frame_inputs_state`
             self.capture_feature_inputs(inputs, world, &mut Default::default())
         });
+        let time = self.look_clock;
         let super::SceneRenderer {
             features,
             draws,
@@ -653,8 +657,10 @@ impl super::SceneRenderer {
             list,
             kinds,
             kind_ranges,
+            grab_asked,
             ..
         } = features;
+        *grab_asked = false;
         let mut any_woozy = false;
         for (id, feature) in list.iter_mut().enumerate() {
             let range = kind_ranges[id].clone();
@@ -666,6 +672,8 @@ impl super::SceneRenderer {
                 device,
                 queue,
                 layouts: FeatureSet::layouts(layouts),
+                time,
+                grab: &mut *grab_asked,
                 meshes: mesh_cache,
                 textures: texture_cache.as_ref(),
                 walk: *extract_frame,
@@ -819,6 +827,7 @@ impl super::SceneRenderer {
             return;
         }
         let target_format = self.surface_format;
+        let size = self.scene_size();
         for i in 0..self.features.places.len() {
             let FeaturePlace {
                 feature,
@@ -840,12 +849,67 @@ impl super::SceneRenderer {
                     target,
                     target_format,
                     depth,
+                    size,
                 };
                 self.features.list[feature as usize].encode(place, &mut cx);
             }
             scopes.end(encoder, scope);
             self.tap_pass(device, scopes, encoder, label);
         }
+    }
+
+    /// The refraction grab's place (`Place::Grab`, #1741): each feature
+    /// placed there, in order, between the scene pass's halves. Inside the
+    /// `Scene` part, so untimed; the description names each label as one
+    /// of that part's render passes and its targets as its writes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_grab(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scopes: &mut crate::frame_capture::FrameScopes,
+        hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        let size = self.scene_size();
+        for i in 0..self.features.places.len() {
+            let FeaturePlace {
+                feature,
+                place,
+                label,
+            } = self.features.places[i];
+            if place != Place::Grab {
+                continue;
+            }
+            let f = &self.features.list[feature as usize];
+            scopes.note("Scene", |p| {
+                let ids: Vec<&'static str> = f.targets().into_iter().map(|(id, _)| id).collect();
+                p.writes(&ids);
+                p.render_pass(label);
+            });
+            let mut cx = crate::feature::EncodeCx {
+                device,
+                queue,
+                encoder: &mut *encoder,
+                target: Some(hdr),
+                target_format: crate::postprocess::HDR_FORMAT,
+                depth: Some(depth),
+                size,
+            };
+            f.grab(&mut cx);
+        }
+    }
+
+    /// A texture a feature wrote, by its target id (`tap_texture`'s last
+    /// stop, #1741).
+    pub(super) fn feature_target(&self, id: &str) -> Option<wgpu::Texture> {
+        self.features
+            .list
+            .iter()
+            .flat_map(|f| f.targets())
+            .find(|(t, _)| *t == id)
+            .map(|(_, texture)| texture)
     }
 
     /// What each feature starts once the frame is submitted.
@@ -1106,6 +1170,13 @@ mod tests {
         fn camera(&mut self, _: &CameraCx<'_>) {}
         fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
         fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+        fn grab(&self, _: &mut EncodeCx<'_>) {}
+        fn draws_at(&self, _: Place) -> bool {
+            false
+        }
+        fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+            Vec::new()
+        }
         fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
             false
         }
@@ -1199,7 +1270,6 @@ mod tests {
             [
                 Slot::Kind(0),
                 Slot::Grass,
-                Slot::Water,
                 Slot::Layer(L::OpaqueStatic),
                 Slot::Placed {
                     feature: 1,

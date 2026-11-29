@@ -708,6 +708,16 @@ impl RenderFeature for RigFeature {
         false
     }
 
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    fn draws_at(&self, _: Place) -> bool {
+        false
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
     }

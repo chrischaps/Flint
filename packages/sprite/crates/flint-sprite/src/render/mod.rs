@@ -360,6 +360,17 @@ impl RenderFeature for SpriteFeature {
         }
     }
 
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    /// Its place lists its draws, so what it draws this frame is `listed`'s
+    fn draws_at(&self, _: Place) -> bool {
+        true
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn listed(&self, _: Place, list: &mut dyn FnMut(Listed)) -> bool {
         for step in &self.steps {
             list(match *step {

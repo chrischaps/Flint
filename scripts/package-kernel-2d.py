@@ -45,7 +45,7 @@ REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLAYTEST = REPO / "tests" / "fixtures" / "packages" / "kernel-2d.playtest.txt"
 # What the 2d template writes itself (ADR 0138 decision 7): out, and in
-TEMPLATE_FALSE = ["physics", "first-person", "rig", "particles", "terrain", "panels"]
+TEMPLATE_FALSE = ["physics", "first-person", "rig", "particles", "terrain", "panels", "ocean"]
 TEMPLATE_IN = ["sprite"]
 
 failures = []
