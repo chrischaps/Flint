@@ -33,6 +33,7 @@ pub mod gen;
 /// writes with it too)
 pub use flint_package::cli::gif as gif_writer;
 pub mod glyph_preview;
+pub mod golden_lists;
 pub mod golden_sheet;
 pub mod init;
 pub mod look;

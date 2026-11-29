@@ -51,20 +51,20 @@ pub struct UsedArgs {
 
 /// One place a package is used.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Use {
+pub(crate) struct Use {
     /// The file, from the project root.
-    file: String,
+    pub(crate) file: String,
     /// `component`, `archetype`, `scene table`, `script module`, `spec`.
-    kind: &'static str,
-    item: String,
+    pub(crate) kind: &'static str,
+    pub(crate) item: String,
 }
 
 /// What the scan found for one package.
 #[derive(Debug, Default)]
-struct Found {
-    uses: BTreeSet<Use>,
+pub(crate) struct Found {
+    pub(crate) uses: BTreeSet<Use>,
     /// The found packages that require it.
-    required_by: BTreeSet<String>,
+    pub(crate) required_by: BTreeSet<String>,
 }
 
 pub fn run(args: UsedArgs) -> Result<()> {
@@ -84,8 +84,10 @@ pub fn run(args: UsedArgs) -> Result<()> {
     output::emit(&answer(&project, &packages, &found, written.as_ref()))
 }
 
-/// Every package the files reach, by name, the kernel left out.
-fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, Found> {
+/// Every package the files reach, by name, the kernel left out. The
+/// goldens' placement check reads it for the files one case reaches
+/// (`golden_lists`, #1745).
+pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeMap<String, Found> {
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let add = |kind: Kind, item: &str, file: &str, found: &mut BTreeMap<String, Found>| {
         let Some(p) = packages.owner(kind, item) else {
