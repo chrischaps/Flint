@@ -290,6 +290,10 @@ fn dx12_compiler(backends: wgpu::Backends) -> wgpu::Dx12Compiler {
         return wgpu::Dx12Compiler::Fxc;
     }
     let (shaders, compiler) = decide_dx12();
+    if matches!(shaders, Dx12Shaders::StaticDxc { .. }) {
+        // Before the instance makes its compiler, which takes the store (#1355)
+        crate::dxil_cache::install();
+    }
     *LAST_DX12.lock().unwrap() = Some(shaders);
     compiler
 }
@@ -400,6 +404,9 @@ pub async fn request_adapter(
     }?;
 
     let info = adapter.get_info();
+    if info.backend == wgpu::Backend::Dx12 {
+        crate::dxil_cache::set_adapter(&info);
+    }
     tracing::info!(
         "GPU adapter: {}, driver: {} {}",
         adapter_line(&info),

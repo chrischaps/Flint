@@ -23,6 +23,7 @@ mod bounds_shapes;
 mod camera;
 mod context;
 mod debug;
+pub mod dxil_cache;
 pub mod entity_style;
 pub mod feature;
 #[cfg(feature = "test-support")]

@@ -60,8 +60,27 @@ pub unsafe extern "system" fn DxcCreateInstance(
         return E_FAIL;
     }
     // SAFETY: the caller's guarantees, passed on
-    unsafe { ffi::DxcCreateInstance(rclsid, riid, ppv) }
+    let hr = unsafe { ffi::DxcCreateInstance(rclsid, riid, ppv) };
+    // DXC's compiler, asked for as wgpu-hal asks: behind the DXIL cache
+    // when a host set a store (#1355), else DXC's own object
+    // SAFETY: the caller's GUID pointers; `*ppv` is what DXC just wrote
+    unsafe {
+        if hr >= 0
+            && !ppv.is_null()
+            && !(*ppv).is_null()
+            && *rclsid.cast::<GUID>() == CLSID_DxcCompiler
+            && *riid.cast::<GUID>() == <IDxcCompiler3 as Interface>::IID
+        {
+            *ppv = cache::wrap_compiler(*ppv);
+        }
+    }
+    hr
 }
+
+pub mod cache;
+
+use windows::core::{Interface, GUID};
+use windows::Win32::Graphics::Direct3D::Dxc::{CLSID_DxcCompiler, IDxcCompiler3};
 
 const DLL_PROCESS_ATTACH: u32 = 1;
 
