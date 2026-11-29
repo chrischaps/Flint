@@ -11,7 +11,8 @@
 use super::*;
 use crate::grass_pipeline::{
     check_grass_mask_patch, grass_cull_padding, grass_cull_planes, grass_dispatch_window,
-    GrassComputeUniforms, GrassCountReadback, GrassDrawArgs, GrassRenderUniforms,
+    shadow_blades, GrassComputeUniforms, GrassCountReadback, GrassDrawArgs, GrassDrawArgsPair,
+    GrassRenderUniforms,
 };
 
 /// What the grass draws from: every field the renderer had as `grass_*`.
@@ -730,7 +731,11 @@ impl SceneRenderer {
         let Some(draw_args) = &self.grass.draw_args_buffer else {
             return;
         };
-        queue.write_buffer_counted(draw_args, 0, bytemuck::bytes_of(&GrassDrawArgs::RESET));
+        queue.write_buffer_counted(
+            draw_args,
+            0,
+            bytemuck::bytes_of(&GrassDrawArgsPair::reset(config.blades)),
+        );
 
         // Only the blades in view are drawn. The planes are pushed out by the
         // tallest blade, and with shadows on by how far its shadow reaches,
@@ -771,8 +776,12 @@ impl SceneRenderer {
             // ground map's in its cells (ADR 0098)
             height_at_corners: !self.grass.on_ground as u32,
             group_count,
-            _pad1: 0,
-            _pad2: 0,
+            lod_distance: config.lod_distance,
+            lod_falloff: flint_geometry::grass::LOD_FALLOFF,
+            patch_size: config.patch_size,
+            patchiness: config.patchiness.clamp(0.0, 1.0),
+            _pad1: 0.0,
+            _pad2: 0.0,
             frustum_planes,
         };
 
@@ -785,6 +794,16 @@ impl SceneRenderer {
             let d = config.wind_direction;
             let len = (d[0] * d[0] + d[2] * d[2]).sqrt().max(0.001);
             [d[0] / len, d[1], d[2] / len]
+        };
+
+        // Metres a pixel covers a metre away, which keeps a far blade from
+        // being drawn thinner than one. An orthographic view has no such
+        // rate (a blade is the same size at any distance), so none is kept.
+        let pixel_size = if camera.orthographic {
+            0.0
+        } else {
+            let pixels_high = self.scene_size().1.max(1) as f32;
+            2.0 * (camera.fov.to_radians() * 0.5).tan() / pixels_high
         };
 
         // A comb with no swing is none at all, and the shader skips it.
@@ -807,8 +826,23 @@ impl SceneRenderer {
             color_dry: config.color_dry,
             dry_amount: config.dry_amount,
             entity_count: self.grass.entity_count,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            blades: config.blades as f32,
+            // A share of the room between tufts, in metres
+            tuft_radius: config.spread * spacing * 0.62,
+            taper: config.blade_taper,
+            curve: config.blade_curve,
+            lean: config.blade_lean,
+            soft_shading: config.soft_shading,
+            root_shade: config.root_shade,
+            translucency: config.translucency,
+            gloss: config.gloss,
+            color_bands: config.color_bands as f32,
+            shadow_distance: config.shadow_distance.max(0.0),
+            camera_pos: [camera.position.x, camera.position.y, camera.position.z],
+            pixel_size,
+            gust_size: config.gust_size,
+            tone_variation: config.tone_variation,
+            shadow_blades: shadow_blades(config.blades) as f32,
             _pad2: 0.0,
             wooze_leaving: wooze.leaving,
             wooze_arriving: wooze.arriving,
@@ -848,12 +882,13 @@ impl SceneRenderer {
     }
 }
 
-/// The grass draw's indirect arguments (ADR 0092): the compute pass writes
-/// the instance count, and the draws read the buffer as `INDIRECT`.
+/// The grass draws' indirect arguments (ADR 0092), the main pass's and then
+/// the shadow cascades' (#1788): the compute pass writes the instance count
+/// into both, and the draws read the buffer as `INDIRECT`.
 fn create_grass_draw_args_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
         label: Some("Grass Draw Args"),
-        contents: bytemuck::bytes_of(&GrassDrawArgs::RESET),
+        contents: bytemuck::bytes_of(&GrassDrawArgsPair::reset(1)),
         usage: wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::INDIRECT
             | wgpu::BufferUsages::COPY_SRC

@@ -59,7 +59,7 @@ impl RenderPhase {
     }
 }
 
-/// Shadow cascades the grass casts into: the nearest ones.
+/// The most shadow cascades the grass casts into: the nearest ones.
 const GRASS_SHADOW_CASCADES: usize = 2;
 
 /// What the main pass's selector keeps between the items of a layer, so it
@@ -675,7 +675,7 @@ impl SceneRenderer {
         &self,
         pass: &mut crate::frame_capture::LoggedPass,
         layers: &[ShadowLayerDraw],
-        grass_casts: bool,
+        grass_cascades: usize,
     ) {
         pass.writes(&["shadow_map"]);
         let woozy_pass = self
@@ -689,7 +689,7 @@ impl SceneRenderer {
             logged.pass.ran = true;
             logged.writes(&["shadow_map"]);
             logged.render_pass(SHADOW_PASS_LABELS[layer]);
-            if grass_casts && layer < GRASS_SHADOW_CASCADES {
+            if layer < grass_cascades {
                 logged.pass.also.push("Grass".into());
             }
             // The features placed in the shadow layers (ADR 0141)
@@ -873,10 +873,27 @@ impl SceneRenderer {
         shadow_pass.ensure_draw_capacity(device, draw_uniforms.len() as u32);
         shadow_pass.write_draw_uniforms(queue, &draw_uniforms, &draw_wooze);
 
-        // Grass casts into the nearest two cascades, each through a view
+        // Grass casts into the nearest cascades, each through a view
         // buffer and bind group kept across frames (#139; they were made
-        // per cascade per frame).
-        let grass_casts = self.grass.drawing && self.pipelines.grass.is_some();
+        // per cascade per frame). Its shadows reach `shadow_distance` from
+        // the camera, so it casts into no cascade that starts past that,
+        // and into none when that is 0 (#1788).
+        let grass_cascades = {
+            let reach = self
+                .grass
+                .config
+                .as_ref()
+                .map_or(0.0, |c| c.shadow_distance);
+            let splits = shadow_pass.shadow_uniforms().cascade_splits;
+            if !(self.grass.drawing && self.pipelines.grass.is_some()) || reach <= 0.0 {
+                0
+            } else {
+                1 + (1..GRASS_SHADOW_CASCADES)
+                    .take_while(|&cascade| splits[cascade - 1] < reach)
+                    .count()
+            }
+        };
+        let grass_casts = grass_cascades > 0;
         if grass_casts {
             while self.grass.shadow_binds.len() < GRASS_SHADOW_CASCADES {
                 let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
@@ -979,8 +996,8 @@ impl SceneRenderer {
                     }
                 }
 
-                // Render grass into shadow cascade (nearest 2 only)
-                if grass_casts && cascade < GRASS_SHADOW_CASCADES {
+                // Render grass into shadow cascade (the nearest it reaches)
+                if cascade < grass_cascades {
                     if let (Some(gp), Some(render_bg), Some(instance_bg), Some(args)) = (
                         &self.pipelines.grass,
                         &self.grass.render_uniform_bind_group,
@@ -996,12 +1013,17 @@ impl SceneRenderer {
                         pass.set_bind_group(2, &gp.shadow_dummy_bind_group, &[]);
                         pass.set_bind_group(3, instance_bg, &[]);
                         pass.set_vertex_buffer(0, gp.blade_vertex_buffer.slice(..));
+                        // A shadow's own indices and arguments: fewer
+                        // blades a tuft, a triangle each (#1788)
                         pass.set_index_buffer(
-                            gp.blade_index_buffer.slice(..),
+                            gp.shadow_index_buffer.slice(..),
                             wgpu::IndexFormat::Uint16,
                         );
                         // The count is the compute pass's (ADR 0092)
-                        pass.draw_indexed_indirect(args, 0);
+                        pass.draw_indexed_indirect(
+                            args,
+                            crate::grass_pipeline::GrassDrawArgsPair::SHADOW_OFFSET,
+                        );
                         grass_group.close(&mut pass);
                     }
                 }
@@ -1043,7 +1065,7 @@ impl SceneRenderer {
             }
         }
         if let Some(pass) = logged {
-            self.log_shadow_layers(pass, &layers, grass_casts);
+            self.log_shadow_layers(pass, &layers, grass_cascades);
         }
     }
 

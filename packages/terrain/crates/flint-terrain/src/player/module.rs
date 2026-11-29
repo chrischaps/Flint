@@ -48,9 +48,9 @@ impl ScriptModule for TerrainModule {
         )
         .returns(Array, "the field names, as a scene file writes them")
         .run(|_call, ()| -> rhai::Array {
-            super::LIVE_FIELDS
-                .iter()
-                .map(|f| rhai::Dynamic::from(f.to_string()))
+            super::live_fields()
+                .into_iter()
+                .map(rhai::Dynamic::from)
                 .collect()
         });
     }

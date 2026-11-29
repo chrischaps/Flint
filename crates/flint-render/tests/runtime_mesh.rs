@@ -1262,7 +1262,227 @@ fn grass_stands_on_the_blend_of_a_ground_maps_heights() {
             (y - want).abs() < 1e-3,
             "a blade at ({x}, {z}) stands at {y}, the ground is at {want}"
         );
+        // ...and holds the ground's slope there (#1788), which its blades
+        // stand on and the field is lit by: the plane's, a texel in from
+        // where the heights hold level
+        if x.abs() < inner - CELL && z.abs() < inner - CELL {
+            let [rise_x, rise_z] = blade.slope();
+            assert!(
+                (rise_x - 0.3).abs() < 0.02 && (rise_z - 0.2).abs() < 0.02,
+                "a blade at ({x}, {z}) holds the slope ({rise_x}, {rise_z})"
+            );
+        }
     }
+}
+
+/// A level 120 m square of full grass round the origin.
+fn wide_meadow() -> flint_render::GrassGround<'static> {
+    flint_render::GrassGround {
+        origin: [-60.0, -60.0],
+        size: [120.0, 120.0],
+        mask: &[255],
+        mask_width: 1,
+        mask_height: 1,
+        scale_by_mask: false,
+        height: flint_render::GrassHeight::Flat(0.0),
+    }
+}
+
+fn distance_from(camera: &Camera, at: [f32; 3]) -> f32 {
+    let d = [
+        at[0] - camera.position.x,
+        at[1] - camera.position.y,
+        at[2] - camera.position.z,
+    ];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Past `lod_distance` the tufts thin out as `GrassConfig::lod_keep` says,
+/// evenly, and each one left is drawn wider by one over the share kept, so
+/// the field's cover holds while its triangles fall (#1788). Before it
+/// every tuft is there at its own width.
+#[test]
+fn tufts_thin_with_distance_and_the_ones_left_widen() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    if !renderer.has_grass_pipeline() {
+        eprintln!("no compute grass on this adapter; skipping");
+        return;
+    }
+    // Straight down from 30 m: the ground under the camera is 30 m away,
+    // and 25 m out it is 39 m away
+    let camera = Camera {
+        position: flint_core::Vec3::new(0.0, 30.0, 0.0),
+        target: flint_core::Vec3::new(0.0, 0.0, 0.0),
+        up: flint_core::Vec3::new(0.0, 0.0, -1.0),
+        fov: 90.0,
+        ..Camera::default()
+    };
+    const DENSITY: f32 = 16.0;
+    const REACH: f32 = 25.0;
+    let thinning = flint_terrain::GrassConfig {
+        enabled: true,
+        density: DENSITY,
+        lod_distance: 15.0,
+        max_distance: 80.0,
+        fade_start: 70.0,
+        ..flint_terrain::GrassConfig::default()
+    };
+    let in_reach = |blade: &flint_render::GrassInstanceGpu| {
+        let [x, _, z] = blade.position;
+        (x * x + z * z).sqrt() < REACH
+    };
+    let mut grow = |config: &flint_terrain::GrassConfig| {
+        renderer
+            .set_grass_ground(gpu.device, gpu.queue, config, &wide_meadow())
+            .unwrap();
+        gpu.frame(&mut renderer, &FlintWorld::new(), &camera);
+        let blades = renderer.read_grass_blades(gpu.device, gpu.queue);
+        assert!(
+            blades.len() as u32 <= config.instance_capacity(120.0, 120.0),
+            "{} tufts outran the buffer's {}",
+            blades.len(),
+            config.instance_capacity(120.0, 120.0)
+        );
+        blades
+    };
+
+    // Never thinned: every cell's tuft, each at its own width
+    let never = flint_terrain::GrassConfig {
+        lod_distance: 0.0,
+        ..thinning.clone()
+    };
+    let all = grow(&never);
+    let whole = all.iter().filter(|b| in_reach(b)).count() as f32;
+    let disc = std::f32::consts::PI * REACH * REACH;
+    assert!(
+        (whole - DENSITY * disc).abs() < DENSITY * disc * 0.03,
+        "{whole} tufts in the disc, {} cells",
+        DENSITY * disc
+    );
+    for blade in &all {
+        assert!((blade.width - 1.0).abs() < 1e-4, "{} wide", blade.width);
+        assert_eq!(blade.far(), 0.0);
+    }
+
+    // Thinned: each tuft says how far gone it is and is as much wider
+    let thinned = grow(&thinning);
+    let mut widest = 0.0f32;
+    for blade in &thinned {
+        let keep = thinning.lod_keep(distance_from(&camera, blade.position));
+        assert!(keep < 1.0, "nothing here is nearer than the LOD distance");
+        assert!(
+            (blade.far() - (1.0 - keep)).abs() < 0.01,
+            "a tuft kept at {keep} says it is {} gone",
+            blade.far()
+        );
+        // Whole, it is 1 / keep wide; still growing in, no less than 0.6 of that
+        let full = 1.0 / keep;
+        assert!(
+            blade.width <= full + 1e-3 && blade.width >= full * 0.6 - 1e-3,
+            "a tuft kept at {keep} is {} wide",
+            blade.width
+        );
+        assert!(blade.height > 0.0);
+        widest = widest.max(blade.width);
+    }
+    assert!(widest > 2.0, "the far tufts are no wider ({widest})");
+
+    // ...and as many are left as the rule keeps: the share at each cell's
+    // distance, summed over the disc
+    let step = 0.25f32;
+    let mut expected = 0.0f32;
+    let mut x = -REACH;
+    while x < REACH {
+        let mut z = -REACH;
+        while z < REACH {
+            let (cx, cz) = (x + step * 0.5, z + step * 0.5);
+            if (cx * cx + cz * cz).sqrt() < REACH {
+                expected += DENSITY
+                    * step
+                    * step
+                    * thinning.lod_keep(distance_from(&camera, [cx, 0.0, cz]));
+            }
+            z += step;
+        }
+        x += step;
+    }
+    let left = thinned.iter().filter(|b| in_reach(b)).count() as f32;
+    assert!(
+        (left - expected).abs() < expected * 0.05,
+        "{left} tufts left in the disc, the rule keeps {expected}"
+    );
+    assert!(left < whole * 0.5, "{left} of {whole}: barely thinned");
+
+    // Evenly: each quarter of the disc has its quarter of them
+    for (sx, sz) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let quarter = thinned
+            .iter()
+            .filter(|b| in_reach(b) && b.position[0] * sx > 0.0 && b.position[2] * sz > 0.0)
+            .count() as f32;
+        assert!(
+            (quarter - left / 4.0).abs() < left / 4.0 * 0.06,
+            "{quarter} of {left} tufts in one quarter"
+        );
+    }
+}
+
+/// From `fade_start` to `max_distance` a tuft sinks into the ground, so the
+/// field ends without a line or a pop (#1788): its height follows the
+/// distance, and there is none at all past the end.
+#[test]
+fn tufts_sink_into_the_ground_over_the_fade() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    if !renderer.has_grass_pipeline() {
+        eprintln!("no compute grass on this adapter; skipping");
+        return;
+    }
+    // Standing in the field, looking along it
+    let camera = Camera {
+        position: flint_core::Vec3::new(0.0, 2.0, 0.0),
+        target: flint_core::Vec3::new(0.0, 1.0, 40.0),
+        ..Camera::default()
+    };
+    let config = flint_terrain::GrassConfig {
+        enabled: true,
+        density: 8.0,
+        // Neither thinned nor varied: the fade is all that sizes a tuft
+        lod_distance: 0.0,
+        height_variation: 0.0,
+        fade_start: 20.0,
+        max_distance: 40.0,
+        ..flint_terrain::GrassConfig::default()
+    };
+    renderer
+        .set_grass_ground(gpu.device, gpu.queue, &config, &wide_meadow())
+        .unwrap();
+    gpu.frame(&mut renderer, &FlintWorld::new(), &camera);
+    let blades = renderer.read_grass_blades(gpu.device, gpu.queue);
+    assert!(blades.len() > 500, "only {} tufts grew", blades.len());
+
+    let (mut near, mut sinking, mut nearly_gone) = (0, 0, 0);
+    for blade in &blades {
+        let away = distance_from(&camera, blade.position);
+        assert!(away < 40.0, "a tuft {away} m away, past the grass's end");
+        let t = ((away - 20.0) / 20.0).clamp(0.0, 1.0);
+        let standing = 1.0 - t * t * (3.0 - 2.0 * t);
+        assert!(
+            (blade.height - config.blade_height * standing).abs() < 2e-3,
+            "a tuft {away} m away is {} tall, the fade says {}",
+            blade.height,
+            config.blade_height * standing
+        );
+        match away {
+            a if a <= 20.0 => near += 1,
+            a if a > 36.0 => nearly_gone += 1,
+            _ => sinking += 1,
+        }
+    }
+    assert!(
+        near > 100 && sinking > 100 && nearly_gone > 20,
+        "{near} near, {sinking} sinking, {nearly_gone} nearly gone"
+    );
 }
 
 #[test]

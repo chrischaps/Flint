@@ -120,6 +120,15 @@ mod tests {
             held += 1;
         }
         assert!(held >= 27, "only {held} described defaults found");
+        // Every grass key a reader takes is a field here (#1788), so
+        // `flint render --set`, `flint schema` and `flint check` know it
+        for field in GrassConfig::fields() {
+            let described = fields
+                .get(&field)
+                .and_then(|f| f["description"].as_str())
+                .unwrap_or_else(|| panic!("the schema has no `{field}`"));
+            assert!(described.contains("(default "), "{field}: {described}");
+        }
     }
 
     #[test]
@@ -171,7 +180,7 @@ mod tests {
             assert_eq!(terrain.heightmap_path, "h.png");
             let grass = GrassConfig::from_component(&world.view(id, comp::TERRAIN), false);
             assert!(grass.enabled);
-            assert_eq!(grass.density, 8.0);
+            assert_eq!(grass.density, 16.0);
             assert_eq!(grass.color_tip, GrassConfig::default().color_tip);
         }
         let said: Vec<String> = world
