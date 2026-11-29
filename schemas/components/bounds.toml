@@ -1,6 +1,9 @@
 [component.bounds]
-description = "Axis-aligned bounding box"
+description = "Axis-aligned bounding box. An entity with `bounds` and nothing else to draw (no model, sprite or other mesh) is drawn as it: the box, or with `shape` the sphere, capsule or cylinder that fills it"
 
 [component.bounds.fields]
 min = { type = "vec3", default = [0, 0, 0] }
 max = { type = "vec3", default = [1, 1, 1] }
+# No default: one is written into the component at load, and an unsaid
+# shape is the box (the reader's fallback).
+shape = { type = "enum", values = ["box", "sphere", "capsule", "cylinder"], description = "What a drawn `bounds` is drawn as, filling the box between `min` and `max` in the entity's own frame, at its scale. `sphere`: the ellipsoid touching all six faces (a sphere when the box is a cube). `capsule`: upright along Y, `max - min` end to end on Y, its girth the box's x and z. `cylinder`: upright along Y, flat ends. Each is the `collider` of the same shape whose `size` is the box's (`[diameter, height, _]` for a capsule or cylinder), centred on the box as the collider is, so a jointed body at unit scale draws as its collider with no model. Unset: box" }
