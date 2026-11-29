@@ -10,8 +10,9 @@
 //! (`apply_impulse`, `set_velocity`, `set_velocity_2d` and the rest, #1761)
 //! is a module command marked `before_steps` (#1648), which the package's
 //! subsystem takes before the frame's fixed steps and physics applies at
-//! the next step's sync-in. Enabled in every scene of a run with the
-//! package.
+//! the next step's sync-in. `set_gravity` (#1774) is one too, and
+//! `get_gravity` reads the world's as the last step pulled. Enabled in
+//! every scene of a run with the package.
 
 use crate::{EntityRaycastHit, LayerMask, PhysicsSystem, Push};
 use flint_core::components as comp;
@@ -36,6 +37,12 @@ pub struct BodyPush {
     pub entity: flint_core::EntityId,
     pub push: Push,
 }
+
+/// A script's `set_gravity` (#1774): the world's new gravity, metres a
+/// second a second, which the subsystem takes before the frame's steps and
+/// hands to [`PhysicsSystem::set_gravity`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetGravity(pub [f32; 3]);
 
 /// Queue `push` for this frame's steps, named for the function that asked.
 fn queue_push(call: &mut Call, function: &'static str, entity: flint_core::EntityId, push: Push) {
@@ -349,6 +356,45 @@ fn declare_physics(m: &mut Module<'_>) {
     declare_moves(m);
     declare_joints(m);
     declare_pushes(m);
+    declare_gravity(m);
+}
+
+/// The world's gravity (#1774): the scene's `[physics] gravity` over the
+/// project's over Earth's, which a script changes for the rest of the scene.
+fn declare_gravity(m: &mut Module<'_>) {
+    m.func(
+        "set_gravity",
+        "Set the world's gravity (metres a second a second, world space) from the next physics step, for the rest of the scene: `set_gravity(0.0, -1.62, 0.0)` is the Moon, a sideways pull tips a hall. Every body is woken to feel it, and a character controller falls by its y. The next scene starts from its own `[physics] gravity` again.",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .run(|call, (x, y, z)| {
+        let g = vec3(x, y, z);
+        if g.iter().any(|v| !v.is_finite()) {
+            return Err(call.error(format!("set_gravity: {g:?} is not three finite numbers")));
+        }
+        call.ctx().commands.push(ScriptCommand::Module(
+            ModuleCommand::new("set_gravity", SetGravity(g)).before_steps(),
+        ));
+        Ok(())
+    });
+
+    m.func(
+        "get_gravity",
+        "The world's gravity in metres a second a second, as the last physics step pulled (a `set_gravity` this frame reads back from the next frame).",
+    )
+    .returns(
+        MapKind,
+        "#{x, y, z}: the scene's `[physics] gravity`, else the project's, else #{x: 0, y: -9.81, z: 0}, until a script sets it; () with no physics",
+    )
+    .run(|call, ()| {
+        let g = physics(call).map(|p| {
+            let g = p.gravity();
+            [g.x, g.y, g.z]
+        });
+        xyz(g, 1.0)
+    });
 }
 
 /// A body's motion from a script (#1761): pushes queued for this frame's

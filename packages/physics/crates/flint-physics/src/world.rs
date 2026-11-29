@@ -48,8 +48,10 @@ pub struct PhysicsWorld {
 }
 
 impl PhysicsWorld {
-    /// Create a new physics world with standard gravity
+    /// Create a new physics world with Earth's gravity
+    /// ([`EARTH`](crate::gravity::EARTH); a scene's entry sets its own, #1774)
     pub fn new() -> Self {
+        let [gx, gy, gz] = crate::gravity::EARTH;
         let (collision_send, collision_recv) = crossbeam::channel::unbounded();
         let (contact_force_send, contact_force_recv) = crossbeam::channel::unbounded();
         let event_handler = ChannelEventCollector::new(collision_send, contact_force_send);
@@ -58,7 +60,7 @@ impl PhysicsWorld {
         Self {
             rigid_body_set: RigidBodySet::new(),
             collider_set: ColliderSet::new(),
-            gravity: vector![0.0, -9.81, 0.0],
+            gravity: vector![gx, gy, gz],
             integration_parameters: {
                 // One solver substep with four internal iterations. Rapier's
                 // default TGS profile substeps dynamic bodies but solves each
