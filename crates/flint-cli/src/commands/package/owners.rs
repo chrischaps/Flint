@@ -598,6 +598,7 @@ fn the_inventory_sees_the_whole_tree() {
         ("audio", "audio"),
         ("music", "music"),
         ("panels", "panels"),
+        ("ocean", "ocean"),
     ] {
         let built = package == "engine" || crate::commands::absent::built_with(package);
         assert_eq!(

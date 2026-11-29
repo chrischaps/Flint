@@ -245,6 +245,10 @@ flint-terrain = { path = "packages/terrain/crates/flint-terrain", default-featur
 # The panels package (#1739): comic panels, the kernel's view composer;
 # `player` registers it with the subsystem and the `panels` module
 flint-panels = { path = "packages/panels/crates/flint-panels", default-features = false }
+# The ocean package (#1741): the sea and water bodies; `render` its render
+# feature, `player` registers it with the subsystem and the `ocean` module,
+# `physics` the hulls' solver velocities
+flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

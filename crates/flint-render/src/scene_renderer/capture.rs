@@ -289,23 +289,9 @@ impl SceneRenderer {
             "msaa_color" | "msaa_depth" => {
                 return Err("multisampled: its resolve is read");
             }
-            "ocean_grab_color" => {
-                return self
-                    .water
-                    .grab
-                    .color
-                    .as_ref()
-                    .map(|(t, _)| t.clone())
-                    .ok_or("no grab");
-            }
-            "ocean_grab_depth" => {
-                return self
-                    .water
-                    .grab
-                    .depth
-                    .as_ref()
-                    .map(|(t, _)| t.clone())
-                    .ok_or("no grab");
+            // A render feature's own (#1741: the ocean's grab copies)
+            id if self.feature_target(id).is_some() => {
+                return self.feature_target(id).ok_or("no feature target");
             }
             // A replay's overdraw view (#1203)
             "overdraw_count" => {

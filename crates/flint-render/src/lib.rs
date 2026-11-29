@@ -48,7 +48,6 @@ pub mod look;
 pub mod look_fade;
 pub mod model_loader;
 pub mod motion_hold;
-pub(crate) mod ocean_pipeline;
 pub mod orbit_controller;
 pub mod palette;
 pub mod pass_knobs;
@@ -78,7 +77,6 @@ pub(crate) mod terrain_pipeline;
 mod texture_cache;
 mod trusted_shader;
 pub mod view_composer;
-pub mod water_body;
 pub mod wgsl;
 mod wgsl_sources;
 mod wooze_pipeline;
@@ -107,7 +105,6 @@ pub use gpu_wait::{gpu_wait_timeout, wait_for_gpu};
 pub use grass_pipeline::{GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu};
 pub use ground_fog::GroundFog;
 pub use headless::HeadlessContext;
-pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
@@ -135,7 +132,6 @@ pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};
 pub use texture_cache::{memoize_mip_chains, open_image, TextureCache, KEPT_TEXTURE_LABEL};
 pub use trusted_shader::TrustedShader;
-pub use water_body::{river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex};
 pub use wooze_pipeline::{ShallowWoozeDraw, WAVELENGTH_MIN};
 /// How far a world line's ends are pulled toward the eye, as a share of
 /// their distance (ADR 0083), so a line or text lying on a surface
@@ -285,22 +281,6 @@ mod tests {
     fn terrain_shader_wgsl_parses() {
         let source = crate::wgsl_sources::TERRAIN;
         naga::front::wgsl::parse_str(source).expect("terrain_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn ocean_shader_wgsl_parses_and_validates() {
-        // Validated too: a failure here would otherwise only show as the
-        // pipeline's catch_unwind quietly turning the ocean (and every water
-        // body) off.
-        let source = crate::wgsl_sources::OCEAN;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("ocean_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("ocean_shader.wgsl failed validation");
     }
 
     #[test]

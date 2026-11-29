@@ -33,8 +33,6 @@ components = [
     "interactable", "camera_tuning", "screen_anchor", "ui_fill", "ui_text",
     "sprite", "parallax", "spline", "spline_mesh",
     "motion_hold",
-    # ocean
-    "ocean", "ocean_contact", "water_body",
     # grass
     "grass_ground",
     # stylize
@@ -55,8 +53,6 @@ script_modules = [
     "draw_world", "ui", "screen_ui", "touch", "sprite", "view",
     "post_process", "quality", "test", "expression", "chunk", "spline",
     "field",
-    # ocean
-    "ocean",
     # stylize
     "style", "style_field",
 ]

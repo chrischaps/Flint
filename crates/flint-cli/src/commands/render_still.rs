@@ -284,9 +284,10 @@ pub(super) fn render_still(
     // The frame's inputs, and the world read into the draw lists (#739);
     // the particles lent to their package's render feature (#1738)
     {
+        let mode = legacy_render_mode(args);
         let mut inputs = FrameInputs {
             world_lines: view_lines,
-            ..still_inputs(args, &camera, time)
+            ..still_inputs(args, &camera, time, mode.as_ref())
         };
         if let Some(p) = particle_sim.as_deref() {
             p.lend(&mut inputs.features);
@@ -373,10 +374,11 @@ pub(super) fn render_still(
             if let Some((wanted, armed)) = dump {
                 // What the still was prepared with: the core's fields and
                 // each render feature's section (#1737)
+                let mode = legacy_render_mode(args);
                 let inputs = {
                     let mut inputs = FrameInputs {
                         world_lines: view_lines,
-                        ..still_inputs(args, &camera, time)
+                        ..still_inputs(args, &camera, time, mode.as_ref())
                     };
                     if let Some(p) = particle_sim.as_deref() {
                         p.lend(&mut inputs.features);

@@ -269,7 +269,14 @@ impl SceneRenderer {
                 .scaled_depth
                 .as_ref()
                 .map_or(0, |d| bytes_of(&d.texture))
-            + self.water.grab_bytes();
+            // The render features' own (#1741: the ocean's grab copies)
+            + self
+                .features
+                .list
+                .iter()
+                .flat_map(|f| f.targets())
+                .map(|(_, t)| bytes_of(&t))
+                .sum::<u64>();
         let mesh_buffers = self.mesh_cache.buffer_bytes()
             + self
                 .box_mesh_cache

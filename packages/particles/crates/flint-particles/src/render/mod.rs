@@ -223,6 +223,16 @@ impl RenderFeature for ParticlesFeature {
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
 
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    fn draws_at(&self, _: Place) -> bool {
+        false
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         if self.bind_shared(cx.pass).is_none() {
             return;

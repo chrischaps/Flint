@@ -228,9 +228,9 @@ impl DrawItem {
 }
 
 /// The groups the list is kept in, in the order the main pass draws them
-/// (the main pass draws other things between them: grass and the ocean
-/// after the terrain, the grid after the billboards, 2D sprites before the
-/// blended statics).
+/// (the main pass draws other things between them: grass after the
+/// terrain, a feature's water after the ground, the grid after the
+/// billboards, 2D sprites before the blended statics).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     Terrain,
@@ -301,12 +301,10 @@ pub(super) enum Slot {
     Kind(u16),
     /// The grass, after the terrain (Ground 20).
     Grass,
-    /// The ocean and water bodies (Water 10).
-    Water,
     /// The 2D sprite batches (Sprites 10).
     Sprites,
-    /// A feature's draw at a scene band that is no item (ADR 0141's
-    /// grass and ocean, once they move).
+    /// A feature's draw at a scene band that is no item: the ocean
+    /// package's water (#1741), and grass once it moves.
     Placed {
         feature: u16,
         band: crate::feature::Band,
@@ -318,6 +316,8 @@ pub(super) enum Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Ground,
+    /// A feature's water, after the ground and before the opaque meshes,
+    /// read through the refraction grab when one is asked (#1741).
     Water,
     /// The opaque meshes and the billboards; the grid goes after them.
     Opaque,
@@ -326,10 +326,9 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 10] = [
+pub(super) const CORE_ORDER: [(Stage, Slot); 9] = [
     (Stage::Ground, Slot::Layer(Layer::Terrain)),
     (Stage::Ground, Slot::Grass),
-    (Stage::Water, Slot::Water),
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
     (Stage::Opaque, Slot::Layer(Layer::OpaqueSkinned)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
@@ -404,7 +403,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => &self.layers[layer.index()],
             Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
-            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => &[],
+            Slot::Grass | Slot::Sprites | Slot::Placed { .. } => &[],
         }
     }
 
@@ -412,7 +411,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
             Slot::Kind(k) => self.kinds.get_mut(k as usize),
-            Slot::Grass | Slot::Water | Slot::Sprites | Slot::Placed { .. } => None,
+            Slot::Grass | Slot::Sprites | Slot::Placed { .. } => None,
         }
     }
 
@@ -476,7 +475,7 @@ impl DrawList {
                     n += sprites;
                 }
                 // Not counted: the description lists them as the pass's `also`
-                Slot::Grass | Slot::Water | Slot::Placed { .. } => {}
+                Slot::Grass | Slot::Placed { .. } => {}
                 Slot::Layer(_) | Slot::Kind(_) => {
                     for item in self.slot_mut(slot).into_iter().flatten() {
                         if item.drawn() && counts(item) {

@@ -197,6 +197,7 @@ impl Template {
                 "particles = false      # emitters and effects: delete to get particles back\n",
                 "terrain = false        # heightmap ground: delete to get terrain back\n",
                 "panels = false         # comic panels, the frame as a page of views: delete to get panels back\n",
+                "ocean = false          # the sea, lakes and rivers: delete to get water back\n",
             ),
             _ => "",
         }
@@ -754,6 +755,7 @@ mod tests {
             off,
             [
                 "first-person",
+                "ocean",
                 "panels",
                 "particles",
                 "physics",
@@ -761,7 +763,7 @@ mod tests {
                 "terrain"
             ]
         );
-        assert_eq!(two_d.len(), 6, "{two_d:?}");
+        assert_eq!(two_d.len(), 7, "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
             let manifest = std::fs::read_to_string(packages.join(name).join("package.toml"))

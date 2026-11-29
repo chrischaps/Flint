@@ -678,6 +678,7 @@ impl Stage {
             .style_time
             .or(args.clock.grain_time)
             .map(f64::from);
+        let legacy_mode = legacy_render_mode(args);
         let mut inputs = FrameInputs {
             time: t,
             dt: self.style_dt,
@@ -689,13 +690,13 @@ impl Stage {
             boil: self.pinned_boil,
             pixels_per_point: self.pixels_per_point,
             view_2d: self.view_2d,
-            // The deprecated render mode's sea (#746), a script's or the flag's
-            ocean_tint: self
-                .mode_shim
-                .ocean_tint()
-                .or_else(|| legacy_render_mode(args).and_then(|m| m.ocean_tint())),
             ..Default::default()
         };
+        // The deprecated render mode (#746), a script's or the flag's, lent
+        // to the render features (the ocean package's sea, #1741)
+        if let Some(mode) = self.mode_shim.shown().or(legacy_mode.as_ref()) {
+            inputs.features.give(mode);
+        }
         // The game's boil, shallow wooze and woozy grass, as the player's
         let on = self.renderer.post_process_config().boil_on;
         self.game.frame_inputs(&self.camera, on, &mut inputs);

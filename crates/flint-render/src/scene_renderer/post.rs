@@ -486,11 +486,11 @@ impl SceneRenderer {
     }
 
     /// The post time styles, grain and the tear read this frame: the
-    /// `ocean_time` clock wrapped as [`motion_hold::post_time`]
+    /// look clock wrapped as [`motion_hold::post_time`]
     /// (crate::motion_hold::post_time) does, held to the start of its tick
     /// under a whole-frame `[post_process] motion_hold` (#405).
     pub fn post_time(&self) -> f32 {
-        let time = crate::motion_hold::post_time(self.ocean_time);
+        let time = crate::motion_hold::post_time(self.look_clock);
         crate::motion_hold::held_time(time, self.postprocess_config.motion_hold)
     }
 

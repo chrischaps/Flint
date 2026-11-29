@@ -19,9 +19,10 @@
 //! | [`PlaceAt`] | where in the frame it records, a closed list ([`Place`]) | once |
 //! | [`build_pipelines`](RenderFeature::build_pipelines) | every pipeline it bakes the sample count into | `ScenePipelines::build`: at the build and every `set_msaa` |
 //! | [`bind_scene`](RenderFeature::bind_scene) | a scene's load | `SceneRenderer::bind_scene` |
-//! | [`prepare`](RenderFeature::prepare) | the frame's input ([`FeatureInputs`]) and the world, into its draw items | `SceneRenderer::prepare` |
+//! | [`prepare`](RenderFeature::prepare) | the frame's input ([`FeatureInputs`]) and the world, into its draw items; it may ask for the refraction grab ([`PrepareCx::ask_grab`]) | `SceneRenderer::prepare` |
 //! | [`camera`](RenderFeature::camera) | a camera's uniforms | each `encode_to` (each comic panel) |
-//! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass | at the place |
+//! | [`encode`](RenderFeature::encode) / [`draw`](RenderFeature::draw) | its places, on the frame's encoder or inside a pass ([`draws_at`](RenderFeature::draws_at) says whether an in-pass one draws this frame) | at the place |
+//! | [`targets`](RenderFeature::targets) | the textures it writes, by id, for a frame's description and its capture (#1741) | a described or captured frame |
 //! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
 //! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
 //! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737), and its files under `replay/<name>/` ([`InputFiles`], #1738) | a frame a host keeps, a replay |
@@ -109,6 +110,25 @@ pub trait RenderFeature: Any + Send {
     /// ocean). Its items are drawn by [`draw_items`](Self::draw_items).
     fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>);
 
+    /// Record the refraction grab ([`Place::Grab`], #1741) into `cx`'s
+    /// encoder, between the scene pass's halves. A shared borrow, as the
+    /// scene pass's draws are (the frame holds its targets while it
+    /// records); what it needs at the view's size it makes at
+    /// [`camera`](Self::camera), which runs first.
+    fn grab(&self, cx: &mut EncodeCx<'_>);
+
+    /// Whether it draws at the in-pass place `place` this frame (#1741):
+    /// asked before [`draw`](Self::draw), whose debug group isn't opened
+    /// for a place that draws nothing, and by the frame's description,
+    /// which lists a place that draws among its pass's `also`.
+    fn draws_at(&self, place: Place) -> bool;
+
+    /// The textures it writes that a frame's description names and its
+    /// capture reads (#1741), each by its target id (the ocean's
+    /// `ocean_grab_color`): what its places' `writes` say. Asked only of a
+    /// frame described or captured, and for the renderer's GPU memory.
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)>;
+
     /// Draw its `items`, all of one kind and in the list's order, in a pass
     /// that draws them itself: the scene pass, at the kind's band, and the
     /// veils for a kind whose [`coverage`](KindAnswers::coverage) is `Own`.
@@ -189,6 +209,16 @@ pub enum Place {
     /// After the scene pass and its tap, before the fog veil and the style
     /// passes.
     AfterScene,
+    /// The refraction grab (#1741, ADR 0141 section 14): on the encoder,
+    /// between the scene pass's opaque part and its `Water` band, on a
+    /// frame a feature asked for it ([`PrepareCx::ask_grab`]) and the HDR
+    /// chain draws. The core splits the pass and resolves MSAA's depth
+    /// first, then calls [`RenderFeature::grab`]: [`EncodeCx::target`] is
+    /// the scene's single-sample HDR colour so far and [`EncodeCx::depth`]
+    /// its depth, which the feature copies into what its water reads.
+    /// Inside the `Scene` part: not timed, and its label names the render
+    /// pass it begins.
+    Grab,
     /// Over the finished frame, after the post chain and the depth upscale,
     /// where world lines draw ([`EncodeCx::target`] is the surface).
     OverFrame,
@@ -198,7 +228,7 @@ impl Place {
     /// Whether it records on the encoder rather than inside a pass.
     pub fn on_encoder(self) -> bool {
         match self {
-            Place::BeforeShadows | Place::AfterScene | Place::OverFrame => true,
+            Place::BeforeShadows | Place::AfterScene | Place::Grab | Place::OverFrame => true,
             Place::InShadows | Place::Scene(_) => false,
         }
     }
@@ -213,7 +243,9 @@ impl Place {
 pub enum Band {
     /// First, before opaque meshes: terrain (10), grass (20).
     Ground(u8),
-    /// The ocean phase: the ocean and water bodies (10).
+    /// The water phase, after the opaque scene: the ocean package's sea
+    /// and water bodies (10). A feature here may read the refraction grab
+    /// ([`Place::Grab`]), which splits the scene pass before this band.
     Water(u8),
     /// After the opaque static meshes, before billboards: skinned (10).
     Opaque(u8),
@@ -257,11 +289,11 @@ impl Band {
 /// The ranks the core still draws at itself, and what draws there: the
 /// features ADR 0141's moves take out of flint-render, one per PR. A move
 /// takes its rank with it.
-/// Particles took theirs, `Blended(30)`, with them (#1738).
-pub const RESERVED_RANKS: [(Band, &str); 7] = [
+/// Particles took theirs, `Blended(30)`, with them (#1738), and the water
+/// `Water(10)` (#1741).
+pub const RESERVED_RANKS: [(Band, &str); 6] = [
     (Band::Ground(10), "heightmap chunks"),
     (Band::Ground(20), "grass"),
-    (Band::Water(10), "the ocean"),
     (Band::Opaque(10), "opaque skinned meshes"),
     (Band::Sprites(10), "2D sprites"),
     (Band::Blended(10), "blended skinned meshes"),
@@ -552,7 +584,12 @@ pub struct PrepareCx<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub layouts: FeatureLayouts<'a>,
+    /// The frame's look clock in seconds (#1741): `FrameInputs::look_time`,
+    /// else `time`. The sky, the post chain's time and the ocean's waves
+    /// run on it.
+    pub time: f64,
     pub(crate) sink: crate::scene_renderer::ItemSink<'a>,
+    pub(crate) grab: &'a mut bool,
 }
 
 impl PrepareCx<'_> {
@@ -562,11 +599,23 @@ impl PrepareCx<'_> {
     pub fn push(&mut self, kind: KindId, item: FeatureItem) {
         self.sink.push(kind, item);
     }
+
+    /// Ask for the refraction grab this frame (#1741): the scene pass
+    /// splits before the `Water` band and the feature's [`Place::Grab`]
+    /// records between, when the frame draws through the HDR chain in a
+    /// shaded view ([`CameraCx::grab`] says whether it will).
+    pub fn ask_grab(&mut self) {
+        *self.grab = true;
+    }
 }
 
 /// A camera's uniforms, at each `encode_to`.
 pub struct CameraCx<'a> {
+    /// For what a view keeps at its size (the ocean's grab copies).
+    pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
+    /// The scene's size in pixels ([`EncodeCx::size`]).
+    pub size: (u32, u32),
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     pub right: [f32; 3],
@@ -575,6 +624,26 @@ pub struct CameraCx<'a> {
     pub debug_mode: u32,
     /// Whether a shader tonemaps itself (1: no HDR chain).
     pub tonemapping: u32,
+    /// The frame's look clock ([`PrepareCx::time`]).
+    pub time: f64,
+    /// The camera's near and far planes.
+    pub near: f32,
+    pub far: f32,
+    /// Whether the refraction grab ([`Place::Grab`]) runs this frame: a
+    /// feature asked, and the frame draws through the HDR chain, shaded.
+    pub grab: bool,
+    /// The procedural sky's colours, which a surface reflects (#1741), and
+    /// whether that sky draws this frame (a texture skybox or none: not).
+    pub sky: SkyColours,
+    pub sky_active: bool,
+}
+
+/// The procedural sky's gradient (the `sky` component's), linear RGBA.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyColours {
+    pub zenith: [f32; 4],
+    pub horizon: [f32; 4],
+    pub haze: [f32; 4],
 }
 
 /// An encoder place's recording.
@@ -582,12 +651,16 @@ pub struct EncodeCx<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
-    /// At [`Place::OverFrame`]: the finished frame, in [`target_format`](Self::target_format).
+    /// At [`Place::OverFrame`]: the finished frame, in [`target_format`](Self::target_format);
+    /// at [`Place::Grab`]: the scene's HDR colour so far ([`crate::HDR_FORMAT`]).
     pub target: Option<&'a wgpu::TextureView>,
     pub target_format: wgpu::TextureFormat,
-    /// The frame's single-sample depth: the scene's at `AfterScene`, the
-    /// surface's at `OverFrame`; `None` before the shadows.
+    /// The frame's single-sample depth: the scene's at `AfterScene` and
+    /// `Grab`, the surface's at `OverFrame`; `None` before the shadows.
     pub depth: Option<&'a wgpu::TextureView>,
+    /// The scene's size in pixels: the HDR chain's (render scale applied),
+    /// else the surface's.
+    pub size: (u32, u32),
 }
 
 /// A pass a feature draws into: its place's or its items'.
@@ -620,7 +693,8 @@ pub enum InputSection<'a> {
     /// no `features`): the frame's inputs as the core's fields held them
     /// (`inputs.frame`), and what else `inputs.json` held then (particles'
     /// top-level `particles`, #1738), for a feature that moved out of one
-    /// (the ocean's `ocean_tint`, grass's `grass_time`) to read them from.
+    /// (the ocean's `ocean_tint` and `contact_velocities`, #1741; grass's
+    /// `grass_time`) to read them from.
     /// ADR 0141 section 9 keeps it until a version removes it.
     Legacy(&'a crate::frame_replay::ReplayInputs),
 }

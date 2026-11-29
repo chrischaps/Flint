@@ -649,7 +649,8 @@ impl PhysicsSystem {
     /// A dynamic body's linear velocity in m/s, what the solver moved it
     /// with. `None` for a kinematic or fixed body, or an entity with none:
     /// those move by their transforms, which a reader differences itself.
-    /// The ocean's contact foam takes it (#749).
+    /// The ocean package's contact foam takes it (#749, its `[with.physics]`
+    /// part since #1741).
     pub fn dynamic_velocity(&self, entity_id: EntityId) -> Option<[f32; 3]> {
         let body_handle = self.sync.body_map.get(&entity_id)?;
         let body = self.physics_world.get_rigid_body(*body_handle)?;

@@ -970,14 +970,24 @@ impl DebugViewRun {
 }
 
 /// A still's frame inputs at post time `time` (#739): its grass at rest
-/// whatever the post time, `--pixels-per-point`, and the capture's 2D view.
-fn still_inputs(args: &RenderArgs, camera: &Camera, time: f64) -> FrameInputs<'static> {
-    FrameInputs {
+/// whatever the post time, `--pixels-per-point`, and the capture's 2D view;
+/// and the deprecated `--render-mode` (`legacy_render_mode`), lent to the
+/// render features (the ocean package's sea takes its tint, #1741).
+fn still_inputs<'a>(
+    args: &RenderArgs,
+    camera: &Camera,
+    time: f64,
+    mode: Option<&'a flint_render::render_mode::RenderMode>,
+) -> FrameInputs<'a> {
+    let mut inputs = FrameInputs {
         time,
         grass_time: Some(0.0),
         pixels_per_point: args.out.pixels_per_point.unwrap_or(1.0),
         view_2d: capture_view_2d(camera),
-        ocean_tint: legacy_render_mode(args).and_then(|m| m.ocean_tint()),
         ..Default::default()
+    };
+    if let Some(mode) = mode {
+        inputs.features.give(mode);
     }
+    inputs
 }

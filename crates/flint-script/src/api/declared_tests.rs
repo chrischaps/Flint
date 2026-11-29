@@ -515,9 +515,8 @@ fn the_last_modules_take_ints_for_numbers_and_whole_floats_for_ints() {
     // #1622 (its module's own tests hold them)
     assert_eq!(ints.len(), 3, "{ints:?}");
     assert_eq!(ints, floats);
-    // Pure reads take ints too
-    let h: f64 = eval(&engine, &mut world, "ocean_height(0, 0)").unwrap();
-    assert_eq!(h, 0.0);
+    // Pure reads take ints too (`ocean_height` was the case until it moved
+    // to the ocean package, #1741)
     let gap: rhai::Dynamic = eval(
         &engine,
         &mut world,
@@ -668,7 +667,6 @@ fn the_last_modules_are_declared_under_their_subsystems() {
     for (module, name, arity) in [
         ("quality", "set_quality", 1),
         ("quality", "set_quality", 2),
-        ("ocean", "ocean_normal", 2),
         ("spline", "spline_sample_at", 2),
         ("style", "tween_style_param", 5),
         ("style", "set_look", 1),

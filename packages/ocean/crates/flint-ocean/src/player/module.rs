@@ -1,16 +1,19 @@
 //! The `ocean` module: the scene ocean's surface, sampled from the same
-//! Gerstner spectrum the renderer displaces vertices with
+//! Gerstner spectrum the ocean's render feature displaces vertices with
 //! (`flint_geometry::ocean` is the one source, and `total_time` is the clock
-//! the player hands the renderer as its ocean time). ADR 0116.
+//! the player hands the renderer as its look clock). ADR 0116. The ocean
+//! package's since #1741 (it was flint-script's): enabled in every scene the
+//! package is in, by its subsystem.
 //!
 //! The spectrum is cached, and made again only when the `ocean`
 //! component's parameters change. Without an ocean every sample is the
 //! flat sea: height 0, velocity 0, normal straight up.
 
-use super::builder::kind::{Map as MapKind, Num};
-use super::builder::ScriptApi;
 use flint_ecs::FlintWorld;
 use flint_geometry::ocean::{OceanParams, WaveSpectrum};
+use flint_script::api::builder::kind::{Map as MapKind, Num};
+use flint_script::api::Module;
+use flint_script::ScriptModule;
 use rhai::{Dynamic, Map};
 use std::sync::{Arc, Mutex};
 
@@ -20,26 +23,48 @@ type SpectrumCache = Arc<Mutex<Option<WaveSpectrum>>>;
 /// The first `ocean` component's parameters, or `None` without one.
 pub(crate) fn scene_ocean(world: &FlintWorld) -> Option<OceanParams> {
     let id = world
-        .entities_with_component(flint_geometry::components::OCEAN)
+        .entities_with_component(crate::components::OCEAN)
         .iter()
         .next()
         .copied()?;
-    let view = world.view(id, flint_geometry::components::OCEAN);
+    let view = world.view(id, crate::components::OCEAN);
     view.exists().then(|| OceanParams::from_component(&view))
 }
 
 /// `f` of the spectrum for `params`, made again only when they changed.
 fn sample<R>(cache: &SpectrumCache, params: &OceanParams, f: impl FnOnce(&WaveSpectrum) -> R) -> R {
-    let mut cached = crate::lock_or_recover(cache);
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
     if cached.as_ref().is_none_or(|s| &s.params != params) {
         *cached = Some(WaveSpectrum::generate(params));
     }
     f(cached.as_ref().expect("made just above"))
 }
 
-pub(crate) fn register(api: &mut ScriptApi) {
+/// The module's name.
+pub const MODULE: &str = "ocean";
+
+/// The `ocean` module, declared by the package and enabled by its
+/// subsystem, which every scene has.
+pub struct OceanModule;
+
+pub static OCEAN_MODULE: OceanModule = OceanModule;
+
+impl ScriptModule for OceanModule {
+    fn name(&self) -> &'static str {
+        MODULE
+    }
+
+    fn enabled_when(&self) -> &'static str {
+        "the ocean package is in the build (every scene)"
+    }
+
+    fn declare(&self, m: &mut Module<'_>) {
+        declare(m);
+    }
+}
+
+fn declare(m: &mut Module<'_>) {
     let cache: SpectrumCache = Arc::new(Mutex::new(None));
-    let mut m = api.module("ocean");
 
     let c = cache.clone();
     m.func(
@@ -99,49 +124,4 @@ pub(crate) fn register(api: &mut ScriptApi) {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::context::WorldScope;
-    use crate::engine::ScriptEngine;
-    use flint_ecs::FlintWorld;
-
-    #[test]
-    fn without_an_ocean_the_sea_is_flat_and_with_one_it_moves() {
-        let engine = ScriptEngine::new();
-        let mut world = FlintWorld::new();
-        let eval = |world: &mut FlintWorld, src: &str| -> rhai::Map {
-            let _scope = WorldScope::new(&engine.ctx, world);
-            engine.rhai_engine().eval(src).unwrap()
-        };
-        let flat = eval(
-            &mut world,
-            "#{ h: ocean_height(3, 4), v: ocean_velocity_y(3.0, 4), n: ocean_normal(3, 4.0) }",
-        );
-        assert_eq!(flat["h"].as_float().unwrap(), 0.0);
-        assert_eq!(flat["v"].as_float().unwrap(), 0.0);
-        let n = flat["n"].clone().cast::<rhai::Map>();
-        assert_eq!(n["y"].as_float().unwrap(), 1.0);
-
-        let sea = world.spawn("sea").unwrap();
-        world
-            .set_field(sea, "ocean", "amplitude", toml::Value::Float(1.0))
-            .unwrap();
-        crate::lock_or_recover(&engine.ctx).total_time = 2.5;
-        let heights: Vec<f64> = (0..8)
-            .map(|i| {
-                eval(&mut world, &format!("#{{ h: ocean_height({}, 0) }}", i * 7))["h"]
-                    .as_float()
-                    .unwrap()
-            })
-            .collect();
-        assert!(
-            heights.iter().any(|h| h.abs() > 1e-4),
-            "a sea with waves: {heights:?}"
-        );
-        // The same point at the same time is the same height: the cached
-        // spectrum is the one made from these parameters
-        let again = eval(&mut world, "#{ h: ocean_height(14, 0) }")["h"]
-            .as_float()
-            .unwrap();
-        assert_eq!(again, heights[2]);
-    }
-}
+mod tests;

@@ -384,7 +384,11 @@ pub struct WorldLineState {
     pub thickness: f32,
 }
 
-/// A host's sea tint over the `ocean` component's (`OceanTint`).
+/// A host's sea tint over the `ocean` component's, as a capture made
+/// before #1741 kept it ([`FrameInputsState::ocean_tint`]): the ocean
+/// package's feature reads it from such a capture
+/// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)), and
+/// writes its own section since.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OceanTintState {
@@ -429,7 +433,12 @@ pub struct FrameInputsState {
     pub world_lines: Vec<WorldLineState>,
     /// What bent the grass, each a position.
     pub grass_benders: Vec<[f32; 3]>,
-    /// Each `ocean_contact` hull's velocity given this frame, by name.
+    /// A capture's before #1741: each `ocean_contact` hull's velocity given
+    /// that frame, by name, and the host's tint over the sea. The ocean
+    /// package's feature reads them from such a capture
+    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy));
+    /// written empty since (its `ocean` section holds them), so a frame
+    /// with no feature keeps its format.
     pub contact_velocities: BTreeMap<String, [f32; 3]>,
     pub ocean_tint: Option<OceanTintState>,
     /// The screen field the game filled (#859), each shape tagged by kind.
@@ -494,24 +503,8 @@ impl FrameInputsState {
                 })
                 .collect(),
             grass_benders: inputs.grass_benders.iter().map(|b| b.position).collect(),
-            contact_velocities: inputs
-                .contact_velocities
-                .iter()
-                .map(|(id, v)| (name(*id), *v))
-                .collect(),
-            ocean_tint: inputs.ocean_tint.map(|t| OceanTintState {
-                amount: t.amount,
-                deep: t.deep,
-                shallow: t.shallow,
-                sss: t.sss,
-                foam: t.foam,
-                sky: t.sky,
-                ramp_steps: t.ramp_steps,
-                band_wobble: t.band_wobble,
-                pools: t.pools,
-                keep_light: t.keep_light,
-                below: t.below,
-            }),
+            contact_velocities: BTreeMap::new(),
+            ocean_tint: None,
             style_field: inputs.style_field.to_vec(),
             features: BTreeMap::new(),
             feature_files: BTreeMap::new(),
@@ -528,7 +521,6 @@ pub struct OwnedFrameInputs {
     pub shallow_wooze: Vec<(flint_core::EntityId, crate::ShallowWoozeDraw)>,
     pub world_lines: Vec<flint_core::world_line::WorldLine>,
     pub grass_benders: Vec<crate::GrassEntityPosition>,
-    pub contact_velocities: Vec<(flint_core::EntityId, [f32; 3])>,
     /// Each render feature's input made again from its section (#1737),
     /// lent by [`inputs`](Self::inputs): empty unless made by
     /// [`SceneRenderer::replay_inputs`](crate::SceneRenderer::replay_inputs).
@@ -568,23 +560,6 @@ impl OwnedFrameInputs {
             },
             world_lines: &self.world_lines,
             grass_benders: &self.grass_benders,
-            contact_velocities: &self.contact_velocities,
-            ocean_tint: s
-                .ocean_tint
-                .as_ref()
-                .map(|t| crate::ocean_pipeline::OceanTint {
-                    amount: t.amount,
-                    deep: t.deep,
-                    shallow: t.shallow,
-                    sss: t.sss,
-                    foam: t.foam,
-                    sky: t.sky,
-                    ramp_steps: t.ramp_steps,
-                    band_wobble: t.band_wobble,
-                    pools: t.pools,
-                    keep_light: t.keep_light,
-                    below: t.below,
-                }),
             draw_controls: None,
             style_field: &s.style_field,
             features,
@@ -620,11 +595,6 @@ impl FrameInputsState {
             .iter()
             .filter_map(|d| Some((id(d.entity.as_deref()?)?, d.draw())))
             .collect();
-        let contact_velocities = self
-            .contact_velocities
-            .iter()
-            .filter_map(|(name, v)| Some((id(name)?, *v)))
-            .collect();
         OwnedFrameInputs {
             state: self.clone(),
             shallow_wooze,
@@ -646,7 +616,6 @@ impl FrameInputsState {
                     _pad: 0.0,
                 })
                 .collect(),
-            contact_velocities,
             features: Vec::new(),
             unknown,
             notes: Vec::new(),
