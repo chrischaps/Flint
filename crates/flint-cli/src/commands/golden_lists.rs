@@ -392,7 +392,7 @@ mod tests {
     /// A GLB with `json` as its JSON chunk and no binary one.
     fn glb(json: &str) -> Vec<u8> {
         let mut chunk = json.as_bytes().to_vec();
-        while chunk.len() % 4 != 0 {
+        while !chunk.len().is_multiple_of(4) {
             chunk.push(b' ');
         }
         let mut out = b"glTF".to_vec();
