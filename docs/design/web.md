@@ -2,7 +2,7 @@
 
 Status: M0 spike (#95), async startup (#99), the vfs (#97), platform shims
 (#100), sound (#101), game bundles (#98), first light (#102),
-[play.chaps.dev](#playchapsdev-103) (#103), [Flint Kart](#flint-kart-104)
+[play.chaps.dev](#playchapsdev-103) (#103; [its own repo](#the-site-leaves-the-engine-1813) since #1813), [Flint Kart](#flint-kart-104)
 (#104), Firefox's frame rate ([#121](#firefoxs-cadence-121)) and phone frame pacing ([#140](#frame-rate-on-phones-140)) done, epic #94. The browser entry runs the real `PlayerApp`: it fetches a game bundle
 with a progress bar, serves every read from it through the vfs, opens the
 WebGPU device without blocking and draws to a page canvas that follows the
@@ -193,12 +193,20 @@ while the vfs left file-reading code dead).
 
 ## play.chaps.dev (#103)
 
+> **Since #1813 the site is its own repo**,
+> [chrischaps/play.chaps.dev](https://github.com/chrischaps/play.chaps.dev).
+> The steps below still run, in that repo's `deploy.yml`, on a Flint
+> checkout at the commit its `games.toml` pins (`[flint] ref`). `games.toml`
+> and `build.py` moved there. Here, `play.yml` became the "Web trial": the
+> player built the same way and Sun Prints exported with it, deploying
+> nothing. See [The site leaves the engine](#the-site-leaves-the-engine-1813).
+
 **One address for every game.** `play.chaps.dev/?game=float` plays SET +
 DRIFT, and the next game is one more `?game=`. A subdomain per game was the
 other choice. One site wins because the player is the same 7 MB of wasm for
 every game, so a visitor who has played one has the engine cached for the
 next. It also needs one DNS record and one Pages site, and a new game is a
-few lines in `tools/play-site/games.toml`, not a new repo.
+few lines in the site's `games.toml`, not a new repo.
 
 **What the site is.** `.github/workflows/play.yml` builds it on every push
 to `main` that touches the player, and on a manual run:
@@ -300,6 +308,38 @@ stood in for by Firefox on Windows with WebGPU turned off, which takes the
 same path. A threaded AudioWorklet build would need cross-origin isolation
 headers, which GitHub Pages can't set (the issue's second risk). #136 mixes
 in an AudioWorklet without them, in a second wasm (see Sound).
+
+
+## The site leaves the engine (#1813)
+
+**Why.** Every game carries Flint as a git subtree, so every byte of this
+repo is in every game (ADR 0122). A richer front page for play.chaps.dev
+(chaps.dev's look, films, more than a list) would have put a website in
+Float, FlintKart and the rest. And `crates/flint-player/index.html` is
+what any `flint export web` ships, so a curated front page there would
+have been every exporter's.
+
+**What moved.** `tools/play-site/games.toml` and `build.py` went to
+chrischaps/play.chaps.dev, with the Pages deploy and the custom domain.
+`games.toml` gained `[flint] ref`, a Flint commit pinned the way each game
+is, so an engine push can't change the site either. Its front page (Astro,
+chaps.dev's palette) is at `/`, and the exported player is at `play/`.
+
+**What stayed.** The player, its doorway, and `flint export web`. Also Sun
+Prints (`tools/play-site/sunprint/`), which the site packs as a `path`
+game from its Flint checkout, and `play.yml`, now a trial that builds the
+player and exports Sun Prints at every engine commit. That keeps the
+browser path tested between pin moves. The site's own weekly run builds
+every game against Flint `main` without deploying.
+
+**`--home`.** For the player at `play/` to hand over to a front page, `flint
+export web --home <url>` writes `home` into `games.json`. With several games
+listed and none named, the doorway goes there instead of drawing its own
+list, and `quit_game()` goes back there. An `?embed=1` iframe keeps the
+player's own list. Only a path or an http(s) URL is allowed, since the page
+navigates to it. The old addresses (`/?game=float`, and chaps.dev's
+`/?game=<id>&embed=1` iframes) are the front page's to forward: its first
+script sends any `game`, `bundle`, `scene` or `embed` query on to `play/`.
 
 ## flint export web (#106)
 
