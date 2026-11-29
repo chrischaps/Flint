@@ -155,13 +155,37 @@ fn book_tables() -> Option<BTreeSet<String>> {
     Some(named)
 }
 
+/// Engine tables that are open (declare no fields), and why. An open table's
+/// schema checks nothing, so each names what checks it instead. An entry that
+/// is no table, or declares fields now, fails, so the list can't go stale.
+const OPEN_TABLES: &[(&str, &str)] = &[(
+    "field",
+    "each field under it is a table the scene names (#1014); \
+     flint_core::field::SceneFields checks their keys and zones, as `bad-field`",
+)];
+
 /// The registry loads them from `scene/`, with no lint, and each declares
-/// fields (none is open: an open table checks nothing).
+/// fields but for [`OPEN_TABLES`] (an open table checks nothing).
 #[test]
 fn the_registry_loads_the_engine_tables_clean() {
     let registry = engine_registry();
+    for (name, _) in OPEN_TABLES {
+        let table = registry
+            .get_table(name)
+            .unwrap_or_else(|| panic!("OPEN_TABLES: `{name}` is no scene table"));
+        assert!(
+            table.is_open(),
+            "OPEN_TABLES: `{name}` declares fields now: take it off the list"
+        );
+    }
     for table in registry.tables() {
-        assert!(!table.is_open(), "`{}` declares no fields", table.name);
+        let exempt = OPEN_TABLES.iter().any(|(name, _)| *name == table.name);
+        assert!(
+            exempt || !table.is_open(),
+            "`{}` declares no fields: an open table checks nothing; declare them, or \
+             name it in OPEN_TABLES with what checks it",
+            table.name
+        );
         assert!(table.description.is_some(), "`{}`", table.name);
         for (name, field) in &table.fields {
             assert!(
