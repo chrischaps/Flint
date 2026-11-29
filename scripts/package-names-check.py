@@ -243,15 +243,7 @@ RENDERER_WORDS = {
         "loader reports, not the package",
     ),
     ("crates/flint-render/src/frame_replay.rs", "grass"): (
-        {"grass_benders", "grass_time", "grass_wooze", "GRASS_GROUND"},
-        _LEGACY + "; and `GRASS_GROUND`, replay's fresh-only note that a grass mask "
-        "may have been repainted, which #1882 gives to the grass package",
-    ),
-    ("crates/flint-render/src/frame_replay.rs", "terrain"): (
-        {"TERRAIN"},
-        "replay's fresh-only note that a terrain may have been edited at run time "
-        "(the flint-core `terrain` exception above), which #1882 gives to the "
-        "terrain package",
+        {"grass_benders", "grass_time", "grass_wooze"}, _LEGACY,
     ),
     ("crates/flint-render/src/frame_replay.rs", "ocean"): (
         {"OceanTintState", "ocean_tint"}, _LEGACY,
