@@ -475,6 +475,7 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 Kind::Flag => &has_flag,
                 Kind::Spec => &has_spec,
                 Kind::Field => &has_field,
+                Kind::ModelPart => &|i| flint_core::package::MODEL_PARTS.contains(&i),
                 _ => &|i| declared.get(&kind).is_some_and(|s| s.contains(i)),
             };
             for item in p.provides.of(kind) {
