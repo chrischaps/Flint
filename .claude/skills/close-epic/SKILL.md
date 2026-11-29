@@ -47,10 +47,10 @@ Don't fix them inside the close-out. Release the epic's claim with a comment lis
 
 Once every box holds:
 
-- **The milestone presentation** the epic asks for (most do: "a presentation for the whole milestone"). One page for the whole feature, built from the evidence of step 2: the story of what a user can now do, end to end, with real captures. Link each sub-issue's own presentation for the detail.
+- **The milestone presentation** the epic asks for (most do: "a presentation for the whole milestone"). One page for the whole feature, built from the evidence of step 2: the story of what a user can now do, end to end, with real captures, embedded in the page so it is one file. Save it where every presentation goes, `~/OneDrive/Documents/Presentations/<project>/<date> - <title>.html` (not a claude.ai Artifact; see next-issue step 6), and link each sub-issue's own presentation for the detail.
 - **A Vault note** for the milestone: what it does, what close-out found, and what the next agent should know.
 
-Then tick each box on the epic (`gh issue edit <epic> --body-file …`), post a closing comment with the evidence per box and the presentation link, and close it:
+Then tick each box on the epic (`gh issue edit <epic> --body-file …`), post a closing comment with the evidence per box and the presentation's path, and close it:
 
 ```bash
 gh issue close <epic> --reason completed
