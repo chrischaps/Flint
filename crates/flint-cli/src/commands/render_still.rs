@@ -247,18 +247,17 @@ pub(super) fn render_still(
     // at a given --particle-time is reproducible run to run.
     // The particles package's system (#1622): `render` refused
     // --particle-time already in a flint without it
-    let mut particle_sim: Option<Box<dyn flint_render::ParticleSource>> = None;
+    let mut particle_sim: Option<Box<dyn flint_package::particles::ParticleSource>> = None;
     if let (Some(seconds), Some(point)) = (args.clock.particle_time, particles()) {
         let mut particles = (point.new)();
         let project = &config.project;
         particles
             .load(project, &args.scene, &world)
             .context("Failed to initialize particles")?;
-        flint_render::load_scene_particle_textures(
+        particles.load_textures(
             &mut renderer,
             &ctx.device,
             &ctx.queue,
-            &particles.texture_names(),
             project,
             Path::new(&args.scene).parent().unwrap_or(Path::new(".")),
         );
@@ -282,18 +281,18 @@ pub(super) fn render_still(
         .map(DebugViewRun::lines)
         .unwrap_or_default();
 
-    // The frame's inputs, and the world read into the draw lists (#739)
-    let particle_draws = particle_sim.as_ref().map(|p| p.draw_data());
-    renderer.prepare(
-        &ctx.device,
-        &ctx.queue,
-        &world,
-        &FrameInputs {
-            particles: particle_draws.as_deref(),
+    // The frame's inputs, and the world read into the draw lists (#739);
+    // the particles lent to their package's render feature (#1738)
+    {
+        let mut inputs = FrameInputs {
             world_lines: view_lines,
             ..still_inputs(args, &camera, time)
-        },
-    );
+        };
+        if let Some(p) = particle_sim.as_deref() {
+            p.lend(&mut inputs.features);
+        }
+        renderer.prepare(&ctx.device, &ctx.queue, &world, &inputs);
+    }
 
     // GPU timing: the same frame many times, each pass's spread (#292)
     if let Some(frames) = args.measure.gpu_time {
@@ -374,14 +373,16 @@ pub(super) fn render_still(
             if let Some((wanted, armed)) = dump {
                 // What the still was prepared with: the core's fields and
                 // each render feature's section (#1737)
-                let inputs = renderer.frame_inputs_state(
-                    &FrameInputs {
-                        particles: particle_draws.as_deref(),
+                let inputs = {
+                    let mut inputs = FrameInputs {
                         world_lines: view_lines,
                         ..still_inputs(args, &camera, time)
-                    },
-                    &world,
-                );
+                    };
+                    if let Some(p) = particle_sim.as_deref() {
+                        p.lend(&mut inputs.features);
+                    }
+                    renderer.frame_inputs_state(&inputs, &world)
+                };
                 let said = crate::commands::render_frame_dump::write(
                     armed,
                     ctx,
@@ -394,10 +395,7 @@ pub(super) fn render_still(
                         written_by: "flint render",
                         notes: Vec::new(),
                     },
-                    Some(crate::commands::render_frame_dump::ReplayFacts {
-                        inputs,
-                        particles: particle_sim.as_deref(),
-                    }),
+                    Some(crate::commands::render_frame_dump::ReplayFacts { inputs }),
                 )?;
                 for line in said {
                     say!("{line}");

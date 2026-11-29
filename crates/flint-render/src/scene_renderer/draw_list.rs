@@ -35,8 +35,6 @@ pub(super) enum Draw {
     /// Chunk `n` of the bound terrain (`TerrainRenderer::draws`), which
     /// `bind_scene` loads once a scene rather than every extraction.
     Terrain(u32),
-    /// Draw `n` of the frame's particle upload (`particle_draws`).
-    Particles(u32),
     /// A render feature's draw (ADR 0141, #1736): what every pass does
     /// with it is its kind's answers (`FeatureDraw::answers`).
     Feature(crate::feature::FeatureDraw),
@@ -52,7 +50,6 @@ impl Draw {
             Draw::Echo(_) => "Echo",
             Draw::Billboard(_) => "Billboard",
             Draw::Terrain(_) => "Terrain chunk",
-            Draw::Particles(_) => "Particles",
             Draw::Feature(d) => d.answers.name,
         }
     }
@@ -65,7 +62,7 @@ pub enum Blend {
     /// only cuts them out.
     Opaque,
     Alpha,
-    /// A particle's colour already multiplied by its alpha.
+    /// A colour already multiplied by its alpha (a particle's).
     Premultiplied,
     Additive,
     Multiply,
@@ -81,17 +78,6 @@ impl Blend {
             (true, BlendMode::Alpha) => Blend::Alpha,
             (true, BlendMode::Additive) => Blend::Additive,
             (true, BlendMode::Multiply) => Blend::Multiply,
-        }
-    }
-
-    /// A particle emitter's.
-    pub fn of_particles(mode: crate::particles::ParticleBlendMode) -> Self {
-        use crate::particles::ParticleBlendMode as P;
-        match mode {
-            P::Alpha => Blend::Alpha,
-            P::Premultiplied => Blend::Premultiplied,
-            P::Additive => Blend::Additive,
-            P::Multiply => Blend::Multiply,
         }
     }
 
@@ -181,7 +167,6 @@ impl DrawItem {
             Draw::Skinned(_) => Layer::BlendedSkinned,
             Draw::Billboard(_) => Layer::Billboard,
             Draw::Echo(_) => Layer::Echo,
-            Draw::Particles(_) => Layer::Particles,
             Draw::Feature(d) => return Slot::Kind(d.slot),
         })
     }
@@ -259,8 +244,6 @@ pub(super) enum Layer {
     /// Sorted back to front by their entity's origin for each camera; an
     /// entity's echoes keep their order (farthest from now first).
     Echo,
-    /// In the order the particle upload sorted them.
-    Particles,
 }
 
 impl Layer {
@@ -274,11 +257,10 @@ impl Layer {
             Layer::BlendedStatic => "Blended static",
             Layer::BlendedSkinned => "Blended skinned",
             Layer::Echo => "Echoes",
-            Layer::Particles => "Particles",
         }
     }
 
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 7;
     pub const ALL: [Layer; Layer::COUNT] = [
         Layer::Terrain,
         Layer::OpaqueStatic,
@@ -287,7 +269,6 @@ impl Layer {
         Layer::BlendedStatic,
         Layer::BlendedSkinned,
         Layer::Echo,
-        Layer::Particles,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -295,11 +276,10 @@ impl Layer {
     }
 
     /// Whether extraction fills it. Terrain items follow the bound
-    /// terrain and particle items the particle upload, so a frame's
-    /// extraction leaves those two be.
+    /// terrain, so a frame's extraction leaves them be.
     fn extracted(self) -> bool {
         match self {
-            Layer::Terrain | Layer::Particles => false,
+            Layer::Terrain => false,
             Layer::OpaqueStatic
             | Layer::OpaqueSkinned
             | Layer::Billboard
@@ -346,7 +326,7 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 11] = [
+pub(super) const CORE_ORDER: [(Stage, Slot); 10] = [
     (Stage::Ground, Slot::Layer(Layer::Terrain)),
     (Stage::Ground, Slot::Grass),
     (Stage::Water, Slot::Water),
@@ -357,7 +337,6 @@ pub(super) const CORE_ORDER: [(Stage, Slot); 11] = [
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
     (Stage::Blended, Slot::Layer(Layer::BlendedSkinned)),
     (Stage::Blended, Slot::Layer(Layer::Echo)),
-    (Stage::Blended, Slot::Layer(Layer::Particles)),
 ];
 
 /// The frame's draws, a vector a layer and one a feature kind, each kept
@@ -591,7 +570,6 @@ impl DrawList {
         };
         match item.draw {
             Draw::Terrain(n) => label.mark(pass, format_args!("{who} · Terrain chunk {n}")),
-            Draw::Particles(n) => label.mark(pass, format_args!("Particles · draw {n}")),
             Draw::Static(_)
             | Draw::Skinned(_)
             | Draw::Echo(_)
@@ -675,23 +653,6 @@ impl DrawList {
         );
     }
 
-    /// One particle item a particle draw, after an upload.
-    pub fn set_particles<'a>(
-        &mut self,
-        draws: impl Iterator<Item = &'a crate::particle_pipeline::ParticleDrawCall>,
-    ) {
-        let layer = &mut self.layers[Layer::Particles.index()];
-        layer.clear();
-        layer.extend(draws.enumerate().map(|(n, d)| {
-            DrawItem::new(
-                None,
-                Blend::of_particles(d.blend),
-                false,
-                Draw::Particles(n as u32),
-            )
-        }));
-    }
-
     /// Back-to-front order for this camera of the three blended layers,
     /// by squared distance from `camera` (stable, so equally far items keep
     /// their order: an entity's parts, an entity's echoes).
@@ -708,10 +669,7 @@ impl DrawList {
                     Draw::Static(d) => d.sort_depth = distance(origin(&d.model)),
                     Draw::Skinned(d) => d.sort_depth = distance(origin(&d.model)),
                     Draw::Echo(d) => d.sort_depth = distance(d.origin),
-                    Draw::Billboard(_)
-                    | Draw::Terrain(_)
-                    | Draw::Particles(_)
-                    | Draw::Feature(_) => {}
+                    Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
                 }
             }
             // A permutation of the items by their keys, then each item moved
@@ -750,7 +708,6 @@ pub(super) fn echo_order(item: &DrawItem) -> usize {
         | Draw::Skinned(_)
         | Draw::Billboard(_)
         | Draw::Terrain(_)
-        | Draw::Particles(_)
         | Draw::Feature(_) => 0,
     }
 }
@@ -777,7 +734,7 @@ fn sort_depth(item: &DrawItem) -> f32 {
         Draw::Skinned(d) => d.sort_depth,
         Draw::Echo(d) => d.sort_depth,
         Draw::Feature(d) => d.sort_depth,
-        Draw::Billboard(_) | Draw::Terrain(_) | Draw::Particles(_) => 0.0,
+        Draw::Billboard(_) | Draw::Terrain(_) => 0.0,
     }
 }
 
@@ -802,19 +759,12 @@ mod tests {
     }
 
     #[test]
-    fn extraction_leaves_the_terrain_and_particle_items_be() {
+    fn extraction_leaves_the_terrain_items_be() {
         let mut list = DrawList::default();
         list.sync_terrain(3, None);
-        list.push(DrawItem::new(
-            None,
-            Blend::Additive,
-            false,
-            Draw::Particles(0),
-        ));
         list.clear_extracted();
         assert_eq!(list.layer(Layer::Terrain).len(), 3);
-        assert_eq!(list.layer(Layer::Particles).len(), 1);
-        assert_eq!(list.iter().count(), 4);
+        assert_eq!(list.iter().count(), 3);
     }
 
     #[test]

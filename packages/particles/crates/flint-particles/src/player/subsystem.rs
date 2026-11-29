@@ -39,7 +39,7 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
             .initialize(ctx.world)
             .unwrap_or_else(|e| tracing::warn!("Particles init failed: {:?}", e));
         if let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) {
-            flint_render::load_scene_particle_textures(
+            crate::render::load_scene_particle_textures(
                 renderer,
                 device,
                 queue,

@@ -8,13 +8,18 @@ publish = false
 
 [features]
 default = []
+# Its render half (ADR 0141, #1738, `render`): the renderer's particles
+# feature, its pipelines, shader and upload, over flint-render's seam. The
+# `player` and `cli` parts turn it on; without it the crate is the
+# simulation and its plain frame, and links no renderer.
+render = ["dep:flint-render", "dep:wgpu", "dep:serde_json"]
 # Its player part (`player::PACKAGE`): the run's `ParticleSystem` as a
 # resource, its subsystem (loaded at each scene, stepped at
 # `Stage::Animation`), the `particle` script module and the F3 Particles
 # panel at the kernel's `ScenePanels` point. flint-player's generated
 # `particles` feature turns it on.
 player = [
-    "dep:flint-package", "dep:flint-script", "dep:flint-widgets", "dep:rhai",
+    "render", "dep:flint-package", "dep:flint-script", "dep:flint-widgets", "dep:rhai",
     "dep:egui",
 ]
 # Its CLI part (`cli::extensions()`): the effect editor `flint edit
@@ -22,7 +27,7 @@ player = [
 # captures and the scene viewer step. flint-cli's generated `particles`
 # feature turns it on.
 cli = [
-    "dep:flint-package", "dep:flint-viewer", "dep:flint-widgets", "dep:egui",
+    "render", "dep:flint-package", "dep:flint-viewer", "dep:flint-widgets", "dep:egui",
     "dep:anyhow", "dep:clap", "dep:toml_edit", "dep:winit", "dep:wgpu", "dep:image",
 ]
 
@@ -30,11 +35,10 @@ cli = [
 flint-core = { workspace = true }
 flint-ecs = { workspace = true }
 flint-runtime = { workspace = true }
-# The plain data the renderer draws (#1615, ADR 0138 decision 5): the GPU
-# instance, the blend and an emitter's draw are flint-render's types, which
-# this crate builds, and `ParticleSource`, what a host steps (#1622). The
-# allowed direction: a package on the kernel.
-flint-render = { workspace = true }
+# Its render half's seam (#1738, the `render` feature): the allowed
+# direction, a package on the kernel
+flint-render = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 toml = { workspace = true }
 bytemuck = { workspace = true }
 serde = { workspace = true }
@@ -58,6 +62,8 @@ image = { workspace = true, optional = true }
 [dev-dependencies]
 flint-scene = { workspace = true }
 flint-schema = { workspace = true }
+# The render half's shader test (`render::pipeline`)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

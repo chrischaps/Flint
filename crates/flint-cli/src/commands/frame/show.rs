@@ -147,8 +147,7 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "lod_culled_draws": s.lod_culled_draws,
             "skinned_draws": s.skinned_draws,
             "transparent_draws": s.transparent_draws,
-            "particle_draws": s.particle_draws,
-            "particle_instances": s.particle_instances,
+            "kinds": s.kinds,
             "grass_instances": s.grass_instances,
         },
         "passes": {

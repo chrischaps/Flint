@@ -51,8 +51,6 @@ pub mod motion_hold;
 pub(crate) mod ocean_pipeline;
 pub mod orbit_controller;
 pub mod palette;
-pub(crate) mod particle_pipeline;
-pub mod particles;
 pub mod pass_knobs;
 mod pipeline;
 pub mod pipeline_cache;
@@ -111,7 +109,6 @@ pub use ground_fog::GroundFog;
 pub use headless::HeadlessContext;
 pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
-pub use particles::{ParticleBlendMode, ParticleDraw, ParticleInstance, ParticleSource};
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
 pub use postprocess::{post_process_config_from_def, PostProcessConfig, HDR_FORMAT};
@@ -124,11 +121,10 @@ pub use quality::{gpu_info, GpuInfo, QualitySettings, QualityValue};
 pub use render_scale::{clamp_render_scale, scaled_size, MIN_RENDER_SCALE};
 pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
-    load_grass_ground_in, load_scene_grass_ground, load_scene_particle_textures,
-    load_scene_splines, BoundGrass, BoundScene, DrawControls, DrawLimit, DrawTimesRead, FrameHost,
-    FrameInputs, HeldFrameCapture, LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings,
-    RendererConfig, SceneBinding, SceneRenderer, SplineCollider, SteppedPass, TerrainSplat, View2d,
-    DEFAULT_CLEAR_COLOR,
+    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, BoundGrass, BoundScene,
+    DrawControls, DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture,
+    LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
+    SceneRenderer, SplineCollider, SteppedPass, TerrainSplat, View2d, DEFAULT_CLEAR_COLOR,
 };
 /// The most bones one skinned mesh's buffer holds.
 pub use skinned_pipeline::MAX_BONES;
@@ -283,19 +279,6 @@ mod tests {
     fn billboard_shader_wgsl_parses() {
         let source = include_str!("billboard_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("billboard_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn particle_shader_wgsl_parses_and_validates() {
-        let source = crate::wgsl_sources::PARTICLE;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("particle_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("particle_shader.wgsl failed validation");
     }
 
     #[test]

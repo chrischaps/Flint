@@ -217,7 +217,6 @@ impl SceneRenderer {
                 | Draw::Echo(_)
                 | Draw::Billboard(_)
                 | Draw::Terrain(_)
-                | Draw::Particles(_)
                 | Draw::Feature(_) => None,
             };
             let out = lod.is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale));
@@ -245,11 +244,7 @@ impl SceneRenderer {
                         && d.bounds
                             .is_some_and(|(min, max)| !frustum.aabb_visible(min, max))
                 }
-                Draw::Skinned(_)
-                | Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_) => false,
+                Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) | Draw::Terrain(_) => false,
             };
             item.set_camera_culled(out);
         }
@@ -455,11 +450,7 @@ impl SceneRenderer {
                 Draw::Static(d) => !d.is_wireframe,
                 Draw::Skinned(_) => true,
                 // A feature's vertex stage is its own (ADR 0141 section 4)
-                Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_)
-                | Draw::Feature(_) => false,
+                Draw::Echo(_) | Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => false,
             };
             let Some(wooze) = drift(item.entity).filter(|_| woozy) else {
                 continue;
@@ -472,11 +463,7 @@ impl SceneRenderer {
                     any_standard = true;
                 }
                 Draw::Skinned(_) => any_skinned = true,
-                Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_)
-                | Draw::Feature(_) => {}
+                Draw::Echo(_) | Draw::Billboard(_) | Draw::Terrain(_) | Draw::Feature(_) => {}
             }
             item.vertex = VertexStage::Wooze(wooze);
         }

@@ -117,13 +117,18 @@ fn spawn(world: &mut FlintWorld, name: &str, mesh: &str) {
 /// A ground and a slab floating over it, so the slab's shadow and edges
 /// are in the frame.
 fn scene(gpu: &Gpu) -> (SceneRenderer, FlintWorld) {
+    // Particles draw through the particles package's render feature
+    // (#1738), as every host's renderer does
     let mut renderer = SceneRenderer::new_headless(
         gpu.device,
         gpu.queue,
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            features: vec![Box::new(flint_particles::render::ParticlesFeature::new())],
+            ..Default::default()
+        },
     );
     let mut world = FlintWorld::new();
     for (name, (vertices, indices)) in [
@@ -159,26 +164,19 @@ impl Gpu {
         extras: &Extras,
     ) -> Vec<u8> {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        renderer.prepare(
-            self.device,
-            self.queue,
-            world,
-            &flint_render::FrameInputs {
-                shallow_wooze: &extras.shallow,
-                ..Default::default()
-            },
-        );
+        let particles = flint_particles::ParticleFrame::of(&[flint_particles::ParticleDraw {
+            instances: &extras.particles,
+            blend_mode: flint_particles::ParticleBlendMode::Additive,
+            ..Default::default()
+        }]);
+        let mut inputs = flint_render::FrameInputs {
+            shallow_wooze: &extras.shallow,
+            ..Default::default()
+        };
         if !extras.particles.is_empty() {
-            renderer.update_particles(
-                self.device,
-                self.queue,
-                &[flint_render::ParticleDraw {
-                    instances: &extras.particles,
-                    blend_mode: flint_render::ParticleBlendMode::Additive,
-                    ..Default::default()
-                }],
-            );
+            inputs.features.give(&particles);
         }
+        renderer.prepare(self.device, self.queue, world, &inputs);
         renderer.render_to(
             self.device,
             self.queue,
@@ -622,7 +620,7 @@ fn set_material(world: &mut FlintWorld, name: &str, keys: &[(&str, toml::Value)]
 #[derive(Default)]
 struct Extras {
     shallow: Vec<(flint_core::EntityId, flint_render::ShallowWoozeDraw)>,
-    particles: Vec<flint_render::ParticleInstance>,
+    particles: Vec<flint_particles::ParticleInstance>,
 }
 
 fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
@@ -710,8 +708,8 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
         .set_component(sprite_id, "sprite", sprite.into())
         .unwrap();
 
-    let instances: Vec<flint_render::ParticleInstance> = (0..8)
-        .map(|i| flint_render::ParticleInstance {
+    let instances: Vec<flint_particles::ParticleInstance> = (0..8)
+        .map(|i| flint_particles::ParticleInstance {
             pos_size: [i as f32 * 0.4 - 1.6, 1.5, 2.5, 0.4],
             color: [1.0, 0.5, 0.2, 0.8],
             rotation_frame: [0.0, 0.0, 1.0, 1.0],
