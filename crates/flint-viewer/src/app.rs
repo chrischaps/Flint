@@ -598,7 +598,7 @@ fn stage_scene(
                 device,
                 queue,
             },
-            world: &state.world,
+            world: &mut state.world,
             bound: &mut bound,
         },
     );

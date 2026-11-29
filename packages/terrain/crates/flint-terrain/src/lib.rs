@@ -28,6 +28,7 @@ pub mod heightmap;
 #[cfg(feature = "player")]
 pub mod player;
 pub mod procgen;
+pub mod scatter;
 #[cfg(feature = "render")]
 pub mod scene;
 pub mod source;

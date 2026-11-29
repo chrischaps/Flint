@@ -66,7 +66,7 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
 /// The ground reader (#1343): the ground [`bind`] would hand back, for a
 /// host with no renderer (`flint playtest` without `--render`), so its
 /// player stands on the terrain and `terrain_height` answers as in a window.
-pub fn read_ground(ctx: &GroundCtx) -> Option<SceneGround> {
+pub fn read_ground(ctx: &mut GroundCtx) -> Option<SceneGround> {
     crate::scene::read_ground(ctx.world, &ctx.scope.project, &ctx.scope.scene_dir)
 }
 
