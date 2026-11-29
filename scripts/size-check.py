@@ -86,7 +86,7 @@ TREE_BYTES = 107 * MB
 # pages (packages/<name>/docs/, #1563) and docs/' notes and ADRs.
 AREAS = [
     ("book", ("docs/",), 11 * MB),  # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages)
-    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
+    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
     # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it.
     # All source: crates, schemas, styles, scripts, tools
@@ -201,9 +201,18 @@ def is_book(path: str) -> bool:
     return path.startswith("docs/") or (len(parts) > 3 and parts[0] == "packages" and parts[2] == "docs")
 
 
+def is_package_golden(path: str) -> bool:
+    """A package's goldens, their PNGs and scenes, kept in its folder (#1745):
+    tests, as the kernel's list beside crates/flint-cli/tests/golden/ is."""
+    parts = path.split("/")
+    return len(parts) > 3 and parts[0] == "packages" and parts[2] == "goldens"
+
+
 def area_of(path: str) -> str:
     if is_book(path):
         return "book"
+    if is_package_golden(path):
+        return "tests"
     for name, prefixes, _ in AREAS:
         if any(path.startswith(p) for p in prefixes):
             return name
@@ -237,7 +246,7 @@ def check(files: list[Path], names: set[str], report: bool) -> list[str]:
                 f"{p}: a book PNG with an alpha channel; a render's is 255 everywhere, about 8% of the file "
                 f"(python tools/assets/pack_book_images.py {p}: same pixels; a needed alpha: ALPHA_EXCEPTIONS)"
             )
-        if p.startswith(NOT_TEXTURES) or is_book(p):
+        if p.startswith(NOT_TEXTURES) or is_book(p) or is_package_golden(p):
             continue
         textures = []
         if ext in IMAGES:
