@@ -57,6 +57,37 @@ pub(crate) fn register(api: &mut ScriptApi) {
                 .unwrap_or(0.0)
         });
 
+    m.func(
+        "action_vec2",
+        "An axis2d action's push: a stick through its round dead zone and curve.",
+    )
+    .arg("action", Str)
+    .returns(
+        Map,
+        "#{x, y}, length 0 to 1; #{x: action_value, y: 0} for another action",
+    )
+    .run(|call, (action,)| {
+        let input = &call.ctx_ref().input;
+        let (x, y) = input
+            .action_vec2s
+            .get(action.as_str())
+            .copied()
+            .unwrap_or_else(|| {
+                (
+                    input
+                        .action_values
+                        .get(action.as_str())
+                        .copied()
+                        .unwrap_or(0.0),
+                    0.0,
+                )
+            });
+        let mut map = rhai::Map::new();
+        map.insert("x".into(), x.into());
+        map.insert("y".into(), y.into());
+        map
+    });
+
     // ── Devices ──
     m.func(
         "any_input_just_pressed",
