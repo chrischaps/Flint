@@ -1068,6 +1068,11 @@ pub struct CameraCx<'a> {
     /// The camera's near and far planes.
     pub near: f32,
     pub far: f32,
+    /// The renderer's `lod_scale` (the quality key), which every
+    /// [`FeatureLod`] switch is scaled by: with `camera_pos`, which of a
+    /// feature's levels the core kept for this camera (#1861: the terrain
+    /// remembers each chunk's, for its switch margin).
+    pub lod_scale: f32,
     /// Whether the refraction grab ([`Place::Grab`]) runs this frame: a
     /// feature asked, and the frame draws through the HDR chain, shaded.
     pub grab: bool,
