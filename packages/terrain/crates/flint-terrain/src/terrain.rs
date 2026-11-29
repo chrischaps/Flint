@@ -37,6 +37,10 @@ pub struct TerrainConfig {
     pub layer_surfaces: [LayerSurface; 4],
     /// Optional grass rendering configuration
     pub grass: Option<GrassConfig>,
+    /// Distance LOD (#1822): metres from the camera within which a chunk
+    /// draws every vertex; out to twice it every second, past that every
+    /// fourth, each with skirts so no seam opens. 0 draws every chunk whole.
+    pub lod_distance: f32,
 }
 
 /// A splat layer's surface past its colour (#1823): what lets a skier tell
@@ -81,6 +85,7 @@ impl Default for TerrainConfig {
             roughness: 0.85,
             layer_surfaces: Default::default(),
             grass: None,
+            lod_distance: 0.0,
         }
     }
 }
@@ -157,6 +162,7 @@ impl TerrainConfig {
                 }
             }),
             grass: base.grass,
+            lod_distance: view.f32("lod_distance", base.lod_distance),
         }
     }
 
@@ -396,6 +402,7 @@ mod height_grid_tests {
             roughness: 1.0,
             layer_surfaces: Default::default(),
             grass: None,
+            lod_distance: 0.0,
         }
     }
 

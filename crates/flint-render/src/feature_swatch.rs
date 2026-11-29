@@ -201,6 +201,7 @@ impl RenderFeature for Swatch {
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
                 triangles: 0,
+                lod: None,
             },
         );
     }

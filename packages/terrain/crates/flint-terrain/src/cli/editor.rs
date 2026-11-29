@@ -275,6 +275,7 @@ impl TerrainEditApp {
             metallic: self.spec.textures.metallic,
             roughness: self.spec.textures.roughness,
             grass: None,
+            lod_distance: 0.0,
         };
         let terrain = Terrain::generate(&hm, &config);
         let spec_dir = self
@@ -326,6 +327,7 @@ impl TerrainEditApp {
             metallic: self.spec.textures.metallic,
             roughness: self.spec.textures.roughness,
             grass: None,
+            lod_distance: 0.0,
         };
         let terrain = Terrain::generate(&hm, &config);
 

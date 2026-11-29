@@ -196,6 +196,7 @@ impl RenderFeature for ParticlesFeature {
                     bounds: None,
                     // Instanced quads, two triangles each
                     triangles: d.instance_count * 2,
+                    lod: None,
                 },
             );
         }

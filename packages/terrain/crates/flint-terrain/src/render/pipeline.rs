@@ -92,8 +92,9 @@ pub const NORMAL_SAMPLER: u32 = 15;
 /// of their own (ADR 0118's rule).
 pub struct TerrainDrawCall {
     pub vertex_buffer: std::sync::Arc<wgpu::Buffer>,
-    pub index_buffer: std::sync::Arc<wgpu::Buffer>,
-    pub index_count: u32,
+    /// Its levels of detail, finest first (#1822): one, the chunk's own
+    /// triangles, unless the terrain has a `lod_distance`.
+    pub levels: Vec<ChunkLevel>,
     pub transform_buffer: wgpu::Buffer,
     pub transform_bind_group: std::sync::Arc<wgpu::BindGroup>,
     pub model: [[f32; 4]; 4],
@@ -102,8 +103,15 @@ pub struct TerrainDrawCall {
     pub aabb_min: [f32; 3],
     /// World-space AABB maximum corner (chunk local AABB + model translation)
     pub aabb_max: [f32; 3],
+}
+
+/// One level of a chunk (#1822): its triangles, as an index buffer into
+/// the chunk's vertices.
+pub struct ChunkLevel {
+    pub index_buffer: std::sync::Arc<wgpu::Buffer>,
+    pub index_count: u32,
     /// Which of the terrain's chunk shapes (its triangle lists, kept once
-    /// each) this chunk is: where the wireframe views find its edges.
+    /// each) this level is: where the wireframe views find its edges.
     pub shape: usize,
 }
 

@@ -249,6 +249,37 @@ impl TerrainFeature {
         }
     }
 
+    /// Distance LOD for the next load (#1822): a chunk draws whole within
+    /// `metres` of the camera, every second vertex out to twice that and
+    /// every fourth past it, each level hanging skirts so no seam opens
+    /// between neighbours drawn at different levels. The core picks each
+    /// camera's level before the shadow pass, so the shadows cast the level
+    /// the camera sees, and the quality key `lod_scale` scales the
+    /// switches. 0 (the default, and after `clear`) draws every chunk
+    /// whole, as before. Takes effect at the next `load`.
+    pub fn set_lod_distance(&mut self, metres: f32) {
+        self.chunks.lod_distance = if metres.is_finite() {
+            metres.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// The camera distances chunk level `level` of `levels` draws at
+    /// (#1822): the full level within `lod_distance`, each next one out to
+    /// twice the last one's reach, the coarsest to any distance.
+    fn band(&self, level: usize, levels: usize) -> (f32, f32) {
+        let d = self.chunks.lod_distance;
+        let reach = |l: usize| d * (1u32 << l) as f32;
+        let near = if level == 0 { 0.0 } else { reach(level - 1) };
+        let far = if level + 1 == levels {
+            f32::INFINITY
+        } else {
+            reach(level)
+        };
+        (near, far)
+    }
+
     /// Forget the loaded terrain (a scene's teardown, or the next bind).
     pub fn clear(&mut self) {
         self.chunks.clear();
@@ -376,27 +407,44 @@ impl RenderFeature for TerrainFeature {
             }
         }
         let entity = self.chunks.entity;
+        let stride = self.chunks.stride.max(1);
+        // An item a chunk level (#1822): with one level, a chunk's item at
+        // every distance, as before; with more, each level's band, of which
+        // the core keeps the one each camera's distance picks
         for (n, d) in self.chunks.draws.iter().enumerate() {
-            cx.push(
-                CHUNK,
-                FeatureItem {
-                    entity,
-                    blend: Blend::Opaque,
-                    casts_shadow: true,
-                    index: n as u32,
-                    mesh: Some(MeshRef {
-                        vertex: d.vertex_buffer.clone(),
-                        index: d.index_buffer.clone(),
-                        index_count: d.index_count,
-                        model: d.model,
-                        transform: d.transform_bind_group.clone(),
-                        material: None,
-                        double_sided: false,
-                    }),
-                    bounds: Some((d.aabb_min, d.aabb_max)),
-                    triangles: 0,
-                },
-            );
+            let levels = d.levels.len();
+            for (l, level) in d.levels.iter().enumerate() {
+                let lod = (levels > 1).then(|| {
+                    let (near, far) = self.band(l, levels);
+                    FeatureLod {
+                        near,
+                        far,
+                        ref_min: d.aabb_min,
+                        ref_max: d.aabb_max,
+                    }
+                });
+                cx.push(
+                    CHUNK,
+                    FeatureItem {
+                        entity,
+                        blend: Blend::Opaque,
+                        casts_shadow: true,
+                        index: n as u32 * stride + l as u32,
+                        mesh: Some(MeshRef {
+                            vertex: d.vertex_buffer.clone(),
+                            index: level.index_buffer.clone(),
+                            index_count: level.index_count,
+                            model: d.model,
+                            transform: d.transform_bind_group.clone(),
+                            material: None,
+                            double_sided: false,
+                        }),
+                        bounds: Some((d.aabb_min, d.aabb_max)),
+                        triangles: 0,
+                        lod,
+                    },
+                );
+            }
         }
     }
 
@@ -460,10 +508,13 @@ impl RenderFeature for TerrainFeature {
         let (Some(lit), Some(material)) = (&self.pipeline, &self.chunks.material_bind_group) else {
             return;
         };
+        // Each item's chunk and level (#1822: item `n * stride + l`)
+        let stride = self.chunks.stride.max(1);
         let chunks = || {
-            items
-                .iter()
-                .filter_map(|item| self.chunks.draws.get(item.index as usize))
+            items.iter().filter_map(move |item| {
+                let draw = self.chunks.draws.get((item.index / stride) as usize)?;
+                Some((draw, draw.levels.get((item.index % stride) as usize)?))
+            })
         };
         match pass {
             PassKind::Scene => {
@@ -487,12 +538,12 @@ impl RenderFeature for TerrainFeature {
                 cx.pass.set_bind_group(1, material, &[]);
                 cx.pass.set_bind_group(2, cx.lights, &[]);
                 cx.pass.set_pipeline(pipeline);
-                for draw in chunks() {
+                for (draw, level) in chunks() {
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                     cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     cx.pass
-                        .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    cx.pass.draw_indexed(0..draw.index_count, 0, 0..1);
+                        .set_index_buffer(level.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    cx.pass.draw_indexed(0..level.index_count, 0, 0..1);
                 }
             }
             // The chunks' triangles as lines (#1692): each through `fs_wire`,
@@ -506,19 +557,19 @@ impl RenderFeature for TerrainFeature {
                 cx.pass.set_bind_group(2, cx.lights, &[]);
                 if depth_first {
                     cx.pass.set_pipeline(&debug.depth);
-                    for draw in chunks() {
+                    for (draw, level) in chunks() {
                         cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                         cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                         cx.pass.set_index_buffer(
-                            draw.index_buffer.slice(..),
+                            level.index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        cx.pass.draw_indexed(0..draw.index_count, 0, 0..1);
+                        cx.pass.draw_indexed(0..level.index_count, 0, 0..1);
                     }
                 }
                 cx.pass.set_pipeline(&debug.wire);
-                for draw in chunks() {
-                    let Some((wire, count)) = self.chunks.wire_of(draw) else {
+                for (draw, level) in chunks() {
+                    let Some((wire, count)) = self.chunks.wire_of(level) else {
                         continue;
                     };
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);

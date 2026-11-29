@@ -93,6 +93,7 @@ mod tests {
                 "metallic" => float(config.metallic),
                 "roughness" => float(config.roughness),
                 k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
+                "lod_distance" => float(config.lod_distance),
                 _ => grass.get(key.strip_prefix("grass.")?).cloned(),
             }
         };
@@ -125,7 +126,7 @@ mod tests {
             );
             held += 1;
         }
-        assert!(held >= 27, "only {held} described defaults found");
+        assert!(held >= 28, "only {held} described defaults found");
         // Every grass key a reader takes is a field here (#1788), so
         // `flint render --set`, `flint schema` and `flint check` know it
         for field in GrassConfig::fields() {
@@ -268,6 +269,7 @@ mod tests {
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         let terrain = Terrain::generate(&hm, &config);
@@ -312,6 +314,7 @@ mod tests {
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         // At the origin (0,0), height should be 0.5 * 40.0 = 20.0
@@ -337,6 +340,7 @@ mod tests {
             metallic: 0.0,
             roughness: 0.85,
             grass: None,
+            lod_distance: 0.0,
         };
 
         let terrain = Terrain::generate(&hm, &config);

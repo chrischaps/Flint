@@ -219,6 +219,7 @@ mod tests {
             metallic: 0.0,
             roughness: 1.0,
             grass: None,
+            lod_distance: 0.0,
         }
     }
 
