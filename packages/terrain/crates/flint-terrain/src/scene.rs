@@ -99,7 +99,7 @@ pub fn read_ground(
     let (entity, name, made) = first_terrain(world, project, scene_dir)?;
     // What grows on it, as the bind spawns it (#1825): its trunks stand in
     // a playtest as in a window
-    scatter(world, entity, &name, &made);
+    scatter(world, entity, &name, &made, scene_dir);
     let terrain = Terrain::generate(&made.heightmap, &made.config);
     // Only the position: a terrain is never rotated or scaled
     let pos = world
@@ -120,15 +120,17 @@ pub fn read_ground(
 /// A terrain's `[[scatter]]` placed and spawned as its children
 /// ([`crate::scatter`]), and said: a line with each rule's count, a warning
 /// for a rule capped and for names already taken. Nothing for a terrain
-/// with no recipe or no rule. Returns the ids spawned.
+/// with no recipe or no rule. Its models are looked for from the recipe's
+/// folder and the scene's, `scene_dir` (#1880). Returns the ids spawned.
 pub fn scatter(
     world: &mut FlintWorld,
     entity: EntityId,
     name: &str,
     made: &MadeTerrain,
+    scene_dir: &std::path::Path,
 ) -> Vec<EntityId> {
     let (Some(report), Some(recipe)) = (
-        crate::scatter::scatter_made(world, entity, name, made),
+        crate::scatter::scatter_made(world, entity, name, made, scene_dir),
         &made.recipe,
     ) else {
         return Vec::new();
@@ -170,7 +172,7 @@ pub fn bind_terrain(
     let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
     // What grows on it (#1825): spawned before the host loads the scene's
     // models, so they draw, and before physics builds, so they stand
-    scatter(world, entity, &name, &made);
+    scatter(world, entity, &name, &made, &scope.scene_dir);
     Some(build_terrain(
         renderer, device, queue, world, entity, &name, made,
     ))

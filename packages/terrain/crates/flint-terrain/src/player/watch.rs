@@ -134,7 +134,13 @@ impl SpecWatch {
         for id in crate::scatter::scattered_children(ctx.world, self.entity, &self.name) {
             gone.extend(ctx.world.despawn(id).unwrap_or_default());
         }
-        crate::scene::scatter(ctx.world, self.entity, &self.name, &made);
+        crate::scene::scatter(
+            ctx.world,
+            self.entity,
+            &self.name,
+            &made,
+            scene_dir(ctx.scene_path),
+        );
         let loaded = build_terrain(
             renderer,
             device,

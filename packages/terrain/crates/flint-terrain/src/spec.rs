@@ -40,7 +40,9 @@ pub struct ScatterRule {
     /// The rule's name: its seed, and its placements' names
     /// (`<terrain>__<name>_<column>_<row>`).
     pub name: String,
-    /// The model each placement draws: a `model.asset` name.
+    /// The model each placement draws: a bare name (`pine`) as a
+    /// `model.asset`, or a file from the recipe's folder
+    /// (`../models/pine.glb`; [`crate::scatter::MODEL_LOOKUP`], #1880).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Several models, each a name or `{ asset, weight }`, picked by weight.

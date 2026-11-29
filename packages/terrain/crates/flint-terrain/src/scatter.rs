@@ -22,6 +22,14 @@
 //! ground read, for a host with no renderer), after the scene's own
 //! entities, so the scene's ids are what they were (#688) and the
 //! placements' come after them in one order every load.
+//!
+//! **Where a model is looked for** ([`MODEL_LOOKUP`], #1880): a rule's
+//! model written as a file (`../models/pine.glb`) is the recipe's own path,
+//! found from the recipe's folder as its layer textures are, so a recipe
+//! named from a scene in another folder still draws its forest; a bare
+//! name (`pine`) is the scene's search's. [`ModelAssets`] makes each into
+//! the `model.asset` the placements write, which the loader finds from the
+//! scene.
 
 use crate::bake::TerrainMaps;
 use crate::spec::{ScatterRule, TerrainSpec};
@@ -31,6 +39,8 @@ use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use noise::Perlin;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The most placements one terrain spawns, whatever its rules ask: past it
 /// the rest are left out and said.
@@ -45,6 +55,8 @@ pub struct Placement {
     /// `<rule>_<column>_<row>`: the entity is the terrain's name, `__`,
     /// and this.
     pub name: String,
+    /// The model as the rule writes it ([`ModelAssets`] makes it the
+    /// entity's `model.asset`).
     pub model: String,
     /// On the drawn surface, less the rule's `sink`.
     pub position: [f32; 3],
@@ -277,6 +289,62 @@ fn splat_share(maps: &TerrainMaps, u: f32, v: f32, layer: u8) -> f32 {
         .map_or(0.0, |&w| w as f32 / 255.0)
 }
 
+/// Where a scatter rule's model is looked for (#1880): what `flint check`
+/// and `flint gen --describe terrain_v1` say, and what [`model_asset`] does.
+pub const MODEL_LOOKUP: &str = "a model written as a file (with its extension: `../models/pine.glb`) is looked for from the recipe's folder, as its layer textures are, then by the scene's search; a bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search";
+
+/// The file beside the recipe at `recipe` that a model written as a file
+/// names: `None` for a bare name (no extension) or an absolute path, which
+/// the scene's search takes as written.
+pub fn beside_recipe(name: &str, recipe: &Path) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.extension().is_none() || path.is_absolute() || path.has_root() {
+        return None;
+    }
+    Some(recipe.parent().unwrap_or(Path::new("")).join(path))
+}
+
+/// The `model.asset` a placement of the model `name` writes, for the recipe
+/// at `recipe` named from a scene in `scene_dir` ([`MODEL_LOOKUP`]): a
+/// file the recipe's folder holds, as a path from the scene's folder
+/// beginning `./` (which the loader's search takes as written), made as
+/// the recipe's layer textures are ([`crate::source::from_scene_dir`]);
+/// else `name`, which the scene's search finds as before.
+pub fn model_asset(name: &str, recipe: &Path, scene_dir: &Path) -> String {
+    match beside_recipe(name, recipe) {
+        Some(file) if flint_core::vfs::is_file(&file) => {
+            crate::source::from_scene_dir(&file, scene_dir)
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// Each model a recipe's rules name, as the `model.asset` its placements
+/// write ([`model_asset`]). Empty ([`Default`]): every model as written.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelAssets(HashMap<String, String>);
+
+impl ModelAssets {
+    /// Every model of `spec`'s rules, for its recipe at `recipe` named from
+    /// a scene in `scene_dir`.
+    pub fn of(spec: &TerrainSpec, recipe: &Path, scene_dir: &Path) -> Self {
+        let mut assets = HashMap::new();
+        for rule in &spec.scatter {
+            for (name, _) in rule.choices() {
+                assets
+                    .entry(name.to_string())
+                    .or_insert_with(|| model_asset(name, recipe, scene_dir));
+            }
+        }
+        Self(assets)
+    }
+
+    /// The `model.asset` for the model a rule writes as `name`.
+    pub fn get<'a>(&'a self, name: &'a str) -> &'a str {
+        self.0.get(name).map_or(name, String::as_str)
+    }
+}
+
 /// What [`spawn`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spawned {
@@ -287,14 +355,15 @@ pub struct Spawned {
 }
 
 /// Each placement made an entity under `terrain` (named `terrain_name`):
-/// its transform, model and, with its rule's `collider`, a static body and
-/// a capsule standing on the ground.
+/// its transform, model (its `model.asset` from `models`) and, with its
+/// rule's `collider`, a static body and a capsule standing on the ground.
 pub fn spawn(
     world: &mut FlintWorld,
     terrain: EntityId,
     terrain_name: &str,
     spec: &TerrainSpec,
     placements: &[Placement],
+    models: &ModelAssets,
 ) -> Spawned {
     let mut spawned = Spawned::default();
     for p in placements {
@@ -322,7 +391,10 @@ pub fn spawn(
         let _ = world.set_component(
             id,
             comp::MODEL,
-            table(vec![("asset", toml::Value::String(p.model.clone()))]),
+            table(vec![(
+                "asset",
+                toml::Value::String(models.get(&p.model).into()),
+            )]),
         );
         let capsule = spec
             .scatter
@@ -393,12 +465,14 @@ impl ScatterReport {
     }
 }
 
-/// [`place`] and [`spawn`] for a terrain made from its recipe.
+/// [`place`] and [`spawn`] for a terrain made from its recipe, named from
+/// a scene in `scene_dir` (its models are looked for from both).
 pub fn scatter_made(
     world: &mut FlintWorld,
     terrain: EntityId,
     terrain_name: &str,
     made: &crate::source::MadeTerrain,
+    scene_dir: &Path,
 ) -> Option<ScatterReport> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
@@ -414,7 +488,15 @@ pub fn scatter_made(
         &made.config,
         recipe.seed,
     );
-    let spawned = spawn(world, terrain, terrain_name, spec, &scattered.placements);
+    let models = ModelAssets::of(spec, &recipe.source.path, scene_dir);
+    let spawned = spawn(
+        world,
+        terrain,
+        terrain_name,
+        spec,
+        &scattered.placements,
+        &models,
+    );
     Some(ScatterReport {
         scattered,
         spawned,
@@ -607,7 +689,14 @@ mod tests {
         let placed = place(&spec, &maps, &hm, &config, 2);
         let mut world = FlintWorld::new();
         let hill = world.spawn("hill").unwrap();
-        let spawned = spawn(&mut world, hill, "hill", &spec, &placed.placements);
+        let spawned = spawn(
+            &mut world,
+            hill,
+            "hill",
+            &spec,
+            &placed.placements,
+            &ModelAssets::default(),
+        );
         assert_eq!(spawned.ids.len(), placed.placements.len());
         let id = spawned.ids[0];
         assert_eq!(world.get_parent(id), Some(hill));
@@ -622,7 +711,14 @@ mod tests {
             spawned.ids.len()
         );
         // Again: every name is taken, nothing is made twice
-        let again = spawn(&mut world, hill, "hill", &spec, &placed.placements);
+        let again = spawn(
+            &mut world,
+            hill,
+            "hill",
+            &spec,
+            &placed.placements,
+            &ModelAssets::default(),
+        );
         assert!(again.ids.is_empty());
         assert_eq!(again.taken_names.len(), placed.placements.len());
     }
