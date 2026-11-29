@@ -508,10 +508,11 @@ mod tests {
         let (mut world, _) = flint_scene::load_scene_string(&scene(""), &registry).unwrap();
         assert_eq!(tint_of(&world), OceanTint::default(), "off, the sea's own");
         let id = world.get_id("sea").unwrap();
-        let mut components = world.get_components_mut(id).unwrap();
-        components.set_field("ocean", "tint_preset", toml::Value::from("underside"));
-        components.set_field("ocean", "tint", toml::Value::from(1.0));
-        drop(components);
+        {
+            let mut components = world.get_components_mut(id).unwrap();
+            components.set_field("ocean", "tint_preset", toml::Value::from("underside"));
+            components.set_field("ocean", "tint", toml::Value::from(1.0));
+        }
         assert_eq!(tint_of(&world), OceanTint::underside(1.0));
         assert!(world.read_reports().is_empty());
     }
