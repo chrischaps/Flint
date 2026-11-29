@@ -856,6 +856,36 @@ impl GameCore {
         self.resources.insert(made);
     }
 
+    /// The made meshes' triangles where no renderer binds the scene
+    /// (#1769, `flint playtest` without `--render`): each asset maker makes
+    /// what the `mesh` and `convex` colliders of `ids` name (`None`: the
+    /// whole scene), with no GPU, so physics stands them where the player
+    /// draws them, as the packages' ground readers stand the ground (#1343).
+    pub(crate) fn make_collider_meshes(
+        &mut self,
+        config: &flint_render::model_loader::ModelLoadConfig,
+        ids: Option<&[flint_core::EntityId]>,
+    ) {
+        let makers = self.asset_makers();
+        if makers.is_empty() {
+            return;
+        }
+        let mut made = self.resources.remove::<MadeTriangles>().unwrap_or_default();
+        for maker in makers {
+            maker.colliders(
+                &mut flint_package::assets::ColliderMake {
+                    world: &self.world,
+                    scene_path: &self.scene_path,
+                    config,
+                    colliders: &mut made,
+                    resources: &mut self.resources,
+                },
+                ids,
+            );
+        }
+        self.resources.insert(made);
+    }
+
     /// Say, once at the scene's load, what the scene's names a spec would
     /// make do when nothing makes them: a build with no asset maker says
     /// so (`procgen_line`), and a project whose `[packages]` leaves out a
