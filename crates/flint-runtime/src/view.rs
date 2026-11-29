@@ -21,9 +21,9 @@ pub struct Eye {
     pub target: Vec3,
     /// Radians about +Y: 0 looks down +Z, a quarter turn down +X
     pub yaw: f32,
-    /// Radians from level. A character's eye counts up from level;
-    /// [`Eye::looking`] counts down, as the script camera's listener always
-    /// has (#1666): kept so the listener moves as it did.
+    /// Radians up from level: positive looks up, as a character's eye and
+    /// the camera's `update_first_person` count it, and as the listener
+    /// hears it (#1666)
     pub pitch: f32,
     /// The camera's vertical field of view, degrees; `None` leaves it as
     /// the scene and the scripts set it (a first-person eye). A chase
@@ -37,8 +37,8 @@ pub struct Eye {
 impl Eye {
     /// An eye at `position` looking at `target`, its yaw and pitch read
     /// from the direction between them (a script's camera, which says only
-    /// where it is and what it looks at). Its pitch counts down from level
-    /// (see [`Eye::pitch`]).
+    /// where it is and what it looks at). Its pitch counts up from level,
+    /// as every eye's does (#1666).
     pub fn looking(position: Vec3, target: Vec3) -> Self {
         let dir = Vec3::new(
             target.x - position.x,
@@ -47,7 +47,7 @@ impl Eye {
         );
         let yaw = dir.x.atan2(dir.z);
         let horiz = (dir.x * dir.x + dir.z * dir.z).sqrt();
-        let pitch = (-dir.y).atan2(horiz);
+        let pitch = dir.y.atan2(horiz);
         Self {
             position,
             target,
@@ -111,9 +111,32 @@ mod tests {
         let eye = Eye::looking(Vec3::new(1.0, 2.0, 3.0), Vec3::new(5.0, 2.0, 3.0));
         assert!((eye.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert_eq!(eye.pitch, 0.0);
-        // Looking down is a positive pitch here (#1666)
+        // Looking down is a negative pitch, as a character's (#1666)
         let down = Eye::looking(Vec3::ZERO, Vec3::new(0.0, -1.0, 1.0));
-        assert!((down.pitch - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        assert!((down.pitch + std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+    }
+
+    /// A script camera's eye reads back the yaw and pitch a character's
+    /// eye looking the same way has: the direction the camera's
+    /// `update_first_person` makes from them (#1666).
+    #[test]
+    fn a_script_cameras_eye_has_a_characters_yaw_and_pitch() {
+        for (yaw, pitch) in [(0.0f32, 0.5f32), (0.7, -0.6), (-2.4, 1.2), (3.0, -1.4)] {
+            let at = Vec3::new(1.0, 1.7, -2.0);
+            let forward = Vec3::new(
+                pitch.cos() * yaw.sin(),
+                pitch.sin(),
+                pitch.cos() * yaw.cos(),
+            );
+            let target = Vec3::new(at.x + forward.x, at.y + forward.y, at.z + forward.z);
+            let eye = Eye::looking(at, target);
+            assert!((eye.yaw - yaw).abs() < 1e-5, "yaw {yaw}: {}", eye.yaw);
+            assert!(
+                (eye.pitch - pitch).abs() < 1e-5,
+                "pitch {pitch}: {}",
+                eye.pitch
+            );
+        }
     }
 
     #[test]
