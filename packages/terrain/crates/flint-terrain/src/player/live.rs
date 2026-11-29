@@ -31,33 +31,16 @@ use std::path::Path;
 
 /// What scripts can change on a terrain while the game runs: the
 /// `terrain` module's `terrain_live_fields()`, in the order a script
-/// meets them in a scene file.
-pub const LIVE_FIELDS: &[&str] = &[
-    "texture_tile",
-    "metallic",
-    "roughness",
-    "grass.enabled",
-    "grass.density",
-    "grass.max_distance",
-    "grass.fade_start",
-    "grass.blade_width",
-    "grass.blade_height",
-    "grass.height_variation",
-    "grass.color_base",
-    "grass.color_tip",
-    "grass.color_dry",
-    "grass.dry_amount",
-    "grass.wind_direction",
-    "grass.wind_speed",
-    "grass.wind_strength",
-    "grass.bend_radius",
-    "grass.bend_strength",
-    "grass.density_layer",
-    "grass.density_threshold",
-    "grass.wooze",
-    "grass.wooze_amplitude",
-    "grass.wooze_wavelength",
-];
+/// meets them in a scene file. The material's three, then every grass key
+/// there is (`GrassConfig::fields`, #1788), since the grass is read again
+/// whole: a new grass key is live the day it is in the list.
+pub fn live_fields() -> Vec<String> {
+    ["texture_tile", "metallic", "roughness"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(GrassConfig::fields())
+        .collect()
+}
 
 /// The scene's terrain as the renderer last drew it.
 pub(super) struct LiveTerrain {

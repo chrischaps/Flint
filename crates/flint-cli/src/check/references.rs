@@ -1,5 +1,5 @@
-//! Every file a scene, prefab, particle effect, glyph set, chunk, user style
-//! or script names by path, checked to be there. Lifted from `flint bundle`
+//! Every file a scene, prefab, particle effect, glyph set, chunk, terrain
+//! spec, user style or script names by path, checked to be there. Lifted from `flint bundle`
 //! (#98), where it ran only over the packed files; it reads through
 //! `flint_core::vfs`, so the same pass serves the disk.
 //!
@@ -51,6 +51,9 @@ fn is_scanned_toml(path: &str) -> bool {
         || path.ends_with(".particles.toml")
         || path.ends_with(".glyphs.toml")
         || path.ends_with(".chunk.toml")
+        // a terrain spec's layer textures (#1802: `[textures.layers.*] path`,
+        // from the spec's folder as the renderer finds them)
+        || path.ends_with(".terrain.toml")
         // a music suite's stems (#382: `music_session.manifest` names one)
         || path.ends_with(".suite.toml")
         || path.ends_with(flint_render::stylize::custom::SUFFIX)
@@ -730,6 +733,29 @@ mod tests {
             ("fonts/Mono.ttf", ""),
         ]);
         assert_eq!(found, [pair("fonts/crt.glyphs.toml", "crt.png")]);
+    }
+
+    /// #1802: a terrain spec's layer textures are held to files from the
+    /// spec's own folder, so a bundle of the scene packs them.
+    #[test]
+    fn a_terrain_spec_must_have_its_layer_textures() {
+        let found = missing(&[
+            (
+                "island/land/island.terrain.toml",
+                "[meta]
+name = \"island\"
+[textures.layers.layer0]
+path = \"grass_color.png\"
+                 [textures.layers.layer1]
+path = \"rock_color.png\"
+",
+            ),
+            ("island/land/grass_color.png", ""),
+        ]);
+        assert_eq!(
+            found,
+            [pair("island/land/island.terrain.toml", "rock_color.png")]
+        );
     }
 
     /// A missing file says where in its document it is named, and every

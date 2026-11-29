@@ -84,7 +84,7 @@ impl SceneRenderer {
     }
 
     pub fn collect_stats(&self) -> crate::render_stats::RenderStats {
-        use crate::grass_pipeline::BLADE_INDEX_COUNT;
+        use crate::grass_pipeline::BLADE_TRIANGLES;
 
         // One walk over the list: what each kind counts as
         let (mut entity_draws, mut skinned_draws, mut echo_draws) = (0u32, 0u32, 0u32);
@@ -178,8 +178,10 @@ impl SceneRenderer {
         // Sprites: instanced quads (2 triangles per instance)
         let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
         triangles += sprite_instances * 2;
-        // Grass: BLADE_INDEX_COUNT indices per instance
-        triangles += self.grass.instance_count * BLADE_INDEX_COUNT / 3;
+        // Grass: each tuft is its blades (the far ones fold some away in
+        // the vertex shader, which the count doesn't see)
+        let blades = self.grass.config.as_ref().map_or(0, |c| c.blades);
+        triangles += self.grass.instance_count * blades * BLADE_TRIANGLES;
 
         // Shadow stats: estimate as main pass × the views drawn (the
         // cascades, a spot's, #504, and a point light's six faces, #1112),

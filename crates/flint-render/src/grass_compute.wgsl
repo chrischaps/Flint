@@ -1,5 +1,6 @@
 // crates/flint-render/src/grass_compute.wgsl
-// Grass placement compute shader — scatters instances based on splat map + heightmap
+// Grass placement compute shader — scatters tufts based on splat map + heightmap,
+// thinned by their distance from the camera (#1788)
 
 struct GrassComputeUniforms {
     camera_pos: vec3<f32>,
@@ -27,8 +28,16 @@ struct GrassComputeUniforms {
     height_at_corners: u32,
     // Workgroups in this dispatch, for the scan
     group_count: u32,
-    _pad1: u32,
-    _pad2: u32,
+    // Where tufts start thinning with distance (0: never), and how fast:
+    // the share kept is (lod_distance / distance) ^ lod_falloff (#1788)
+    lod_distance: f32,
+    lod_falloff: f32,
+    // Metres across a patch of taller or drier grass, and how much height
+    // and dryness follow the patches rather than each tuft's own hash
+    patch_size: f32,
+    patchiness: f32,
+    _pad1: f32,
+    _pad2: f32,
     // The camera frustum, each plane pushed out for blade height and shadow
     // reach; a blade rooted outside any plane isn't drawn (ADR 0092)
     frustum_planes: array<vec4<f32>, 6>,
@@ -36,20 +45,37 @@ struct GrassComputeUniforms {
 
 // DrawIndexedIndirect arguments: the draws read the count from here, so the
 // CPU never waits for it (ADR 0092)
+// (`GrassDrawArgsPair`: the main pass's arguments, then the shadow
+// cascades', which draw the same tufts with fewer triangles, #1788)
 struct DrawArgs {
     index_count: u32,
     instance_count: atomic<u32>,
     first_index: u32,
     base_vertex: i32,
     first_instance: u32,
+    shadow_index_count: u32,
+    shadow_instance_count: atomic<u32>,
+    shadow_first_index: u32,
+    shadow_base_vertex: i32,
+    shadow_first_instance: u32,
 };
 
+// One tuft (#1788). `packed`, low byte first: how dry it is, how far gone
+// into the distance (0 near, 255 at the last of the thinning), and the
+// ground's slope under it on x and on z, each a signed byte over
+// SLOPE_RANGE.
 struct GrassInstance {
     position: vec3<f32>,
     rotation: f32,
     height: f32,
-    tint: u32,
+    width: f32,
+    packed: u32,
+    // Low byte: its tone, 0 the darkest tuft and 255 the lightest
+    extra: u32,
 };
+
+// The steepest slope (rise over run) a tuft's packed bytes hold
+const SLOPE_RANGE: f32 = 2.0;
 
 // Group 0: Uniforms
 @group(0) @binding(0)
@@ -114,16 +140,67 @@ fn ground_height(u: f32, v: f32) -> f32 {
     return mix(mix(h00, h10, t.x), mix(h01, h11, t.x), t.y);
 }
 
-// A cell's blade, if it grows one
+// Smooth noise in 0..1, a unit from one value to the next
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// A patch's value at a point on the ground, spread to fill 0..1 (plain
+// value noise sits near its middle)
+fn patch_at(p: vec2<f32>) -> f32 {
+    let n = value_noise(p) * 0.7 + value_noise(p * 2.7 + vec2<f32>(13.1, 7.7)) * 0.3;
+    return clamp((n - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+}
+
+// The share of tufts kept at `dist` from the camera
+// (`GrassConfig::lod_keep`): all of them near, fewer by the distance
+fn lod_keep(dist: f32) -> f32 {
+    if params.lod_distance <= 0.0 || dist <= params.lod_distance {
+        return 1.0;
+    }
+    return pow(params.lod_distance / dist, params.lod_falloff);
+}
+
+// A cell's place in the order the distance thins tufts in, 0 the last to
+// go: the cell's x and z bits interleaved and read backwards, so whatever
+// share is kept is spread evenly over the ground (a quarter is every other
+// cell each way), where a random rank would leave holes and clumps. A
+// little of the cell's own hash keeps the steps from lining up in rows.
+fn cell_rank(cell_x: u32, cell_z: u32) -> f32 {
+    var x = cell_x & 0xffffu;
+    var z = cell_z & 0xffffu;
+    x = (x | (x << 8u)) & 0x00ff00ffu;
+    x = (x | (x << 4u)) & 0x0f0f0f0fu;
+    x = (x | (x << 2u)) & 0x33333333u;
+    x = (x | (x << 1u)) & 0x55555555u;
+    z = (z | (z << 8u)) & 0x00ff00ffu;
+    z = (z | (z << 4u)) & 0x0f0f0f0fu;
+    z = (z | (z << 2u)) & 0x33333333u;
+    z = (z | (z << 1u)) & 0x55555555u;
+    let ordered = f32(reverseBits(x | (z << 1u)) >> 8u) / 16777216.0;
+    let own = hash21(vec2<f32>(f32(cell_x) * 0.731 + 0.19, f32(cell_z) * 0.317 + 0.07));
+    return clamp(ordered * 0.9 + own * 0.1, 0.0, 0.99999);
+}
+
+// A cell's tuft, if it grows one
 struct Placement {
     keep: bool,
     blade: GrassInstance,
 };
 
-// Whether the grid cell `cell` (in the dispatch window) grows a blade, and
-// the blade it grows. Everything about a blade comes from its place in the
-// grid, so the same cell gives the same blade every frame and every run.
-fn place(cell_in_window: vec2<u32>) -> Placement {
+// Whether the grid cell `cell` (in the dispatch window) grows a tuft, and
+// the tuft it grows. Everything about a tuft comes from its place in the
+// grid and how far the camera is, so the same cell gives the same tuft
+// every run, and one that changes with the camera changes smoothly.
+// `whole` is false for the count, which needs only `keep`.
+fn place(cell_in_window: vec2<u32>, whole: bool) -> Placement {
     var none: Placement;
     none.keep = false;
 
@@ -148,6 +225,22 @@ fn place(cell_in_window: vec2<u32>) -> Placement {
     let jitter = hash22(vec2<f32>(base_x, base_z));
     let world_x = params.terrain_offset.x + base_x + (jitter.x - 0.5) * spacing;
     let world_z = params.terrain_offset.z + base_z + (jitter.y - 0.5) * spacing;
+
+    // Out of reach along the ground is out of reach: most of the window's
+    // corners go here, before any texture is read
+    let flat = distance(vec2<f32>(world_x, world_z), params.camera_pos.xz);
+    if flat > params.max_distance {
+        return none;
+    }
+
+    // The tufts the distance thins away, by a rank each cell keeps for
+    // good: a tuft is kept while its rank is under the share kept at its
+    // distance. The distance along the ground is never more than the real
+    // one, so this drops nothing the real one would keep.
+    let rank = cell_rank(cell_x, cell_z);
+    if rank >= lod_keep(flat) {
+        return none;
+    }
 
     // Normalized UV for texture sampling
     let u = (world_x - params.terrain_offset.x) / params.terrain_width;
@@ -187,7 +280,7 @@ fn place(cell_in_window: vec2<u32>) -> Placement {
     let world_pos = vec3<f32>(world_x, world_y, world_z);
     let dist = distance(world_pos, params.camera_pos);
 
-    if dist > params.max_distance {
+    if dist >= params.max_distance {
         return none;
     }
 
@@ -200,31 +293,77 @@ fn place(cell_in_window: vec2<u32>) -> Placement {
         }
     }
 
-    // Probabilistic density falloff in the fade zone
-    if dist > params.fade_start {
-        let fade_t = (dist - params.fade_start) / (params.max_distance - params.fade_start);
-        let keep_prob = 1.0 - fade_t * fade_t; // Quadratic falloff
-        let rand_val = hash21(vec2<f32>(world_x * 7.31, world_z * 13.17));
-        if rand_val > keep_prob {
-            return none;
-        }
+    let keep = lod_keep(dist);
+    if rank >= keep {
+        return none;
+    }
+    if !whole {
+        var counted: Placement;
+        counted.keep = true;
+        return counted;
     }
 
-    // Generate per-blade properties from position hash
+    // A tuft grows in as the camera nears and its rank comes under the
+    // share kept, and sinks into the ground over the fade, so none pops.
+    // Where every tuft is kept, every one is whole.
+    let coming = clamp((keep - rank) / (0.3 * keep), 0.0, 1.0);
+    let grown = mix(coming, 1.0, smoothstep(0.85, 1.0, keep));
+    let faded = 1.0 - smoothstep(params.fade_start, params.max_distance, dist);
+    let size = grown * faded;
+
+    // The tufts left stand for the ones thinned away: each is drawn wider
+    // by as much, so the field's cover holds while its triangles fall. The
+    // share kept falls as one over the distance, so past `lod_distance` a
+    // blade stays the width on screen it had there.
+    let wider = min(1.0 / keep, 12.0);
+
+    // Per-tuft properties from position hash
     let h1 = hash21(vec2<f32>(world_x * 3.7, world_z * 5.3));
     let h2 = hash21(vec2<f32>(world_x * 11.1, world_z * 7.9));
     let h3 = hash21(vec2<f32>(world_x * 17.3, world_z * 23.1));
 
+    // Height and dryness gather in patches, as much as `patchiness` says
+    let ground = vec2<f32>(world_x, world_z) / max(params.patch_size, 0.05);
+    let tall = mix(h2, patch_at(ground), params.patchiness);
+    let dry = mix(h3, patch_at(ground * 0.61 + vec2<f32>(31.7, 11.3)), params.patchiness);
+    let h4 = hash21(vec2<f32>(world_x * 29.3, world_z * 13.7));
+    let tone = mix(h4, patch_at(ground * 1.43 + vec2<f32>(7.9, 53.1)), params.patchiness);
+
     let rotation = h1 * 6.28318; // Full rotation range
-    let height_scale = 1.0 + (h2 - 0.5) * 2.0 * params.height_variation;
-    // Pack a simple tint variation into u32 RGBA8
-    let dry_mix = h3;
-    let tint_r = u32(clamp(dry_mix * 255.0, 0.0, 255.0));
-    let tint = tint_r | (tint_r << 8u) | (tint_r << 16u) | (255u << 24u);
+    let height_scale = 1.0 + (tall - 0.5) * 2.0 * params.height_variation;
+
+    // The ground's slope under the tuft, from a texel each side: its
+    // blades stand on the slope, and the field is lit as the ground lies
+    let dims = vec2<f32>(textureDimensions(heightmap_texture, 0));
+    let du = 1.0 / dims.x;
+    let dv = 1.0 / dims.y;
+    let rise_x = (ground_height(u + du, v) - ground_height(u - du, v)) * params.height_scale;
+    let rise_z = (ground_height(u, v + dv) - ground_height(u, v - dv)) * params.height_scale;
+    let slope = vec2<f32>(
+        rise_x / (2.0 * du * params.terrain_width),
+        rise_z / (2.0 * dv * params.terrain_depth),
+    );
+    let slope_bytes = vec2<u32>(
+        vec2<i32>(round(clamp(slope / SLOPE_RANGE, vec2<f32>(-1.0), vec2<f32>(1.0)) * 127.0))
+            + vec2<i32>(128),
+    );
+
+    let far = clamp(1.0 - keep, 0.0, 1.0);
+    let packed = u32(round(clamp(dry, 0.0, 1.0) * 255.0))
+        | (u32(round(far * 255.0)) << 8u)
+        | (slope_bytes.x << 16u)
+        | (slope_bytes.y << 24u);
 
     return Placement(
         true,
-        GrassInstance(world_pos, rotation, height_scale * params.blade_height, tint),
+        GrassInstance(
+            world_pos,
+            rotation,
+            height_scale * params.blade_height * size,
+            wider * mix(0.6, 1.0, size),
+            packed,
+            u32(round(clamp(tone, 0.0, 1.0) * 255.0)),
+        ),
     );
 }
 
@@ -254,7 +393,7 @@ fn cs_count(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) groups: vec3<u32>,
 ) {
-    kept[local] = select(0u, 1u, place(gid.xy).keep);
+    kept[local] = select(0u, 1u, place(gid.xy, false).keep);
     workgroupBarrier();
     if local == 0u {
         var count = 0u;
@@ -303,7 +442,9 @@ fn cs_scan(@builtin(local_invocation_index) local: u32) {
 
     // The draws read the count from here, never past the buffer
     if local == SCAN_THREADS - 1u {
-        atomicStore(&draw_args.instance_count, min(partial[local], arrayLength(&instances)));
+        let total = min(partial[local], arrayLength(&instances));
+        atomicStore(&draw_args.instance_count, total);
+        atomicStore(&draw_args.shadow_instance_count, total);
     }
 }
 
@@ -314,7 +455,7 @@ fn cs_emit(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) groups: vec3<u32>,
 ) {
-    let placement = place(gid.xy);
+    let placement = place(gid.xy, true);
     kept[local] = select(0u, 1u, placement.keep);
     workgroupBarrier();
     if placement.keep {

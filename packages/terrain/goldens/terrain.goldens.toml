@@ -1,0 +1,55 @@
+# The terrain package's goldens (#1745): its cases, their goldens and the
+# scenes only they load, beside the package. Each case's scene has a
+# `terrain` entity, which a build without the package neither binds nor
+# draws, so the kernel's list can't hold them
+# (crates/flint-cli/src/commands/golden_lists.rs holds where each case belongs).
+#
+#   cargo run --bin flint -- goldens packages/terrain/goldens/terrain.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The scenes name the fixtures' shared heightmaps, splat maps and models by
+# path (tests/fixtures/scenes/terrain/, models/): the same bytes twice is a
+# duplicate scripts/size-check.py refuses.
+
+[suite]
+name = "terrain"
+package = "terrain"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Terrain and styled transparents in the mask (#310): ASCII hills cut
+# around smooth props, and a styled glass pane drawing what's behind it in
+# glyphs; then the mask itself
+[[case]]
+name = "style-terrain"
+scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
+args = ["--no-grid"]
+
+[[case]]
+name = "style-terrain-mask"
+scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
+args = ["--no-grid", "--debug-mode", "style"]
+
+# The debug views draw the terrain (#1692): its triangles as lines, each
+# chunk's border in amber, the hill hiding the lines behind it; then its
+# normals. Before, the wireframe was the sky and a black barrel, and the
+# normals the lit terrain.
+[[case]]
+name = "terrain-wireframe"
+scene = "packages/terrain/goldens/scenes/terrain_debug.scene.toml"
+args = ["--no-grid", "--debug-mode", "wireframe"]
+
+[[case]]
+name = "terrain-normals"
+scene = "packages/terrain/goldens/scenes/terrain_debug.scene.toml"
+args = ["--no-grid", "--debug-mode", "normals"]

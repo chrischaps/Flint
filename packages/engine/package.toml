@@ -5,8 +5,8 @@
 # animation with #1620, particles with #1622, physics with #1617, rig with
 # #1621, terrain with #1623, first-person with #1618, audio with #1619), and
 # the render features that live inside flint-render until Phase 4 (ocean,
-# grass, stylize, panels). Each list is grouped by the package it will
-# become, so the split is a move of lines.
+# grass, stylize; panels left with #1739). Each list is grouped by the
+# package it will become, so the split is a move of lines.
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
 
@@ -47,8 +47,6 @@ archetypes = [
 scene_tables = [
     # kernel
     "camera", "environment", "post_process", "field",
-    # panels
-    "panels",
 ]
 script_modules = [
     # kernel
@@ -61,8 +59,6 @@ script_modules = [
     "ocean",
     # stylize
     "style", "style_field",
-    # panels
-    "panels",
 ]
 commands = [
     "init", "entity", "scene", "query", "schema", "script", "edit",

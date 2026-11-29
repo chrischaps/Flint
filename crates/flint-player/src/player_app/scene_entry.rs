@@ -159,6 +159,15 @@ impl PlayerApp {
                     },
                 );
                 self.keep_scene_ground(ground);
+                // ...and on its made meshes (#1769): the triangles its
+                // `mesh` and `convex` colliders name, made with no GPU
+                let config = build_model_load_config(
+                    &self.core.project,
+                    &self.core.scene_path,
+                    &self.core.world,
+                    self.assets.of(&self.core.project),
+                );
+                self.core.make_collider_meshes(&config, None);
                 None
             }
         };
@@ -315,13 +324,11 @@ impl PlayerApp {
         // What a later frame would build on the frame it first shows:
         // the stage draws, `preload_looks`, `preload_styles` (#1159)
         self.preload_scene_styles(renderer, device);
-        // Comic panels (#880, ADR 0120): the scene's [panels], or one view,
-        // replacing the last scene's layout and its panels' views
-        renderer.set_panels(
-            flint_render::panels::PanelLayout::from_scene_tables(
-                &self.scene.tables,
-                &self.core.scene_path,
-            ),
+        // The view composer's share of the scene (ADR 0141 section 13, the
+        // panels package's [panels]), replacing the last scene's views
+        renderer.bind_scene_views(
+            &self.scene.tables,
+            &self.core.scene_path,
             self.scene.post_process.as_ref(),
         );
 

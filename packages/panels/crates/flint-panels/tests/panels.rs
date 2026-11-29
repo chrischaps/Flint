@@ -3,15 +3,23 @@
 //! validation error; a whole-frame panel is the frame byte for byte, and a
 //! cut away and back draws the same page again from the views it kept.
 //!
+//! The renderer is given the package's [`PanelComposer`], as a host makes
+//! it from the package list (`Registry::view_composer`, #1739). A scene's
+//! `[panels]` reaches it through `bind_scene_views` (the scene load, which
+//! forgets the views kept) and a script's cut through `edit_views` (which
+//! keeps them).
+//!
 //! These need a GPU adapter. Without one each test prints a note and passes.
 
 #![allow(clippy::disallowed_methods)] // the test's own targets and read-backs, not the renderer's, so uncounted (#1091)
 
+// The renderer's own harness: one device for the binary (#598)
+#[path = "../../../../../crates/flint-render/tests/shared_gpu/mod.rs"]
 mod shared_gpu;
 
 use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
-use flint_render::panels::PanelLayout;
+use flint_panels::{PanelComposer, PanelLayout};
 use flint_render::{Camera, QualitySettings, RendererConfig, SceneRenderer, Vertex};
 
 const W: u32 = 160;
@@ -101,7 +109,10 @@ fn scene(gpu: &Gpu) -> (SceneRenderer, FlintWorld) {
         FORMAT,
         W,
         H,
-        RendererConfig::default(),
+        RendererConfig {
+            composer: Some(Box::<PanelComposer>::default()),
+            ..Default::default()
+        },
     );
     let mut world = FlintWorld::new();
     for (name, (vertices, indices), y) in [
@@ -135,6 +146,20 @@ fn scene(gpu: &Gpu) -> (SceneRenderer, FlintWorld) {
 fn layout(text: &str) -> Option<PanelLayout> {
     let table: toml::Table = text.parse().unwrap();
     PanelLayout::parse(table["panels"].as_table().unwrap()).unwrap()
+}
+
+/// A scene's load with `text` as its tables: its `[panels]`, the last
+/// scene's views forgotten.
+fn load(renderer: &mut SceneRenderer, text: &str) {
+    let tables: toml::Table = text.parse().unwrap();
+    renderer.bind_scene_views(&tables, "test", None);
+}
+
+/// A script's cut to `layout`, keeping the views.
+fn cut(renderer: &mut SceneRenderer, layout: Option<PanelLayout>) {
+    renderer
+        .edit_views::<PanelComposer, _>(|composer, looks| composer.set_layout(layout, looks))
+        .expect("the renderer has the panels' composer");
 }
 
 /// A wide panel at the frame's camera beside one looking down on the slab,
@@ -209,7 +234,7 @@ impl Gpu {
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        let _ = flint_render::wait_for_gpu(&self.device);
+        let _ = flint_render::wait_for_gpu(self.device);
         let data = buffer
             .slice(..)
             .get_mapped_range()
@@ -249,14 +274,14 @@ fn a_whole_frame_panel_is_the_frame_byte_for_byte() {
     let gpu = gpu_or_skip!();
     let (mut renderer, world) = scene(&gpu);
     let plain = gpu.frame(&mut renderer, &world);
-    renderer.set_panels(
-        layout("[panels]\ngutter = 0\nborder = 0\n[panels.panel.all]\nrect = [0, 0, 1, 1]\n"),
-        None,
+    load(
+        &mut renderer,
+        "[panels]\ngutter = 0\nborder = 0\n[panels.panel.all]\nrect = [0, 0, 1, 1]\n",
     );
     let page = gpu.frame(&mut renderer, &world);
     dump("whole_plain", &plain);
     dump("whole_page", &page);
-    assert_eq!(renderer.panel_submissions(), 1);
+    assert_eq!(renderer.view_submissions(), 1);
     assert!(
         plain == page,
         "a whole-frame panel at the frame's camera and look moved {} pixels",
@@ -276,12 +301,12 @@ fn two_panels_draw_their_own_cameras_and_looks_on_a_page() {
     let plain_again = gpu.frame(&mut renderer, &world);
     dump("plain", &plain);
     dump("plain_again", &plain_again);
-    renderer.set_panels(layout(TWO), None);
+    load(&mut renderer, TWO);
     let page = gpu.frame(&mut renderer, &world);
     dump("two", &page);
     // One submission a panel, the last in the caller's
-    assert_eq!(renderer.panel_submissions(), 2);
-    assert_eq!(renderer.panel_views_kept(), 2);
+    assert_eq!(renderer.view_submissions(), 2);
+    assert_eq!(renderer.views_kept(), 2);
     // The gutter round the page and between the panels, the ink round each
     assert_eq!(pixel(&page, 0, 0), [255, 255, 0, 255]);
     assert_eq!(pixel(&page, W / 2, H / 2), [255, 255, 0, 255]);
@@ -303,11 +328,11 @@ fn a_cut_away_and_back_draws_the_same_page_from_the_views_kept() {
     let gpu = gpu_or_skip!();
     let (mut renderer, world) = scene(&gpu);
     let plain = gpu.frame(&mut renderer, &world);
-    renderer.set_panels(layout(TWO), None);
+    load(&mut renderer, TWO);
     let first = gpu.frame(&mut renderer, &world);
     // Cut to one view: the frame as it was, the window's own resources
     // untouched by the panels'
-    renderer.set_panel_layout(None);
+    cut(&mut renderer, None);
     let one = gpu.frame(&mut renderer, &world);
     dump("cut_plain", &plain);
     dump("cut_one", &one);
@@ -316,9 +341,9 @@ fn a_cut_away_and_back_draws_the_same_page_from_the_views_kept() {
         "one view after the page isn't the plain frame"
     );
     // And back: no new views, the same page
-    renderer.set_panel_layout(layout(TWO));
+    cut(&mut renderer, layout(TWO));
     let again = gpu.frame(&mut renderer, &world);
-    assert_eq!(renderer.panel_views_kept(), 2);
+    assert_eq!(renderer.views_kept(), 2);
     assert!(first == again, "the page drawn again differs");
     // A steady page makes no bind groups a frame in the chain it swaps in
     let kept = renderer.kept_post_binds();
@@ -330,7 +355,7 @@ fn a_cut_away_and_back_draws_the_same_page_from_the_views_kept() {
 fn panels_draw_under_msaa_and_a_render_scale() {
     let gpu = gpu_or_skip!();
     let (mut renderer, world) = scene(&gpu);
-    renderer.set_panels(layout(TWO), None);
+    load(&mut renderer, TWO);
     gpu.frame(&mut renderer, &world);
     let q = QualitySettings {
         msaa: 4,
@@ -342,4 +367,61 @@ fn panels_draw_under_msaa_and_a_render_scale() {
     assert_eq!(pixel(&page, 0, 0), [255, 255, 0, 255]);
     renderer.set_quality(gpu.device, &QualitySettings::default());
     gpu.frame(&mut renderer, &world);
+}
+
+/// The `panels` module's edits (#880), as the package's subsystem lays them
+/// on the renderer's composer (#1739): a panel added to a frame with none,
+/// a second, one removed, a bad table refused with the page kept, and the
+/// page cleared back to the plain frame.
+#[test]
+fn a_scripts_edits_lay_out_and_clear_the_page() {
+    use flint_panels::composer::{edit, PanelEdit};
+    let gpu = gpu_or_skip!();
+    let (mut renderer, world) = scene(&gpu);
+    let plain = gpu.frame(&mut renderer, &world);
+    let keys = |text: &str| -> toml::Table { text.parse().unwrap() };
+    let panels = |renderer: &SceneRenderer| -> Vec<String> {
+        let composer = renderer.view_composer::<PanelComposer>().unwrap();
+        composer.layout().map_or_else(Vec::new, |l| {
+            l.panels.iter().map(|p| p.name.clone()).collect()
+        })
+    };
+    let set_panel = |name: &str, text: &str| PanelEdit::SetPanel {
+        name: name.into(),
+        keys: keys(text),
+    };
+    edit(
+        &mut renderer,
+        "set_panel",
+        &set_panel("left", "rect = [0.0, 0.0, 0.5, 1.0]"),
+    );
+    gpu.frame(&mut renderer, &world);
+    assert_eq!(panels(&renderer), ["left"]);
+    assert_eq!(renderer.view_submissions(), 1);
+    edit(
+        &mut renderer,
+        "set_panel",
+        &set_panel("right", "rect = [0.5, 0.0, 0.5, 1.0]"),
+    );
+    gpu.frame(&mut renderer, &world);
+    assert_eq!(panels(&renderer), ["left", "right"]);
+    assert_eq!(renderer.view_submissions(), 2);
+    edit(
+        &mut renderer,
+        "remove_panel",
+        &PanelEdit::RemovePanel {
+            name: "left".into(),
+        },
+    );
+    assert_eq!(panels(&renderer), ["right"]);
+    // A key no page takes: refused, the page as it was
+    let bad = PanelEdit::SetPanels {
+        layout: keys("gutters = 3\n[panel.a]\nrect = [0, 0, 1, 1]\n"),
+    };
+    edit(&mut renderer, "set_panels", &bad);
+    assert_eq!(panels(&renderer), ["right"]);
+    edit(&mut renderer, "clear_panels", &PanelEdit::ClearPanels);
+    assert!(panels(&renderer).is_empty());
+    let one = gpu.frame(&mut renderer, &world);
+    assert!(plain == one, "a cleared page isn't the plain frame");
 }

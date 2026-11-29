@@ -394,6 +394,22 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-cli --test schema_cli
 
+      # The kernel's goldens on a build with no package (#1745): every case
+      # of crates/flint-cli/tests/golden/stylize.goldens.toml, and every
+      # package's list skipped, saying so. The render_goldens step above ran
+      # every list on the all-on build with --require-packages. Last, as it
+      # rebuilds target/debug/flint.exe without the packages (flint-render
+      # and below are the same build, so it relinks the CLI and player)
+      - name: Kernel goldens with no package (--no-default-features)
+        if: success() || failure()
+        shell: bash
+        run: |
+          cargo build -p flint-cli --bin flint --no-default-features
+          target/debug/flint.exe goldens --require-gpu \
+            --out-dir target/tmp/kernel-goldens 2>&1 | tee target/kernel-goldens.txt
+          grep -q "^  list  the kernel's" target/kernel-goldens.txt
+          ! grep -q "^  list  \`" target/kernel-goldens.txt
+
       - name: Goldens summary
         if: always()
         shell: bash
@@ -401,6 +417,8 @@ jobs:
           python scripts/goldens-summary.py target/tmp/stylize-goldens/report.json >> "$GITHUB_STEP_SUMMARY"
           echo "#### The FXC step (WGPU_DX12_COMPILER=fxc)" >> "$GITHUB_STEP_SUMMARY"
           python scripts/goldens-summary.py target/tmp/stylize-goldens-fxc/report.json >> "$GITHUB_STEP_SUMMARY"
+          echo "#### The kernel's cases with no package (#1745)" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/goldens-summary.py target/tmp/kernel-goldens/report.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload renders and diffs
         if: always()

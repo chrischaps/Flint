@@ -1,7 +1,8 @@
 // crates/flint-render/src/grass_pipeline.rs
 //! GPU-instanced grass rendering pipeline
 //!
-//! Two-pass system: compute shader places instances, render pass draws cross-quads.
+//! Two-pass system: a compute shader places the tufts, and the render pass
+//! draws each as a handful of slim curved blades (#1788).
 
 use crate::gpu_counts::CountedDevice;
 use crate::TrustedShader;
@@ -9,17 +10,49 @@ use bytemuck::{Pod, Zeroable};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// Per-instance data written by compute shader, read by vertex shader.
+/// One tuft, written by the compute shader and read by the vertex shader.
 /// 32 bytes — must match WGSL `GrassInstance` stride (vec3<f32> forces 16-byte alignment).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct GrassInstanceGpu {
-    pub position: [f32; 3], // World XYZ on terrain
+    pub position: [f32; 3], // World XYZ of the tuft's root on the ground
     pub rotation: f32,      // Y-axis rotation (radians)
-    pub height: f32,        // Scale factor (1.0 ± variation)
-    pub tint: u32,          // Packed RGBA8 color shift
-    pub _pad0: u32,         // Padding to match 32-byte WGSL stride
-    pub _pad1: u32,
+    /// Metres tall: the config's height, varied, and shrunk where the tuft
+    /// is growing in or sinking away with distance.
+    pub height: f32,
+    /// How many times the config's blade width its blades are drawn: more
+    /// than 1 where the distance has thinned the tufts round it.
+    pub width: f32,
+    /// Low byte first: how dry (0-255), how far gone into the distance
+    /// (0 near), and the ground's slope on x and on z as signed bytes
+    /// over [`GRASS_SLOPE_RANGE`].
+    pub packed: u32,
+    /// Low byte: its tone, 0 the darkest tuft and 255 the lightest.
+    pub extra: u32,
+}
+
+/// The steepest slope (rise over run) a tuft's packed bytes hold.
+pub const GRASS_SLOPE_RANGE: f32 = 2.0;
+
+impl GrassInstanceGpu {
+    /// How dry the tuft is, 0 to 1.
+    pub fn dry(&self) -> f32 {
+        (self.packed & 0xff) as f32 / 255.0
+    }
+
+    /// How far gone into the distance: 0 where every tuft is kept, toward
+    /// 1 as fewer are.
+    pub fn far(&self) -> f32 {
+        ((self.packed >> 8) & 0xff) as f32 / 255.0
+    }
+
+    /// The ground's slope under it: rise over run along x and along z.
+    pub fn slope(&self) -> [f32; 2] {
+        let byte = |shift: u32| {
+            (((self.packed >> shift) & 0xff) as f32 - 128.0) / 127.0 * GRASS_SLOPE_RANGE
+        };
+        [byte(16), byte(24)]
+    }
 }
 
 /// Uniform buffer for the compute shader.
@@ -55,17 +88,25 @@ pub struct GrassComputeUniforms {
     /// Workgroups in this frame's dispatch, which the scan pass runs over
     /// (#341).
     pub group_count: u32,
-    pub _pad1: u32,
-    pub _pad2: u32,
+    /// Where tufts start thinning with distance (0: never) and how fast
+    /// (`GrassConfig::lod_keep`, #1788).
+    pub lod_distance: f32,
+    pub lod_falloff: f32,
+    /// Metres across a patch of taller or drier grass, and how much height
+    /// and dryness follow the patches.
+    pub patch_size: f32,
+    pub patchiness: f32,
+    pub _pad1: f32,
+    pub _pad2: f32,
     /// The camera frustum's planes (`ax + by + cz + d >= 0` is inside),
     /// each pushed out by [`grass_cull_padding`] (ADR 0092). A blade whose
     /// root is outside any of them isn't drawn.
     pub frustum_planes: [[f32; 4]; 6],
 }
 
-/// The grass draw's `DrawIndexedIndirect` arguments (ADR 0092). The compute
-/// pass counts its blades into `instance_count`, and the main pass and the
-/// shadow cascades draw from this buffer, so the CPU never reads it.
+/// One of the grass's `DrawIndexedIndirect` arguments (ADR 0092). The compute
+/// pass counts its tufts into `instance_count`, and the main pass and the
+/// shadow cascades draw from the buffer, so the CPU never reads it.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct GrassDrawArgs {
@@ -76,15 +117,53 @@ pub struct GrassDrawArgs {
     pub first_instance: u32,
 }
 
+/// The grass's draw arguments buffer (#1788): the main pass's, then the
+/// shadow cascades' at [`GrassDrawArgsPair::SHADOW_OFFSET`]. Both count the
+/// same tufts; they differ in how much of a tuft they draw. The cost of a
+/// field is its triangles (collapsing every shadow blade to a point saved
+/// nothing, measured), so a shadow draws fewer blades a tuft, one
+/// triangle each, from its own index buffer.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct GrassDrawArgsPair {
+    pub main: GrassDrawArgs,
+    pub shadow: GrassDrawArgs,
+}
+
+impl GrassDrawArgsPair {
+    /// Byte offset of the shadow cascades' arguments.
+    pub const SHADOW_OFFSET: u64 = std::mem::size_of::<GrassDrawArgs>() as u64;
+
+    /// The arguments each frame starts from, for tufts of `blades` blades.
+    pub fn reset(blades: u32) -> Self {
+        Self {
+            main: GrassDrawArgs::reset(blades),
+            shadow: GrassDrawArgs {
+                index_count: shadow_blades(blades) * SHADOW_BLADE_INDEX_COUNT,
+                ..GrassDrawArgs::reset(blades)
+            },
+        }
+    }
+}
+
+/// How many of a tuft's `blades` its shadow draws: every other one, each
+/// drawn wider by as much (`vs_shadow`).
+pub fn shadow_blades(blades: u32) -> u32 {
+    blades.clamp(1, MAX_BLADES).div_ceil(2)
+}
+
 impl GrassDrawArgs {
-    /// The arguments each frame starts from: one blade mesh, no instances.
-    pub const RESET: Self = Self {
-        index_count: BLADE_INDEX_COUNT,
-        instance_count: 0,
-        first_index: 0,
-        base_vertex: 0,
-        first_instance: 0,
-    };
+    /// The arguments each frame starts from: the first `blades` blades of
+    /// the mesh for every tuft, and no tufts.
+    pub fn reset(blades: u32) -> Self {
+        Self {
+            index_count: blades.clamp(1, MAX_BLADES) * BLADE_INDEX_COUNT,
+            instance_count: 0,
+            first_index: 0,
+            base_vertex: 0,
+            first_instance: 0,
+        }
+    }
     /// Byte offset of `instance_count`, for the stats read-back.
     pub const INSTANCE_COUNT_OFFSET: u64 = 4;
 }
@@ -359,7 +438,8 @@ pub fn grass_dispatch_window(
     Some((start, count))
 }
 
-/// Uniform buffer for the render (vertex/fragment) shader.
+/// Uniform buffer for the render (vertex/fragment) shader: `GrassRenderUniforms`
+/// in grass_render.wgsl, field for field.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct GrassRenderUniforms {
@@ -376,8 +456,26 @@ pub struct GrassRenderUniforms {
     pub color_dry: [f32; 3],
     pub dry_amount: f32,
     pub entity_count: u32,
-    pub _pad0: f32,
-    pub _pad1: f32,
+    /// Blades in a tuft, and how far from its root they stand (metres).
+    pub blades: f32,
+    pub tuft_radius: f32,
+    pub taper: f32,
+    pub curve: f32,
+    pub lean: f32,
+    pub soft_shading: f32,
+    pub root_shade: f32,
+    pub translucency: f32,
+    pub gloss: f32,
+    pub color_bands: f32,
+    pub shadow_distance: f32,
+    /// The frame's camera, which the shadow passes size the tufts by too.
+    pub camera_pos: [f32; 3],
+    /// Metres a pixel covers a metre from the camera.
+    pub pixel_size: f32,
+    pub gust_size: f32,
+    pub tone_variation: f32,
+    /// Blades of a tuft its shadow draws ([`shadow_blades`]).
+    pub shadow_blades: f32,
     pub _pad2: f32,
     /// Woozy grass (#252), as `ShallowWooze` in `wooze_noise.wgsl`: where the
     /// target being left and the next live in the noise, and how far along. All
@@ -399,7 +497,10 @@ pub struct GrassEntityPosition {
 /// Maximum number of entities that can bend grass
 pub const MAX_GRASS_ENTITIES: usize = 8;
 
-/// Vertex for the shared blade quad mesh.
+/// A vertex of the shared blade mesh: `position` is (side, height along
+/// the blade, blade number), side -1 or 1 on the blade's edges and 0 at its
+/// tip; `uv` is (0 to 1 across, 0 to 1 up). The vertex shader makes the
+/// blade from these and the tuft it belongs to.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct GrassVertex {
@@ -422,86 +523,68 @@ impl GrassVertex {
     }
 }
 
-/// Number of indices in the shared blade mesh (3 quads × 4 triangles × 3 = 36)
-pub const BLADE_INDEX_COUNT: u32 = 36;
+pub use flint_geometry::grass::MAX_BLADES;
 
-/// Generate the shared cross-quad blade mesh.
-/// Returns (vertices, indices) for 3 intersecting quads at 60° intervals.
-/// Each quad has 7 vertices (4 segments + pointed tip).
+/// How far up a blade each pair of its edge vertices sits, below the tip
+/// at 1: closer together toward the tip, where the blade curls and narrows.
+pub const BLADE_ROWS: [f32; 4] = [0.0, 0.36, 0.68, 0.9];
+
+/// Triangles in one blade: two a segment between rows, and the tip.
+pub const BLADE_TRIANGLES: u32 = (BLADE_ROWS.len() as u32 - 1) * 2 + 1;
+
+/// Indices in one blade of the shared mesh. A tuft of `n` blades draws the
+/// first `n * BLADE_INDEX_COUNT` (`GrassDrawArgs::reset`).
+pub const BLADE_INDEX_COUNT: u32 = BLADE_TRIANGLES * 3;
+
+/// Indices in one blade of the shadow's index buffer: one triangle, from
+/// the two corners of its root to its tip.
+pub const SHADOW_BLADE_INDEX_COUNT: u32 = 3;
+
+/// The shadow cascades' indices over the blade mesh's vertices: each blade
+/// as the one triangle from its root's corners to its tip.
+pub fn generate_shadow_indices() -> Vec<u16> {
+    let per_blade = BLADE_ROWS.len() as u16 * 2 + 1;
+    (0..MAX_BLADES as u16)
+        .flat_map(|blade| {
+            let first = blade * per_blade;
+            [first, first + 1, first + per_blade - 1]
+        })
+        .collect()
+}
+
+/// The shared blade mesh: [`MAX_BLADES`] blades, each a strip of
+/// [`BLADE_TRIANGLES`] triangles from root to tip, one after another in the
+/// index buffer so a draw takes as many as its tufts have.
 pub fn generate_blade_mesh() -> (Vec<GrassVertex>, Vec<u16>) {
-    let mut vertices = Vec::with_capacity(21);
-    let mut indices = Vec::with_capacity(36);
+    let rows = BLADE_ROWS.len() as u16;
+    let per_blade = rows * 2 + 1;
+    let mut vertices = Vec::with_capacity((per_blade as u32 * MAX_BLADES) as usize);
+    let mut indices = Vec::with_capacity((BLADE_INDEX_COUNT * MAX_BLADES) as usize);
 
-    let half_w = 0.5_f32; // Normalized; scaled by blade_width in vertex shader
-
-    for quad_idx in 0..3u32 {
-        let angle = (quad_idx as f32) * std::f32::consts::PI / 3.0; // 0°, 60°, 120°
-        let cos_a = angle.cos();
-        let sin_a = angle.sin();
-
-        let base_vertex = (quad_idx * 7) as u16;
-
-        // 7 vertices per quad: 2 per segment row (4 rows) minus shared tip
-        // Row 0 (base): v=0.0
-        // Row 1: v=0.33
-        // Row 2: v=0.66
-        // Row 3 (tip): v=1.0 (single vertex)
-        let rows: [(f32, f32); 4] = [
-            (0.0, half_w), // base: full width
-            (0.33, half_w * 0.7),
-            (0.66, half_w * 0.35),
-            (1.0, 0.0), // tip: zero width (point)
-        ];
-
-        for (row_idx, &(v, hw)) in rows.iter().enumerate() {
-            if row_idx < 3 {
-                // Two vertices per row (left + right)
-                vertices.push(GrassVertex {
-                    position: [-hw * cos_a, v, -hw * sin_a],
-                    uv: [0.0, v],
-                });
-                vertices.push(GrassVertex {
-                    position: [hw * cos_a, v, hw * sin_a],
-                    uv: [1.0, v],
-                });
-            } else {
-                // Tip: single vertex
-                vertices.push(GrassVertex {
-                    position: [0.0, v, 0.0],
-                    uv: [0.5, v],
-                });
-            }
+    for blade in 0..MAX_BLADES as u16 {
+        let first = blade * per_blade;
+        let number = f32::from(blade);
+        for &v in &BLADE_ROWS {
+            vertices.push(GrassVertex {
+                position: [-1.0, v, number],
+                uv: [0.0, v],
+            });
+            vertices.push(GrassVertex {
+                position: [1.0, v, number],
+                uv: [1.0, v],
+            });
         }
+        vertices.push(GrassVertex {
+            position: [0.0, 1.0, number],
+            uv: [0.5, 1.0],
+        });
 
-        // Indices: 3 rectangular segments + 1 tip triangle = 4 triangles
-        // Segment 0: row0-row1
-        indices.push(base_vertex);
-        indices.push(base_vertex + 1);
-        indices.push(base_vertex + 2);
-        indices.push(base_vertex + 2);
-        indices.push(base_vertex + 1);
-        indices.push(base_vertex + 3);
-
-        // Segment 1: row1-row2
-        indices.push(base_vertex + 2);
-        indices.push(base_vertex + 3);
-        indices.push(base_vertex + 4);
-        indices.push(base_vertex + 4);
-        indices.push(base_vertex + 3);
-        indices.push(base_vertex + 5);
-
-        // Tip triangle: row2-tip
-        // Note: 2 triangles from the 2 row2 vertices to the single tip vertex
-        // But since tip is a point, we get a degenerate second triangle.
-        // Better: one triangle left-right-tip, skip the degenerate
-        // Actually for consistent 12 indices per quad (4 tris), use both:
-        indices.push(base_vertex + 4);
-        indices.push(base_vertex + 5);
-        indices.push(base_vertex + 6);
-        // Backface of tip (same triangle, reversed for double-sided)
-        indices.push(base_vertex + 6);
-        indices.push(base_vertex + 5);
-        indices.push(base_vertex + 4);
+        for row in 0..rows - 1 {
+            let (left, right) = (first + row * 2, first + row * 2 + 1);
+            indices.extend_from_slice(&[left, right, left + 2, left + 2, right, right + 2]);
+        }
+        let top = first + (rows - 1) * 2;
+        indices.extend_from_slice(&[top, top + 1, top + 2]);
     }
 
     (vertices, indices)
@@ -529,6 +612,9 @@ pub struct GrassPipeline {
     // Shared blade mesh
     pub blade_vertex_buffer: wgpu::Buffer,
     pub blade_index_buffer: wgpu::Buffer,
+    /// The shadow cascades' indices over the same vertices
+    /// ([`generate_shadow_indices`]).
+    pub shadow_index_buffer: wgpu::Buffer,
 }
 
 impl GrassPipeline {
@@ -751,7 +837,7 @@ impl GrassPipeline {
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: scene_format,
-                        blend: None, // Opaque with alpha test (discard in shader)
+                        blend: None, // Opaque: a blade is its triangles
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
@@ -856,6 +942,13 @@ impl GrassPipeline {
                 usage: wgpu::BufferUsages::INDEX,
             });
 
+        let shadow_index_buffer =
+            device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                label: Some("Grass Shadow Index Buffer"),
+                contents: bytemuck::cast_slice(&generate_shadow_indices()),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+
         Some(Self {
             count_pipeline,
             scan_pipeline,
@@ -871,6 +964,7 @@ impl GrassPipeline {
             shadow_dummy_bind_group,
             blade_vertex_buffer,
             blade_index_buffer,
+            shadow_index_buffer,
         })
     }
 }
@@ -970,12 +1064,95 @@ mod tests {
         assert_eq!(std::mem::size_of::<GrassDrawArgs>(), 20);
         let args = GrassDrawArgs {
             instance_count: 7,
-            ..GrassDrawArgs::RESET
+            ..GrassDrawArgs::reset(5)
         };
         let bytes = bytemuck::bytes_of(&args);
         let at = GrassDrawArgs::INSTANCE_COUNT_OFFSET as usize;
         assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 7);
-        assert_eq!(GrassDrawArgs::RESET.index_count, BLADE_INDEX_COUNT);
+        assert_eq!(GrassDrawArgs::reset(5).index_count, 5 * BLADE_INDEX_COUNT);
+        // A tuft never asks for a blade the mesh doesn't have
+        assert_eq!(GrassDrawArgs::reset(0).index_count, BLADE_INDEX_COUNT);
+        assert_eq!(
+            GrassDrawArgs::reset(99).index_count,
+            MAX_BLADES * BLADE_INDEX_COUNT
+        );
+    }
+
+    #[test]
+    fn the_blade_mesh_is_whole_blades_one_after_another() {
+        let (vertices, indices) = generate_blade_mesh();
+        assert_eq!(indices.len() as u32, MAX_BLADES * BLADE_INDEX_COUNT);
+        let per_blade = BLADE_ROWS.len() * 2 + 1;
+        assert_eq!(vertices.len(), per_blade * MAX_BLADES as usize);
+        for blade in 0..MAX_BLADES as usize {
+            let at = blade * BLADE_INDEX_COUNT as usize;
+            let own = &indices[at..at + BLADE_INDEX_COUNT as usize];
+            // Every index of a blade's run is a vertex of that blade
+            for &i in own {
+                assert_eq!(vertices[i as usize].position[2], blade as f32);
+            }
+            // ...every vertex of the blade is used, and no triangle is flat
+            let mut used: Vec<u16> = own.to_vec();
+            used.sort_unstable();
+            used.dedup();
+            assert_eq!(used.len(), per_blade);
+            for tri in own.chunks(3) {
+                assert!(tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2]);
+            }
+        }
+        // Rows climb to the tip, which is the one vertex on the spine
+        assert!(BLADE_ROWS.windows(2).all(|w| w[0] < w[1]));
+        assert!(*BLADE_ROWS.last().unwrap() < 1.0);
+        let tips = vertices.iter().filter(|v| v.position[0] == 0.0).count();
+        assert_eq!(tips, MAX_BLADES as usize);
+    }
+
+    #[test]
+    fn a_shadow_draws_every_other_blade_as_one_triangle() {
+        let pair = GrassDrawArgsPair::reset(5);
+        assert_eq!(std::mem::size_of::<GrassDrawArgsPair>(), 40);
+        assert_eq!(GrassDrawArgsPair::SHADOW_OFFSET, 20);
+        assert_eq!(pair.main.index_count, 5 * BLADE_INDEX_COUNT);
+        assert_eq!(pair.shadow.index_count, 3 * SHADOW_BLADE_INDEX_COUNT);
+        assert_eq!(
+            (shadow_blades(1), shadow_blades(2), shadow_blades(8)),
+            (1, 1, 4)
+        );
+
+        let (vertices, _) = generate_blade_mesh();
+        let indices = generate_shadow_indices();
+        assert_eq!(indices.len() as u32, MAX_BLADES * SHADOW_BLADE_INDEX_COUNT);
+        for (blade, tri) in indices.chunks(3).enumerate() {
+            let at = |i: u16| vertices[i as usize].position;
+            // The root's two corners and the tip, of this blade
+            assert_eq!(at(tri[0]), [-1.0, 0.0, blade as f32]);
+            assert_eq!(at(tri[1]), [1.0, 0.0, blade as f32]);
+            assert_eq!(at(tri[2]), [0.0, 1.0, blade as f32]);
+        }
+    }
+
+    #[test]
+    fn a_tufts_packed_word_reads_back() {
+        let tuft = GrassInstanceGpu {
+            position: [0.0; 3],
+            rotation: 0.0,
+            height: 0.4,
+            width: 1.0,
+            packed: 128 | (64 << 8) | ((128 + 64) << 16) | ((128 - 127) << 24),
+            extra: 0,
+        };
+        assert!((tuft.dry() - 128.0 / 255.0).abs() < 1e-6);
+        assert!((tuft.far() - 64.0 / 255.0).abs() < 1e-6);
+        let [x, z] = tuft.slope();
+        assert!((x - 64.0 / 127.0 * GRASS_SLOPE_RANGE).abs() < 1e-6);
+        assert!((z + GRASS_SLOPE_RANGE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_uniforms_are_the_sizes_the_shaders_declare() {
+        assert_eq!(std::mem::size_of::<GrassInstanceGpu>(), 32);
+        assert_eq!(std::mem::size_of::<GrassComputeUniforms>(), 208);
+        assert_eq!(std::mem::size_of::<GrassRenderUniforms>(), 208);
     }
 
     #[test]

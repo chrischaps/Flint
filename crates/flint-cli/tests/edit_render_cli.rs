@@ -106,7 +106,7 @@ fn every_kind_of_file_renders_a_still() {
         ),
         (
             "particles",
-            repo().join("tests/fixtures/scenes/particles/campfire.particles.toml"),
+            repo().join("packages/particles/goldens/scenes/particles/campfire.particles.toml"),
             &["--anim-time", "0.5"],
         ),
         (
@@ -304,7 +304,7 @@ fn a_flag_the_editor_doesnt_take_is_an_error() {
             "--no-grid doesn't apply to a texture pipeline spec",
         ),
         (
-            repo().join("tests/fixtures/scenes/particles/campfire.particles.toml"),
+            repo().join("packages/particles/goldens/scenes/particles/campfire.particles.toml"),
             vec!["--clip", "Walk"],
             "--clip doesn't apply to a particle effect",
         ),

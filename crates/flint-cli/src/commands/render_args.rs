@@ -5,7 +5,6 @@
 
 use super::render_plan::{self, TimeSpec};
 use crate::commands::common_args::{parse_debug_mode, parse_vec3};
-use flint_render::DebugMode;
 
 const OUTPUT: &str = "Output";
 const CAMERA: &str = "Camera";
@@ -603,9 +602,11 @@ pub struct MeasureArgs {
 #[command(next_help_heading = DEBUG_LISTS)]
 pub struct DebugArgs {
     /// Debug visualization mode: wireframe, wireframe-overlay, normals,
-    /// depth, uv, unlit, metalrough, style, edges
+    /// depth, uv, unlit, metalrough, style, edges; or a package's view drawn
+    /// as lines over the picture (physics: every collider, joint and
+    /// contact, made from the scene as authored)
     #[arg(long, value_parser = parse_debug_mode)]
-    pub debug_mode: Option<DebugMode>,
+    pub debug_mode: Option<flint_package::debug_view::DebugChoice>,
 
     /// Enable wireframe overlay on solid geometry
     #[arg(long)]

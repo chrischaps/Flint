@@ -188,7 +188,8 @@ fn the_viewer_draws_a_scenes_terrain_in_the_style_mask() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut state = viewer_state("style_terrain.scene.toml");
+    let mut state =
+        viewer_state("../../../packages/terrain/goldens/scenes/style_terrain.scene.toml");
     let (mut renderer, terrain) = staged(&mut state, device, queue);
     let terrain = terrain.expect("the viewer loaded the scene's terrain");
     assert_eq!(state.world.get_name(terrain.entity), Some("ground"));
@@ -225,7 +226,8 @@ fn the_viewer_sets_the_scenes_environment() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut state = viewer_state("style_terrain.scene.toml");
+    let mut state =
+        viewer_state("../../../packages/terrain/goldens/scenes/style_terrain.scene.toml");
     let (renderer, _) = staged(&mut state, device, queue);
     let built_in = gpu_renderer(device, queue).lighting_levers();
     assert_eq!(

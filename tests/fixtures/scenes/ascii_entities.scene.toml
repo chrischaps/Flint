@@ -74,12 +74,12 @@ scale_by_mask = true
 "grass.density" = 40.0
 "grass.max_distance" = 70.0
 "grass.fade_start" = 50.0
-"grass.blade_width" = 0.2
+"grass.blade_width" = 0.035
 "grass.blade_height" = 0.45
 "grass.height_variation" = 0.4
-"grass.color_base" = [0.12, 0.38, 0.08]
-"grass.color_tip" = [0.42, 0.70, 0.20]
-"grass.color_dry" = [0.62, 0.54, 0.24]
+"grass.color_base" = [0.05, 0.17, 0.03]
+"grass.color_tip" = [0.19, 0.42, 0.09]
+"grass.color_dry" = [0.42, 0.36, 0.14]
 "grass.dry_amount" = 0.3
 "grass.wind_direction" = [0.8, 0.0, 0.6]
 "grass.wind_speed" = 0.6
@@ -111,8 +111,8 @@ position = [-0.9, 0, 4.4]
 rotation = [0, 25, 0]
 [entities.ybot.model]
 asset = "./models/YBotWithIdle.glb"
-[entities.ybot.skeleton]
-skin = "Armature"
+# No `skeleton` (#1745): with no animator it changes no pixel of a still,
+# and it is the rig package's, which the kernel's goldens can't name
 [entities.ybot.ascii_style]
 
 [entities.barrel]

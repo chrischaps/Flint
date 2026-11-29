@@ -3760,9 +3760,11 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
         RendererConfig::default(),
     );
     // Binding the scene and then its terrain loads the terrain and names it
-    // for the mask (#739; the terrain package's since #1615)
+    // for the mask (#739; the terrain package's since #1615). The scene is
+    // only the folder its heightmap is found from (style_terrain's went to
+    // the terrain package's goldens, #1745)
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/scenes/style_terrain.scene.toml");
+        .join("../../tests/fixtures/scenes/terrain_grass.scene.toml");
     let binding = flint_render::SceneBinding::for_scene(&fixtures);
     let mut bound = renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
     let terrain = flint_terrain::scene::bind_terrain(

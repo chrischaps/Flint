@@ -1460,6 +1460,48 @@ impl PlayerApp {
         };
         hud.world_lines(panels, &view, &mut self.hud.world_lines);
     }
+
+    /// `--debug-mode` on a renderer just made (#1770): a shading mode is
+    /// the renderer's; a package's view goes in the run's `ShownViews`,
+    /// drawn from the first frame (its panel turns it off).
+    pub(super) fn lay_debug_mode(&mut self, renderer: &mut flint_render::SceneRenderer) {
+        use flint_package::debug_view::{DebugChoice, ShownViews};
+        match self.launch.debug_mode {
+            Some(DebugChoice::Shading(mode)) => renderer.set_debug_mode(mode),
+            Some(DebugChoice::View(name)) => {
+                tracing::info!(target: "player", "debug view: {name}");
+                self.core
+                    .resources
+                    .get_or_insert_with(ShownViews::default)
+                    .set(name, true);
+            }
+            None => {}
+        }
+    }
+
+    /// The lines of every package's debug view the run shows (#1770), on
+    /// the package's live state, after the scripts' and the panels'. One
+    /// lookup a frame when none is shown.
+    fn add_debug_view_lines(&mut self) {
+        use flint_package::debug_view::{ShownViews, ViewCx};
+        let shown = match self.core.resources.get::<ShownViews>() {
+            Some(shown) if !shown.0.is_empty() => shown.clone(),
+            _ => return,
+        };
+        let Some(views) = crate::packages::registry().debug_views() else {
+            return;
+        };
+        for view in views.0.iter().filter(|v| shown.shows(v.name)) {
+            let mut cx = ViewCx {
+                world: &mut self.core.world,
+                resources: &mut self.core.resources,
+                live: true,
+                models: None,
+                out: &mut self.hud.world_lines,
+            };
+            (view.draw)(&mut cx);
+        }
+    }
 }
 /// The player's part in the game's frame (ADR 0117 decision 4): what
 /// `game_core::step` calls back, in the order it does.
@@ -1591,6 +1633,8 @@ impl super::game_core::FrameHost for PlayerApp {
         self.hud.style_field = self.core.script.drain_style_field();
         // The Ocean Debug panel's parity probe draws with them (#749)
         self.add_panel_world_lines();
+        // And each package's debug view the run shows (#1770)
+        self.add_debug_view_lines();
         // World text (ADR 0104) is laid out in the HUD's egui pass.
         self.hud.world_texts = self.core.script.drain_world_texts();
     }

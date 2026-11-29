@@ -33,6 +33,7 @@
     ["debug-hud", "standard"],
     ["first-person", "standard"],
     ["flipbook", "standard"],
+    ["panels", "standard"],
     ["particles", "standard"],
     ["physics", "standard"],
     ["procgen", "standard"],

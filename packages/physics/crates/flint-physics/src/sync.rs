@@ -50,6 +50,66 @@ pub const COLLIDER_SHAPES: &[&str] = &[
 /// averaged, as before.
 pub const COMBINE_RULES: &[&str] = &["average", "min", "multiply", "max"];
 
+/// The Rapier body type a [`BODY_TYPES`] name makes (static for any other).
+fn rapier_body_type(name: &str) -> RigidBodyType {
+    match name {
+        "dynamic" => RigidBodyType::Dynamic,
+        "kinematic" | "kinematic_position" => RigidBodyType::KinematicPositionBased,
+        "kinematic_velocity" => RigidBodyType::KinematicVelocityBased,
+        _ => RigidBodyType::Fixed,
+    }
+}
+
+/// The `rigidbody` fields a write after the body exists changes it by
+/// (#1773), in the order `BodySeen::fields` holds them.
+const BODY_FIELDS: [&str; 8] = [
+    "body_type",
+    "mode_2d",
+    "mass",
+    "linear_damping",
+    "angular_damping",
+    "gravity_scale",
+    "ccd",
+    "soft_ccd",
+];
+const BODY_TYPE: usize = 0;
+const MODE_2D: usize = 1;
+const MASS: usize = 2;
+const LINEAR_DAMPING: usize = 3;
+const ANGULAR_DAMPING: usize = 4;
+const GRAVITY_SCALE: usize = 5;
+const CCD: usize = 6;
+const SOFT_CCD: usize = 7;
+
+/// The `collider` fields of how a surface meets another (#1773): read
+/// again when one is written, like the layer and mask.
+const SURFACE_FIELDS: [&str; 4] = [
+    "friction",
+    "restitution",
+    "friction_combine",
+    "restitution_combine",
+];
+
+/// Raw values of `fields` in a component, as written (`None`: unsaid).
+fn raw_fields<const N: usize>(
+    view: &ComponentView,
+    fields: &[&str; N],
+) -> [Option<toml::Value>; N] {
+    std::array::from_fn(|i| view.raw(fields[i]).cloned())
+}
+
+/// What a body was last made or changed from, so a script's later write
+/// to its `rigidbody` table is heard (#1773), as [`ColliderSeen`] hears a
+/// collider's. A step where nothing of the entity was written compares
+/// its write stamp and reads nothing else.
+pub(crate) struct BodySeen {
+    handle: RigidBodyHandle,
+    /// The entity's `write_stamp` at the last look
+    stamp: Option<u64>,
+    /// [`BODY_FIELDS`] as written when last applied
+    fields: [Option<toml::Value>; BODY_FIELDS.len()],
+}
+
 /// A combine rule from its name in [`COMBINE_RULES`].
 fn combine_rule(name: &str) -> CoefficientCombineRule {
     match name {
@@ -100,6 +160,9 @@ pub(crate) struct ColliderSeen {
     /// were last set (`None`: unsaid)
     layer: Option<toml::Value>,
     mask: Option<toml::Value>,
+    /// [`SURFACE_FIELDS`] as written when last set (#1773); `None` for a
+    /// host's trimesh, whose friction is the host's
+    surface: Option<[Option<toml::Value>; SURFACE_FIELDS.len()]>,
     /// `None` for a host's trimesh (terrain, a spline), whose shape is
     /// the host's, not the collider table's
     scale: Option<ScaleSeen>,
@@ -114,6 +177,7 @@ impl ColliderSeen {
             stamp: None,
             layer: None,
             mask: None,
+            surface: None,
             scale: None,
         }
     }
@@ -150,6 +214,11 @@ pub(crate) struct ColliderRereads {
     pub scales: usize,
     /// Shapes remade: the world scale moved past the tolerance
     pub shapes: usize,
+    /// A friction, restitution or combine rule written, so set again
+    /// (#1773)
+    pub surfaces: usize,
+    /// Bodies whose `rigidbody` fields were written, so set again (#1773)
+    pub bodies: usize,
 }
 
 /// A cached mesh shape and the triangles it was made from.
@@ -202,6 +271,8 @@ pub struct PhysicsSync {
     joint_scale_warned: HashSet<EntityId>,
     /// What each collider was made from (#1221), for `update_colliders`
     pub(crate) seen: HashMap<EntityId, ColliderSeen>,
+    /// What each body was made from (#1773), for `update_bodies`
+    pub(crate) bodies_seen: HashMap<EntityId, BodySeen>,
     /// How often `update_colliders` went past its compares, for tests and
     /// the bench: a quiet step adds nothing
     pub(crate) rereads: ColliderRereads,
@@ -259,6 +330,7 @@ impl PhysicsSync {
         self.collider_map.clear();
         self.collider_entity.clear();
         self.seen.clear();
+        self.bodies_seen.clear();
         self.meshes.clear();
         self.mesh_shapes.clear();
         self.reshape_pending.clear();
@@ -302,12 +374,7 @@ impl PhysicsSync {
             // body is static, the default: it used to be static in silence.
             let body_type = rb.choice("body_type", BODY_TYPES, "static");
 
-            let builder = match body_type {
-                "dynamic" => RigidBodyBuilder::dynamic(),
-                "kinematic" | "kinematic_position" => RigidBodyBuilder::kinematic_position_based(),
-                "kinematic_velocity" => RigidBodyBuilder::kinematic_velocity_based(),
-                _ => RigidBodyBuilder::fixed(),
-            };
+            let builder = RigidBodyBuilder::new(rapier_body_type(body_type));
 
             let mass = body_mass(world, entity_id, &rb);
             let linear_damping = rb.f32("linear_damping", 0.0);
@@ -350,6 +417,14 @@ impl PhysicsSync {
 
             let body_handle = physics.insert_rigid_body(body);
             self.body_map.insert(entity_id, body_handle);
+            self.bodies_seen.insert(
+                entity_id,
+                BodySeen {
+                    handle: body_handle,
+                    stamp: world.write_stamp(entity_id),
+                    fields: raw_fields(&rb, &BODY_FIELDS),
+                },
+            );
 
             // Build collider if present
             let col = world.view(entity_id, comp::COLLIDER);
@@ -498,6 +573,7 @@ impl PhysicsSync {
                 stamp: world.write_stamp(entity_id),
                 layer: col.raw("layer").cloned(),
                 mask: col.raw("mask").cloned(),
+                surface: Some(raw_fields(col, &SURFACE_FIELDS)),
                 scale: Some(ScaleSeen {
                     built: scale,
                     chain: scale_chain(world, entity_id),
@@ -529,7 +605,7 @@ impl PhysicsSync {
         self.watch(world, entity_id, &col, handle, scale);
         self.recarry_mass(physics, entity_id, body_handle, handle);
         tracing::debug!(target: "load", kind = "collider",
-            "Collider of {} made again from its mesh's triangles",
+            "Collider of {} made again",
             world.get_name(entity_id).unwrap_or("?")
         );
     }
@@ -1029,11 +1105,140 @@ impl PhysicsSync {
             // A pose is no layer, mask or scale: when the collider's last
             // look was at the stamp just before this write, it stays seen
             // (#1221), so a falling body is not looked at every step
+            let after = world.write_stamp(entity_id);
             if let Some(seen) = self.seen.get_mut(&entity_id) {
                 if seen.stamp.is_some() && seen.stamp == before {
-                    seen.stamp = world.write_stamp(entity_id);
+                    seen.stamp = after;
                 }
             }
+            // Nor is it a `rigidbody` field (#1773)
+            if let Some(seen) = self.bodies_seen.get_mut(&entity_id) {
+                if seen.stamp.is_some() && seen.stamp == before {
+                    seen.stamp = after;
+                }
+            }
+        }
+    }
+
+    /// Bring made bodies up to their `rigidbody` tables each step (#1773):
+    /// `body_type`, `mode_2d`, `mass`, the two dampings, `gravity_scale`,
+    /// `ccd` and `soft_ccd`, set through Rapier's setters on the same body,
+    /// which is woken. A body whose entity wasn't written since the last
+    /// look is skipped unread, and only a field whose value as written
+    /// moved is set, so a package that sets a body's damping or mass
+    /// itself keeps it until the field is written. Runs before the
+    /// kinematic poses, so a body made kinematic this step is posed this
+    /// step and one let go is not.
+    pub fn update_bodies(&mut self, world: &FlintWorld, physics: &mut PhysicsWorld) {
+        let mut changed: Vec<(EntityId, RigidBodyHandle, [bool; BODY_FIELDS.len()], bool)> =
+            Vec::new();
+        for (&entity_id, seen) in self.bodies_seen.iter_mut() {
+            let stamp = world.write_stamp(entity_id);
+            if stamp.is_some() && stamp == seen.stamp {
+                continue;
+            }
+            seen.stamp = stamp;
+            let rb = world.view(entity_id, comp::RIGIDBODY);
+            if !rb.exists() {
+                continue;
+            }
+            let now = raw_fields(&rb, &BODY_FIELDS);
+            if now == seen.fields {
+                continue;
+            }
+            let moved: [bool; BODY_FIELDS.len()] =
+                std::array::from_fn(|i| now[i] != seen.fields[i]);
+            // Whether rotations were held to the z axis, from the fields as
+            // they were: only then (or when they will be) are they set
+            let was_2d = seen.fields[MODE_2D].as_ref().and_then(|v| v.as_bool()) == Some(true);
+            seen.fields = now;
+            changed.push((entity_id, seen.handle, moved, was_2d));
+        }
+
+        for (entity_id, handle, moved, was_2d) in changed {
+            self.rereads.bodies += 1;
+            self.change_body(world, physics, entity_id, handle, moved, was_2d);
+        }
+    }
+
+    /// Set the `rigidbody` fields marked in `moved` on an entity's body.
+    fn change_body(
+        &mut self,
+        world: &FlintWorld,
+        physics: &mut PhysicsWorld,
+        entity_id: EntityId,
+        handle: RigidBodyHandle,
+        moved: [bool; BODY_FIELDS.len()],
+        was_2d: bool,
+    ) {
+        let rb = world.view(entity_id, comp::RIGIDBODY);
+        let body_type = rb.choice("body_type", BODY_TYPES, "static");
+        let mode_2d = rb.bool("mode_2d", false);
+        let Some(body) = physics.rigid_body_set.get_mut(handle) else {
+            return;
+        };
+        let was_fixed = body.is_fixed();
+        let was_dynamic = body.is_dynamic();
+
+        if moved[BODY_TYPE] {
+            body.set_body_type(rapier_body_type(body_type), true);
+            // A body made kinematic mid-frame is posed from where it is
+            self.kin_frame_start.remove(&handle);
+        }
+        if moved[BODY_TYPE] || moved[MODE_2D] {
+            // A 2D body turns about z only while dynamic, as when made
+            if mode_2d || was_2d {
+                let free = !(mode_2d && body.is_dynamic());
+                body.set_enabled_rotations(free, free, true, true);
+            }
+        }
+        if moved[LINEAR_DAMPING] {
+            body.set_linear_damping(rb.f32("linear_damping", 0.0));
+        }
+        if moved[ANGULAR_DAMPING] {
+            body.set_angular_damping(rb.f32("angular_damping", 0.0));
+        }
+        if moved[GRAVITY_SCALE] {
+            body.set_gravity_scale(rb.f32("gravity_scale", 1.0), true);
+        }
+        if moved[CCD] {
+            body.enable_ccd(rb.bool("ccd", false));
+        }
+        if moved[SOFT_CCD] {
+            body.set_soft_ccd_prediction(rb.f32("soft_ccd", 0.0).max(0.0));
+        }
+        let is_fixed = body.is_fixed();
+        let is_dynamic = body.is_dynamic();
+        if !is_fixed {
+            body.wake_up(true);
+        }
+
+        if moved[MASS] {
+            let mass = body_mass(world, entity_id, &rb);
+            match self.collider_map.get(&entity_id).copied() {
+                Some(col) => self.carry_mass(physics, entity_id, handle, col, mass),
+                None => {
+                    if let Some(body) = physics.rigid_body_set.get_mut(handle) {
+                        body.set_additional_mass_properties(
+                            sphere_mass(Vector::zeros(), mass),
+                            true,
+                        );
+                        body.recompute_mass_properties_from_colliders(&physics.collider_set);
+                    }
+                }
+            }
+        }
+
+        // The fixed colliders changed (a nav grid looks again)
+        if was_fixed != is_fixed {
+            physics.touch_static();
+        }
+        // A dynamic body's `mesh` is a hull, and a 2D box is thin: the
+        // collider again, for what the body now is
+        let col = world.view(entity_id, comp::COLLIDER);
+        let shape = col.choice("shape", COLLIDER_SHAPES, "box");
+        if col.exists() && (moved[MODE_2D] || (shape == "mesh" && was_dynamic != is_dynamic)) {
+            self.reshape(world, physics, entity_id);
         }
     }
 
@@ -1162,7 +1367,8 @@ impl PhysicsSync {
                 if collider.is_sensor() != wants_sensor {
                     collider.set_sensor(wants_sensor);
                     if fixed {
-                        physics.touch_static();
+                        let region = collider.compute_aabb();
+                        physics.touch_static(region);
                     }
                 }
             }
@@ -1180,6 +1386,37 @@ impl PhysicsSync {
                         collider.set_collision_groups(groups);
                         // A body at rest would not notice what it now
                         // meets, or no longer meets, until nudged
+                        if let Some(b) = collider
+                            .parent()
+                            .and_then(|h| physics.rigid_body_set.get_mut(h))
+                        {
+                            b.wake_up(true);
+                        }
+                    }
+                }
+            }
+
+            // Friction, restitution and their combine rules (#1773),
+            // compared as written; a host's trimesh keeps the host's
+            if let Some(surface) = &mut seen.surface {
+                let now = raw_fields(&col, &SURFACE_FIELDS);
+                if now != *surface {
+                    rereads.surfaces += 1;
+                    *surface = now;
+                    if let Some(collider) = physics.collider_set.get_mut(col_handle) {
+                        collider.set_friction(col.f32("friction", 0.5));
+                        collider.set_restitution(col.f32("restitution", 0.0));
+                        collider.set_friction_combine_rule(combine_rule(col.choice(
+                            "friction_combine",
+                            COMBINE_RULES,
+                            "average",
+                        )));
+                        collider.set_restitution_combine_rule(combine_rule(col.choice(
+                            "restitution_combine",
+                            COMBINE_RULES,
+                            "average",
+                        )));
+                        // A body at rest on a slope it can now slide down
                         if let Some(b) = collider
                             .parent()
                             .and_then(|h| physics.rigid_body_set.get_mut(h))
@@ -1235,8 +1472,17 @@ impl PhysicsSync {
         let Some(collider) = physics.collider_set.get_mut(col_handle) else {
             return;
         };
+        let local = local.unwrap_or_else(Isometry::identity);
+        // Where the old shape was, and where the new one will be: the
+        // collider's own pose follows its new place on the body only at
+        // the next step
+        let was = collider.compute_aabb();
+        let now = collider
+            .parent()
+            .and_then(|b| physics.rigid_body_set.get(b))
+            .map(|b| shape.compute_aabb(&(b.position() * local)));
         collider.set_shape(shape);
-        collider.set_position_wrt_parent(local.unwrap_or_else(Isometry::identity));
+        collider.set_position_wrt_parent(local);
         if let Some(body_handle) = collider.parent() {
             self.recarry_mass(physics, entity_id, body_handle, col_handle);
             if let Some(b) = physics.rigid_body_set.get_mut(body_handle) {
@@ -1244,7 +1490,7 @@ impl PhysicsSync {
             }
         }
         if fixed {
-            physics.touch_static();
+            physics.touch_static(now.map_or(was, |now| was.merged(&now)));
         }
     }
 

@@ -649,7 +649,7 @@ pub fn pack(args: BundleArgs) -> Result<Packed> {
 }
 
 /// Whether `flint bundle` was handed one scene rather than a game folder.
-fn is_scene_file(path: &Path) -> bool {
+pub(crate) fn is_scene_file(path: &Path) -> bool {
     path.is_file() && normalize(path).ends_with(".scene.toml")
 }
 
@@ -1854,6 +1854,7 @@ mod tests {
     // A standard package (#1619): in unless a list says `audio = false`
     const AUDIO: &str = "engine/packages/audio/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
+    const PANELS: &str = "engine/packages/panels/schemas";
     const RIG: &str = "engine/packages/rig/schemas";
     const LIVING: &str = "engine/packages/living/schemas";
     const MUSIC: &str = "engine/packages/music/schemas";
@@ -1880,8 +1881,8 @@ mod tests {
         let listed = package_game("listed", Some("living = \"*\"\n"), "");
         let gathered = gather_game(&args(&listed)).unwrap();
         // Animation, flipbook (#1620), particles (#1622), physics (#1617), rig
-        // (#1621), terrain (#1623) and first person (#1618) are standard: in
-        // unless set false
+        // (#1621), terrain (#1623), first person (#1618) and panels (#1739)
+        // are standard: in unless set false
         assert_eq!(
             gathered.schemas,
             [
@@ -1891,6 +1892,7 @@ mod tests {
                 FIRST_PERSON,
                 FLIPBOOK,
                 LIVING,
+                PANELS,
                 PARTICLES,
                 PHYSICS,
                 RIG,
@@ -1902,8 +1904,8 @@ mod tests {
         assert!(gathered.packages.as_ref().unwrap().is_on("living"));
 
         // An empty table: the feature packages are all out, the standard
-        // ones with schemas (animation, first person, flipbook, particles,
-        // physics, rig, terrain) in
+        // ones with schemas (animation, first person, flipbook, panels,
+        // particles, physics, rig, terrain) in
         let game = package_game("none_listed", Some(""), "");
         let gathered = gather_game(&args(&game)).unwrap();
         assert_eq!(
@@ -1914,6 +1916,7 @@ mod tests {
                 AUDIO,
                 FIRST_PERSON,
                 FLIPBOOK,
+                PANELS,
                 PARTICLES,
                 PHYSICS,
                 RIG,
@@ -1926,6 +1929,7 @@ mod tests {
                 && !k.starts_with(&format!("{AUDIO}/"))
                 && !k.starts_with(&format!("{FIRST_PERSON}/"))
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
+                && !k.starts_with(&format!("{PANELS}/"))
                 && !k.starts_with(&format!("{RIG}/"))
                 && !k.starts_with(&format!("{PARTICLES}/"))
                 && !k.starts_with(&format!("{PHYSICS}/"))
@@ -1942,6 +1946,7 @@ mod tests {
                 && !k.contains("packages/audio/")
                 && !k.contains("packages/first-person/")
                 && !k.contains("packages/flipbook/")
+                && !k.contains("packages/panels/")
                 && !k.contains("packages/rig/")
                 && !k.contains("packages/particles/")
                 && !k.contains("packages/physics/")
@@ -2018,6 +2023,7 @@ mod tests {
                 FLIPBOOK,
                 LIVING,
                 MUSIC,
+                PANELS,
                 PARTICLES,
                 PHYSICS,
                 RIG,

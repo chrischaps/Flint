@@ -1,0 +1,65 @@
+# The living package's goldens (#1745): its cases, their goldens and the
+# scenes only they load, beside the package. Living props' echoes and the
+# shallow wooze field are the package's, so the kernel's list can't hold a
+# case that draws them
+# (crates/flint-cli/src/commands/golden_lists.rs holds where each case belongs).
+#
+#   cargo run --bin flint -- goldens packages/living/goldens/living.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The scenes name the fixtures' shared models by path
+# (tests/fixtures/scenes/models/): the same bytes twice is a duplicate
+# scripts/size-check.py refuses.
+
+[suite]
+name = "living"
+package = "living"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Echoes veil too (#737): a living oak's echoes hang in front of a glyph
+# stone. They stay leaves, fading the glyphs behind them by their alpha;
+# before #737 the veil walked no echo, and the stone's glyphs and inked
+# edges were drawn through them
+[[case]]
+name = "style-veil-echo"
+scene = "packages/living/goldens/scenes/style_veil_echo.scene.toml"
+args = ["--no-grid", "--time", "2"]
+
+# A woozy pane veils where it is drawn (#1241): shallow wooze drifts a pane
+# of glass in front of a glyph crate, and the veil moves it as the main pass
+# did, so the crate's glyphs fade behind the glass and nowhere else; at its
+# rest pose glyphs showed through one side of the pane and its ghost dimmed
+# bare crate on the other. The still pane over the stone veils as before.
+# A rest-pose veil reads 2.64% past 48 and a mean of 1.68 here (main's
+# binary before #1241), close to the suite's glyph limits, so this case
+# takes tighter ones: a regression fails on both
+[[case]]
+name = "style-veil-wooze"
+scene = "packages/living/goldens/scenes/style_veil_wooze.scene.toml"
+args = ["--no-grid", "--time", "2"]
+tolerance = { level = 48, share = 0.01, mean = 1.0 }
+
+# A woozy mesh's mask (#737): shallow wooze moves a slab's and a skinned
+# figure's vertices, and the mask moves them the same way, so each id
+# fills what the scene drew (at rest pose it had holes and spill); the
+# still slab behind them is masked as before. At 4x too, its own stages
+[[case]]
+name = "style-mask-wooze"
+scene = "packages/living/goldens/scenes/style_mask_wooze.scene.toml"
+args = ["--no-grid", "--time", "2", "--debug-mode", "style"]
+
+[[case]]
+name = "style-mask-wooze-msaa4"
+scene = "packages/living/goldens/scenes/style_mask_wooze.scene.toml"
+args = ["--no-grid", "--time", "2", "--debug-mode", "style", "--msaa", "4"]
