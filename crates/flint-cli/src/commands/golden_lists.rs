@@ -43,29 +43,32 @@ pub fn engine_root_from(dir: &Path) -> Option<PathBuf> {
 /// (`packages/*/goldens/*.goldens.toml`), by package name.
 pub fn engine_lists(root: &Path) -> Vec<PathBuf> {
     let mut lists = vec![root.join(KERNEL_LIST)];
-    let mut packaged: Vec<PathBuf> = std::fs::read_dir(root.join(flint_core::package::PACKAGES_DIR))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path().join(PACKAGE_GOLDENS))
-        .filter(|d| d.is_dir())
-        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".goldens.toml"))
-        .collect();
+    let mut packaged: Vec<PathBuf> =
+        std::fs::read_dir(root.join(flint_core::package::PACKAGES_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join(PACKAGE_GOLDENS))
+            .filter(|d| d.is_dir())
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(".goldens.toml"))
+            .collect();
     packaged.sort();
     lists.extend(packaged);
     lists
 }
 
-/// The package manifests of the engine a suite's `root` is in: its own
-/// `packages/`, or a game's `engine/packages`. `None` outside an engine
-/// tree (a game's own suite with no engine beside it): no placement check.
+/// The package manifests a suite whose cases run from `root` is held to:
+/// the engine's, when `root` is an engine checkout (its own lists, the
+/// kernel's and its packages'). `None` for a game's suite, which no rule
+/// sorts: its cases may use what its game lists, and a `[suite] package`
+/// there only skips them in a build without it.
 pub fn packages_for(root: &Path) -> Option<Packages> {
-    let dir = flint_core::package::engine_packages_dir(root).or_else(|| {
-        engine_root_from(root).map(|r| r.join(flint_core::package::PACKAGES_DIR))
-    })?;
-    let packages = Packages::read(&dir);
+    if !root.join(KERNEL_LIST).is_file() {
+        return None;
+    }
+    let packages = Packages::read(&root.join(flint_core::package::PACKAGES_DIR));
     (!packages.packages.is_empty()).then_some(packages)
 }
 
@@ -138,9 +141,14 @@ pub fn reached_files(root: &Path, scene: &str) -> Vec<String> {
 /// their folders and names, and a named search reads every candidate file.
 fn found(scope: &AssetScope, kind: AssetKind, name: &str) -> Option<PathBuf> {
     type Key = (String, String, PathBuf);
-    static FOUND: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, Option<PathBuf>>>> =
-        std::sync::OnceLock::new();
-    let key = (format!("{kind:?}"), name.to_string(), scope.scene_dir.clone());
+    static FOUND: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<Key, Option<PathBuf>>>,
+    > = std::sync::OnceLock::new();
+    let key = (
+        format!("{kind:?}"),
+        name.to_string(),
+        scope.scene_dir.clone(),
+    );
     let cache = FOUND.get_or_init(Default::default);
     if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return hit;
@@ -241,7 +249,10 @@ pub fn misplaced(
             // (`vehicle`, which requires `physics`, for a car on colliders)
             let p = uses.keys().max_by_key(|p| {
                 let have = with_requires(p, packages);
-                (uses.keys().filter(|u| have.contains(*u)).count(), std::cmp::Reverse(*p))
+                (
+                    uses.keys().filter(|u| have.contains(*u)).count(),
+                    std::cmp::Reverse(*p),
+                )
             })?;
             Some(format!(
                 "case '{name}' is in the kernel's list but uses the `{p}` package ({}), \
@@ -346,7 +357,10 @@ mod tests {
             why.contains("component `glow_field` in scenes/prefabs/lamp.prefab.toml"),
             "{why}"
         );
-        assert!(why.contains("packages/glow/goldens/glow.goldens.toml"), "{why}");
+        assert!(
+            why.contains("packages/glow/goldens/glow.goldens.toml"),
+            "{why}"
+        );
 
         // In glow's own list it is at home
         assert_eq!(misplaced("lit", Some("glow"), &lit, &packages), None);
@@ -399,7 +413,7 @@ mod tests {
         let root = engine_root_from(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         let packages = packages_for(&root).expect("the engine's packages");
         let lists = engine_lists(&root);
-        // assert!(lists.len() > 1, "no package has a list: {lists:?}");
+        assert!(lists.len() > 1, "no package has a list: {lists:?}");
         let mut problems = Vec::new();
         for list in &lists {
             let text = std::fs::read_to_string(list).unwrap();
