@@ -199,6 +199,14 @@ pub enum ScriptCommand {
         volume: f64,
         fade: f64,
     },
+    /// `set_sound_pitch`: glide a sound a script started to `pitch` (a
+    /// playback-rate multiplier, as `play_sound`'s) over `fade` seconds
+    /// (#1899).
+    SetSoundPitch {
+        handle: u64,
+        pitch: f64,
+        fade: f64,
+    },
     /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
     /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
     SetBusVolume {

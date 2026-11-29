@@ -1052,6 +1052,7 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::PlaySoundAt { .. }
         | C::StopSound { .. }
         | C::SetSoundVolume { .. }
+        | C::SetSoundPitch { .. }
         | C::SetBusVolume { .. }
         | C::SetUserBusVolume { .. }
         | C::SetBusLowpass { .. }

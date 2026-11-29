@@ -140,6 +140,8 @@ struct OneShot {
     /// A fade to a new volume its owner asked for, which
     /// [`pan_oneshots`](AudioEngine::pan_oneshots) follows.
     ramp: Option<keyed::Ramp>,
+    /// Its playback rate over time, which moves `ends_at` (#1899).
+    pace: keyed::Pace,
 }
 
 impl OneShot {
@@ -1317,6 +1319,7 @@ impl AudioEngine {
             key,
             looping,
             ramp: None,
+            pace: keyed::Pace::steady(pitch, now),
         });
         Ok(())
     }
@@ -1364,6 +1367,7 @@ impl AudioEngine {
             key: None,
             looping: false,
             ramp: None,
+            pace: keyed::Pace::steady(pitch, Instant::now()),
         });
         Ok(())
     }

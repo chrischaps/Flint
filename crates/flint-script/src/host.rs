@@ -73,6 +73,10 @@ pub trait ScriptHost {
     fn set_sound_volume(&mut self, handle: u64, volume: f64, fade: f64) {
         self.unsupported("set_sound_volume");
     }
+    /// A playing sound's playback rate, glided over `fade` seconds (#1899).
+    fn set_sound_pitch(&mut self, handle: u64, pitch: f64, fade: f64) {
+        self.unsupported("set_sound_pitch");
+    }
     fn set_audio_lowpass(&mut self, cutoff_hz: f32) {
         self.unsupported("set_audio_lowpass");
     }
@@ -252,6 +256,11 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
             volume,
             fade,
         } => host.set_sound_volume(handle, volume, fade),
+        C::SetSoundPitch {
+            handle,
+            pitch,
+            fade,
+        } => host.set_sound_pitch(handle, pitch, fade),
         C::SetAudioLowpass { cutoff_hz } => host.set_audio_lowpass(cutoff_hz),
         C::FireEvent { name, data } => host.fire_event(name, data),
         C::Log { level, message } => host.log(level, message),
@@ -335,6 +344,7 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::PlaySoundAt { .. } => "play_sound_at",
         C::StopSound { .. } => "stop_sound",
         C::SetSoundVolume { .. } => "set_sound_volume",
+        C::SetSoundPitch { .. } => "set_sound_pitch",
         C::SetBusVolume { .. } => "set_bus_volume",
         C::SetUserBusVolume { .. } => "set_user_bus_volume",
         C::SetBusLowpass { .. } => "set_bus_lowpass",
