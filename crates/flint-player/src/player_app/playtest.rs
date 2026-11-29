@@ -52,6 +52,10 @@ pub struct PlaytestOptions {
     /// it spawns in every scene (`playtest`, `playtest_2` ...): the whole
     /// script API and the `test_*` functions, with nothing in the scene.
     pub test_scripts: Vec<PathBuf>,
+    /// An expression timeline (#1776): its states reach the scripts'
+    /// `on_expression` at their game times, as `flint-player
+    /// --expression-timeline` plays them, on the playtest's stepped clock.
+    pub expression_timeline: Option<String>,
     /// Game seconds a frame.
     pub frame_step: f64,
     /// `random()`'s seed; `None` is the player's stepped-run seed.
@@ -92,6 +96,7 @@ impl PlaytestOptions {
             schemas: Vec::new(),
             input_script: None,
             test_scripts: Vec::new(),
+            expression_timeline: None,
             frame_step: DEFAULT_STEP,
             seed: None,
             exit_after: None,
@@ -422,6 +427,11 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         .as_deref()
         .map(crate::InputScript::load)
         .transpose()?;
+    // Read before the scene, as the player reads it, so a bad timeline
+    // fails the start before anything loads. No socket: a playtest steps
+    // as fast as it can, so nothing outside could time a state to it
+    let expression_feed =
+        crate::ExpressionFeed::open(options.expression_timeline.as_deref(), None)?;
     let save_seed = options
         .save_from
         .as_deref()
@@ -459,6 +469,8 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     app.apply_scene_settings(&scene_file);
     app.capture.input_script = input_script;
     app.launch.test_scripts = options.test_scripts.clone();
+    // The run's, as the player's: a subsystem from the first scene on
+    app.launch.expression_feed = expression_feed;
     app.capture.path = options.screenshot.clone();
     app.capture.at = options.screenshot_at;
     app.capture.every = options.screenshot_every;

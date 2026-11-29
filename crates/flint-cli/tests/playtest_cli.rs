@@ -842,6 +842,69 @@ fn a_missing_save_fails_the_start() {
     assert!(!dir.join("nope.toml").exists());
 }
 
+/// #1776: `--expression-timeline` steers a playtest as it steers
+/// `flint-player`. Each state reaches `on_expression` on the frame its time
+/// falls in, on the playtest's stepped clock: station 2 from the first
+/// frame, station 6 at 1.5 s, and the input script's checks see each.
+#[test]
+fn an_expression_timeline_steers_the_run_at_its_game_times() {
+    let dir = project(
+        "expression-timeline",
+        "fn on_expression(state) {\n\
+         \x20   let c = get_entity(\"crate\");\n\
+         \x20   set_field(c, \"counter\", \"value\", state.station);\n\
+         \x20   test_log(\"station\", state.station);\n\
+         \x20   test_log(\"at\", total_time());\n\
+         \x20   if state.cut == true { test_log(\"cut\", true); }\n\
+         }\n",
+        "0.5 expect crate counter.value == 2\n\
+         1.4 expect log station == 2\n\
+         1.6 expect crate counter.value == 6\n\
+         1.6 expect log cut == true\n",
+    );
+    std::fs::write(
+        dir.join("stations.timeline.json"),
+        r#"{"events": [
+            {"t": 0, "station": 2},
+            {"t": 1.5, "station": 6, "cut": true}
+        ]}"#,
+    )
+    .unwrap();
+    let args = [
+        "--exit-after",
+        "2",
+        "--expression-timeline",
+        "stations.timeline.json",
+        "--dump",
+        "crate",
+    ];
+    let (out, d) = playtest(&dir, &args);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // A timeline's numbers are JSON's, so the field holds 6.0
+    assert_eq!(
+        d["entities"]["crate"]["counter"]["value"].as_f64(),
+        Some(6.0)
+    );
+    // The last state arrived on the frame 1.5 s falls in: 90 steps of 1/60
+    // sum to a hair under 1.5, which the timeline takes as 1.5
+    let at = d["log"]["at"].as_f64().unwrap();
+    assert!((1.5 - 1e-9..1.5 + 1.0 / 60.0).contains(&at), "{at}");
+    // And the same bytes twice, as every playtest
+    let (_, again) = playtest(&dir, &args);
+    assert_eq!(d, again);
+
+    // A timeline that isn't there fails the start, naming it, before the scene loads
+    let (out, d) = playtest(&dir, &["--expression-timeline", "nope.timeline.json"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "start_failed");
+    assert_eq!(kinds(&d), ["start"]);
+    let message = d["failures"][0]["message"].as_str().unwrap();
+    assert!(message.contains("nope.timeline.json"), "{message}");
+}
+
 /// #1343: a terrain is ground in a playtest too. A player dropped from
 /// 12 m over a hill comes to rest on it, where `flint-player` stands it
 /// (y = 6.11 on this hill), and `terrain_height` answers in the scripts as
