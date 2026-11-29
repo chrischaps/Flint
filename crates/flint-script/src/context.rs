@@ -305,12 +305,16 @@ pub enum ScriptCommand {
     SetCameraCutDetection {
         enabled: bool,
     },
-    /// `rumble(pad, strength, seconds)` (#748): both motors of a pad (`pad`
-    /// negative: every pad) at `strength` (0..1) for `seconds`; zero of
-    /// either stops it. The host clamps both (`flint_runtime::RumbleRequest`).
+    /// `rumble(pad, strength, seconds)` (#748), or `rumble(pad, low, high,
+    /// seconds)` (#1900): a pad's (`pad` negative: every pad) low, heavy
+    /// motor at `low` and its high, light one at `high` (each 0..1; the
+    /// three-argument form gives both its strength) for `seconds`; 0 on both
+    /// or 0 seconds stops it. The host clamps them
+    /// (`flint_runtime::RumbleRequest`).
     Rumble {
         pad: i64,
-        strength: f64,
+        low: f64,
+        high: f64,
         seconds: f64,
     },
     /// Lay a look under the scene's `[post_process]` keys in place of the

@@ -157,7 +157,8 @@ pub trait ScriptHost {
     fn set_camera_cut_detection(&mut self, enabled: bool) {
         self.unsupported("set_camera_cut_detection");
     }
-    fn rumble(&mut self, pad: i64, strength: f64, seconds: f64) {
+    /// A pad's low (heavy) and high (light) motors, each 0..1 (#1900).
+    fn rumble(&mut self, pad: i64, low: f64, high: f64, seconds: f64) {
         self.unsupported("rumble");
     }
     /// `set_look(name[, seconds])`, or `clear_look([seconds])` with `None`;
@@ -296,9 +297,10 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::SetCameraCutDetection { enabled } => host.set_camera_cut_detection(enabled),
         C::Rumble {
             pad,
-            strength,
+            low,
+            high,
             seconds,
-        } => host.rumble(pad, strength, seconds),
+        } => host.rumble(pad, low, high, seconds),
         C::SetLook { name, seconds } => host.set_look(name, seconds),
         C::PrepareLook { name } => host.prepare_look(name),
         C::SetCamera { camera } => host.set_camera(camera),
