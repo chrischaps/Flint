@@ -344,7 +344,12 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("wgsl_sources.rs") {
+                // The public prelude (ADR 0141 section 7) hands the pieces to
+                // render features, which compose them with their own
+                if path.extension().is_none_or(|e| e != "rs")
+                    || path.ends_with("wgsl_sources.rs")
+                    || path.ends_with("wgsl.rs")
+                {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
@@ -399,24 +404,82 @@ mod tests {
     }
 
     /// Every file in `src/` that is WGSL, by name and text (the stylize
-    /// folder's too), read from disk so a new copy anywhere is seen.
-    #[allow(clippy::disallowed_methods)] // a test reading the crate's own source tree
+    /// folder's too), read from disk so a new copy anywhere is seen; and
+    /// every render feature's (ADR 0141 section 7): the WGSL files of each
+    /// package crate with a `render` Cargo feature, and the raw strings of
+    /// their Rust and of this crate's tests (the toy feature's), where a
+    /// feature's own WGSL sits. A feature that pastes `struct
+    /// LightUniforms` fails the tests that read this.
+    #[allow(clippy::disallowed_methods)] // a test reading the workspace's source tree
     fn wgsl_files() -> Vec<(String, String)> {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut out = Vec::new();
-        let mut dirs = vec![src];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|e| e == "wgsl") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    out.push((path.display().to_string(), text));
+        let walk = |root: &std::path::Path, out: &mut Vec<(String, String)>, rust: bool| {
+            let mut dirs = vec![root.to_path_buf()];
+            while let Some(dir) = dirs.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else if path.extension().is_some_and(|e| e == "wgsl") {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        out.push((path.display().to_string(), text));
+                    } else if rust && path.extension().is_some_and(|e| e == "rs") {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        for (n, raw) in raw_strings(&text).into_iter().enumerate() {
+                            out.push((format!("{}#raw{n}", path.display()), raw));
+                        }
+                    }
+                }
+            }
+        };
+        walk(&here.join("src"), &mut out, false);
+        walk(&here.join("tests"), &mut out, true);
+        let packages = here.join("../../packages");
+        for package in std::fs::read_dir(&packages).into_iter().flatten().flatten() {
+            for krate in std::fs::read_dir(package.path().join("crates"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let manifest =
+                    std::fs::read_to_string(krate.path().join("Cargo.toml")).unwrap_or_default();
+                if manifest
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("render ="))
+                {
+                    walk(&krate.path().join("src"), &mut out, true);
                 }
             }
         }
         out
+    }
+
+    /// The raw string literals (`r#"..."#`) of a Rust file: where a
+    /// feature's WGSL is written inline.
+    fn raw_strings(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("r#\"") {
+            let after = &rest[start + 3..];
+            let Some(end) = after.find("\"#") else {
+                break;
+            };
+            out.push(after[..end].to_string());
+            rest = &after[end + 2..];
+        }
+        out
+    }
+
+    /// The scan reaches the toy feature's inline WGSL (#1736).
+    #[test]
+    fn the_scans_reach_the_features_wgsl() {
+        assert!(wgsl_files()
+            .iter()
+            .any(|(path, text)| path.contains("feature_seam.rs") && text.contains("fn fs_slab")));
     }
 
     /// #738's done-when: the light layout is declared in one file, and the

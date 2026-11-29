@@ -89,6 +89,8 @@ pub struct Registry {
     ground_readers: Vec<(&'static str, ReadGround)>,
     scene_reads: Vec<(&'static str, SceneRead)>,
     hud: Option<(&'static str, crate::hud::MakeHud)>,
+    /// Each package's render feature's maker (ADR 0141, #1736).
+    render_features: crate::render::RenderFeatures,
     player_args: Vec<(&'static str, FlagGroup)>,
     /// Registration points, one value per Rust type (ADR 0137 section 4).
     points: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
@@ -223,6 +225,15 @@ impl Registry {
     /// `--render`), so the scene is stood on as it is in a window.
     pub fn ground_reader(&mut self, read: ReadGround) -> &mut Self {
         self.ground_readers.push((self.current, read));
+        self
+    }
+
+    /// A render feature's maker (ADR 0141 section 1, #1736): every host
+    /// that builds a renderer makes one of it, in registration order, and
+    /// the renderer draws it at the places and bands it names. Registered
+    /// once here; the command line's points carry the same list.
+    pub fn render_feature(&mut self, make: flint_render::feature::MakeFeature) -> &mut Self {
+        self.render_features.add(self.current, make);
         self
     }
 
@@ -432,6 +443,12 @@ impl Registry {
             .map(|(_, m)| *m)
     }
 
+    /// Every render feature's maker, in the order registered: what each
+    /// host makes its renderer's features from (ADR 0141, #1736).
+    pub fn render_features(&self) -> crate::render::RenderFeatures {
+        self.render_features.clone()
+    }
+
     /// Every scene binder, each with its package, in the order registered:
     /// what a host without this registry is handed (the scene viewer).
     pub fn scene_binders(&self) -> SceneBinders {
@@ -508,6 +525,36 @@ mod tests {
 
     fn none(_: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         None
+    }
+
+    fn no_feature(
+        _: &flint_render::feature::FeatureCx,
+    ) -> Box<dyn flint_render::feature::RenderFeature> {
+        unreachable!("the test makes none")
+    }
+
+    /// A render feature's maker belongs to its package, in registration
+    /// order, and the command line's points carry the same list (#1736).
+    #[test]
+    fn render_features_are_listed_by_package_in_order() {
+        let a = Named("ocean", |r| {
+            r.render_feature(no_feature);
+        });
+        let b = Named("grass", |r| {
+            r.render_feature(no_feature);
+        });
+        let registry = Registry::of(&[&a, &b]);
+        let features = registry.render_features();
+        assert_eq!(features.packages().collect::<Vec<_>>(), ["ocean", "grass"]);
+        let mut points = crate::cli::Points::new();
+        points.insert(features);
+        crate::render::RenderFeatures::add_to(&mut points, "game", no_feature);
+        let listed = points.get::<crate::render::RenderFeatures>().unwrap();
+        assert_eq!(
+            listed.packages().collect::<Vec<_>>(),
+            ["ocean", "grass", "game"]
+        );
+        assert!(Registry::default().render_features().is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A `mesh` or `convex` collider on a model with no file (#1222): one a
-//! procgen spec makes at load or on the queue, and one a game uploads at
-//! runtime. Each takes the triangles it is drawn with, in the player's own
+//! procgen spec makes at load or on the queue, one whose spec only its
+//! `collider.model` names (#1768), and one a game uploads at runtime. Each takes the triangles it is drawn with, in the player's own
 //! frames, on a GPU (procgen resolves into the renderer, and a runtime mesh
 //! is uploaded to it). Skipped without one. The procgen ones run where the
 //! run's launcher lists the procgen package (#1557), and pass over in a
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 const ROCKS: &str = "game/scenes/rocks.scene.toml";
 const HUT: &str = "game/scenes/hut.scene.toml";
+const LEDGE: &str = "game/scenes/ledge.scene.toml";
 
 /// The mock generator's unit cube, drawn 4 m wide and 1 m tall: its top
 /// is y = 0.5. The collider's `size` is a 0.2 m box (0.8 m wide at this
@@ -35,6 +36,33 @@ asset = "rock"
 body_type = "static"
 [entities.rock.collider]
 shape = "convex"
+size = [0.2, 0.2, 0.2]
+
+[entities.ball]
+[entities.ball.transform]
+position = [1.5, 8.0, 0.0]
+[entities.ball.rigidbody]
+body_type = "dynamic"
+[entities.ball.collider]
+shape = "sphere"
+size = [1.0, 1.0, 1.0]
+"#;
+
+/// #1768: a ledge that draws nothing, its `convex` collider's `model` the
+/// rock's spec, which nothing else names. A 0.2 m box of `size` (0.8 m at
+/// this scale) misses the ball 1.5 m out; the spec's cube catches it.
+const LEDGE_SCENE: &str = r#"
+[scene]
+name = "Ledge"
+
+[entities.ledge]
+[entities.ledge.transform]
+scale = [4.0, 1.0, 4.0]
+[entities.ledge.rigidbody]
+body_type = "static"
+[entities.ledge.collider]
+shape = "convex"
+model = "rock"
 size = [0.2, 0.2, 0.2]
 
 [entities.ball]
@@ -91,6 +119,7 @@ fn files() -> MemorySource {
     );
     files.insert(ROCKS, ROCKS_SCENE);
     files.insert(HUT, HUT_SCENE);
+    files.insert(LEDGE, LEDGE_SCENE);
     files.insert("game/scripts/probe.rhai", PROBE);
     files
 }
@@ -159,10 +188,16 @@ fn reports(app: &PlayerApp) -> Vec<String> {
 }
 
 fn the_rock_is_its_hull(app: &PlayerApp) {
-    let rock = app.core.world.get_id("rock").unwrap();
+    the_hull_is_the_rocks(app, "rock");
+}
+
+/// `entity`'s collider is the rock spec's cube at 4 x 1 x 4, and nothing
+/// said it had no triangles.
+fn the_hull_is_the_rocks(app: &PlayerApp, entity: &str) {
+    let id = app.core.world.get_id(entity).unwrap();
     match flint_physics::of(&app.core.resources)
         .unwrap()
-        .get_entity_collider_extents(rock)
+        .get_entity_collider_extents(id)
     {
         Some(ColliderExtents::Convex {
             half_extents,
@@ -173,7 +208,7 @@ fn the_rock_is_its_hull(app: &PlayerApp) {
             }
             assert!(centre.iter().all(|c| c.abs() < 1e-4), "{centre:?}");
         }
-        other => panic!("the rock's collider is the cube it draws: {other:?}"),
+        other => panic!("{entity}'s collider is the rock spec's cube: {other:?}"),
     }
     assert!(
         !reports(app).iter().any(|r| r.contains("no triangles")),
@@ -242,6 +277,61 @@ fn a_procgen_rock_the_queue_makes_later_gets_its_hull_then() {
         assert!(
             (y - 1.0).abs() < 0.05,
             "the ball rests on the rock: y = {y}"
+        );
+    });
+}
+
+#[test]
+fn a_spec_only_a_collider_names_is_made_and_holds_a_ball() {
+    // #1768: it was never made ("model 'rock' not found"), and the ledge
+    // was a 0.8 m box the ball fell past
+    if !crate::packages::registry().has("procgen") {
+        return;
+    }
+    let Some(gpu) = super::scene_entry_tests::gpu() else {
+        flint_render::gpu_select::skip_without_gpu("collider-only spec test");
+        return;
+    };
+    vfs::scoped(Arc::new(files()), || {
+        let (mut app, _) = started(gpu, LEDGE, ProcGenMode::Immediate);
+        the_hull_is_the_rocks(&app, "ledge");
+        assert!(
+            !reports(&app).iter().any(|r| r.contains("not found")),
+            "{:#?}",
+            reports(&app)
+        );
+        ticks(&mut app, 180);
+        let y = y_of(&app, "ball");
+        assert!(
+            (y - 1.0).abs() < 0.05,
+            "the ball rests on the ledge: y = {y}"
+        );
+    });
+}
+
+#[test]
+fn a_spec_only_a_collider_names_the_queue_makes_later_reaches_it_then() {
+    if !crate::packages::registry().has("procgen") {
+        return;
+    }
+    let Some(gpu) = super::scene_entry_tests::gpu() else {
+        flint_render::gpu_select::skip_without_gpu("deferred collider-only spec test");
+        return;
+    };
+    vfs::scoped(Arc::new(files()), || {
+        let (mut app, _) = started(gpu, LEDGE, ProcGenMode::Deferred);
+        assert!(
+            !reports(&app).iter().any(|r| r.contains("no triangles")),
+            "a queued spec isn't missing: {:#?}",
+            reports(&app)
+        );
+        apply_queue(&mut app, gpu);
+        ticks(&mut app, 240);
+        the_hull_is_the_rocks(&app, "ledge");
+        let y = y_of(&app, "ball");
+        assert!(
+            (y - 1.0).abs() < 0.05,
+            "the ball rests on the ledge: y = {y}"
         );
     });
 }

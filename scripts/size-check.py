@@ -227,7 +227,10 @@ def check(files: list[Path], names: set[str], report: bool) -> list[str]:
         if ext not in BINARY:
             continue
         data = f.read_bytes()
-        by_hash[hashlib.sha256(data).hexdigest()].append(p)
+        # An empty file holds no bytes to share (a frozen capture's empty
+        # replay/skinning.bin and particles.bin, which its reader asks for, #1737)
+        if data:
+            by_hash[hashlib.sha256(data).hexdigest()].append(p)
         # colour type 4 or 6: grey or RGB with alpha
         if is_book(p) and png_size(data) and data[25] in (4, 6) and p not in ALPHA_EXCEPTIONS:
             problems.append(

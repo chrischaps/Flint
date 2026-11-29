@@ -244,3 +244,76 @@ fn the_viewer_sets_the_scenes_environment() {
     assert_eq!(levers.oren_nayar, 0.5);
     assert_eq!(levers.diffuse_wrap, 0.3);
 }
+
+/// #1736 (ADR 0141 section 11): `flint edit` draws a render feature the
+/// run's packages registered, with no viewer code naming it. The points a
+/// package's CLI part fills (here flint-render's test swatch, a magenta
+/// square over the origin) make the viewer's renderer through
+/// `renderer_config`, as `run` does; without them the frame has none.
+#[test]
+fn the_viewer_draws_a_render_feature_its_packages_registered() {
+    let Some((device, queue)) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut registered = flint_package::cli::Points::new();
+    flint_package::render::RenderFeatures::add_to(
+        &mut registered,
+        "swatch",
+        flint_render::feature_swatch::swatch,
+    );
+    let none = flint_package::cli::Points::new();
+    let mut magenta = Vec::new();
+    let mut rows = Vec::new();
+    for points in [&registered, &none] {
+        let mut state = viewer_state("selection_outline.scene.toml");
+        let mut renderer = SceneRenderer::new_headless(
+            device,
+            queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            renderer_config(points, false),
+        );
+        let config = ModelLoadConfig::from_scene_path(&state.scene_path);
+        let binding = scene_binding(&state.scene_path);
+        stage_scene(
+            &mut renderer,
+            device,
+            queue,
+            &mut state,
+            binding,
+            &config,
+            &terrain_binder(),
+        );
+        let mut camera = Camera::new();
+        camera.aspect = 1.0;
+        let pixels = frame(&mut renderer, device, queue, &state.world, &camera);
+        magenta.push(flint_render::feature_swatch::magenta_pixels(&pixels));
+        // F4 draws a section a feature from its knobs, and a hand's edit
+        // reaches the feature at the next sync
+        let mut panel = flint_widgets::RenderDebugPanel::new(false);
+        panel.sync_features(&mut renderer);
+        rows.push(panel.feature_sections());
+        if panel.edit_feature_knob(
+            "swatch",
+            "shown",
+            flint_render::feature::KnobValue::Bool(false),
+        ) {
+            panel.sync_features(&mut renderer);
+            let hidden = frame(&mut renderer, device, queue, &state.world, &camera);
+            magenta.push(flint_render::feature_swatch::magenta_pixels(&hidden));
+        }
+    }
+    assert_eq!(
+        magenta.len(),
+        3,
+        "the knob edit ran with the swatch alone: {magenta:?}"
+    );
+    assert!(
+        magenta[0] > 100 && magenta[1] == 0 && magenta[2] == 0,
+        "magenta pixels with the swatch, with it switched off in F4, and without it: {magenta:?}"
+    );
+    assert_eq!(rows[0], [("swatch", vec!["Shown"])]);
+    assert!(rows[1].is_empty());
+}

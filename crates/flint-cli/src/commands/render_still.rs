@@ -158,6 +158,8 @@ pub(super) fn render_still(
         RendererConfig {
             show_grid: !args.camera.no_grid,
             sample_count: args.shading.msaa,
+            // The run's packages' render features (ADR 0141, #1736)
+            features: flint_package::render::RenderFeatures::from_points(crate::points(), "render"),
         },
     );
     drop(made);
@@ -352,6 +354,15 @@ pub(super) fn render_still(
             )?;
             first_capture_done();
             if let Some((wanted, armed)) = dump {
+                // What the still was prepared with: the core's fields and
+                // each render feature's section (#1737)
+                let inputs = renderer.frame_inputs_state(
+                    &FrameInputs {
+                        particles: particle_draws.as_deref(),
+                        ..still_inputs(args, &camera, time)
+                    },
+                    &world,
+                );
                 let said = crate::commands::render_frame_dump::write(
                     armed,
                     ctx,
@@ -365,13 +376,7 @@ pub(super) fn render_still(
                         notes: Vec::new(),
                     },
                     Some(crate::commands::render_frame_dump::ReplayFacts {
-                        inputs: flint_render::frame_replay::FrameInputsState::of(
-                            &FrameInputs {
-                                particles: particle_draws.as_deref(),
-                                ..still_inputs(args, &camera, time)
-                            },
-                            &world,
-                        ),
+                        inputs,
                         particles: particle_sim.as_deref(),
                     }),
                 )?;

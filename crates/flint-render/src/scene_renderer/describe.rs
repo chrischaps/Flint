@@ -50,6 +50,8 @@ impl SceneRenderer {
         host: &FrameHost<'_>,
     ) -> Option<FrameDescription> {
         let log = *self.frame_log.take()?;
+        // Each render feature's section: its input and its state (#1737)
+        let features = self.describe_features();
         let mut names = Namer {
             world,
             meshes: self.mesh_cache.names_by_buffer(),
@@ -171,6 +173,7 @@ impl SceneRenderer {
             passes,
             panels,
             notes,
+            features,
             ..Default::default()
         };
         self.lay_draw_times(&mut described);
@@ -303,13 +306,18 @@ impl SceneRenderer {
     /// pipeline it binds (`main_pipe`); the culled beside them with their
     /// reason. `eye` is where this camera's culls were made from.
     pub(super) fn log_scene_draws(&self, pass: &mut LoggedPass, eye: [f32; 3]) {
-        for layer in Layer::ALL {
-            for item in self.draws.layer(layer) {
+        let mut placed = Vec::new();
+        for &(_, slot) in self.draws.order() {
+            for item in self.draws.slot(slot) {
                 if let Some(why) = self.cull_reason(item, eye) {
                     pass.culled.push(self.logged_draw(item, Some(why), ""));
                 } else if self.main_pass_draws(item) {
-                    // The choice draw_main binds by (#1151)
-                    let pipeline = self.main_pipe(item).map_or("", |p| p.name());
+                    // The choice draw_main binds by (#1151); a feature's
+                    // kind draws through its own (ADR 0141)
+                    let pipeline = match &item.draw {
+                        Draw::Feature(d) => d.answers.name,
+                        _ => self.main_pipe(item).map_or("", |p| p.name()),
+                    };
                     pass.draws.push(self.logged_draw(item, None, pipeline));
                 } else if let Draw::Terrain(_) = item.draw {
                     pass.culled
@@ -317,8 +325,8 @@ impl SceneRenderer {
                 }
             }
             // What the main pass draws between the list's layers
-            match layer {
-                Layer::Terrain if self.grass.drawing && self.pipelines.grass.is_some() => {
+            match slot {
+                Slot::Grass if self.grass.drawing && self.pipelines.grass.is_some() => {
                     let grass = self.extra_draw("Grass", "grass", self.grass.instance_count);
                     if self.draws.grass_cut() {
                         let mut grass = grass;
@@ -328,7 +336,7 @@ impl SceneRenderer {
                         pass.draws.push(grass);
                     }
                 }
-                Layer::Billboard if self.pipelines.sprite2d.is_some() => {
+                Slot::Sprites if self.pipelines.sprite2d.is_some() => {
                     let drawn = self.draws.sprites_drawn();
                     for (i, batch) in self.sprite2d_batches.iter().enumerate() {
                         let mut d =
@@ -342,14 +350,20 @@ impl SceneRenderer {
                         }
                     }
                 }
-                Layer::Terrain
-                | Layer::OpaqueStatic
-                | Layer::OpaqueSkinned
-                | Layer::Billboard
-                | Layer::BlendedStatic
-                | Layer::BlendedSkinned
-                | Layer::Echo
-                | Layer::Particles => {}
+                // A feature's draw at a band that is no item: the pass's `also`
+                Slot::Placed { feature, band } => {
+                    placed.extend(
+                        self.features
+                            .places
+                            .iter()
+                            .filter(|p| {
+                                p.feature == feature
+                                    && p.place == crate::feature::Place::Scene(band)
+                            })
+                            .map(|p| p.label),
+                    );
+                }
+                Slot::Grass | Slot::Sprites | Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
             }
         }
         let mut also = vec!["Sky"];
@@ -374,6 +388,7 @@ impl SceneRenderer {
         if !self.debug_overlay_draws.is_empty() {
             also.push("Gizmos");
         }
+        also.extend(placed);
         pass.pass.also.extend(also.into_iter().map(String::from));
     }
 
@@ -394,7 +409,8 @@ impl SceneRenderer {
             | Draw::Echo(_)
             | Draw::Billboard(_)
             | Draw::Terrain(_)
-            | Draw::Particles(_) => None,
+            | Draw::Particles(_)
+            | Draw::Feature(_) => None,
         };
         let Some(lod) = lod else {
             return Some("lod");
@@ -461,6 +477,24 @@ impl SceneRenderer {
                     Some(format!("particle draw {n}")),
                 )
             }
+            Draw::Feature(d) => match &d.mesh {
+                Some(m) => (
+                    key(&m.vertex),
+                    None,
+                    m.index_count / 3,
+                    1,
+                    m.double_sided,
+                    None,
+                ),
+                None => (
+                    None,
+                    None,
+                    0,
+                    1,
+                    false,
+                    Some(format!("{} draw {}", d.answers.name, d.index)),
+                ),
+            },
         };
         LoggedDraw {
             entity: item.entity,
@@ -468,7 +502,7 @@ impl SceneRenderer {
             material_key,
             draw: DrawDescription {
                 kind: item.draw.kind().to_string(),
-                layer: item.layer().label().to_string(),
+                layer: item.slot_label().to_string(),
                 blend: blend_name(item.blend).to_string(),
                 vertex: match item.vertex {
                     VertexStage::Plain => "plain",

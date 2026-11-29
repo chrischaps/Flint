@@ -21,7 +21,7 @@ use flint_core::components as comp;
 use flint_core::{EntityId, Vec3};
 use flint_ecs::FlintWorld;
 use flint_physics::rapier::control::{
-    CharacterAutostep, CharacterLength, KinematicCharacterController,
+    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
 };
 use flint_physics::rapier::prelude::*;
 use flint_physics::PhysicsSystem;
@@ -29,6 +29,7 @@ use flint_runtime::{Eye, InputState, PlayerView};
 
 #[cfg(feature = "player")]
 pub mod player;
+mod push;
 
 /// The package's name, as its manifest says it.
 pub const PACKAGE_NAME: &str = "first-person";
@@ -93,6 +94,8 @@ pub(crate) struct Settings {
     pub step_height: f32,
     /// Furthest the character is pulled down onto the ground; 0 turns it off
     pub snap_to_ground: f32,
+    /// Most force a push puts on a dynamic body, newtons; 0 pushes nothing (#1766)
+    pub push_force: f32,
 }
 
 impl Settings {
@@ -107,6 +110,7 @@ impl Settings {
             gravity_scale: cc.f32("gravity_scale", 1.0),
             step_height: cc.f32("step_height", 0.5),
             snap_to_ground: cc.f32("snap_to_ground", 0.2),
+            push_force: cc.f32("push_force", 400.0),
         }
     }
 }
@@ -131,6 +135,10 @@ pub struct CharacterController {
     yaw: f32,
     /// Camera pitch (vertical look angle in radians)
     pitch: f32,
+    /// What this step's sweep met, kept between steps for its capacity
+    collisions: Vec<CharacterCollision>,
+    /// The step's pushes, likewise
+    pushes: Vec<push::Push>,
 }
 
 impl Default for CharacterController {
@@ -160,6 +168,8 @@ impl CharacterController {
             jump_buffer: 0.0,
             yaw: 0.0,
             pitch: 0.0,
+            collisions: Vec::new(),
+            pushes: Vec::new(),
         }
     }
 
@@ -378,6 +388,10 @@ impl CharacterController {
         // (#729), so a player whose mask leaves out `pickup` walks through
         // pickups.
         let collider = physics.colliders().get(collider_handle).unwrap();
+        let shape = collider.shared_shape().clone();
+        let start = *physics.bodies().get(body_handle).unwrap().position();
+        self.collisions.clear();
+        let collisions = &mut self.collisions;
         let corrected = self.controller.move_shape(
             dt as f32,
             physics.bodies(),
@@ -390,7 +404,25 @@ impl CharacterController {
                 .exclude_rigid_body(body_handle)
                 .exclude_sensors()
                 .groups(collider.collision_groups()),
-            |_| {},
+            |hit| collisions.push(hit),
+        );
+
+        // What it walked into gives way, if it can (#1766): a dynamic body
+        // takes the walker's speed along the contact, at `push_force` at
+        // most, so a crate slides ahead and a boulder barely creeps.
+        let after = Isometry::from_parts(
+            (start.translation.vector + corrected.translation).into(),
+            start.rotation,
+        );
+        push::push_bodies(
+            physics,
+            &self.collisions,
+            shape.as_ref(),
+            &after,
+            desired / dt as f32,
+            settings.push_force,
+            dt as f32,
+            &mut self.pushes,
         );
 
         // If we just landed and have a buffered jump, apply it immediately
@@ -463,5 +495,7 @@ impl CharacterController {
 
 #[cfg(test)]
 mod heightfield_tests;
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 mod tests;

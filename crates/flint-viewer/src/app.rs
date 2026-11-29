@@ -615,6 +615,17 @@ fn scene_binders() -> SceneBinders {
         .unwrap_or_default()
 }
 
+/// The viewer's renderer: the grid as the window asks, and the render
+/// features the run's packages registered (ADR 0141, #1736), which `points`
+/// carry from the player's registry. The viewer names none of them.
+pub(crate) fn renderer_config(points: &flint_package::cli::Points, grid: bool) -> RendererConfig {
+    RendererConfig {
+        show_grid: grid,
+        features: flint_package::render::RenderFeatures::from_points(points, "edit"),
+        ..Default::default()
+    }
+}
+
 /// The scene as the renderer binds it (#739), which registers the
 /// user-authored styles (`styles/*.shader.toml`, ADR 0112) the scene can
 /// see, before its `[post_process]` is read, so its tables for them aren't
@@ -895,10 +906,10 @@ impl ViewerApp {
 
         self.camera.update_orbit();
 
-        let mut scene_renderer = render_context.scene_renderer(RendererConfig {
-            show_grid: self.window_opts.grid,
-            ..Default::default()
-        });
+        let mut scene_renderer = render_context.scene_renderer(renderer_config(
+            flint_package::cli::points(),
+            self.window_opts.grid,
+        ));
 
         // Load models and update meshes from world
         {
@@ -1465,6 +1476,8 @@ impl ViewerApp {
             );
         }
         rp.set_style_ids(renderer.style_ids());
+        // The render features' rows (ADR 0141, #1736)
+        rp.sync_features(renderer);
     }
 
     /// The frame's dt, and while the host's turntable turns, the orbit

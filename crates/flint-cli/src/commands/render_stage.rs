@@ -210,6 +210,11 @@ impl Stage {
                 // The grid is an editor's. A capture of a moment is the game's view.
                 show_grid: !args.camera.no_grid && !moment,
                 sample_count: args.shading.msaa,
+                // The run's packages' render features (ADR 0141, #1736)
+                features: flint_package::render::RenderFeatures::from_points(
+                    crate::points(),
+                    "render",
+                ),
             },
         );
         drop(made);
@@ -695,7 +700,7 @@ impl Stage {
         self.replay_inputs = self
             .renderer
             .capturing_frame()
-            .then(|| flint_render::frame_replay::FrameInputsState::of(&inputs, self.game.world()));
+            .then(|| self.renderer.frame_inputs_state(&inputs, self.game.world()));
         self.renderer
             .prepare(&ctx.device, &ctx.queue, self.game.world(), &inputs);
 

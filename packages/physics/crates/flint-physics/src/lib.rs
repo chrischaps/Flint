@@ -16,6 +16,8 @@ pub mod sync;
 pub mod world;
 
 #[cfg(test)]
+mod ccd_tests;
+#[cfg(test)]
 mod change_tests;
 #[cfg(test)]
 mod combine_tests;
