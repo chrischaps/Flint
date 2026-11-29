@@ -159,7 +159,8 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::SetCameraCutDetection { enabled: false },
         C::Rumble {
             pad: -1,
-            strength: 0.5,
+            low: 0.5,
+            high: 0.2,
             seconds: 0.2,
         },
         C::SetLook {

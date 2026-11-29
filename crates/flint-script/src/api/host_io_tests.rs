@@ -158,7 +158,8 @@ fn test_input_api() {
 }
 
 /// `rumble()` asks the host for a buzz, with no music session anywhere
-/// (#748): ints or floats, every pad or one, and a zero that stops.
+/// (#748): ints or floats, every pad or one, and a zero that stops; the
+/// four-argument form gives each motor its own strength (#1900).
 #[test]
 fn rumble_queues_a_command_for_the_host() {
     let mut engine = ScriptEngine::new();
@@ -171,6 +172,8 @@ fn rumble_queues_a_command_for_the_host() {
             rumble(-1, 0.6, 0.25);
             rumble(0, 1, 2);
             rumble(-1, 0, 0);
+            rumble(-1, 0.0, 0.6, 0.5);
+            rumble(1, 0.8, 0, 0.3);
         }
     "#,
         )
@@ -184,13 +187,23 @@ fn rumble_queues_a_command_for_the_host() {
         .filter_map(|c| match c {
             ScriptCommand::Rumble {
                 pad,
-                strength,
+                low,
+                high,
                 seconds,
-            } => Some((pad, strength, seconds)),
+            } => Some((pad, low, high, seconds)),
             _ => None,
         })
         .collect();
-    assert_eq!(rumbles, [(-1, 0.6, 0.25), (0, 1.0, 2.0), (-1, 0.0, 0.0)]);
+    assert_eq!(
+        rumbles,
+        [
+            (-1, 0.6, 0.6, 0.25),
+            (0, 1.0, 1.0, 2.0),
+            (-1, 0.0, 0.0, 0.0),
+            (-1, 0.0, 0.6, 0.5),
+            (1, 0.8, 0.0, 0.3),
+        ]
+    );
 }
 
 #[test]

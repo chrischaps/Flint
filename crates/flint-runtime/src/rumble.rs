@@ -1,5 +1,9 @@
-//! A general rumble any game can ask for (#748): both motors of a pad at one
-//! strength for a while, the script function `rumble(pad, strength, seconds)`.
+//! A general rumble any game can ask for (#748): a pad's motors for a while,
+//! the script function `rumble(pad, strength, seconds)` at one strength, or
+//! `rumble(pad, low, high, seconds)` with each its own (#1900). A pad has a
+//! heavy low motor (gilrs's `Strong`: a thump) and a light high one
+//! (`Weak`: a buzz or a chatter), and they feel different, not just
+//! stronger or weaker.
 //!
 //! It goes through gilrs's force-feedback server, which ticks every 50 ms, so
 //! a buzz is rounded up to whole ticks and lasts at least one. That is fine
@@ -51,24 +55,38 @@ impl PadTarget {
     }
 }
 
-/// One rumble, as asked for and made safe: strength in 0..=1 as a motor
-/// magnitude, the length cut to [`MAX_RUMBLE_SECONDS`].
+/// One rumble, as asked for and made safe: each motor's strength in 0..=1
+/// as a magnitude, the length cut to [`MAX_RUMBLE_SECONDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RumbleRequest {
     pub target: PadTarget,
-    /// Both motors' magnitude, 0..=`u16::MAX`.
-    pub magnitude: u16,
+    /// The low, heavy motor's magnitude (gilrs's `Strong`), 0..=`u16::MAX`.
+    pub low: u16,
+    /// The high, light motor's magnitude (gilrs's `Weak`), 0..=`u16::MAX`.
+    pub high: u16,
     pub duration: Duration,
 }
 
+/// A strength 0..=1 as a motor magnitude; NaN reads as 0.
+fn magnitude(strength: f64) -> u16 {
+    let strength = if strength.is_nan() {
+        0.0
+    } else {
+        strength.clamp(0.0, 1.0)
+    };
+    (strength * u16::MAX as f64).round() as u16
+}
+
 impl RumbleRequest {
-    /// A NaN strength or length reads as 0, which stops.
+    /// Both motors at one strength. A NaN strength or length reads as 0,
+    /// which stops.
     pub fn new(target: PadTarget, strength: f64, seconds: f64) -> Self {
-        let strength = if strength.is_nan() {
-            0.0
-        } else {
-            strength.clamp(0.0, 1.0)
-        };
+        Self::motors(target, strength, strength, seconds)
+    }
+
+    /// The low motor at `low` and the high one at `high` (#1900), each
+    /// clamped and rounded on its own; a NaN reads as 0.
+    pub fn motors(target: PadTarget, low: f64, high: f64, seconds: f64) -> Self {
         let seconds = if seconds.is_nan() {
             0.0
         } else {
@@ -76,14 +94,16 @@ impl RumbleRequest {
         };
         RumbleRequest {
             target,
-            magnitude: (strength * u16::MAX as f64).round() as u16,
+            low: magnitude(low),
+            high: magnitude(high),
             duration: Duration::from_secs_f64(seconds),
         }
     }
 
-    /// No strength or no length: stop what plays on the target's pads.
+    /// No strength on either motor, or no length: stop what plays on the
+    /// target's pads.
     pub fn is_stop(&self) -> bool {
-        self.magnitude == 0 || self.duration.is_zero()
+        (self.low == 0 && self.high == 0) || self.duration.is_zero()
     }
 
     /// How long the motors run: the length rounded up to whole 50 ms ticks.
@@ -157,7 +177,18 @@ impl PadRumble {
                 scheduling,
                 envelope: Default::default(),
             };
-            let magnitude = request.magnitude;
+            // A motor at 0 is left out, so a high buzz doesn't also thump
+            let mut motors = Vec::with_capacity(2);
+            if request.low > 0 {
+                motors.push(motor(BaseEffectType::Strong {
+                    magnitude: request.low,
+                }));
+            }
+            if request.high > 0 {
+                motors.push(motor(BaseEffectType::Weak {
+                    magnitude: request.high,
+                }));
+            }
             let pads: Vec<_> = gilrs
                 .gamepads()
                 .filter(|(id, pad)| {
@@ -168,9 +199,11 @@ impl PadRumble {
             let mut started = 0;
             let mut failed = None;
             for id in pads {
-                let effect = EffectBuilder::new()
-                    .add_effect(motor(BaseEffectType::Strong { magnitude }))
-                    .add_effect(motor(BaseEffectType::Weak { magnitude }))
+                let mut builder = EffectBuilder::new();
+                for &m in &motors {
+                    builder.add_effect(m);
+                }
+                let effect = builder
                     .repeat(Repeat::For(ticks))
                     .gamepads(&[id])
                     .finish(gilrs)
@@ -232,12 +265,32 @@ mod tests {
     #[test]
     fn strength_and_length_are_clamped() {
         let full = RumbleRequest::new(PadTarget::Every, 4.0, 60.0);
-        assert_eq!(full.magnitude, u16::MAX);
+        assert_eq!((full.low, full.high), (u16::MAX, u16::MAX));
         assert_eq!(full.duration, Duration::from_secs(10));
         let half = RumbleRequest::new(PadTarget::Every, 0.5, 0.25);
-        assert_eq!(half.magnitude, 32768);
+        assert_eq!((half.low, half.high), (32768, 32768));
         assert_eq!(half.duration, Duration::from_millis(250));
         assert!(!half.is_stop());
+    }
+
+    /// #1900: each motor clamps and rounds on its own; one at 0 still
+    /// rumbles on the other, and the one-strength form is both at it.
+    #[test]
+    fn each_motor_has_its_own_strength() {
+        let thump = RumbleRequest::motors(PadTarget::Every, 0.8, 0.0, 0.3);
+        assert_eq!((thump.low, thump.high), (52428, 0));
+        assert!(!thump.is_stop(), "the low motor alone");
+        let buzz = RumbleRequest::motors(PadTarget::Index(1), -3.0, 0.25, 0.5);
+        assert_eq!((buzz.low, buzz.high), (0, 16384));
+        assert!(!buzz.is_stop(), "the high motor alone");
+        let wild = RumbleRequest::motors(PadTarget::Every, 7.0, f64::NAN, 1.0);
+        assert_eq!((wild.low, wild.high), (u16::MAX, 0));
+        assert!(RumbleRequest::motors(PadTarget::Every, 0.0, 0.0, 1.0).is_stop());
+        assert!(RumbleRequest::motors(PadTarget::Every, 1.0, 1.0, 0.0).is_stop());
+        assert_eq!(
+            RumbleRequest::new(PadTarget::Every, 0.6, 0.2),
+            RumbleRequest::motors(PadTarget::Every, 0.6, 0.6, 0.2)
+        );
     }
 
     #[test]
