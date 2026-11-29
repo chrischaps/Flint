@@ -64,7 +64,10 @@ particles = ["dep:flint-particles", "flint-particles?/player"]
 physics = ["dep:flint-physics", "flint-physics?/player"]
 procgen = ["dep:flint-procgen", "flint-procgen?/player"]
 rhythm = ["audio", "music", "dep:flint-rhythm-game", "flint-rhythm-game?/player"]
-rig = ["animation", "dep:flint-rig", "flint-rig?/player"]
+rig = [
+    "animation", "dep:flint-rig", "flint-rig?/player", "flint-living?/rig",
+    "flint-procgen?/rig",
+]
 sprite = ["dep:flint-sprite", "flint-sprite?/player"]
 terrain = ["dep:flint-terrain", "flint-terrain?/player", "flint-procgen?/terrain"]
 vehicle = ["physics", "dep:flint-vehicle", "flint-vehicle?/player"]

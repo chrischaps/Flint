@@ -27,7 +27,8 @@ pub struct RenderStats {
     // Totals
     pub draw_calls: u32,
     pub triangles: u32,
-    /// Of `draw_calls`: living props' echoes.
+    /// Of `draw_calls`: living props' echoes. 0 since #1744: they are the
+    /// rig package's `Echo` kind, counted in [`kinds`](Self::kinds).
     pub echo_draws: u32,
     // Per-system breakdown
     pub entity_draws: u32,

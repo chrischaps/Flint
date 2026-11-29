@@ -37,6 +37,7 @@ impl Package for FlipbookPackage {
                 name: crate::kind::KIND,
                 make,
                 late: None,
+                skins: None,
             }),
             None => tracing::warn!(
                 "flipbook: the animation package isn't in this run, so sprites play no clips"

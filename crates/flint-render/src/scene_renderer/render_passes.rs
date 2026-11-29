@@ -66,9 +66,6 @@ const GRASS_SHADOW_CASCADES: usize = 2;
 struct MainPassState<'a> {
     /// The pipeline bound, set only when a draw needs another.
     bound: BoundPipeline<'a>,
-    /// Echoes: the transform and bones bound.
-    transform: Option<&'a std::sync::Arc<wgpu::BindGroup>>,
-    bones: Option<&'a std::sync::Arc<wgpu::BindGroup>>,
 }
 
 /// The pipeline the main pass draws one item through (#1151), chosen once
@@ -97,21 +94,7 @@ pub(super) enum MainPipe {
         woozy: bool,
         mode: crate::pipeline::BlendMode,
     },
-    Skinned {
-        woozy: bool,
-        double_sided: bool,
-    },
-    /// A skinned mesh translucent only for its soft edge (#582).
-    SkinnedSoftEdge,
-    SkinnedBlended {
-        woozy: bool,
-        mode: crate::pipeline::BlendMode,
-    },
     Billboard,
-    /// A living prop's echo (#228), max-blended when it may only add light.
-    Echo {
-        lighten: bool,
-    },
 }
 
 /// What one [`MainPipe`] binds: for alpha, the back faces' pipeline drawn
@@ -127,15 +110,8 @@ impl MainPipe {
     /// vertex where this pass did.
     pub(super) fn woozy(self) -> bool {
         match self {
-            MainPipe::Mesh { woozy, .. }
-            | MainPipe::MeshBlended { woozy, .. }
-            | MainPipe::Skinned { woozy, .. }
-            | MainPipe::SkinnedBlended { woozy, .. } => woozy,
-            MainPipe::Line
-            | MainPipe::MeshInstanced { .. }
-            | MainPipe::SkinnedSoftEdge
-            | MainPipe::Billboard
-            | MainPipe::Echo { .. } => false,
+            MainPipe::Mesh { woozy, .. } | MainPipe::MeshBlended { woozy, .. } => woozy,
+            MainPipe::Line | MainPipe::MeshInstanced { .. } | MainPipe::Billboard => false,
         }
     }
 
@@ -174,36 +150,7 @@ impl MainPipe {
                 M::Additive => "pbr additive",
                 M::Multiply => "pbr multiply",
             },
-            MainPipe::Skinned {
-                woozy: true,
-                double_sided: true,
-            } => "wooze skinned double-sided",
-            MainPipe::Skinned {
-                woozy: true,
-                double_sided: false,
-            } => "wooze skinned",
-            MainPipe::Skinned {
-                woozy: false,
-                double_sided: true,
-            } => "skinned double-sided",
-            MainPipe::Skinned {
-                woozy: false,
-                double_sided: false,
-            } => "skinned",
-            MainPipe::SkinnedSoftEdge => "skinned soft edge",
-            MainPipe::SkinnedBlended { woozy: true, mode } => match mode {
-                M::Alpha => "wooze skinned alpha (back, then front)",
-                M::Additive => "wooze skinned additive",
-                M::Multiply => "wooze skinned multiply",
-            },
-            MainPipe::SkinnedBlended { woozy: false, mode } => match mode {
-                M::Alpha => "skinned alpha (back, then front)",
-                M::Additive => "skinned additive",
-                M::Multiply => "skinned multiply",
-            },
             MainPipe::Billboard => "billboard",
-            MainPipe::Echo { lighten: true } => "echo lighten",
-            MainPipe::Echo { lighten: false } => "skinned alpha (echo)",
         }
     }
 
@@ -267,53 +214,7 @@ impl MainPipe {
                 &m.transparent_additive_pipeline,
                 &m.transparent_multiply_pipeline,
             ),
-            MainPipe::Skinned {
-                woozy: true,
-                double_sided,
-            } => {
-                p.skinned.as_ref()?;
-                let w = p.wooze_skinned.as_deref()?;
-                one(if double_sided {
-                    &w.opaque_double_sided
-                } else {
-                    &w.opaque
-                })
-            }
-            MainPipe::Skinned {
-                woozy: false,
-                double_sided,
-            } => {
-                let sp = p.skinned.as_ref()?;
-                one(if double_sided {
-                    &sp.pipeline_double_sided
-                } else {
-                    &sp.pipeline
-                })
-            }
-            MainPipe::SkinnedSoftEdge => one(&p.skinned.as_ref()?.soft_edge_pipeline),
-            MainPipe::SkinnedBlended { woozy: true, mode } => {
-                p.skinned.as_ref()?;
-                wooze(p.wooze_skinned.as_deref()?, mode)
-            }
-            MainPipe::SkinnedBlended { woozy: false, mode } => {
-                let sp = p.skinned.as_ref()?;
-                blended(
-                    mode,
-                    &sp.transparent_alpha_back_pipeline,
-                    &sp.transparent_alpha_pipeline,
-                    &sp.transparent_additive_pipeline,
-                    &sp.transparent_multiply_pipeline,
-                )
-            }
             MainPipe::Billboard => one(&p.billboard.as_ref()?.pipeline),
-            MainPipe::Echo { lighten } => {
-                let sp = p.skinned.as_ref()?;
-                one(if lighten {
-                    &sp.echo_lighten_pipeline
-                } else {
-                    &sp.transparent_alpha_pipeline
-                })
-            }
         })
     }
 }
@@ -348,14 +249,15 @@ impl CasterPipe {
                 woozy,
                 double_sided: d.double_sided,
             },
-            Caster::Skinned(d) => CasterPipe::Skinned {
+            // A feature's skinned mesh (rig's, #1744), as it was posed
+            Caster::Skinned(m) => CasterPipe::Skinned {
                 woozy,
-                double_sided: d.double_sided,
+                double_sided: m.double_sided,
             },
             // A feature's mesh, through the core's vertex stage (ADR 0141
-            // section 4): it never drifts
+            // section 4), drifting when its kind's items do
             Caster::Feature(m, _) => CasterPipe::Mesh {
-                woozy: false,
+                woozy,
                 double_sided: m.double_sided,
             },
         }
@@ -467,7 +369,8 @@ impl CasterPipe {
 /// What the shadow map draws an item as.
 enum Caster<'a> {
     Mesh(&'a super::DrawCall),
-    Skinned(&'a super::SkinnedDrawCall),
+    /// A feature's item its kind casts as a skinned mesh (#1744).
+    Skinned(&'a crate::feature::MeshRef),
     /// A feature's item its kind casts as a mesh, with its bounds.
     Feature(&'a crate::feature::MeshRef, Option<crate::feature::Aabb>),
 }
@@ -488,7 +391,7 @@ impl Caster<'_> {
     fn model(&self) -> [[f32; 4]; 4] {
         match self {
             Caster::Mesh(d) => d.model,
-            Caster::Skinned(d) => d.model,
+            Caster::Skinned(m) => m.model,
             Caster::Feature(m, _) => m.model,
         }
     }
@@ -504,18 +407,22 @@ fn shadow_caster(item: &DrawItem) -> Option<Caster<'_>> {
     }
     match &item.draw {
         Draw::Static(d) => (item.casts_shadow && !d.is_wireframe).then_some(Caster::Mesh(d)),
-        Draw::Skinned(d) => (item.casts_shadow
-            && (item.blend == Blend::Opaque || d.soft_edge_only))
-            .then_some(Caster::Skinned(d)),
-        // Its kind's answer (ADR 0141): its mesh, or nothing
+        // Its kind's answer (ADR 0141): its mesh, posed or not, or nothing.
+        // Whether it casts is its feature's to say (a translucent skinned
+        // mesh only for its soft edge, #582)
         Draw::Feature(d) => match d.answers.shadow {
             Redraw::AsMesh if item.casts_shadow => {
                 d.mesh.as_ref().map(|m| Caster::Feature(m, d.bounds))
             }
-            Redraw::AsMesh | Redraw::None => None,
+            Redraw::AsSkinned if item.casts_shadow => d
+                .mesh
+                .as_ref()
+                .filter(|m| m.bones.is_some())
+                .map(Caster::Skinned),
+            Redraw::AsMesh | Redraw::AsSkinned | Redraw::None => None,
         },
-        // Translucent copies, cut-out sprites and particles cast nothing
-        Draw::Echo(_) | Draw::Billboard(_) => None,
+        // Cut-out sprites cast nothing
+        Draw::Billboard(_) => None,
     }
 }
 
@@ -660,9 +567,12 @@ fn draw_caster<'p>(
     pass.set_bind_group(0, bind, &[offset]);
     let (vertex, index, count) = match caster {
         Caster::Mesh(d) => (&*d.vertex_buffer, &*d.index_buffer, d.index_count),
-        Caster::Skinned(d) => {
-            pass.set_bind_group(1, &*d.shadow_bone_bind_group, &[]);
-            (&*d.vertex_buffer, &*d.index_buffer, d.index_count)
+        Caster::Skinned(m) => {
+            let bones = m.shadow_bones.as_ref().or(m.bones.as_ref());
+            if let Some(bones) = bones {
+                pass.set_bind_group(1, &**bones, &[]);
+            }
+            (&*m.vertex, &*m.index, m.index_count)
         }
         Caster::Feature(m, _) => (&*m.vertex, &*m.index, m.index_count),
     };
@@ -1246,24 +1156,27 @@ impl SceneRenderer {
                     draw.material_buffer
                         .write_flags(queue, debug_mode_u32, tonemapping_u32);
                 }
-                Draw::Skinned(draw) => {
-                    let uniforms = transform(draw.model, draw.model_inv_transpose);
-                    put(&draw.transform, &uniforms, item.wooze());
-                    draw.material_buffer
-                        .write_flags(queue, debug_mode_u32, tonemapping_u32);
-                }
-                // Echoes read their entity's transform, so only their materials' flags
-                Draw::Echo(draw) => {
-                    draw.material_buffer
-                        .write_flags(queue, debug_mode_u32, tonemapping_u32)
-                }
                 Draw::Billboard(draw) => queue.write_buffer_counted(
                     &draw.billboard_buffer,
                     0,
                     bytemuck::cast_slice(&[billboard_uniforms]),
                 ),
-                // Its feature writes its own, at `camera` below
-                Draw::Feature(_) => {}
+                // The binds the core keeps for it (#1744: rig's skinned
+                // meshes, whether this camera draws them or not, as before);
+                // a feature writes any others at `camera` below. An echo
+                // reads its entity's transform, so only its material's flags
+                Draw::Feature(d) => {
+                    let Some((m, kept)) = d.mesh.as_ref().and_then(|m| Some((m, m.kept.as_ref()?)))
+                    else {
+                        continue;
+                    };
+                    if let Some(target) = &kept.transform {
+                        let uniforms = transform(m.model, kept.model_inv_transpose);
+                        put(target, &uniforms, item.wooze());
+                    }
+                    kept.material
+                        .write_flags(queue, debug_mode_u32, tonemapping_u32);
+                }
             }
         }
 
@@ -1470,27 +1383,27 @@ impl SceneRenderer {
         group.close(render_pass);
     }
 
-    /// Draw the wireframe edges of every skinned draw call (opaque and
-    /// transparent) through the skinned line pipeline so they follow the pose.
-    fn draw_skinned_wireframes<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        let Some(sp) = &self.pipelines.skinned else {
+    /// The wireframe views' lines of every feature kind that answered
+    /// `wireframe: Meshes` (#1744: rig's skinned meshes, posed by their
+    /// bones), drawn or not, as the core's skinned edges were, through each
+    /// feature's own line pipeline.
+    fn draw_feature_wires<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
+        let items: Vec<&DrawItem> = self
+            .draws
+            .feature_items()
+            .filter(|i| {
+                matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
+            })
+            .collect();
+        if items.is_empty() {
             return;
-        };
-        render_pass.set_pipeline(&sp.wire_line_pipeline);
-        for item in self.draws.iter() {
-            let draw = match &item.draw {
-                Draw::Skinned(draw) => draw,
-                Draw::Static(_) | Draw::Echo(_) | Draw::Billboard(_) | Draw::Feature(_) => continue,
-            };
-            let Some(wire_ib) = &draw.wire_index_buffer else {
-                continue;
-            };
-            render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-            render_pass.set_bind_group(3, &*draw.bone_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(wire_ib.slice(..), wgpu::IndexFormat::Uint32);
-            render_pass.draw_indexed(0..draw.wire_index_count, 0, 0..1);
         }
+        self.features.draw_runs(
+            render_pass,
+            crate::feature::PassKind::Wireframe { depth_first: false },
+            &items,
+            &self.lights.bind_group,
+        );
     }
 
     /// Wireframe-only mode rendering: wireframe lines. The selection is
@@ -1515,11 +1428,7 @@ impl SceneRenderer {
         for item in self.draws.layer(Layer::OpaqueStatic) {
             let draw = match &item.draw {
                 Draw::Static(draw) if draw.is_wireframe && item.drawn() => draw,
-                Draw::Static(_)
-                | Draw::Skinned(_)
-                | Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Feature(_) => continue,
+                Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => continue,
             };
             render_pass.set_pipeline(&self.pipelines.main.overlay_line_pipeline);
             render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
@@ -1529,8 +1438,8 @@ impl SceneRenderer {
             render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
         }
 
-        // Skinned meshes: edges posed by the bone matrices
-        self.draw_skinned_wireframes(render_pass);
+        // Skinned meshes: edges posed by the bone matrices (rig's, #1744)
+        self.draw_feature_wires(render_pass);
     }
 
     /// Normal mode rendering: the ground → grass → (ocean) → opaque statics →
@@ -1672,7 +1581,7 @@ impl SceneRenderer {
                     .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
             }
-            self.draw_skinned_wireframes(render_pass);
+            self.draw_feature_wires(render_pass);
             self.draw_feature_lines(render_pass, false);
             group.close(render_pass);
         }
@@ -1687,7 +1596,7 @@ impl SceneRenderer {
     fn draw_feature_lines<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, depth_first: bool) {
         let lined = |item: &&DrawItem| match &item.draw {
             Draw::Feature(d) => d.answers.wireframe == crate::feature::Lines::Own,
-            Draw::Static(_) | Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) => false,
+            Draw::Static(_) | Draw::Billboard(_) => false,
         };
         if !self.draws.drawn().any(|i| lined(&i)) {
             return;
@@ -1737,10 +1646,10 @@ impl SceneRenderer {
                 }
             }
             // Re-bind lights for group 2 (billboard binds may have displaced them)
-            Layer::BlendedStatic | Layer::Echo => {
+            Layer::BlendedStatic => {
                 render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
             }
-            Layer::OpaqueStatic | Layer::OpaqueSkinned | Layer::BlendedSkinned => {}
+            Layer::OpaqueStatic => {}
         }
         // A GPU debugger sees the layer as a group, and with draw markers
         // on each draw named by its entity (#1083)
@@ -1896,7 +1805,6 @@ impl SceneRenderer {
     pub(super) fn main_pipe(&self, item: &DrawItem) -> Option<MainPipe> {
         let woozy = item.wooze().is_some();
         let woozy_static = woozy && self.pipelines.wooze_standard.is_some();
-        let woozy_skinned = woozy && self.pipelines.wooze_skinned.is_some();
         let opaque = item.blend == Blend::Opaque;
         let mode = item.blend.mesh_mode();
         Some(match &item.draw {
@@ -1919,19 +1827,7 @@ impl SceneRenderer {
                 woozy: woozy_static,
                 mode,
             },
-            Draw::Skinned(d) if opaque => MainPipe::Skinned {
-                woozy: woozy_skinned,
-                double_sided: d.double_sided,
-            },
-            Draw::Skinned(d) if d.soft_edge_only && !woozy_skinned => MainPipe::SkinnedSoftEdge,
-            Draw::Skinned(_) => MainPipe::SkinnedBlended {
-                woozy: woozy_skinned,
-                mode,
-            },
             Draw::Billboard(_) => MainPipe::Billboard,
-            Draw::Echo(_) => MainPipe::Echo {
-                lighten: item.blend == Blend::Lighten,
-            },
             // A feature's kind draws through its own (`draw_kind`)
             Draw::Feature(_) => return None,
         })
@@ -1986,24 +1882,6 @@ impl SceneRenderer {
                 state.bound.set(render_pass, front);
                 render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
             }
-            Draw::Skinned(draw) => {
-                render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                render_pass.set_bind_group(1, &*draw.material_bind_group, &[]);
-                // An opaque one finds the lights at group 2 already
-                if item.blend != Blend::Opaque {
-                    render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
-                }
-                render_pass.set_bind_group(3, &*draw.bone_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                render_pass
-                    .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                if let Some(back) = back {
-                    state.bound.set(render_pass, back);
-                    render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
-                }
-                state.bound.set(render_pass, front);
-                render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
-            }
             Draw::Billboard(draw) => {
                 let Some(bp) = &self.pipelines.billboard else {
                     return;
@@ -2014,36 +1892,6 @@ impl SceneRenderer {
                 render_pass
                     .set_index_buffer(bp.quad_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 render_pass.draw_indexed(0..6, 0, 0..1);
-            }
-            // Front faces only, and in a fixed order with no depth write, so
-            // they can't hide each other: drawing the back faces as well would
-            // double every two-sided leaf card and muddy the crown. They test
-            // against depth, so the part of a copy behind its own tree stays
-            // hidden. A prop whose echoes may only add light (`echo_blend =
-            // "lighten"`) draws them with a max blend instead.
-            Draw::Echo(draw) => {
-                state.bound.set(render_pass, front);
-                // A tree's echoes share a transform, and an echo's parts its
-                // bones, so a grove rebinds those far less often than it draws.
-                if state
-                    .transform
-                    .is_none_or(|t| !std::sync::Arc::ptr_eq(t, &draw.transform_bind_group))
-                {
-                    render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                    state.transform = Some(&draw.transform_bind_group);
-                }
-                if state
-                    .bones
-                    .is_none_or(|b| !std::sync::Arc::ptr_eq(b, &draw.bone_bind_group))
-                {
-                    render_pass.set_bind_group(3, &*draw.bone_bind_group, &[]);
-                    state.bones = Some(&draw.bone_bind_group);
-                }
-                render_pass.set_bind_group(1, &*draw.material_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                render_pass
-                    .set_index_buffer(draw.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                render_pass.draw_indexed(0..draw.index_count, 0, 0..1);
             }
             // Drawn by its feature, a run at a time (`draw_kind`)
             Draw::Feature(_) => {}
@@ -2103,7 +1951,6 @@ impl SceneRenderer {
             // What the mask draws for an id, and where
             let aabb = match &item.draw {
                 Draw::Static(d) if !d.is_wireframe => d.world_aabb.or(d.style_aabb),
-                Draw::Skinned(d) => d.world_aabb,
                 // Its quad under any turn of the camera (#1011)
                 Draw::Billboard(d) => Some(d.world_aabb),
                 // Its kind's answers (ADR 0141): masked as it is, where its
@@ -2113,7 +1960,7 @@ impl SceneRenderer {
                 }
                 Draw::Feature(_) => continue,
                 // Not in the mask
-                Draw::Static(_) | Draw::Echo(_) => continue,
+                Draw::Static(_) => continue,
             };
             bounds.add(id, of(aabb));
         }
@@ -2789,6 +2636,6 @@ fn slot_id<'a>(
 fn main_pass_draws(item: &DrawItem) -> bool {
     match &item.draw {
         Draw::Static(d) => item.blend == Blend::Opaque || !d.is_wireframe,
-        Draw::Skinned(_) | Draw::Echo(_) | Draw::Billboard(_) | Draw::Feature(_) => true,
+        Draw::Billboard(_) | Draw::Feature(_) => true,
     }
 }
