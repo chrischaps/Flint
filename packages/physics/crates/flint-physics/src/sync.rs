@@ -61,12 +61,29 @@ fn combine_rule(name: &str) -> CoefficientCombineRule {
 }
 
 /// What a scaled mesh shape is cached under: the triangles it was made
-/// from (by address), whether it is a hull, and the bits of the scale,
-/// offset and rotation baked into its points. The cache holds the
-/// triangles' `Arc` beside the shape, so the address can't be freed and
-/// reused by other triangles while the entry stands (#1222: a runtime
-/// mesh uploaded again would otherwise be able to find the old hull).
-type MeshShapeKey = (usize, bool, [u32; 9]);
+/// from (by address), whether it is a hull, whether it is `double_sided`
+/// (#1767), and the bits of the scale, offset and rotation baked into its
+/// points. The cache holds the triangles' `Arc` beside the shape, so the
+/// address can't be freed and reused by other triangles while the entry
+/// stands (#1222: a runtime mesh uploaded again would otherwise be able to
+/// find the old hull).
+type MeshShapeKey = (usize, bool, bool, [u32; 9]);
+
+/// How a `mesh` collider's triangles are built (#1767). Duplicate
+/// vertices are merged, so neighbouring triangles find each other, and
+/// triangles with two corners at one point are dropped (a lathed bowl's
+/// pole ring let a ball through). One-sided, the internal edges are fixed:
+/// a contact's normal is held to what the neighbouring faces allow, so a
+/// ball rolling across a triangle edge is not knocked back by it, and a
+/// face meets things only from its front (counter-clockwise, as drawn).
+fn trimesh_flags(double_sided: bool) -> TriMeshFlags {
+    let flags = TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
+    if double_sided {
+        flags
+    } else {
+        flags | TriMeshFlags::FIX_INTERNAL_EDGES
+    }
+}
 
 /// What a collider was last made from, so a script's later change to its
 /// `layer`, `mask` or scale is heard (#1221). A step where nothing changed
@@ -694,7 +711,8 @@ impl PhysicsSync {
         for (i, v) in scale.iter().chain(&offset).chain(&rotation).enumerate() {
             bits[i] = v.to_bits();
         }
-        let key = (Arc::as_ptr(&mesh) as usize, convex, bits);
+        let double_sided = !convex && col.bool("double_sided", false);
+        let key = (Arc::as_ptr(&mesh) as usize, convex, double_sided, bits);
         if let Some((_, shape)) = self.mesh_shapes.get(&key) {
             return shape.clone();
         }
@@ -719,16 +737,24 @@ impl PhysicsSync {
                 SharedShape::convex_hull(&points)
             }
         } else {
+            // Triangles with two corners at one point are left out here,
+            // before Parry would (`trimesh_flags`), so a mesh of nothing
+            // else is known to make no shape
             let n = points.len() as u32;
             let triangles: Vec<[u32; 3]> = mesh
                 .triangles
                 .iter()
                 .copied()
                 .filter(|t| {
-                    t.iter().all(|i| *i < n) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]
+                    t.iter().all(|i| *i < n) && {
+                        let [a, b, c] = t.map(|i| points[i as usize]);
+                        a != b && b != c && a != c
+                    }
                 })
                 .collect();
-            (!triangles.is_empty()).then(|| SharedShape::trimesh(points, triangles))
+            (!triangles.is_empty()).then(|| {
+                SharedShape::trimesh_with_flags(points, triangles, trimesh_flags(double_sided))
+            })
         };
         if shape.is_none() {
             col.report("shape", || {

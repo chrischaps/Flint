@@ -14,6 +14,7 @@ use crate::billboard_pipeline::{BillboardDrawCall, BillboardUniforms, SpriteInst
 use crate::bitmap_font::{
     anchor_origin, apply_fill, FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES, TEXT_ALIGNS,
 };
+use crate::bounds_shapes::{bounds_shape_mesh, BOUNDS_SHAPES};
 use crate::gpu_counts::CountedDevice;
 use crate::pipeline::{BlendMode, MaterialUniforms, TransformUniforms};
 use crate::primitives::{
@@ -1227,23 +1228,42 @@ impl SceneRenderer {
         // The entity's `bounds` box (the caller draws only entities that
         // have one); a `min` or `max` that isn't three numbers is a unit box
         // about the origin, which the archetype no longer sizes (#751)
-        let (size, bounds_center) = extract_bounds_info(&world.view(entity_id, comp::BOUNDS))
-            .unwrap_or(([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]));
+        let bounds = world.view(entity_id, comp::BOUNDS);
+        let (size, bounds_center) =
+            extract_bounds_info(&bounds).unwrap_or(([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]));
+        // `bounds.shape` (#1771): the box, or the sphere, capsule or
+        // cylinder that fills it. An unknown one is reported once and is
+        // the box.
+        let shape = bounds.choice("shape", BOUNDS_SHAPES, "box");
+        let shape_index = BOUNDS_SHAPES.iter().position(|s| *s == shape).unwrap_or(0) as u8;
 
-        // The box geometry is uploaded once per distinct size/colour/wireframe
-        // and shared; the CPU-side mesh is only built for the debug overlays.
+        // The geometry is uploaded once per distinct shape/size/colour/
+        // wireframe and shared; the CPU-side mesh is only built for the debug
+        // overlays.
         let build_mesh = || {
-            if visual.wireframe {
+            if let Some(round) = bounds_shape_mesh(shape, size, visual.color, visual.wireframe) {
+                round
+            } else if visual.wireframe {
                 create_wireframe_box_mesh(size[0], size[1], size[2], visual.color)
             } else {
                 create_box_mesh(size[0], size[1], size[2], visual.color)
             }
         };
-        let mesh_key = hash_parts(&[
-            bytemuck::bytes_of(&size),
-            bytemuck::bytes_of(&visual.color),
-            &[visual.wireframe as u8],
-        ]);
+        // A box hashes as it did before shapes, so its key is unchanged
+        let mesh_key = if shape_index == 0 {
+            hash_parts(&[
+                bytemuck::bytes_of(&size),
+                bytemuck::bytes_of(&visual.color),
+                &[visual.wireframe as u8],
+            ])
+        } else {
+            hash_parts(&[
+                bytemuck::bytes_of(&size),
+                bytemuck::bytes_of(&visual.color),
+                &[visual.wireframe as u8],
+                &[shape_index],
+            ])
+        };
         let (box_vb, box_ib, box_index_count) = {
             let cached =
                 Self::cached_box_mesh(&mut self.box_mesh_cache, device, mesh_key, build_mesh);
@@ -1796,6 +1816,7 @@ mod tests {
         for (component, field, reader) in [
             (comp::SPRITE, "mode", SPRITE_MODES),
             (comp::MATERIAL, "blend_mode", BLEND_MODES),
+            (comp::BOUNDS, "shape", BOUNDS_SHAPES),
             (comp::SCREEN_ANCHOR, "anchor", SCREEN_ANCHORS),
             (comp::UI_FILL, "direction", FILL_DIRECTIONS),
             (comp::UI_TEXT, "align", TEXT_ALIGNS),

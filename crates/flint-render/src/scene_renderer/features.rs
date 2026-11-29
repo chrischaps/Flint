@@ -48,6 +48,14 @@ pub(crate) struct FeatureSet {
     /// The camera this view draws through, set at
     /// `update_per_frame_uniforms`, for the scene pass's [`PassCx`](crate::feature::PassCx).
     pub view_proj: [[f32; 4]; 4],
+    /// A host took this frame's inputs as data
+    /// ([`frame_inputs_state`](super::SceneRenderer::frame_inputs_state),
+    /// #1737), so the next `prepare` keeps the features' input sections for
+    /// the frame's description, which the player arms only after it.
+    pub keep_inputs: bool,
+    /// The input sections of the frame last prepared, when it was kept,
+    /// described or captured: `describe_frame`'s `features.<name>.input`.
+    pub frame_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 /// The core's own parts at a band's ranks, in the scene pass's order.
@@ -435,6 +443,12 @@ impl super::SceneRenderer {
             return;
         }
         flint_core::scope!("prepare_features");
+        // The frame's input sections, for its description (#1737): only on
+        // a frame a host keeps or the renderer describes
+        let keep = std::mem::take(&mut self.features.keep_inputs)
+            || self.describing_frame()
+            || self.capturing_frame();
+        self.features.frame_inputs = keep.then(|| self.capture_feature_inputs(inputs, world));
         let super::SceneRenderer {
             features,
             draws,
@@ -561,6 +575,100 @@ impl super::SceneRenderer {
             .collect()
     }
 
+    /// Each feature's input this frame as data (ADR 0141 section 9, #1737),
+    /// by its name: what its `capture_input` wrote of `inputs`.
+    fn capture_feature_inputs(
+        &self,
+        inputs: &crate::feature::FeatureInputs<'_>,
+        world: &flint_ecs::FlintWorld,
+    ) -> std::collections::BTreeMap<String, serde_json::Value> {
+        self.features
+            .list
+            .iter()
+            .filter_map(|f| Some((f.name().to_string(), f.capture_input(inputs, world)?)))
+            .collect()
+    }
+
+    /// The frame's inputs as data, for a capture's `replay/inputs.json`
+    /// (#1086): the core's fields ([`FrameInputsState::of`]) and each
+    /// render feature's input as a section under its name (#1737). Call
+    /// with the inputs about to be handed to [`prepare`](Self::prepare),
+    /// before it: that frame's description then carries the sections too.
+    ///
+    /// [`FrameInputsState::of`]: crate::frame_replay::FrameInputsState::of
+    pub fn frame_inputs_state(
+        &mut self,
+        inputs: &crate::FrameInputs<'_>,
+        world: &flint_ecs::FlintWorld,
+    ) -> crate::frame_replay::FrameInputsState {
+        let mut state = crate::frame_replay::FrameInputsState::of(inputs, world);
+        if !self.features.is_empty() {
+            state.features = self.capture_feature_inputs(&inputs.features, world);
+            self.features.keep_inputs = true;
+        }
+        state
+    }
+
+    /// A captured frame's inputs made again for `world` (#1089, #1737):
+    /// the core's fields ([`FrameInputsState::owned`]) and each render
+    /// feature's input, which the feature makes from its section, or from
+    /// the core's old fields when the capture has no sections
+    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)). A
+    /// section for a feature this build lacks is said in `notes`
+    /// (`feature-missing: <name>`) and drawn without.
+    ///
+    /// [`FrameInputsState::owned`]: crate::frame_replay::FrameInputsState::owned
+    pub fn replay_inputs(
+        &self,
+        state: &crate::frame_replay::FrameInputsState,
+        world: &flint_ecs::FlintWorld,
+    ) -> crate::frame_replay::OwnedFrameInputs {
+        use crate::feature::InputSection;
+        let mut owned = state.owned(world);
+        for feature in &self.features.list {
+            let section = if state.features.is_empty() {
+                Some(InputSection::Legacy(state))
+            } else {
+                state
+                    .features
+                    .get(feature.name())
+                    .map(InputSection::Written)
+            };
+            if let Some(input) = section.and_then(|s| feature.restore_input(s, world)) {
+                owned.features.push(input);
+            }
+        }
+        owned.notes.extend(
+            state
+                .features
+                .keys()
+                .filter(|name| !self.features.list.iter().any(|f| f.name() == *name))
+                .map(|name| format!("feature-missing: {name}")),
+        );
+        owned
+    }
+
+    /// Each feature's section of the frame's description (#1737): its
+    /// input as the frame last prepared took it (when kept), and its
+    /// renderer state ([`capture_features`](Self::capture_features)).
+    pub(super) fn describe_features(
+        &mut self,
+    ) -> std::collections::BTreeMap<String, crate::frame_capture::FeatureDescription> {
+        let mut inputs = self.features.frame_inputs.take().unwrap_or_default();
+        let mut out = std::collections::BTreeMap::new();
+        for feature in &self.features.list {
+            let input = inputs.remove(feature.name());
+            let state = feature.capture();
+            if input.is_some() || state.is_some() {
+                out.insert(
+                    feature.name().to_string(),
+                    crate::frame_capture::FeatureDescription { input, state },
+                );
+            }
+        }
+        out
+    }
+
     /// Hand each feature its section of a replay; a section for a feature
     /// this build lacks is said, and drawn without.
     pub(super) fn restore_features(
@@ -627,6 +735,20 @@ mod tests {
             None
         }
         fn restore(&mut self, _: &serde_json::Value) {}
+        fn capture_input(
+            &self,
+            _: &FeatureInputs<'_>,
+            _: &flint_ecs::FlintWorld,
+        ) -> Option<serde_json::Value> {
+            None
+        }
+        fn restore_input(
+            &self,
+            _: InputSection<'_>,
+            _: &flint_ecs::FlintWorld,
+        ) -> Option<OwnedInput> {
+            None
+        }
         fn knobs(&self) -> &'static [Knob] {
             &[]
         }

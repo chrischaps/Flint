@@ -33,6 +33,8 @@ mod layer_tests;
 #[cfg(test)]
 mod mass_tests;
 #[cfg(test)]
+mod mesh_edge_tests;
+#[cfg(test)]
 mod nav_tests;
 #[cfg(test)]
 mod order_tests;
