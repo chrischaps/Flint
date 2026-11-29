@@ -5,8 +5,8 @@
 //! |---|---|
 //! | every host's renderer | [`GrassFeature`](crate::render::GrassFeature), its render feature (the command line's points copy it from here) |
 //! | the scene's bind | the feature's own `bind_scene` grows a `grass_ground`; with the terrain (`[with.terrain]`) a ground grower grows a terrain's grass on the ground its binder made |
-//! | the scene's build | the [`GrassSubsystem`] for a scene that may grow grass: the player's benders, and a terrain's live `grass.*` |
-//! | `Stage::MadeAssets` | the camera, which bends the grass where it stands (the player's, not a capture's) |
+//! | the scene's build | the [`GrassSubsystem`], for every scene: a game may grow grass on its own ground at any frame (#1864); the player's benders, and a terrain's live `grass.*` |
+//! | `Stage::MadeAssets` | the camera, which bends the grass where it stands (the player's, not a capture's), on a frame the renderer holds grass |
 //! | `Stage::Sync` | a terrain's `grass.*` a script changed, and its grass grown again on a rebaked ground |
 //! | before `prepare` | [`GrassInput`](crate::render::GrassInput), lent |
 //! | a scene's panels | the F3 Grass panel, at the kernel's `ScenePanels` point |
@@ -59,19 +59,18 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
     flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "grow no grass")
 }
 
-/// The subsystem for a scene that may grow grass: one with a
-/// `grass_ground` or a `terrain`, or whose renderer already grew some.
+/// The subsystem, for every scene the grass package is in (#1864): a
+/// scene's grass grows at its bind, but a game may grow its own later, from
+/// a `PlayerExtension`'s update (`GrassFeature::set_grass_ground`), and
+/// that grass bends as a scene's does. A frame with no grass lends nothing
+/// ([`GrassSubsystem::bend`]).
 pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
-    let has = |c: &str| !ctx.world.entities_with_component(c).is_empty();
     let grown = ctx
         .renderer
         .as_deref()
         .and_then(|r| r.feature::<GrassFeature>())
         .and_then(GrassFeature::grass_config)
         .cloned();
-    if !(has(comp::GRASS_GROUND) || has(comp::TERRAIN) || grown.is_some()) {
-        return None;
-    }
     // Woozy grass (#252) sways on the living package's field: said once
     // when there's none
     let asks = grown.as_ref().and_then(|c| c.wooze_comb()).is_some();
@@ -95,11 +94,9 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         ctx.resources.get::<flint_package::bind::SceneGround>(),
     );
     Some(Box::new(GrassSubsystem {
-        input: GrassInput::default(),
-        capture: ctx.capture.is_some(),
-        scene_dir,
         #[cfg(feature = "terrain")]
         live,
+        ..GrassSubsystem::new(ctx.capture.is_some(), scene_dir)
     }))
 }
 
@@ -114,6 +111,34 @@ pub struct GrassSubsystem {
     live: Option<crate::terrain::LiveGrass>,
 }
 
+impl GrassSubsystem {
+    /// One with no benders yet and no terrain's live grass.
+    fn new(capture: bool, scene_dir: PathBuf) -> Self {
+        Self {
+            input: GrassInput::default(),
+            capture,
+            scene_dir,
+            #[cfg(feature = "terrain")]
+            live: None,
+        }
+    }
+
+    /// The frame's benders: the camera where it stands, while the renderer
+    /// holds grass (`grass`, its grass feature), whoever grew it and
+    /// whenever (#1864). None in a capture, nor on a frame with no grass,
+    /// so a scene without any lends the frame nothing.
+    fn bend(&mut self, grass: Option<&GrassFeature>, camera: [f32; 3]) {
+        self.input.benders.clear();
+        if self.capture || grass.and_then(GrassFeature::grass_config).is_none() {
+            return;
+        }
+        self.input.benders.push(GrassEntityPosition {
+            position: camera,
+            _pad: 0.0,
+        });
+    }
+}
+
 impl Subsystem for GrassSubsystem {
     fn name(&self) -> &'static str {
         PACKAGE_NAME
@@ -123,12 +148,12 @@ impl Subsystem for GrassSubsystem {
     /// bends where it stands. At `Stage::Sync`, after every script of the
     /// frame, a terrain's grass as they left it.
     fn update(&mut self, stage: Stage, ctx: &mut StageCtx) {
-        if stage == Stage::MadeAssets && !self.capture {
-            self.input.benders.clear();
-            self.input.benders.push(GrassEntityPosition {
-                position: ctx.camera.position_array(),
-                _pad: 0.0,
-            });
+        if stage == Stage::MadeAssets {
+            let grass = ctx
+                .renderer
+                .as_deref()
+                .and_then(|r| r.feature::<GrassFeature>());
+            self.bend(grass, ctx.camera.position_array());
         }
         #[cfg(feature = "terrain")]
         if stage == Stage::Sync {
@@ -151,5 +176,51 @@ impl Subsystem for GrassSubsystem {
         if !self.input.benders.is_empty() {
             inputs.features.give(&self.input);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flint_geometry::grass::GrassConfig;
+
+    fn benders(subsystem: &GrassSubsystem) -> Vec<[f32; 3]> {
+        subsystem.input.benders.iter().map(|b| b.position).collect()
+    }
+
+    /// #1864: a scene with no grass at its build still has the subsystem,
+    /// and grass a game grows on a later frame (its extension's update,
+    /// through the feature) bends round the camera from that frame on.
+    #[test]
+    fn grass_grown_after_the_build_bends_round_the_camera() {
+        let mut grass = GrassFeature::default();
+        let mut subsystem = GrassSubsystem::new(false, PathBuf::new());
+
+        // No grass yet: nothing lent, the frame is free of it
+        subsystem.bend(Some(&grass), [1.0, 2.0, 3.0]);
+        assert!(benders(&subsystem).is_empty());
+        subsystem.bend(None, [1.0, 2.0, 3.0]);
+        assert!(benders(&subsystem).is_empty(), "no renderer, no grass");
+
+        // The game grows its grass: the camera bends it, where it stands
+        grass.set_grass_config(GrassConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        subsystem.bend(Some(&grass), [1.0, 2.0, 3.0]);
+        assert_eq!(benders(&subsystem), [[1.0, 2.0, 3.0]]);
+        subsystem.bend(Some(&grass), [4.0, 0.5, -6.0]);
+        assert_eq!(benders(&subsystem), [[4.0, 0.5, -6.0]], "one bender, moved");
+
+        // The game takes its grass away: the camera stops bending
+        grass.unload_grass();
+        subsystem.bend(Some(&grass), [1.0, 2.0, 3.0]);
+        assert!(benders(&subsystem).is_empty(), "unloaded, nothing lent");
+
+        // A capture bends nothing, as before #1742
+        let mut capture = GrassSubsystem::new(true, PathBuf::new());
+        grass.set_grass_config(GrassConfig::default());
+        capture.bend(Some(&grass), [1.0, 2.0, 3.0]);
+        assert!(benders(&capture).is_empty());
     }
 }
