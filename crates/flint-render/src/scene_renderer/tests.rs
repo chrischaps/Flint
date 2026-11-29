@@ -161,6 +161,10 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
                 woozy,
                 double_sided,
             });
+            // #1824's instanced pair, and its casters', once each
+            if !woozy {
+                main.push(MainPipe::MeshInstanced { double_sided });
+            }
         }
         for mode in modes {
             main.push(MainPipe::MeshBlended { woozy, mode });
@@ -179,6 +183,9 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
                 woozy,
                 double_sided,
             });
+            if !woozy {
+                casters.push(CasterPipe::MeshInstanced { double_sided });
+            }
         }
     }
     let names: Vec<&str> = main
@@ -191,6 +198,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    // The particles' four are their feature's since #1738
-    assert_eq!(names.len(), 28 + 8);
+    // The particles' four are their feature's since #1738; #1824 added the
+    // instanced pair to each pass
+    assert_eq!(names.len(), 30 + 10);
 }

@@ -164,6 +164,85 @@ pub struct ShadowPass {
     shadow_uniforms: ShadowUniforms,
     /// The pipelines for shallow wooze's casters (#215), once a scene has some.
     pub(crate) wooze: Option<ShadowWooze>,
+    /// The instanced casters' pipelines (#1824), once a scene has a batch.
+    pub(crate) instanced: Option<InstancedShadow>,
+}
+
+/// How an instanced batch (#1824) goes into a shadow view: every copy in one
+/// draw, the view's matrix in a slot of the shared draw buffer (its `model`
+/// unread) and each copy's from the instance array, by the slot list.
+pub(crate) struct InstancedShadow {
+    /// Group 0: the draw buffer at a dynamic offset, the instance array.
+    pub layout: wgpu::BindGroupLayout,
+    pub pipeline: wgpu::RenderPipeline,
+    /// Culling nothing, for glTF `doubleSided` casters (#623).
+    pub pipeline_double_sided: wgpu::RenderPipeline,
+}
+
+impl InstancedShadow {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Shadow Shader (instanced)"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::wgsl_sources::instanced(crate::wgsl_sources::SHADOW).into(),
+            ),
+        });
+        let layout = crate::instanced_pipeline::instance_group_layout(
+            device,
+            "Instanced Shadow Bind Group Layout",
+            Some(std::mem::size_of::<ShadowDrawUniforms>() as u64),
+        );
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Shadow Pipeline Layout (instanced)"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        // The plain caster pipeline's states, another vertex stage
+        let make = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_shadow_instanced"),
+                    buffers: &[
+                        Some(Vertex::desc()),
+                        Some(crate::instanced_pipeline::SLOT_LAYOUT),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            pipeline: make("Shadow Depth Pipeline (instanced)", Some(wgpu::Face::Back)),
+            pipeline_double_sided: make("Shadow Depth Pipeline (instanced, double-sided)", None),
+            layout,
+        }
+    }
 }
 
 /// How a caster with shallow wooze goes into the cascades: the same depth pipelines
@@ -409,6 +488,15 @@ impl ShadowPass {
             shadows_written_off: false,
             shadow_uniforms,
             wooze: None,
+            instanced: None,
+        }
+    }
+
+    /// Build the instanced casters' pipelines if they aren't (#1824): the
+    /// first frame a scene has a batch.
+    pub(crate) fn ensure_instanced(&mut self, device: &wgpu::Device) {
+        if self.instanced.is_none() {
+            self.instanced = Some(InstancedShadow::new(device));
         }
     }
 

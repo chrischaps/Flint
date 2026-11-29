@@ -44,6 +44,26 @@ fn vs_shadow(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// Every copy of an instanced draw (#1824), one slot of `instances` each
+// (`instancing::InstanceGpu`): `shadow.light_view_proj` is the view's, its
+// `model` unread. A module built with the `//FLINT_INSTANCE ` prefix cut
+// (`wgsl_sources::instanced`), as mesh_vertex.wgsl's copies are.
+//FLINT_INSTANCE struct InstanceTransform {
+//FLINT_INSTANCE     model: mat4x4<f32>,
+//FLINT_INSTANCE     model_inv_transpose: mat4x4<f32>,
+//FLINT_INSTANCE };
+//FLINT_INSTANCE
+//FLINT_INSTANCE @group(0) @binding(1)
+//FLINT_INSTANCE var<storage, read> instances: array<InstanceTransform>;
+//FLINT_INSTANCE
+//FLINT_INSTANCE @vertex
+//FLINT_INSTANCE fn vs_shadow_instanced(in: VertexInput, @location(4) slot: u32) -> VertexOutput {
+//FLINT_INSTANCE     var out: VertexOutput;
+//FLINT_INSTANCE     let world_pos = instances[slot].model * vec4<f32>(in.position, 1.0);
+//FLINT_INSTANCE     out.clip_position = shadow.light_view_proj * world_pos;
+//FLINT_INSTANCE     return out;
+//FLINT_INSTANCE }
+
 @vertex
 fn vs_skinned_shadow(in: SkinnedVertexInput) -> VertexOutput {
     var out: VertexOutput;
