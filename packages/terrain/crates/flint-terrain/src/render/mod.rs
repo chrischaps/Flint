@@ -30,6 +30,7 @@ pub use pipeline::{
 
 use crate::terrain::LayerSurface;
 use chunks::TerrainRenderer;
+use flint_core::components as comp;
 use flint_core::project::AssetScope;
 use flint_core::{EntityId, Transform};
 use flint_ecs::FlintWorld;
@@ -621,6 +622,14 @@ impl RenderFeature for TerrainFeature {
         _: &InputFiles,
     ) -> Vec<String> {
         Vec::new()
+    }
+
+    /// A terrain edited at runtime is the scene's at load in a replay.
+    fn fresh_only(&self, world: &FlintWorld) -> Vec<String> {
+        if world.entities_with_component(comp::TERRAIN).is_empty() {
+            return Vec::new();
+        }
+        vec!["terrain: runtime edits since load".into()]
     }
 
     fn capture_input(

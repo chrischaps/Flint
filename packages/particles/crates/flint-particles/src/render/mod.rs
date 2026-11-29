@@ -316,6 +316,10 @@ impl RenderFeature for ParticlesFeature {
         Vec::new()
     }
 
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
     fn capture_input(
         &self,
         inputs: &FeatureInputs<'_>,

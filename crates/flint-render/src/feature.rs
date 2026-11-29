@@ -26,6 +26,7 @@
 //! | [`targets`](RenderFeature::targets) | the textures it writes, by id, for a frame's description and its capture (#1741) | a described or captured frame |
 //! | [`draw_items`](RenderFeature::draw_items) | its items in a pass its kind answered `Own` for (the scene pass always) | once a run of its items |
 //! | [`capture`](RenderFeature::capture) / [`restore`](RenderFeature::restore) | its share of a replay's renderer state | a captured frame, a replay |
+//! | [`fresh_only`](RenderFeature::fresh_only) | what of its share a replay draws fresh, a note each (#1882) | a captured frame |
 //! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737), and its files under `replay/<name>/` ([`InputFiles`], #1738) | a frame a host keeps, a replay |
 //! | [`knobs`](RenderFeature::knobs) / [`knob_mut`](RenderFeature::knob_mut) | its F4 rows, as descriptors | the render panel |
 //!
@@ -208,6 +209,14 @@ pub trait RenderFeature: Any + Send {
         section: RestoreSection<'_>,
         files: &InputFiles,
     ) -> Vec<String>;
+
+    /// What of its share a capture can't hold, so a replay of `world`'s
+    /// frame draws it fresh: a line each, for the manifest's
+    /// `replay.fresh_only` and the reason a replay names when its image
+    /// differs (ADR 0126 decision 4, #1882: grass's mask repaints, the
+    /// terrain's runtime edits). Empty: a replay draws all of it as
+    /// captured.
+    fn fresh_only(&self, world: &FlintWorld) -> Vec<String>;
 
     /// Its input this frame as data (section 9, #1737): what it read of
     /// `inputs`, as JSON under its name in a capture's `inputs.json`
