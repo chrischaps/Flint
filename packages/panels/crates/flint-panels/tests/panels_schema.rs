@@ -1,4 +1,4 @@
-//! `schemas/scene/panels.toml` against `PanelLayout`, the one reader of a
+//! The panels package's `schemas/scene/panels.toml` against `PanelLayout`, the one reader of a
 //! scene's `[panels]` table (#880, ADR 0120). flint-scene's
 //! `tests/table_schemas.rs` holds `[camera]`, `[environment]` and
 //! `[post_process]` to their structs, flint-procgen's
@@ -11,7 +11,7 @@
 //!
 //! No GPU: these parse tables.
 
-use flint_render::panels::{PanelLayout, DEFAULT_BORDER, DEFAULT_GUTTER, PAGE_KEYS, PANEL_KEYS};
+use flint_panels::layout::{PanelLayout, DEFAULT_BORDER, DEFAULT_GUTTER, PAGE_KEYS, PANEL_KEYS};
 use flint_schema::{FieldType, SchemaRegistry, TableSchema};
 use std::collections::BTreeSet;
 

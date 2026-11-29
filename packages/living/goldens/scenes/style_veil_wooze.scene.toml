@@ -11,8 +11,8 @@
 # as before. The amplitude is far past any real prop's, so a rest-pose
 # veil misses by many cells.
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_veil_wooze.scene.toml --no-grid --time 2 -o wooze.png
-#   cargo run --bin flint -- render tests/fixtures/scenes/style_veil_wooze.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_veil_wooze.scene.toml --no-grid --time 2 -o wooze.png
+#   cargo run --bin flint -- render packages/living/goldens/scenes/style_veil_wooze.scene.toml --no-grid --time 2 -o mask.png --debug-mode style
 #
 # Without `--time` the field doesn't run and the glass stands at rest.
 

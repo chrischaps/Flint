@@ -39,7 +39,7 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-41-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+42-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
@@ -50,7 +50,7 @@ flint-cli           CLI binary (clap). Commands: init, entity, scene, query, sch
   ├── flint-procgen-ai AI-assisted procgen specs
   └── flint-ai-core   Every paid AI call: retries, prices, cost ledger
 flint-android       Android entry point (NativeActivity)
-flint-player        Standalone player: the game loop, the subsystems, egui HUD
+flint-player        Standalone player: game loop, subsystems, egui HUD
   ├── flint-rhythm-game Rhythm's subsystem; flint-rhythm: charts, judging
   ├── flint-music    Music: suites, buses, tempo maps, conductor
   ├── flint-input-capture 1 kHz pad capture
@@ -67,20 +67,21 @@ flint-player        Standalone player: the game loop, the subsystems, egui HUD
   ├── flint-audio    Kira spatial audio
   ├── flint-audio-worklet Kira in an AudioWorklet
   ├── flint-terrain  Heightmap ground, its editor
+  ├── flint-panels   Comic panels
   ├── flint-physics  Rapier, joints
   ├── flint-runtime  Clock, input, events, game states, saves, pads
-  ├── flint-viewer   egui inspector: gizmos, undo, write-back
+  ├── flint-viewer   egui inspector, gizmos, undo
   ├── flint-widgets  egui widgets, F4's render panel
   ├── flint-import   glTF model importer
   ├── flint-asset    Content-addressed asset catalog
   ├── flint-constraint Constraints + auto-fix
-  ├── flint-query    PEG query language (pest parser)
+  ├── flint-query    PEG query language (pest)
   ├── flint-scene    TOML scene (de)serialization
   ├── flint-render   wgpu PBR renderer, post-processing, styles
   ├── flint-pixels   Texel loops, optimized in debug
-  ├── flint-ecs      The world: stable EntityIds, dynamic components, hierarchy
+  ├── flint-ecs      The world: stable ids, dynamic components, hierarchy
   ├── flint-schema   Component/archetype schema system
-  ├── flint-wooze    The wooze field and the boil clock
+  ├── flint-wooze    Wooze field, boil clock
   ├── flint-geometry Ocean, splines, sweeps, mesh rays
   └── flint-core     EntityId, Transform, Vec3, Color, FlintError, vfs
 ```

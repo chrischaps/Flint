@@ -112,6 +112,15 @@ EXCEPTIONS = {
     ("flint-runtime", "string", "physics", "crates/flint-runtime/src/state.rs"): "the `physics` "
     "policy name, kept as a constant of the name (ADR 0138 decision 7): a game state that names "
     "it registers in every build",
+    # `panels` is the F3/F4 debug panels' word as well as comic panels'
+    # package (#1739): the kernel's own panels, and a frame's views
+    ("flint-player", "string", "panels", "crates/flint-player/src/player_app/debug_keys.rs"): "the "
+    "`panels` debug key action (F3, the debug HUD's panels), the name a game's "
+    "`[debug_keys]` rebinds, not the comic panels package",
+    ("flint-cli", "string", "panels", "crates/flint-cli/src/commands/frame/show.rs"): "the "
+    "`panels` key of `flint frame show --json`, a frame description's views "
+    "(`FrameDescription::panels`, ADR 0126's format): the kernel's description of any "
+    "view composer's views, not the package",
     # `audio` is a kind of asset as well as a package (#1619): the files a
     # scene finds under `audio/`, which the kernel's asset search, `flint
     # asset`, `flint check` and `flint bundle` know whatever the build has

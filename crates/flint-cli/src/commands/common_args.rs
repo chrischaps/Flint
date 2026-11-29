@@ -66,46 +66,24 @@ fn parse_style_spec(s: &str) -> Result<String, String> {
     }
 }
 
-/// What `--debug-mode` accepts, and the mode each name selects: the parser
-/// and the render paths both read this one table, so a name can't be
-/// accepted and then fall through to plain PBR, or matched and never
-/// accepted (#308). Every mode but PBR, the default, has exactly one name
-/// (held by `debug_mode_names_cover_every_mode`).
-pub(crate) const DEBUG_MODES: &[(&str, flint_render::DebugMode)] = {
-    use flint_render::DebugMode::*;
-    &[
-        ("wireframe", WireframeOnly),
-        ("wireframe-overlay", WireframeOverlay),
-        ("normals", Normals),
-        ("depth", Depth),
-        ("uv", UvChecker),
-        ("unlit", Unlit),
-        ("metalrough", MetallicRoughness),
-        ("style", StyleMask),
-        ("edges", StyleEdges),
-    ]
-};
+/// What `--debug-mode` accepts as a shading mode, and the mode each name
+/// selects: the renderer's one table (`DebugMode::NAMES`, the player's too
+/// since #1770), so a name can't be accepted and then fall through to
+/// plain PBR, or matched and never accepted (#308). Every mode but PBR,
+/// the default, has exactly one name (held by
+/// `debug_mode_names_cover_every_mode`).
+pub(crate) const DEBUG_MODES: &[(&str, flint_render::DebugMode)] = flint_render::DebugMode::NAMES;
 
-pub(crate) fn parse_debug_mode(s: &str) -> Result<flint_render::DebugMode, String> {
-    DEBUG_MODES
-        .iter()
-        .find(|(name, _)| *name == s)
-        .map(|&(_, mode)| mode)
-        .ok_or_else(|| {
-            let names: Vec<&str> = DEBUG_MODES.iter().map(|(name, _)| *name).collect();
-            format!(
-                "unknown debug mode '{s}'; valid values: {}",
-                names.join(", ")
-            )
-        })
+/// A `--debug-mode` word: one of the renderer's shading modes, else a
+/// debug view a package of this build registered (#1770: the physics
+/// package's colliders, joints and contacts).
+pub(crate) fn parse_debug_mode(s: &str) -> Result<flint_package::debug_view::DebugChoice, String> {
+    flint_package::debug_view::choose(s, flint_player::packages::registry().debug_views())
 }
 
 /// The `--debug-mode` name of `mode`, for messages that quote the flag back.
 pub(crate) fn debug_mode_name(mode: flint_render::DebugMode) -> &'static str {
-    DEBUG_MODES
-        .iter()
-        .find(|&&(_, m)| m == mode)
-        .map_or("pbr", |&(name, _)| name)
+    mode.name()
 }
 
 /// A vector flag takes a value with a leading minus (`--target -60,2,120`,
@@ -273,14 +251,23 @@ mod tests {
 
     #[test]
     fn every_listed_name_parses_to_its_mode_and_back() {
+        use flint_package::debug_view::DebugChoice;
         for &(name, mode) in DEBUG_MODES {
-            assert_eq!(parse_debug_mode(name), Ok(mode));
+            assert_eq!(parse_debug_mode(name), Ok(DebugChoice::Shading(mode)));
             assert_eq!(debug_mode_name(mode), name);
         }
         assert_eq!(
             parse_debug_mode("wireframe-overlay"),
-            Ok(DebugMode::WireframeOverlay)
+            Ok(DebugChoice::Shading(DebugMode::WireframeOverlay))
         );
+        // And each view a package of this build registered (#1770)
+        let views = flint_player::packages::registry().debug_views();
+        for view in views.map(|v| v.0.as_slice()).unwrap_or_default() {
+            assert_eq!(
+                parse_debug_mode(view.name),
+                Ok(DebugChoice::View(view.name))
+            );
+        }
     }
 
     #[test]
@@ -288,6 +275,14 @@ mod tests {
         let err = parse_debug_mode("sparkles").unwrap_err();
         for (name, _) in DEBUG_MODES {
             assert!(err.contains(name), "{err:?} does not list {name}");
+        }
+        let views = flint_player::packages::registry().debug_views();
+        for view in views.map(|v| v.0.as_slice()).unwrap_or_default() {
+            assert!(
+                err.contains(view.name),
+                "{err:?} does not list {}",
+                view.name
+            );
         }
     }
 }

@@ -1,8 +1,8 @@
 # Terrain Debug: a hillside for the renderer's debug views (#1692). It
 # renders as is:
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/terrain_debug.scene.toml --debug-mode wireframe --output wire.png --no-grid
-#   cargo run --bin flint -- render tests/fixtures/scenes/terrain_debug.scene.toml --debug-mode normals --output normals.png --no-grid
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/terrain_debug.scene.toml --debug-mode wireframe --output wire.png --no-grid
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/terrain_debug.scene.toml --debug-mode normals --output normals.png --no-grid
 #
 # The ground is style_terrain's hills with no style, from its heightmap
 # cut to 33 px (`terrain/heightmap_33.png`) so the mesh is coarse: 8 quads
@@ -31,12 +31,12 @@ archetype = "terrain"
 [entities.ground.transform]
 position = [-32, 0, -32]
 [entities.ground.terrain]
-heightmap = "./terrain/heightmap_33.png"
-splat_map = "./terrain/splatmap.png"
-layer0_texture = "./terrain/grass.png"
-layer1_texture = "./terrain/dirt.png"
-layer2_texture = "./terrain/rock.png"
-layer3_texture = "./terrain/sand.png"
+heightmap = "../../../../tests/fixtures/scenes/terrain/heightmap_33.png"
+splat_map = "../../../../tests/fixtures/scenes/terrain/splatmap.png"
+layer0_texture = "../../../../tests/fixtures/scenes/terrain/grass.png"
+layer1_texture = "../../../../tests/fixtures/scenes/terrain/dirt.png"
+layer2_texture = "../../../../tests/fixtures/scenes/terrain/rock.png"
+layer3_texture = "../../../../tests/fixtures/scenes/terrain/sand.png"
 width = 64.0
 depth = 64.0
 height_scale = 6.0
@@ -51,4 +51,4 @@ archetype = "furniture"
 position = [-2.6, 2.72, 13.2]
 scale = [1.5, 1.5, 1.5]
 [entities.barrel.model]
-asset = "./models/barrel.glb"
+asset = "../../../../tests/fixtures/scenes/models/barrel.glb"
