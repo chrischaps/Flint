@@ -1,4 +1,0 @@
-### `terrain_normal`, `terrain_slope` and `terrain_surface`: what the terrain is at a point (#1819)
-**Package.** terrain
-**What changed.** Scripts can ask more of the terrain than its height. `terrain_normal(x, z)` is the surface's unit normal, `#{x, y, z}`, as the drawn mesh shades it. `terrain_slope(x, z)` is its steepness in degrees. `terrain_surface(x, z)` is `#{weights: [w0, w1, w2, w3], layer}`: the four layer weights the splat map paints there, sampled as the renderer samples them, and the index of the layer that weighs most. A package asks the same from its fixed step in one call, `ctx.resources.get::<flint_package::bind::SceneGround>()` then `.at(x, z)`, which gives the height, normal and weights. `SceneGround` has a new field, `splat`. All of it answers the same in `flint-player`, `flint playtest` and `flint render --scripts`.
-**What to do.** Nothing, unless Rust code builds a `SceneGround` by hand: give it `splat: None` (or the map's `SplatWeights`).
