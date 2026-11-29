@@ -283,9 +283,7 @@ impl InUse {
 
     /// The left-out package that provides `item`, if one does.
     pub fn left_out_owner(&self, kind: Kind, item: &str) -> Option<&Package> {
-        self.left_out
-            .iter()
-            .find(|p| p.provides.of(kind).iter().any(|i| i == item))
+        self.left_out.iter().find(|p| p.provides.lists(kind, item))
     }
 
     /// What to write to bring `package` in: `add `living = "*"` under
