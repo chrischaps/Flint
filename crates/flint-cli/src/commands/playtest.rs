@@ -10,6 +10,7 @@
 //! flint playtest scenes/level1.scene.toml --timeout 30 --report out.json
 //! flint playtest scenes/level1.scene.toml --strict --dump player --json
 //! flint playtest scenes/level1.scene.toml --render --screenshot out/t2.png --screenshot-at 2
+//! flint playtest scenes/show.scene.toml --render --expression-timeline shots/06.timeline.json //!     --screenshot out/06.png --screenshot-at 9
 //! ```
 //!
 //! The run is `flint_player::playtest` (the player's frames with no window,
@@ -32,17 +33,8 @@ pub struct PlaytestArgs {
     /// The scene to play
     pub scene: String,
 
-    /// A timed input script: keys, pads, the pointer, and `expect` / `wait`
-    /// lines that check the game (the format: flint-player's
-    /// `--input-script`)
-    #[arg(long, value_name = "FILE")]
-    pub input_script: Option<String>,
-
-    /// The playtest's own Rhai checks (repeatable): each is attached to an
-    /// entity the run spawns in every scene (`playtest`, `playtest_2` ...),
-    /// with the whole script API and `test_*`, and ships with nothing
-    #[arg(long, value_name = "FILE", action = clap::ArgAction::Append)]
-    pub test_script: Vec<PathBuf>,
+    #[command(flatten)]
+    pub fed: FedArgs,
 
     /// Game seconds a frame
     #[arg(long, default_value_t = flint_player::PLAYTEST_STEP, value_name = "S")]
@@ -101,6 +93,28 @@ pub struct PlaytestArgs {
     pub schemas: Vec<String>,
 }
 
+/// What the run is fed besides the scene, apart so the args struct stays
+/// small (#990).
+#[derive(clap::Args)]
+pub struct FedArgs {
+    /// A timed input script: keys, pads, the pointer, and `expect` / `wait`
+    /// lines that check the game (the format: flint-player's
+    /// `--input-script`)
+    #[arg(long, value_name = "FILE")]
+    pub input_script: Option<String>,
+
+    /// The playtest's own Rhai checks (repeatable): each is attached to an
+    /// entity the run spawns in every scene (`playtest`, `playtest_2` ...),
+    /// with the whole script API and `test_*`, and ships with nothing
+    #[arg(long, value_name = "FILE", action = clap::ArgAction::Append)]
+    pub test_script: Vec<PathBuf>,
+
+    /// Feed the scripts' `on_expression` from this timeline on the run's
+    /// game clock (the format: flint-player's `--expression-timeline`)
+    #[arg(long, value_name = "FILE")]
+    pub expression_timeline: Option<String>,
+}
+
 /// What a rendered playtest draws (#1191), apart so the args struct stays
 /// small (#990).
 #[derive(clap::Args)]
@@ -141,6 +155,7 @@ fn preflight(args: &PlaytestArgs, report: &mut PlaytestReport) -> Result<serde_j
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let test_scripts = args
+        .fed
         .test_script
         .iter()
         .filter(|path| path.is_file())
@@ -233,8 +248,9 @@ fn summary(report: &PlaytestReport) -> String {
 pub fn run(args: PlaytestArgs) -> Result<()> {
     let mut options = PlaytestOptions::new(args.scene.clone());
     options.schemas = args.schemas.clone();
-    options.input_script = args.input_script.clone();
-    options.test_scripts = args.test_script.clone();
+    options.input_script = args.fed.input_script.clone();
+    options.test_scripts = args.fed.test_script.clone();
+    options.expression_timeline = args.fed.expression_timeline.clone();
     options.frame_step = args.frame_step;
     options.seed = args.seed;
     options.exit_after = args.exit_after;
