@@ -280,11 +280,11 @@ impl SceneRenderer {
             out.push(fc::target("overdraw_count", count));
             out.push(fc::target("overdraw", heat));
         }
-        if let Some((t, _)) = &self.water.grab.color {
-            out.push(fc::target("ocean_grab_color", t));
-        }
-        if let Some((t, _)) = &self.water.grab.depth {
-            out.push(fc::target("ocean_grab_depth", t));
+        // What the render features wrote (#1741: the ocean's grab copies)
+        for f in &self.features.list {
+            for (id, t) in f.targets() {
+                out.push(fc::target(id, &t));
+            }
         }
         out
     }
@@ -352,26 +352,23 @@ impl SceneRenderer {
                 }
                 // A feature's draw at a band that is no item: the pass's `also`
                 Slot::Placed { feature, band } => {
-                    placed.extend(
-                        self.features
-                            .places
-                            .iter()
-                            .filter(|p| {
-                                p.feature == feature
-                                    && p.place == crate::feature::Place::Scene(band)
-                            })
-                            .map(|p| p.label),
-                    );
+                    let place = crate::feature::Place::Scene(band);
+                    if self.features.list[feature as usize].draws_at(place) {
+                        placed.extend(
+                            self.features
+                                .places
+                                .iter()
+                                .filter(|p| p.feature == feature && p.place == place)
+                                .map(|p| p.label),
+                        );
+                    }
                 }
-                Slot::Grass | Slot::Water | Slot::Layer(_) | Slot::Kind(_) => {}
+                Slot::Grass | Slot::Layer(_) | Slot::Kind(_) => {}
             }
         }
         let mut also = vec!["Sky"];
         if self.debug_state.mode == DebugMode::WireframeOnly {
             also.push("Wireframe");
-        }
-        if self.water_active() {
-            also.push("Water");
         }
         if self.grid_draw.is_some() {
             also.push("Grid");

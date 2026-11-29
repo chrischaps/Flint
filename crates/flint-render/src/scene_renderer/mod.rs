@@ -28,7 +28,6 @@ mod splines;
 mod stats;
 mod style_mask;
 mod views;
-mod water;
 
 pub use binding::{BoundGrass, BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
@@ -541,12 +540,12 @@ pub struct SceneRenderer {
     mask_view_forced: bool,
     /// Whether the `edges` view switched ASCII on itself (#349).
     ascii_forced: bool,
-    /// The sea, water bodies and their refraction grab (ADR 0118, #736).
-    water: water::WaterRenderer,
-    /// Time in seconds driving wave phases. Set by the player each frame from
-    /// the game clock — the same clock scripts see via total_time(), which is
-    /// what keeps script-side ocean_height() queries in sync with the GPU.
-    ocean_time: f64,
+    /// The frame's look clock in seconds (`FrameInputs::look_time`, else
+    /// `time`): the sky's, the post time's and the features' (#1741: the
+    /// ocean's waves, `PrepareCx::time`). The player hands the game clock
+    /// scripts see as `total_time()`, which keeps a script's `ocean_height()`
+    /// on the drawn sea.
+    look_clock: f64,
     /// Motion on twos (#405): who is drawn on ticks, what they last showed,
     /// and the clock hosts stamp with [`Self::set_motion_time`].
     motion_hold: crate::motion_hold::MotionHold,
@@ -722,11 +721,6 @@ impl SceneRenderer {
 
         let lights = lights::LightState::new(device, &layouts, &shadow_pass);
 
-        let water = water::WaterRenderer::new(
-            device,
-            pipelines.ocean.as_deref(),
-            &layouts.transform_bind_group_layout,
-        );
         let sky = sky::SkyRenderer::new(device, pipelines.sky.as_deref());
 
         // Create post-processing pipeline and resources
@@ -778,8 +772,7 @@ impl SceneRenderer {
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,
             ascii_forced: false,
-            water,
-            ocean_time: 0.0,
+            look_clock: 0.0,
             motion_hold: Default::default(),
             style_dt: 1.0 / 60.0,
             frame_boil: None,
@@ -1052,22 +1045,6 @@ impl SceneRenderer {
             self.lights.extract(world, &mut self.motion_hold);
         }
 
-        // Extract ocean params (regenerates the wave spectrum only on change)
-        {
-            flint_core::scope!("extract::water");
-            self.water
-                .extract_ocean(world, self.pipelines.ocean.is_some());
-            self.water.extract_contact(world, self.ocean_time);
-            self.water
-                .extract_bodies(world, device, self.pipelines.ocean.as_deref());
-            if self.water_active() {
-                // Ocean always binds group 3; make sure the placeholder exists
-                // even on paths where the grab pass never runs.
-                self.water
-                    .ensure_grab_dummy(device, self.pipelines.ocean.as_deref());
-            }
-        }
-
         // Extract procedural sky params (+ optional ambient override)
         {
             flint_core::scope!("extract::sky");
@@ -1214,48 +1191,6 @@ impl SceneRenderer {
 
         // Put texture cache back
         self.texture_cache = tex_cache;
-    }
-
-    // ── Water (WaterRenderer, ADR 0118) ──
-
-    /// Whether any water draws this frame: the sea, or a body.
-    pub(crate) fn water_active(&self) -> bool {
-        self.water.any_active(self.pipelines.ocean.is_some())
-    }
-
-    /// Draw water on a game's own mesh (ADR 0094): a lake at its level, a
-    /// river down a valley. It shades as the sea does, with the body's own
-    /// tint, wave scale and flow, and the sea's (or the default ocean's)
-    /// foam, refraction and reflection. Replaces any body set with this
-    /// `id`. Errs when the mesh's indices are bad or it has no triangles.
-    pub fn set_water_body(
-        &mut self,
-        device: &wgpu::Device,
-        id: &str,
-        mesh: &crate::water_body::WaterBodyMesh,
-        look: crate::water_body::WaterBodyLook,
-    ) -> Result<(), String> {
-        self.water
-            .set_body(device, self.pipelines.ocean.as_deref(), id, mesh, look)
-    }
-
-    /// Change a body's look and keep its mesh. Returns whether it existed.
-    pub fn set_water_body_look(
-        &mut self,
-        id: &str,
-        look: crate::water_body::WaterBodyLook,
-    ) -> bool {
-        self.water.set_body_look(id, look)
-    }
-
-    /// Remove the body set with `id`. Returns whether it existed.
-    pub fn remove_water_body(&mut self, id: &str) -> bool {
-        self.water.remove_body(id)
-    }
-
-    /// Remove every body a game set (the scene's own stay).
-    pub fn clear_water_bodies(&mut self) {
-        self.water.clear_bodies();
     }
 
     /// Lay a ground fog on the floors of `fog`'s map (ADR 0106), replacing

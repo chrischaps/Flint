@@ -639,6 +639,62 @@ against main's binary. Two amendments:
    first frame one meets it and picks them at its draw. (`debug_mode`'s
    `as_u32` is 0 for the wireframe views, so the enum is lent.)
 
+**As built (#1741): the ocean, the first feature of places alone, and the
+grab.** `flint_ocean::render::OceanFeature` (the new standard `ocean`
+package, `packages/ocean/crates/flint-ocean`, its `render` feature, which
+`player` turns on) has no kinds and two places: `Scene(Water(10))`
+("Water", the sea then the bodies, which left `RESERVED_RANKS` and the
+core's `Slot::Water`) and a new encoder place, `Place::Grab` ("Ocean Grab
+Blit"). The split stays the core's, as section 14 planned; the feature
+only asks. Its `prepare` calls `PrepareCx::ask_grab()` while any water
+draws, and `encode_to` splits the scene pass when one asked, the HDR
+chain draws and the view is shaded: pass A, MSAA's depth resolved, then
+each feature's new `RenderFeature::grab(&self, &mut EncodeCx)` with the
+scene's HDR colour and single-sample depth (`EncodeCx::size` is new),
+then pass B. `grab` borrows shared because the scene pass's closure holds
+the frame's targets while it records; what the grab needs at the view's
+size it makes at `camera`, which runs first, so `CameraCx` gained
+`device`, `size`, `grab` (whether it runs), `time` (the look clock, which
+`PrepareCx::time` carries too, for the hulls' differenced motion), `near`
+/ `far` and the sky's colours (`SkyColours`, `sky_active`): the
+`WaterFrame` section 8 said `RecordCx` would carry. Its `OceanGrab` is its
+`new_view`, so a comic panel has its own. Three amendments:
+
+1. **`draws_at(place) -> bool`** (required): whether an in-pass place
+   draws this frame. The core opens its debug group only then, and the
+   description lists the place's label in its pass's `also` only then, as
+   it listed "Water" only while water drew.
+2. **`targets() -> Vec<(&'static str, wgpu::Texture)>`** (required): the
+   textures a feature writes, by target id. `frame_targets` lists them,
+   `tap_texture` finds them after the core's own, and `gpu_memory` counts
+   them with the scene targets (the grab copies, `ocean_grab_color` /
+   `ocean_grab_depth`, keep their ids).
+3. **Its input is two types.** `flint_ocean::OceanInput { tint,
+   contact_velocities }` (what `FrameInputs::ocean_tint` and
+   `contact_velocities` were) is lent by the package's subsystem, which
+   fills the velocities from physics in its `[with.physics]` part (physics
+   gathered them before, by the ocean's component name). The deprecated
+   render mode's tint (`set_render_mode` 2 and 5) is the kernel's own
+   type lent beside it: a host lends `RenderModeShim::shown()`'s
+   `RenderMode` and the feature maps it (`OceanTint::of_render_mode`), so
+   no kernel crate names `OceanTint`. The `ocean` section of a capture
+   holds the tint drawn and the velocities by name; a capture from before
+   is read from `FrameInputsState::ocean_tint` / `contact_velocities`,
+   which stay as read-only legacy fields, written empty.
+
+The WGSL is `compose(&[LIGHTS, LIGHT_BINDINGS, BRDF, SHADOWS,
+LOCAL_LIGHTS, TONEMAP, MESH_VERTEX, own])`, the bytes the core's `wgsl!`
+made, and the uniforms are filled field for field as `WaterRenderer` did,
+so every frame with water is byte-identical (Float's stills and playtest
+and the examples' four water scenes against a main binary). What it
+doesn't do: the overdraw view no longer draws the water's depth (a
+feature's places aren't in it, as #1817 says of its kinds), and the Ocean
+Debug panel stays debug-hud's, over flint-geometry's wave model, since a
+`ScenePanels` maker isn't handed the scene's path its Save writes to.
+The waves (`flint_geometry::ocean`) and a water body's mesh
+(`flint_geometry::water_body`, re-exported by flint-player for a release)
+stay plain data in flint-geometry.
+
 ### 10. Quality keys, F4 rows and GPU timer scopes
 
 - **Knobs are descriptors**, as the post effects are (#741):
@@ -756,7 +812,7 @@ answer.
 |---|---|---|---|---|---|---|
 | particles | `Scene(Blended(30))` | particles: coverage `Own`, cull `Never`, sort `Upload` | `ParticleFrame` (today `FrameInputs::particles`) | `FOG_VEIL`, `COVERAGE` + its own | `particles`: the draws (`ParticlesState`) and `particles.bin` | Its loose `SceneRenderer` fields and the unconditional flint-render dependency (#1738). It rebinds group 2 (section 5) |
 | terrain | `Scene(Ground(10))` | chunk: shadow, geometry `AsMesh`; `Bounds` | none | `LIGHTS`..`MESH_VERTEX` (today's `TERRAIN`) | none (the scene binds it) | `set_terrain_entity` becomes the chunk items' `entity`; its debug views read the core's `debug_mode` from `PrepareCx` (#1740) |
-| ocean, water bodies | `Scene(Water(10))` with `grab` | none | `OceanInput { tint, contact_velocities }` | today's `OCEAN` (with `LOCAL_LIGHTS`) | `ocean`: tint, contact velocities by name | The grab splits the core's pass, so the split stays the core's and the feature only asks. `OceanGrab` per view (section 13). The sky's colours come in `RecordCx` (#1741) |
+| ocean, water bodies | `Scene(Water(10))` and `Grab` (as built, #1741: section 9) | none | `OceanInput { tint, contact_velocities }`, and the render mode's `RenderMode` | today's `OCEAN` (with `LOCAL_LIGHTS`) | `ocean`: tint, contact velocities by name | The grab splits the core's pass, so the split stays the core's and the feature only asks (`PrepareCx::ask_grab`). `OceanGrab` per view (section 13). The sky's colours come in `CameraCx` (#1741) |
 | grass | `BeforeShadows`, `InShadows`, `Scene(Ground(20))`, and `submitted` | none; `listed: 1` | `GrassInput { time, comb, benders }` | today's `GRASS` (with `WOOZE_NOISE`) | `grass`: time, comb, benders | It reads the cascades' binds from `ShadowPass` (in `RecordCx`), takes terrain's heights through `[with.terrain]`, and refuses repeats (#1742) |
 | panels | view composer, `OverFrame` (the page) | none | none (`pixels_per_point` is the core's) | its compositor's own | none: each view is logged (`FrameLog::panels`) as today | Per-panel submissions stay (ADR 0120). The style passes' per-view state is in `ViewSlot` already (#1739) |
 | wooze | none: the core's vertex stage | none | `shallow_wooze` stays a core field | the core's | `shallow_wooze` stays the core's | None: section 4 keeps it plain data (#1743, rescoped) |

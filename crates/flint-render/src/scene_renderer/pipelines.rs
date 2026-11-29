@@ -13,7 +13,6 @@
 use crate::billboard_pipeline::BillboardPipeline;
 use crate::grass_pipeline::GrassPipeline;
 use crate::instanced_pipeline::InstancedPipelines;
-use crate::ocean_pipeline::OceanPipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::{shared, shared_some};
 use crate::sky_pipeline::SkyPipeline;
@@ -23,7 +22,7 @@ use std::sync::Arc;
 
 /// Which of the pipelines that may be missing a set has, so a rebuild makes
 /// the same ones: shallow wooze's are built on the first woozy draw, and
-/// grass, the ocean and the sky are left out when their shaders fail to
+/// grass and the sky are left out when their shaders fail to
 /// build on this GPU (their buffers are only made when they did).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Present {
@@ -31,7 +30,6 @@ pub(crate) struct Present {
     pub instanced: bool,
     pub wooze_standard: bool,
     pub grass: bool,
-    pub ocean: bool,
     pub sky: bool,
 }
 
@@ -41,7 +39,6 @@ impl Present {
         instanced: false,
         wooze_standard: false,
         grass: true,
-        ocean: true,
         sky: true,
     };
 }
@@ -53,7 +50,7 @@ impl Present {
 /// own, so those two are all a set depends on, and with the cache on the
 /// next renderer on the device takes the same set (#911). What they hold
 /// besides pipelines and layouts is constant (the billboard quad, grass
-/// blade and ocean grid meshes). The 2D sprites' pipeline, which held a
+/// blade mesh). The 2D sprites' pipeline, which held a
 /// uniform buffer the frame writes, is the sprite package's since #1665.
 pub(crate) struct ScenePipelines {
     samples: u32,
@@ -66,7 +63,6 @@ pub(crate) struct ScenePipelines {
     pub wooze_standard: Option<Arc<WoozePipelineSet>>,
     pub billboard: Option<Arc<BillboardPipeline>>,
     pub grass: Option<Arc<GrassPipeline>>,
-    pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
     pub skybox: Option<Arc<SkyboxPipeline>>,
 }
@@ -135,24 +131,6 @@ impl ScenePipelines {
                 })
             })
             .flatten();
-        let ocean = present
-            .ocean
-            .then(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    shared(device, "scene: ocean", key, || {
-                        OceanPipeline::new(
-                            device,
-                            format,
-                            &layouts.transform_bind_group_layout,
-                            &layouts.light_bind_group_layout,
-                            samples,
-                        )
-                    })
-                }))
-                .map_err(|_| tracing::warn!("Ocean pipeline creation failed — ocean disabled"))
-                .ok()
-            })
-            .flatten();
         let sky = present
             .sky
             .then(|| {
@@ -181,7 +159,6 @@ impl ScenePipelines {
             instanced,
             wooze_standard,
             grass,
-            ocean,
             sky,
         }
     }
@@ -221,7 +198,6 @@ impl ScenePipelines {
             wooze_standard,
             billboard: _,
             grass,
-            ocean,
             sky,
             skybox: _,
         } = self;
@@ -229,7 +205,6 @@ impl ScenePipelines {
             instanced: instanced.is_some(),
             wooze_standard: wooze_standard.is_some(),
             grass: grass.is_some(),
-            ocean: ocean.is_some(),
             sky: sky.is_some(),
         }
     }

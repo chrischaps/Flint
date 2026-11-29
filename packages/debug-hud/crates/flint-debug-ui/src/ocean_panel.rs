@@ -13,6 +13,11 @@ use flint_geometry::ocean::{OceanParams, WaveSpectrum};
 use flint_scene::SceneDocument;
 use std::path::PathBuf;
 
+/// The component the panel tunes: the ocean package's `ocean` (#1741),
+/// read with flint-geometry's wave model, so the panel names the
+/// package's component by its name and links none of its crate.
+pub const OCEAN: &str = "ocean";
+
 fn drag_i64(
     ui: &mut egui::Ui,
     label: &str,
@@ -341,7 +346,7 @@ impl DebugPanel for OceanDebugPanel {
         if let Some(id) = ctx.world.get_id(&self.ocean_entity_name) {
             if let Some(mut comps) = ctx.world.get_components_mut(id) {
                 for (field, value) in self.config.to_fields() {
-                    comps.set_field(flint_geometry::components::OCEAN, field, value);
+                    comps.set_field(OCEAN, field, value);
                 }
             }
         }
@@ -694,9 +699,7 @@ mod probe_tests {
         let mut world = FlintWorld::new();
         let id = world.spawn("ocean").unwrap();
         let data: toml::Value = toml::from_str(text).unwrap();
-        world
-            .set_component(id, flint_geometry::components::OCEAN, data)
-            .unwrap();
+        world.set_component(id, OCEAN, data).unwrap();
         (world, id)
     }
 
@@ -711,7 +714,7 @@ mod probe_tests {
     #[test]
     fn the_probe_is_off_until_ticked() {
         let (world, id) = sea("amplitude = 0.8");
-        let ocean = world.view(id, flint_geometry::components::OCEAN);
+        let ocean = world.view(id, OCEAN);
         let mut p = panel(&ocean);
         assert!(p
             .probe_lines(&ocean, 3.0, [0.0, 2.0, 0.0], [0.0, 0.0, -1.0])
@@ -721,7 +724,7 @@ mod probe_tests {
     #[test]
     fn a_wrong_field_seeds_its_default_and_is_reported_once() {
         let (world, id) = sea("amplitude = \"high\"\ndeep_color = 3\nfoam_glow = 2");
-        let ocean = world.view(id, flint_geometry::components::OCEAN);
+        let ocean = world.view(id, OCEAN);
         let config = OceanPanelConfig::from_component(&ocean);
         let again = OceanPanelConfig::from_component(&ocean);
         assert_eq!(config, again);
@@ -746,7 +749,7 @@ mod probe_tests {
     #[test]
     fn the_probe_crosses_at_the_cpu_height_ahead_of_the_camera() {
         let (world, id) = sea("amplitude = 0.8\nseed = 4");
-        let ocean = world.view(id, flint_geometry::components::OCEAN);
+        let ocean = world.view(id, OCEAN);
         let mut p = panel(&ocean);
         p.set_probe_shown(true);
         let t = 7.25;
@@ -769,7 +772,7 @@ mod probe_tests {
     fn the_probe_is_not_a_scene_edit() {
         // The component no longer has show_probe, and ticking it commits nothing
         let (world, id) = sea("amplitude = 0.8");
-        let p = panel(&world.view(id, flint_geometry::components::OCEAN));
+        let p = panel(&world.view(id, OCEAN));
         assert!(p
             .config()
             .to_fields()

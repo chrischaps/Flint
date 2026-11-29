@@ -8,9 +8,9 @@
 //! ([`crate::pipeline_twins`]), which keeps the vertex stage and the depth
 //! test and adds one to an `R16Float` count instead of shading. Depth is
 //! written as the draw writes it, so a draw hidden behind an earlier one
-//! adds nothing, as early depth spares it in the frame. The water is drawn
-//! too, depth alone, so what lies beneath it is tested as in the frame; the
-//! sky and the editor grid are not draws of the list and aren't drawn.
+//! adds nothing, as early depth spares it in the frame. The sky, the
+//! editor grid and a render feature's draws at its places (the ocean's
+//! water: #1817) are not draws of the list and aren't drawn.
 //! A heat-map pass then colours the count (`overdraw`, 8-bit). One sample
 //! a pixel, whatever the frame's MSAA.
 //!
@@ -101,8 +101,6 @@ pub(super) struct Overdraw {
     pub wanted: bool,
     /// Each scene pipeline's counting twin.
     pub twins: HashMap<wgpu::RenderPipeline, wgpu::RenderPipeline>,
-    /// The water's, drawing depth alone.
-    pub depth_twins: HashMap<wgpu::RenderPipeline, wgpu::RenderPipeline>,
     /// Pipelines with no twin (built while descriptions weren't kept).
     pub untwinned: Vec<String>,
     count_module: Option<wgpu::ShaderModule>,
@@ -111,14 +109,9 @@ pub(super) struct Overdraw {
 }
 
 impl Overdraw {
-    /// Make the twins of `pipelines` (counting) and `depth_only` (the
-    /// water's) this frame binds that aren't made yet.
-    pub fn ensure_twins(
-        &mut self,
-        device: &wgpu::Device,
-        pipelines: &[wgpu::RenderPipeline],
-        depth_only: &[wgpu::RenderPipeline],
-    ) {
+    /// Make the counting twins of `pipelines` this frame binds that aren't
+    /// made yet.
+    pub fn ensure_twins(&mut self, device: &wgpu::Device, pipelines: &[wgpu::RenderPipeline]) {
         let module = self
             .count_module
             .get_or_insert_with(|| {
@@ -145,31 +138,18 @@ impl Overdraw {
             },
             depth_format: DEPTH_FORMAT,
         };
-        let depth = crate::pipeline_twins::TwinFragment {
-            target: wgpu::ColorTargetState {
-                format: COUNT_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-            },
-            ..counting.clone()
-        };
-        for (list, fragment, map) in [
-            (pipelines, &counting, &mut self.twins),
-            (depth_only, &depth, &mut self.depth_twins),
-        ] {
-            for p in list {
-                if map.contains_key(p) {
-                    continue;
+        for p in pipelines {
+            if self.twins.contains_key(p) {
+                continue;
+            }
+            match crate::pipeline_twins::twin(device, p, &counting) {
+                Some(t) => {
+                    self.twins.insert(p.clone(), t);
                 }
-                match crate::pipeline_twins::twin(device, p, fragment) {
-                    Some(t) => {
-                        map.insert(p.clone(), t);
-                    }
-                    None => {
-                        let name = format!("{p:?}");
-                        if !self.untwinned.contains(&name) {
-                            self.untwinned.push(name);
-                        }
+                None => {
+                    let name = format!("{p:?}");
+                    if !self.untwinned.contains(&name) {
+                        self.untwinned.push(name);
                     }
                 }
             }
@@ -316,8 +296,7 @@ impl super::SceneRenderer {
             .postprocess_resources
             .as_ref()
             .map_or(self.surface_size, |r| (r.width, r.height));
-        // What this frame binds: the list's items, the grass;
-        // the water's, depth alone
+        // What this frame binds: the list's items, the grass
         let mut counted: Vec<wgpu::RenderPipeline> = Vec::new();
         for item in self.draws.iter().filter(|i| i.drawn()) {
             if self.main_pass_draws(item) {
@@ -331,13 +310,7 @@ impl super::SceneRenderer {
         if let Some(g) = &self.pipelines.grass {
             counted.push(g.render_pipeline.clone());
         }
-        let depth_only: Vec<wgpu::RenderPipeline> = self
-            .pipelines
-            .ocean
-            .as_ref()
-            .map(|o| vec![o.pipeline.clone(), o.body_pipeline.clone()])
-            .unwrap_or_default();
-        self.overdraw.ensure_twins(device, &counted, &depth_only);
+        self.overdraw.ensure_twins(device, &counted);
         self.overdraw.ensure_targets(device, size);
         let Some(targets) = &self.overdraw.targets else {
             return;
@@ -371,7 +344,7 @@ impl super::SceneRenderer {
             self.render_normal_pass(
                 &mut pass,
                 super::RenderPhase::ALL,
-                Some((&self.overdraw.twins, &self.overdraw.depth_twins)),
+                Some(&self.overdraw.twins),
             );
         }
         self.overdraw.encode_heat(encoder);

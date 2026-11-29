@@ -708,6 +708,7 @@ mod tests {
             "audio",
             "debug-hud",
             // Its own package since #1739
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -742,6 +743,7 @@ mod tests {
             "animation",
             "audio",
             "debug-hud",
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -764,6 +766,7 @@ mod tests {
             "animation",
             "audio",
             "debug-hud",
+            "ocean",
             "panels",
             "particles",
             "physics",
