@@ -1,4 +1,0 @@
-### Terrain layers take a normal map, a roughness and triplanar: `layerN_normal`, `layerN_roughness`, `layerN_triplanar` (#1823)
-**Package.** terrain
-**What changed.** Each of a terrain's four splat layers can now say more than its colour, on the `terrain` component or in a `.terrain.toml`'s `[textures.layers.layerN]` (`normal`, `roughness`, `triplanar`): a tangent-space normal map (green up, as glTF's), a roughness of its own (ice glossy, powder matt), and triplanar sampling, which keeps a rock or ice layer from stretching down a cliff. Each is blended by the splat weights. A terrain that sets none of them draws through the shader it always did, byte for byte; one that sets any draws through the new layered stages, whose debug views show the mapped normals and the layers' roughness. `flint check` names a component key that disagrees with its recipe's, as it does the textures.
-**What to do.** Nothing. To use them, see the book's Terrain page, "Layer surfaces".
