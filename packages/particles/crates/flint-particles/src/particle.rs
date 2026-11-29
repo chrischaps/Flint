@@ -1,8 +1,8 @@
 //! Particle types: CPU simulation state, and the GPU instance it packs into
 
-/// The GPU instance, the renderer's since #1615 (ADR 0138 decision 5): the
-/// simulation packs it, the renderer draws it, and neither copies it.
-pub use flint_render::ParticleInstance;
+/// The GPU instance (`crate::frame`): the simulation packs it, the
+/// package's render half draws it, and neither copies it.
+pub use crate::frame::ParticleInstance;
 
 /// CPU-side particle state (not sent to GPU)
 #[derive(Clone, Debug)]

@@ -73,10 +73,6 @@ pub struct FrameInputs<'a> {
     pub pixels_per_point: f32,
     /// How 2D sprites and screen-anchored entities are placed (ADR 0063).
     pub view_2d: View2d,
-    /// The particles to draw: each emitter's packed instances and how they
-    /// draw (`ParticleSync::draw_data`, after `ParticleSystem::pack`; #1615).
-    /// `None` draws none; a frame capture records whether it was given.
-    pub particles: Option<&'a [crate::particles::ParticleDraw<'a>]>,
     /// Depth-tested script lines (ADR 0083), widths in logical points.
     pub world_lines: &'a [flint_core::world_line::WorldLine],
     /// What bends the grass this frame (bend-on-contact). Empty bends none.
@@ -208,7 +204,6 @@ impl Default for FrameInputs<'_> {
             boil: Default::default(),
             pixels_per_point: 1.0,
             view_2d: View2d::default(),
-            particles: None,
             world_lines: &[],
             grass_benders: &[],
             contact_velocities: &[],
@@ -290,8 +285,8 @@ impl SceneRenderer {
         self.overdraw.wanted = controls.is_some_and(|c| c.overdraw);
         self.take_inputs(queue, inputs);
         self.update_from_world(world, device);
-        self.update_particles(device, queue, inputs.particles.unwrap_or_default());
-        // Each render feature's items for the frame (ADR 0141)
+        // Each render feature's items for the frame (ADR 0141): the
+        // particles' upload among them, since #1738
         self.prepare_features(device, queue, world, &inputs.features);
     }
 
@@ -319,7 +314,7 @@ impl SceneRenderer {
         self.pixels_per_point
     }
 
-    /// Everything of `inputs` but the world and the particles.
+    /// Everything of `inputs` but the world and the features'.
     fn take_inputs(&mut self, queue: &wgpu::Queue, inputs: &FrameInputs<'_>) {
         // The one clock and what holds part of it
         self.set_motion_time(inputs.time);

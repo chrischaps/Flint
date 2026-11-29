@@ -240,13 +240,11 @@ impl SceneRenderer {
         let mut veil = crate::style_mask::Veil {
             light_bind_group: &self.lights.bind_group,
             meshes: Vec::new(),
-            particles: None,
             own: None,
         };
         // The feature items that draw their own coverage (ADR 0141)
         let mut own: Vec<&DrawItem> = Vec::new();
         if !draws.is_empty() {
-            let mut particles = false;
             let veils =
                 |item: &&super::DrawItem| item.blend.blends() && id_of(&item.entity).is_none();
             for item in self.draws.drawn().filter(veils) {
@@ -292,8 +290,6 @@ impl SceneRenderer {
                         echo: true,
                         woozy: false,
                     }),
-                    // Every particle draw goes in, as the upload sorted them
-                    Draw::Particles(_) => particles = true,
                     // Its kind's answer: its feature draws its coverage
                     Draw::Feature(d) => match d.answers.coverage {
                         crate::feature::Coverage::Own => own.push(item),
@@ -305,16 +301,6 @@ impl SceneRenderer {
                     Draw::Static(_) | Draw::Billboard(_) | Draw::Terrain(_) => {}
                 }
             }
-            veil.particles = match (&self.pipelines.particle, &self.particle_buffers) {
-                (Some(pipeline), Some(buffers)) if particles => {
-                    Some(crate::style_mask::VeilParticles {
-                        pipeline,
-                        buffers,
-                        draws: &self.particle_draws,
-                    })
-                }
-                _ => None,
-            };
         }
         let (features, lights) = (&self.features, &self.lights.bind_group);
         let draw_own = |pass: &mut wgpu::RenderPass<'_>| {
@@ -630,7 +616,7 @@ fn mask_draw<'a>(
             _ => return None,
         },
         // A styled entity's echoes and particles stay unmasked
-        Draw::Echo(_) | Draw::Particles(_) => return None,
+        Draw::Echo(_) => return None,
     };
     Some(crate::style_mask::MaskDraw {
         shape,
@@ -684,7 +670,6 @@ fn albedo_mesh(item: &DrawItem) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
         | Draw::Terrain(_)
         | Draw::Billboard(_)
         | Draw::Echo(_)
-        | Draw::Particles(_)
         | Draw::Feature(_) => return None,
     };
     Some(crate::style_albedo::AlbedoMesh {

@@ -14,7 +14,6 @@ use crate::billboard_pipeline::BillboardPipeline;
 use crate::grass_pipeline::GrassPipeline;
 use crate::instanced_pipeline::InstancedPipelines;
 use crate::ocean_pipeline::OceanPipeline;
-use crate::particle_pipeline::ParticlePipeline;
 use crate::pipeline::{RenderPipeline, SceneLayouts};
 use crate::pipeline_cache::{shared, shared_some};
 use crate::skinned_pipeline::SkinnedPipeline;
@@ -83,7 +82,6 @@ pub(crate) struct ScenePipelines {
     pub grass: Option<Arc<GrassPipeline>>,
     pub ocean: Option<Arc<OceanPipeline>>,
     pub sky: Option<Arc<SkyPipeline>>,
-    pub particle: Option<Arc<ParticlePipeline>>,
     pub sprite2d: Option<Sprite2dPipeline>,
     pub skybox: Option<Arc<SkyboxPipeline>>,
 }
@@ -218,9 +216,6 @@ impl ScenePipelines {
             })),
             terrain: Some(terrain),
             terrain_debug,
-            particle: Some(shared(device, "scene: particles", key, || {
-                ParticlePipeline::new(device, format, samples)
-            })),
             sprite2d: Some(Sprite2dPipeline::new(device, format, samples)),
             skybox: Some(shared(device, "scene: skybox", key, || {
                 SkyboxPipeline::new(device, format, samples)
@@ -277,7 +272,6 @@ impl ScenePipelines {
             grass,
             ocean,
             sky,
-            particle: _,
             sprite2d: _,
             skybox: _,
         } = self;

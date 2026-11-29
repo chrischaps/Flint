@@ -56,6 +56,7 @@ mod tests {
         bus.push(GameEvent::CollisionStarted {
             entity_a: EntityId::from_raw(1),
             entity_b: EntityId::from_raw(2),
+            contact: None,
         });
 
         assert_eq!(bus.len(), 2);

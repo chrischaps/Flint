@@ -473,6 +473,7 @@ impl RenderFeature for Toy {
                     index: i as u32,
                     mesh: Some(m.mesh.clone()),
                     bounds: Some(m.bounds),
+                    triangles: 0,
                 },
             );
         }
@@ -540,19 +541,33 @@ impl RenderFeature for Toy {
         &self,
         inputs: &FeatureInputs<'_>,
         _: &FlintWorld,
+        files: &mut InputFiles,
     ) -> Option<serde_json::Value> {
         let input = inputs.get::<ToyInput>()?;
+        // Its tint as bytes too, a file of its own under replay/toy/ (#1738)
+        files.put("tint.bin", bytemuck::cast_slice(&input.tint).to_vec());
         Some(serde_json::json!({ "tint": input.tint }))
     }
 
-    fn restore_input(&self, section: InputSection<'_>, _: &FlintWorld) -> Option<OwnedInput> {
+    fn restore_input(
+        &self,
+        section: InputSection<'_>,
+        _: &FlintWorld,
+        files: &InputFiles,
+    ) -> Option<OwnedInput> {
         let tint = match section {
-            InputSection::Written(v) => serde_json::from_value(v.get("tint")?.clone()).ok()?,
+            // From its file, which a replay read back by its name: the
+            // section says the same, for the description
+            InputSection::Written(_) => {
+                let bytes = files.get("tint.bin")?;
+                let floats: &[f32] = bytemuck::try_cast_slice(bytes).ok()?;
+                floats.try_into().ok()?
+            }
             // The toy stands in for a feature that moved out of a core
             // field, as the ocean will move out of `ocean_tint` (#1741): a
             // capture from before sections holds its tint there
-            InputSection::Legacy(frame) => {
-                let t = frame.ocean_tint.as_ref()?;
+            InputSection::Legacy(inputs) => {
+                let t = inputs.frame.ocean_tint.as_ref()?;
                 [t.deep[0], t.deep[1], t.deep[2], t.amount]
             }
         };
@@ -1105,14 +1120,43 @@ fn the_toys_input_section_round_trips_through_a_capture() {
     assert_eq!(section.input, Some(serde_json::json!({ "tint": RED })));
     assert_eq!(section.state.as_ref().unwrap()["glow"], 1.0);
 
-    // Through the file and back: inputs.json's `frame` table
+    // Through the file and back: inputs.json's `frame` table, which names
+    // the toy's file; the bytes are the file's own (#1738)
     let json = serde_json::to_string(&state).unwrap();
     let back: flint_render::frame_replay::FrameInputsState = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, state);
+    assert_eq!(back.features, state.features);
+    assert_eq!(
+        state.feature_files["toy"].get("tint.bin"),
+        Some(bytemuck::cast_slice::<f32, u8>(&RED))
+    );
+    let dir = std::env::temp_dir().join(format!("flint-feature-seam-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let written = flint_render::frame_replay::ReplayInputs {
+        version: 1,
+        frame: state.clone(),
+        ..Default::default()
+    };
+    let files = flint_render::frame_capture::ReplayFiles {
+        world_toml: "",
+        inputs: &written,
+        skinning: &[],
+        history: &[],
+    };
+    flint_render::frame_capture::write_replay(&dir, &files).unwrap();
+    assert!(files.listed().contains(&"replay/toy/tint.bin".to_string()));
+    assert!(dir.join("replay/toy/tint.bin").is_file());
+    let mut read: flint_render::frame_replay::ReplayInputs =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("replay/inputs.json")).unwrap())
+            .unwrap();
+    let said = flint_render::frame_replay::read_feature_files(&dir.join("replay"), &[], &mut read);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(read.frame, state);
+    let _ = std::fs::remove_dir_all(&dir);
 
-    // A replay: a fresh renderer lends what the section reads back as
+    // A replay: a fresh renderer lends what the section and its file read
+    // back as
     let mut other = gpu.renderer(&world, &[toy]);
-    let owned = other.replay_inputs(&back, &world);
+    let owned = other.replay_inputs(&read, &world);
     assert!(owned.notes.is_empty(), "{:?}", owned.notes);
     let replayed = gpu.frame_with(&mut other, &world, &owned.inputs());
     assert_eq!(other.feature::<Toy>().unwrap().tint, RED);
@@ -1123,8 +1167,9 @@ fn the_toys_input_section_round_trips_through_a_capture() {
     );
 
     // A section for a feature this build lacks is said, and left out
-    let mut lacking = back.clone();
+    let mut lacking = read.clone();
     lacking
+        .frame
         .features
         .insert("ocean".into(), serde_json::json!({ "tint": 1 }));
     let owned = other.replay_inputs(&lacking, &world);
@@ -1136,6 +1181,10 @@ fn the_toys_input_section_round_trips_through_a_capture() {
     )
     .unwrap();
     assert!(old.features.is_empty());
+    let old = flint_render::frame_replay::ReplayInputs {
+        frame: old,
+        ..Default::default()
+    };
     let owned = other.replay_inputs(&old, &world);
     let legacy = gpu.frame_with(&mut other, &world, &owned.inputs());
     assert_eq!(other.feature::<Toy>().unwrap().tint, RED);

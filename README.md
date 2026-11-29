@@ -75,4 +75,4 @@ trunk serve
 - `schemas/` defines the engine's components and archetypes in TOML
 - [flint-examples](https://github.com/chrischaps/flint-examples) has the showcase scenes, scripts and effects, in a repository of their own
 - [flint-book](https://github.com/chrischaps/flint-book) is the mdBook source for [docs.chaps.dev/flint](https://docs.chaps.dev/flint), a repository of its own cloned at `docs/book` to work on it; a package's pages stay in its folder, `packages/<name>/docs/`
-- `tools/` holds the crate-graph analyzer and viewer, the play.chaps.dev site builder, the showcase film rig and other helpers (`tools/README.md` lists them); the docs checker is `scripts/docs-check.py`
+- `tools/` holds the crate-graph analyzer and viewer, Sun Prints (the in-tree game play.chaps.dev packs; the site is chrischaps/play.chaps.dev), the showcase film rig and other helpers (`tools/README.md` lists them); the docs checker is `scripts/docs-check.py`

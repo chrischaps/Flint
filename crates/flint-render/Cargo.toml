@@ -54,6 +54,10 @@ flint-asset = { workspace = true }
 # binder does (`flint_terrain::scene::bind_terrain`). A test links what it tests:
 # the dependency rule holds normal and build edges only (ADR 0138).
 flint-terrain = { workspace = true, features = ["render"] }
+# The particle GPU tests (`tests/particle_blends.rs`, the MSAA switch in
+# `tests/quality.rs`) draw through the particles package's render feature
+# (#1738), as every host does
+flint-particles = { workspace = true, features = ["render"] }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

@@ -1,12 +1,13 @@
-//! The `terrain` module: the scene terrain's height (ADR 0116). The terrain
-//! package's since #1623 (ADR 0138 decision 3): it was flint-script's,
-//! reading a sampler the player installed.
+//! The `terrain` module: what the scene's terrain is at a point (ADR 0116):
+//! its height, its normal and slope, and the layers its splat map paints
+//! there (#1819). The terrain package's since #1623 (ADR 0138 decision 3):
+//! it was flint-script's, reading a sampler the player installed.
 
-use flint_geometry::heightmap::Heightmap;
 use flint_package::bind::SceneGround;
-use flint_script::api::builder::kind::{Array, Num};
+use flint_script::api::builder::kind::{Array, Map, Num};
 use flint_script::api::Module;
 use flint_script::ScriptModule;
+use rhai::Dynamic;
 use std::sync::Arc;
 
 /// The module's name.
@@ -38,8 +39,74 @@ impl ScriptModule for TerrainModule {
         .run(|call, (x, z)| {
             call.ctx()
                 .module_state
-                .get_mut::<TerrainHeight>()
-                .at(x as f32, z as f32) as f64
+                .get_mut::<TerrainGround>()
+                .height(x as f32, z as f32) as f64
+        });
+
+        m.func(
+            "terrain_normal",
+            "The terrain surface's unit normal at world (x, z): the drawn mesh's vertex normals blended across the triangle the point is in, as the GPU shades it. Off the map, the nearest edge's.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .returns(
+            Map,
+            "#{x, y, z}, unit length, pointing up; straight up when no terrain is loaded",
+        )
+        .run(|call, (x, z)| {
+            let n = call
+                .ctx()
+                .module_state
+                .get_mut::<TerrainGround>()
+                .normal(x as f32, z as f32);
+            let mut map = rhai::Map::new();
+            for (key, c) in ["x", "y", "z"].into_iter().zip(n) {
+                map.insert(key.into(), Dynamic::from(c as f64));
+            }
+            map
+        });
+
+        m.func(
+            "terrain_slope",
+            "How steep the terrain is at world (x, z): the angle between terrain_normal and straight up.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .returns(
+            Num,
+            "degrees: 0 on level ground, 45 where it rises a metre a metre; 0.0 when no terrain is loaded",
+        )
+        .run(|call, (x, z)| {
+            call.ctx()
+                .module_state
+                .get_mut::<TerrainGround>()
+                .slope_degrees(x as f32, z as f32) as f64
+        });
+
+        m.func(
+            "terrain_surface",
+            "What the terrain's splat map paints at world (x, z): the four layers' weights (red, green, blue, alpha; each 0..1, a baked or painted map's summing to about 1), bilinear between its texels as the renderer samples them, and the layer that weighs most (the first of a tie). A terrain with no splat map is all layer 0.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .returns(
+            Map,
+            "#{weights: [w0, w1, w2, w3], layer: 0..3}; weights all 0.0 and layer -1 when no terrain is loaded",
+        )
+        .run(|call, (x, z)| {
+            let (weights, layer) = call
+                .ctx()
+                .module_state
+                .get_mut::<TerrainGround>()
+                .surface(x as f32, z as f32);
+            let weights: rhai::Array = weights
+                .into_iter()
+                .map(|w| Dynamic::from(w as f64))
+                .collect();
+            let mut map = rhai::Map::new();
+            map.insert("weights".into(), Dynamic::from(weights));
+            map.insert("layer".into(), Dynamic::from(layer));
+            map
         });
 
         m.func(
@@ -56,31 +123,18 @@ impl ScriptModule for TerrainModule {
     }
 }
 
-/// The module's state: the scene's heights, set by the subsystem at the
-/// scene's build from the ground the host kept, and cleared at its unload.
+/// The module's state: the scene's ground, set by the subsystem at the
+/// scene's build from the one the host kept, and cleared at its unload.
+/// Its answers are [`SceneGround`]'s, the query a package asks of the
+/// ground in the run's resources (#1819), so a script and a package read
+/// one surface.
 #[derive(Default, Clone)]
-pub struct TerrainHeight(Option<Arc<Samples>>);
+pub struct TerrainGround(Option<Arc<SceneGround>>);
 
-/// What `terrain_height` samples: the heightmap spread over the terrain's
-/// world size, where the entity's transform puts its first corner.
-struct Samples {
-    heightmap: Heightmap,
-    origin: [f32; 3],
-    size: [f32; 2],
-    height_scale: f32,
-}
-
-impl TerrainHeight {
-    /// The heights of `ground`, or none.
+impl TerrainGround {
+    /// `ground`, or none.
     pub fn of(ground: Option<&SceneGround>) -> Self {
-        Self(ground.map(|g| {
-            Arc::new(Samples {
-                heightmap: g.heightmap.clone(),
-                origin: g.origin,
-                size: g.size,
-                height_scale: g.height_scale,
-            })
-        }))
+        Self(ground.map(|g| Arc::new(g.clone())))
     }
 
     /// The terrain's height at world (x, z); 0.0 with no terrain.
@@ -90,19 +144,39 @@ impl TerrainHeight {
     /// mesh sample it, and the position's y added. A point off the map reads
     /// the nearest edge's height. Until #1691 it read world (x, z) from the
     /// map's corner, right only for a terrain at the origin.
-    pub fn at(&self, x: f32, z: f32) -> f32 {
-        let Some(s) = &self.0 else {
-            return 0.0;
-        };
-        let u = (x - s.origin[0]) / s.size[0];
-        let v = (z - s.origin[2]) / s.size[1];
-        s.heightmap.sample(u, v) * s.height_scale + s.origin[1]
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.0.as_ref().map_or(0.0, |g| g.height(x, z))
+    }
+
+    /// The surface's unit normal at world (x, z); straight up with no
+    /// terrain.
+    pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
+        self.0.as_ref().map_or([0.0, 1.0, 0.0], |g| g.normal(x, z))
+    }
+
+    /// The slope at world (x, z), in degrees; 0.0 with no terrain.
+    pub fn slope_degrees(&self, x: f32, z: f32) -> f32 {
+        self.0.as_ref().map_or(0.0, |g| g.at(x, z).slope_degrees())
+    }
+
+    /// The four layer weights at world (x, z) and the layer that weighs
+    /// most; all 0.0 and -1 with no terrain.
+    pub fn surface(&self, x: f32, z: f32) -> ([f32; 4], i64) {
+        match &self.0 {
+            Some(g) => {
+                let w = g.weights(x, z);
+                (w, flint_geometry::ground::dominant(&w) as i64)
+            }
+            None => ([0.0; 4], -1),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Terrain, TerrainConfig};
+    use flint_geometry::ground::SplatWeights;
     use flint_geometry::heightmap::{HeightGrid, Heightmap};
 
     fn ground(heights: Vec<f32>, n: u32, size: f32, scale: f32) -> SceneGround {
@@ -125,22 +199,49 @@ mod tests {
             size: [size, size],
             height_scale: scale,
             chunks: 1,
+            splat: None,
         }
+    }
+
+    fn config(size: f32, scale: f32, chunk_resolution: u32) -> TerrainConfig {
+        TerrainConfig {
+            heightmap_path: String::new(),
+            spec_path: String::new(),
+            seed: None,
+            width: size,
+            depth: size,
+            height_scale: scale,
+            chunk_resolution,
+            texture_tile: 1.0,
+            splat_map_path: String::new(),
+            layer_textures: Default::default(),
+            metallic: 0.0,
+            roughness: 1.0,
+            grass: None,
+        }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3], within: f32) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < within)
     }
 
     #[test]
     fn no_terrain_is_level_ground() {
-        assert_eq!(TerrainHeight::default().at(3.0, -4.0), 0.0);
+        let none = TerrainGround::default();
+        assert_eq!(none.height(3.0, -4.0), 0.0);
+        assert_eq!(none.normal(3.0, -4.0), [0.0, 1.0, 0.0]);
+        assert_eq!(none.slope_degrees(3.0, -4.0), 0.0);
+        assert_eq!(none.surface(3.0, -4.0), ([0.0; 4], -1));
     }
 
     #[test]
     fn a_terrain_is_sampled_from_its_corner_over_its_world_size() {
         // 3x3 samples over 10 x 10 m, 0 at the corner rising to 1 across x
         let heights = vec![0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0];
-        let h = TerrainHeight::of(Some(&ground(heights, 3, 10.0, 20.0)));
-        assert_eq!(h.at(0.0, 0.0), 0.0);
-        assert_eq!(h.at(10.0, 5.0), 20.0);
-        assert!((h.at(2.5, 7.0) - 5.0).abs() < 1e-5);
+        let h = TerrainGround::of(Some(&ground(heights, 3, 10.0, 20.0)));
+        assert_eq!(h.height(0.0, 0.0), 0.0);
+        assert_eq!(h.height(10.0, 5.0), 20.0);
+        assert!((h.height(2.5, 7.0) - 5.0).abs() < 1e-5);
     }
 
     /// A terrain away from the origin, centred and sunk as a game puts an
@@ -148,28 +249,14 @@ mod tests {
     /// `sample_world` in the terrain's own frame, moved by its transform.
     #[test]
     fn a_placed_terrain_reads_the_surface_its_transform_puts_there() {
-        use crate::{HeightmapFiles, Terrain, TerrainConfig};
+        use crate::HeightmapFiles;
         let n = 9u32;
         let heights: Vec<f32> = (0..n * n)
             .map(|i| ((i * 37 % 101) as f32) / 100.0)
             .collect();
         let (size, scale, origin) = (64.0, 20.0, [-32.0, -5.0, -32.0]);
-        let h = TerrainHeight::of(Some(&placed(heights.clone(), n, size, scale, origin)));
-        let config = TerrainConfig {
-            heightmap_path: String::new(),
-            spec_path: String::new(),
-            seed: None,
-            width: size,
-            depth: size,
-            height_scale: scale,
-            chunk_resolution: 4,
-            texture_tile: 1.0,
-            splat_map_path: String::new(),
-            layer_textures: Default::default(),
-            metallic: 0.0,
-            roughness: 1.0,
-            grass: None,
-        };
+        let h = TerrainGround::of(Some(&placed(heights.clone(), n, size, scale, origin)));
+        let config = config(size, scale, 4);
         let map = Heightmap::from_raw(heights, n, n);
         let drawn =
             |x: f32, z: f32| map.sample_world(x - origin[0], z - origin[2], &config) + origin[1];
@@ -181,7 +268,7 @@ mod tests {
             (31.9, 31.9),
             (-32.0, 32.0),
         ] {
-            let (got, want) = (h.at(x, z), drawn(x, z));
+            let (got, want) = (h.height(x, z), drawn(x, z));
             assert!(
                 (got - want).abs() < 1e-4,
                 "({x}, {z}): {got} vs the surface's {want}"
@@ -191,11 +278,155 @@ mod tests {
         let terrain = Terrain::generate(&map, &config);
         for p in terrain.chunks.iter().flat_map(|c| &c.positions) {
             let (x, y, z) = (p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]);
-            let got = h.at(x, z);
+            let got = h.height(x, z);
             assert!((got - y).abs() < 1e-4, "vertex ({x}, {y}, {z}): {got}");
         }
         // Off the map, the edge's height: the drawn surface ends there
-        assert!((h.at(-100.0, 0.0) - drawn(-32.0, 0.0)).abs() < 1e-4);
-        assert!((h.at(0.0, 500.0) - drawn(0.0, 32.0)).abs() < 1e-4);
+        assert!((h.height(-100.0, 0.0) - drawn(-32.0, 0.0)).abs() < 1e-4);
+        assert!((h.height(0.0, 500.0) - drawn(0.0, 32.0)).abs() < 1e-4);
+    }
+
+    /// #1819's done-when, in Rust: a fixture terrain with a known slope and
+    /// splat. A ramp rising 32 m over 32 m along +x is 45 degrees, its
+    /// normal leaning back down the slope; its splat map paints layer 0 on
+    /// the low half and layer 2 on the high half, and both halves meet
+    /// between the two middle texels' centres.
+    #[test]
+    fn a_ramp_reads_its_slope_its_normal_and_its_layers() {
+        let n = 17u32;
+        let heights: Vec<f32> = (0..n * n)
+            .map(|i| (i % n) as f32 / (n - 1) as f32)
+            .collect();
+        let hm = Heightmap::from_raw(heights, n, n);
+        let config = config(32.0, 32.0, 8);
+        let origin = [-16.0, 2.0, -16.0];
+        // 4 x 4 texels: columns 0-1 layer 0, columns 2-3 layer 2
+        let mut rgba = Vec::new();
+        for _row in 0..4 {
+            for col in 0..4 {
+                rgba.extend_from_slice(if col < 2 {
+                    &[255, 0, 0, 0]
+                } else {
+                    &[0, 0, 255, 0]
+                });
+            }
+        }
+        let splat = SplatWeights::new(4, 4, rgba);
+        let mut made = Terrain::generate(&hm, &config).ground(
+            flint_core::EntityId::from_raw(1),
+            "ramp",
+            &config,
+            origin,
+            splat,
+        );
+        let g = TerrainGround::of(Some(&made));
+        let down = [-(0.5f32.sqrt()), 0.5f32.sqrt(), 0.0];
+        // Inside the map: the edge's normals are one-sided, as the mesh's
+        for (x, z) in [(0.0, 0.0), (-9.3, 4.1), (11.0, -12.5), (5.5, 5.5)] {
+            assert!(
+                close(g.normal(x, z), down, 1e-5),
+                "({x}, {z}): {:?}",
+                g.normal(x, z)
+            );
+            assert!((g.slope_degrees(x, z) - 45.0).abs() < 1e-3, "({x}, {z})");
+            assert!(
+                (g.height(x, z) - (x + 16.0 + 2.0)).abs() < 1e-4,
+                "({x}, {z})"
+            );
+        }
+        // The low half's texel centres are at u = 1/8 and 3/8
+        assert_eq!(g.surface(-12.0, 0.0), ([1.0, 0.0, 0.0, 0.0], 0));
+        assert_eq!(g.surface(-4.0, 7.0), ([1.0, 0.0, 0.0, 0.0], 0));
+        assert_eq!(g.surface(12.0, -3.0), ([0.0, 0.0, 1.0, 0.0], 2));
+        // Halfway between the middle texels: an even mix, the first wins
+        let (w, layer) = g.surface(0.0, 0.0);
+        assert!(
+            (w[0] - 0.5).abs() < 1e-6 && (w[2] - 0.5).abs() < 1e-6,
+            "{w:?}"
+        );
+        assert_eq!(layer, 0);
+        // A quarter of the way on, three quarters layer 2
+        let (w, layer) = g.surface(2.0, 0.0);
+        assert!(
+            (w[0] - 0.25).abs() < 1e-6 && (w[2] - 0.75).abs() < 1e-6,
+            "{w:?}"
+        );
+        assert_eq!(layer, 2);
+        // Off the map, the edge's texels, not the other side's
+        assert_eq!(g.surface(-100.0, 0.0).1, 0);
+        assert_eq!(g.surface(100.0, 0.0).1, 2);
+
+        // The package's one call answers the same
+        let p = made.at(-9.3, 4.1);
+        assert_eq!(p.normal, g.normal(-9.3, 4.1));
+        assert_eq!(p.height, g.height(-9.3, 4.1));
+        assert_eq!(p.weights, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(p.layer(), 0);
+        // With no splat map, all layer 0
+        made.splat = None;
+        assert_eq!(
+            TerrainGround::of(Some(&made)).surface(12.0, -3.0),
+            ([1.0, 0.0, 0.0, 0.0], 0)
+        );
+    }
+
+    /// The normal is the drawn mesh's (#1819): at any point, the chunk
+    /// vertices' normals blended by the point's weights in the triangle the
+    /// chunks put it in, then normalized as the shader does. Tested on
+    /// bumpy ground whose heightmap isn't the mesh's grid (11 samples, 3
+    /// chunks of 4 quads: 13 vertices a side).
+    #[test]
+    fn the_normal_is_the_drawn_meshs_interpolated_vertex_normal() {
+        let n = 11u32;
+        let heights: Vec<f32> = (0..n * n)
+            .map(|i| ((i * 37 % 101) as f32) / 100.0)
+            .collect();
+        let hm = Heightmap::from_raw(heights, n, n);
+        let config = config(40.0, 9.0, 4);
+        let origin = [100.0, -3.0, -60.0];
+        let terrain = Terrain::generate(&hm, &config);
+        assert_eq!(terrain.chunks.len(), 9);
+        let g = TerrainGround::of(Some(&terrain.ground(
+            flint_core::EntityId::from_raw(1),
+            "bumps",
+            &config,
+            origin,
+            None,
+        )));
+
+        let mut checked = 0;
+        for i in 0..23 {
+            for j in 0..19 {
+                let (lx, lz) = (0.3 + i as f32 * 1.73, 0.2 + j as f32 * 2.09);
+                let want = mesh_normal(&terrain, lx, lz).expect("on the mesh");
+                let got = g.normal(lx + origin[0], lz + origin[2]);
+                assert!(close(got, want, 2e-5), "({lx}, {lz}): {got:?} vs {want:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 23 * 19);
+    }
+
+    /// The mesh's normal at local (x, z): found by walking every chunk
+    /// triangle, as the rasterizer would cover the point.
+    fn mesh_normal(terrain: &Terrain, x: f32, z: f32) -> Option<[f32; 3]> {
+        for chunk in &terrain.chunks {
+            for tri in chunk.indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
+                let (pa, pb, pc) = (chunk.positions[a], chunk.positions[b], chunk.positions[c]);
+                let det = (pb[2] - pc[2]) * (pa[0] - pc[0]) + (pc[0] - pb[0]) * (pa[2] - pc[2]);
+                let wa = ((pb[2] - pc[2]) * (x - pc[0]) + (pc[0] - pb[0]) * (z - pc[2])) / det;
+                let wb = ((pc[2] - pa[2]) * (x - pc[0]) + (pa[0] - pc[0]) * (z - pc[2])) / det;
+                let wc = 1.0 - wa - wb;
+                if wa < -1e-6 || wb < -1e-6 || wc < -1e-6 {
+                    continue;
+                }
+                let (na, nb, nc) = (chunk.normals[a], chunk.normals[b], chunk.normals[c]);
+                let m: [f32; 3] = std::array::from_fn(|k| na[k] * wa + nb[k] * wb + nc[k] * wc);
+                let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+                return Some(m.map(|c| c / len));
+            }
+        }
+        None
     }
 }

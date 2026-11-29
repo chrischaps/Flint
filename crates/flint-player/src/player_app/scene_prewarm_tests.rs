@@ -101,7 +101,7 @@ fn started(flag: Option<f64>) -> PlayerApp {
 struct Seen {
     at: f64,
     positions: Vec<(String, [f32; 3])>,
-    particles: Vec<flint_render::ParticleInstance>,
+    particles: Vec<flint_particles::ParticleInstance>,
 }
 
 fn seen(app: &mut PlayerApp) -> Seen {
@@ -122,10 +122,10 @@ fn seen(app: &mut PlayerApp) -> Seen {
     let particles = match super::frame::particles_mut(&mut app.core.resources) {
         Some(p) => {
             p.pack(None);
-            p.draw_data()
-                .iter()
-                .flat_map(|d| d.instances.iter().copied())
-                .collect()
+            p.as_any()
+                .downcast_ref::<flint_particles::ParticleSystem>()
+                .map(|s| s.sync.instance_data().to_vec())
+                .unwrap_or_default()
         }
         None => Vec::new(),
     };

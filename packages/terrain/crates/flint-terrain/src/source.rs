@@ -371,6 +371,51 @@ pub enum SplatMap {
     Baked(Arc<TerrainMaps>),
 }
 
+impl SplatMap {
+    /// Its layer weights with no GPU (#1819): the bake's bytes, or the
+    /// file's, found as the renderer finds it and decoded to RGBA8 (an
+    /// image with no alpha reads 255 there, as the texture does). `Err`
+    /// says why a file didn't read; `Ok(None)`: there is no splat map.
+    pub fn weights(
+        &self,
+        project: &Project,
+        scene_dir: &Path,
+    ) -> Result<Option<flint_geometry::ground::SplatWeights>, String> {
+        use flint_geometry::ground::SplatWeights;
+        match self {
+            SplatMap::None => Ok(None),
+            SplatMap::File(name) if name.is_empty() => Ok(None),
+            SplatMap::Baked(maps) => Ok(SplatWeights::new(
+                maps.resolution,
+                maps.resolution,
+                maps.splat.clone(),
+            )),
+            SplatMap::File(name) => {
+                let path = project
+                    .resolve(flint_core::project::AssetKind::Files, name, scene_dir)
+                    .map_err(|not_found| not_found.to_string())?;
+                let bytes =
+                    flint_core::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+                match image::ImageFormat::from_path(&path) {
+                    Ok(format) => reader.set_format(format),
+                    Err(_) => {
+                        reader = reader
+                            .with_guessed_format()
+                            .map_err(|e| format!("{}: {e}", path.display()))?
+                    }
+                }
+                let rgba = reader
+                    .decode()
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+                    .to_rgba8();
+                let (w, h) = rgba.dimensions();
+                Ok(SplatWeights::new(w, h, rgba.into_raw()))
+            }
+        }
+    }
+}
+
 /// A terrain's settings and maps, from its component over its recipe: all
 /// a host needs to build it, with no GPU in it.
 #[derive(Debug, Clone)]

@@ -1,5 +1,15 @@
 //! Rendering statistics collected per frame
 
+/// One render feature kind's share of a frame (#1738).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct KindStats {
+    /// The kind's name (`KindAnswers::name`).
+    pub name: String,
+    pub draws: u32,
+    pub triangles: u32,
+}
+
 /// All rendering metrics for a single frame.
 ///
 /// The `collect_stats()` method on `SceneRenderer` populates the draw call
@@ -32,8 +42,11 @@ pub struct RenderStats {
     pub terrain_total_chunks: u32,
     pub transparent_draws: u32,
     pub billboard_draws: u32,
-    pub particle_draws: u32,
-    pub particle_instances: u32,
+    /// Each render feature kind's draws and triangles (#1738: the particles
+    /// package's `Particles`), in the renderer's kind order; a kind with no
+    /// draw this frame is left out. Its draws are in `draw_calls` and
+    /// `entity_draws` or `transparent_draws` too.
+    pub kinds: Vec<KindStats>,
     pub sprite_batches: u32,
     pub grass_instances: u32,
     pub grass_draw_calls: u32,

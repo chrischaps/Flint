@@ -230,7 +230,7 @@ impl Stage {
         renderer.set_pass_knobs(args.measure.pass_knobs.knobs()?);
 
         // The scene bound, its levers set (#739), as the one-renderer path does
-        bind_capture_scene(
+        let ground = bind_capture_scene(
             args,
             ctx,
             &mut renderer,
@@ -250,6 +250,10 @@ impl Stage {
         let wants_living = living_wanted(&world);
         let mut game = HeadlessGame::new(world, &args.scene, config.project.clone());
         game.set_packages(packages);
+        // The ground the bind made, kept as the player keeps it (#1731), so
+        // the terrain's subsystem, built below, hands the scripts the ground
+        // and `terrain_height` reads what the player reads
+        game.keep_scene_ground(ground);
 
         // Living props (#216), and the procgen assets their scene asks for, before the
         // model loader as in the player: catalog > procgen > file. A build
@@ -673,13 +677,6 @@ impl Stage {
             let models = ModelLoadConfig::in_project(self.project.clone(), &args.scene);
             view.draw(self.game.world_mut(), &models);
         }
-        // Each emitter's draw, as the renderer takes it (#1615)
-        let particle_draws = particle_time.map(|_| {
-            self.game
-                .particles()
-                .map(|p| p.draw_data())
-                .unwrap_or_default()
-        });
         let style_time = args
             .style
             .style_time
@@ -712,7 +709,13 @@ impl Stage {
         if !clocked {
             inputs.grass_time = inputs.grass_time.or(Some(0.0));
         }
-        inputs.particles = particle_draws.as_deref();
+        // The particles at this moment, when it draws them, lent to their
+        // package's render feature (#1738)
+        if particle_time.is_some() {
+            if let Some(p) = self.game.particles() {
+                p.lend(&mut inputs.features);
+            }
+        }
         inputs.world_lines = self
             .view
             .as_ref()
@@ -914,11 +917,10 @@ pub(super) fn load_particles(
     particles
         .load(project, scene, world)
         .context("Failed to initialize particles")?;
-    flint_render::load_scene_particle_textures(
+    particles.load_textures(
         renderer,
         &ctx.device,
         &ctx.queue,
-        &particles.texture_names(),
         project,
         Path::new(scene).parent().unwrap_or(Path::new(".")),
     );

@@ -100,7 +100,6 @@ fn key_of(item: &DrawItem) -> Option<Key> {
         | Draw::Echo(_)
         | Draw::Billboard(_)
         | Draw::Terrain(_)
-        | Draw::Particles(_)
         | Draw::Feature(_) => None,
     }
 }

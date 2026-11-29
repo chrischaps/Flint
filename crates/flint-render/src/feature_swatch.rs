@@ -199,6 +199,7 @@ impl RenderFeature for Swatch {
                 index: 0,
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
+                triangles: 0,
             },
         );
     }
@@ -240,11 +241,21 @@ impl RenderFeature for Swatch {
     fn restore(&mut self, _: &serde_json::Value) {}
 
     // It takes no input
-    fn capture_input(&self, _: &FeatureInputs<'_>, _: &FlintWorld) -> Option<serde_json::Value> {
+    fn capture_input(
+        &self,
+        _: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        _: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore_input(&self, _: InputSection<'_>, _: &FlintWorld) -> Option<OwnedInput> {
+    fn restore_input(
+        &self,
+        _: InputSection<'_>,
+        _: &FlintWorld,
+        _: &InputFiles,
+    ) -> Option<OwnedInput> {
         None
     }
 

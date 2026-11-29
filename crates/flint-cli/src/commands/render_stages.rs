@@ -291,12 +291,10 @@ pub(super) fn run_stages(
                         written_by: "flint render",
                         notes: Vec::new(),
                     },
-                    stage.replay_inputs.take().map(|inputs| {
-                        crate::commands::render_frame_dump::ReplayFacts {
-                            inputs,
-                            particles: stage.game.particles(),
-                        }
-                    }),
+                    stage
+                        .replay_inputs
+                        .take()
+                        .map(|inputs| crate::commands::render_frame_dump::ReplayFacts { inputs }),
                 )?;
                 for line in said {
                     say!("{line}");

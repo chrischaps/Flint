@@ -409,7 +409,6 @@ impl SceneRenderer {
             | Draw::Echo(_)
             | Draw::Billboard(_)
             | Draw::Terrain(_)
-            | Draw::Particles(_)
             | Draw::Feature(_) => None,
         };
         let Some(lod) = lod else {
@@ -463,20 +462,6 @@ impl SceneRenderer {
                     .map_or(0, |d| d.index_count / 3);
                 (None, None, t, 1, false, Some(format!("terrain chunk {n}")))
             }
-            Draw::Particles(n) => {
-                let count = self
-                    .particle_draws
-                    .get(*n as usize)
-                    .map_or(0, |d| d.instance_count);
-                (
-                    None,
-                    None,
-                    count * 2,
-                    count,
-                    false,
-                    Some(format!("particle draw {n}")),
-                )
-            }
             Draw::Feature(d) => match &d.mesh {
                 Some(m) => (
                     key(&m.vertex),
@@ -486,10 +471,11 @@ impl SceneRenderer {
                     m.double_sided,
                     None,
                 ),
+                // What it says it draws (#1738: particles' quads)
                 None => (
                     None,
                     None,
-                    0,
+                    d.triangles,
                     1,
                     false,
                     Some(format!("{} draw {}", d.answers.name, d.index)),

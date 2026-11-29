@@ -172,7 +172,6 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         }
         main.push(MainPipe::Echo { lighten: woozy });
     }
-    main.extend(crate::particles::ParticleBlendMode::ALL.map(MainPipe::Particles));
     let mut casters = Vec::new();
     for woozy in bools {
         for double_sided in bools {
@@ -199,5 +198,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
         assert!(!name.is_empty());
         assert!(seen.insert(*name), "two pipelines are named {name:?}");
     }
-    assert_eq!(names.len(), 34 + 10);
+    // The particles' four are their feature's since #1738; #1824 added the
+    // instanced pair to each pass
+    assert_eq!(names.len(), 30 + 10);
 }
