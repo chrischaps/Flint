@@ -164,6 +164,8 @@ impl PlayerApp {
                     if self.try_capture_rebind(Binding::GamepadButton {
                         button: name.clone(),
                         gamepad: flint_runtime::GamepadSelector::Any,
+                        deadzone: 0.0,
+                        curve: flint_runtime::ResponseCurve::LINEAR,
                     }) {
                         continue;
                     }
@@ -194,6 +196,7 @@ impl PlayerApp {
                             invert: false,
                             threshold: Some(0.35),
                             direction,
+                            curve: flint_runtime::ResponseCurve::LINEAR,
                         }) {
                             continue;
                         }
