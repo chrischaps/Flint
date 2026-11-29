@@ -268,10 +268,10 @@ terrain's normal, slope and layer weights) and kept growing by its code:
 #1563), where it counts here for the first time: 9.35 MB of the area is the
 packages' pages already, the notes and ADRs the other 1.65.
 
-What Phase 4a still moves, measured in flint-book: the ocean, grass and
-comic-panel pages (37 KB together) and their images, `ocean-hero`,
-`water-bodies`, `render-mode-underwater`, `grass-ground`, `grass-meadow` and
-`comic-panels`: 5.67 MB as the book stores them, about 1.9 MB as the
+What Phase 4a still moves, measured in flint-book: the ocean and grass
+pages (29 KB together; comic panels' already moved) and their images,
+`ocean-hero`, `water-bodies`, `render-mode-underwater`, `grass-ground` and
+`grass-meadow`: 5.16 MB as the book stores them, about 1.7 MB as the
 128-colour palettes the book's images are packed to (#1741's two ocean
 images went from 2.1 to 0.67 MB that way). An image only a package's pages
 show lives in that package's `docs/images/` (`docs/CLAUDE.md`).
