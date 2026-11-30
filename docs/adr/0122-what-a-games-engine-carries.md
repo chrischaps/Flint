@@ -1,6 +1,6 @@
 # ADR 0122: What a game's `engine/` carries: one tree under a budget, no binary twice
 
-Status: accepted, 2026-11-14 (#759). Decision 1's split was made on 2026-11-20 (#984, [ADR 0131](0131-the-examples-are-a-project-of-their-own.md)): see "The examples leave" under Measured. The engine area's budget moved on 2026-11-20 (#1303): see "The engine area grows by its code"; and again on 2026-11-27 (#1599), when the check began sizing files as git stores them: see "Measured as git stores it" The book left for its own repository on 2026-11-28 (#1753): see "The book leaves".
+Status: accepted, 2026-11-14 (#759). Decision 1's split was made on 2026-11-20 (#984, [ADR 0131](0131-the-examples-are-a-project-of-their-own.md)): see "The examples leave" under Measured. The engine area's budget moved on 2026-11-20 (#1303): see "The engine area grows by its code"; and again on 2026-11-27 (#1599), when the check began sizing files as git stores them: see "Measured as git stores it" The book left for its own repository on 2026-11-28 (#1753): see "The book leaves". The tests area filled on 2026-11-29 and was packed rather than raised (#1918): see "Packed, not raised".
 
 ## Context
 
@@ -43,10 +43,10 @@ carries, with a decision on moving the heavy part out of the subtree.
 
    | What | Budget | Measured at the decision |
    |---|---|---|
-   | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984, 107 since #1753 | 168.8 MB; 158.0 at #984; 97.0 at #1753 |
+   | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984, 107 since #1753 (held at #1918) | 168.8 MB; 158.0 at #984; 97.0 at #1753; 105.3 at #1918, 93.1 packed |
    | the examples (gone since #984) | 52 MB | 45.3 MB |
    | the book (`docs/`), its own repository since #1753 | 78 MB, 11 since #1753 (what stays: packages' pages, notes, ADRs), 14 since #1842 | 70.2 MB; 9.5 at #1753; 11.0 at #1842 |
-   | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984 | 23.4 MB; 45.7 at #984 |
+   | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984 (held at #1918) | 23.4 MB; 45.7 at #984; 49.9 at #1918, 37.7 packed |
    | `showcase_game/` | 16 MB, 18 since #984 | 13.8 MB; 16.2 at #984 |
    | the engine proper (crates, schemas, styles, scripts, tools) | 20 MB, 23 since #1303, 25 since #1599, 28 since #1842 | 16.1 MB; 20.5 at #1303; 23.1 at #1599; 25.2 at #1842 |
    | one file | 8 MB | `MetalRoughSpheres.glb` excepted (11 MB of Khronos geometry) |
@@ -289,3 +289,54 @@ stays: with 7 MB left it is now the tighter of the two tripwires, which is
 what the last section asked of it, the one that catches bulk whichever area
 it lands in. An image moved at its full size, not packed, is what would
 reach it first.
+
+### Packed, not raised (#1918, 2026-11-29)
+
+Phase 4a (#1905) gave each package its own golden list, and the tests area
+went from about 45.7 to 49.9 MB of its 50, the tree to 105.3 of 107, by
+`size-check.py --report` on main 86f1e156. The next golden of any size would
+have failed the check, and Phase 4b (#1909) adds goldens: each style package
+carries its cases and its book pages (#1745).
+
+Two ways were open: raise tests to 60 MB and the tree to 117 (cheap, and in
+line with Chris's priority of dependency structure over size, 2026-11-27),
+or find the room. The room was there, and was waste: all 136 golden PNGs
+(`crates/flint-cli/tests/golden/*.png`, `packages/<name>/goldens/*.png`) were
+RGBA with every pixel opaque, written by `RgbaImage::save` at the `png`
+crate's fast setting. `flint goldens` reads both sides `to_rgba8()`, so the
+same pixels in RGB (or an exact palette, where a render has 256 colours or
+fewer) is the same golden.
+
+| | Before (main 86f1e156) | After |
+|---|---|---|
+| the 136 golden PNGs | 29.41 MB | 17.14 MB, every pixel equal (decoded RGBA, old blob against new) |
+| `packages/rig/goldens` (87 PNGs) | 20.30 MB | 11.93 MB |
+| tests | 49.9 MB of 50 | **37.7 MB** of 50 |
+| the whole tree | 105.3 MB of 107 | **93.1 MB** of 107 |
+
+So **both budgets stay**. Three changes keep the room: `pack_book_images.py
+--goldens` packed them (its candidates and pixel check, as for the book in
+#1276); `flint goldens --bless` writes a golden packed (`save_golden`: RGB
+when every pixel is opaque, the encoder's best zlib), so a re-bless doesn't
+bring the bytes back; and `size-check.py` refuses a golden PNG with an alpha
+channel, as it does a book PNG, naming the tool, which catches a golden
+copied in by hand, such as a WARP variant from CI's artifact. A golden that
+needs its transparency goes in `ALPHA_EXCEPTIONS` with why.
+
+**What Phase 4b adds.** By ticket: the ADR (#1910) and the frame's
+refactors (#1911 to #1914) are code, the engine area, a few hundred KB at
+most. #1917, the gate, is a script. The bytes come with #1915 (the first
+style package) and #1916 (the rest, a family a PR): moving a family's cases
+and goldens into its package is size-neutral within tests, and the new cases
+for a build without the package (the kernel drawing with the style left out)
+are a few small goldens each, so 12.3 MB of tests room is ample. The pages
+are the weight: `concepts/stylize-passes.md` and `guides/stylized-rendering.md`
+in flint-book reference 120 images, **26.3 MB as the book stores them** (the
+largest are RGB, not yet palettes: `watercolor-sweep-layers.png` 2.4 MB). A
+sample of six went to 38% as the book's 128-colour palettes (9.13 to
+3.44 MB), so the move is about 10 to 13 MB packed. That is past the book
+area's 0.7 MB of headroom and most of the tree's 13.9. So the next budget
+to argue is the book's, at #1915: pack each image as it moves (#1842's rule:
+an image only a package's pages show lives in that package's `docs/images/`,
+packed), measure, and then decide the book area and the tree against those
+numbers rather than a tenth of today's.
