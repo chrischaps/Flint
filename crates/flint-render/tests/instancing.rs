@@ -322,6 +322,80 @@ fn a_copy_that_moves_is_drawn_where_it_went() {
     );
 }
 
+/// Blockout (#1833): a yard of crates, each a `bounds` box of one size and
+/// no material of its own, on a ground slab under a sun; one crate of
+/// another size (another mesh) and one painted (another material).
+fn crate_yard() -> FlintWorld {
+    let mut world = FlintWorld::new();
+    let box_at = |x: f64, z: f64, half: f64, extra: &str| {
+        format!(
+            "[transform]\nposition = [{x}, {half}, {z}]\n[bounds]\nmin = [-{half}, -{half}, -{half}]\nmax = [{half}, {half}, {half}]\n{extra}"
+        )
+    };
+    for i in 0..4 {
+        for j in 0..4 {
+            let (x, z) = (i as f64 * 1.6 - 2.4, j as f64 * 1.6 - 2.4);
+            spawn(
+                &mut world,
+                &format!("crate_{i}_{j}"),
+                &box_at(x, z, 0.4, ""),
+            );
+        }
+    }
+    spawn(&mut world, "big_crate", &box_at(4.0, 1.0, 0.7, ""));
+    spawn(
+        &mut world,
+        "painted_crate",
+        &box_at(1.0, 4.0, 0.4, "[material]\ncolor = [0.8, 0.3, 0.2, 1.0]"),
+    );
+    spawn(
+        &mut world,
+        "ground",
+        "[transform]\nposition = [0, -0.05, 0]\n[bounds]\nmin = [-8, -0.05, -8]\nmax = [8, 0.05, 8]",
+    );
+    spawn(
+        &mut world,
+        "sun",
+        "[light]\ntype = \"directional\"\ndirection = [0.4, 1, 0.25]\nintensity = 2.5",
+    );
+    world
+}
+
+#[test]
+fn blockout_boxes_of_one_size_and_material_are_one_batch_and_the_frame_each_alone_draws() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    let world = crate_yard();
+
+    let batched = gpu.frame(&mut renderer, &world, false);
+    let stats = renderer.collect_stats();
+    // The 16 crates are one batch; the big one, the painted one and the
+    // ground each have a mesh or a material of their own and draw alone
+    assert_eq!(stats.instanced_batches, 1, "{stats:?}");
+    assert_eq!(stats.instanced_copies, 16, "{stats:?}");
+    let alone = gpu.frame(&mut renderer, &world, true);
+    let per_entity = renderer.collect_stats();
+    assert_eq!(per_entity.instanced_batches, 0);
+    assert_eq!(
+        stats.draw_calls + 15,
+        per_entity.draw_calls,
+        "a batch is one draw where its copies were 16"
+    );
+    assert!(
+        per_entity.shadow_draw_calls > stats.shadow_draw_calls,
+        "the shadow views draw the batch once each: {} against {}",
+        stats.shadow_draw_calls,
+        per_entity.shadow_draw_calls
+    );
+    let lit = batched.chunks(4).filter(|p| p[..3] != batched[..3]).count();
+    assert!(lit > 500, "the yard is in the picture ({lit} pixels)");
+    assert_eq!(
+        differing(&batched, &alone),
+        0,
+        "the batched frame is the per-entity frame, pixel for pixel"
+    );
+}
+
 #[test]
 fn a_described_frame_names_the_batched_pipeline() {
     let gpu = gpu_or_skip!();
