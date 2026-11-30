@@ -2189,9 +2189,10 @@ impl SceneRenderer {
         };
         // Auto exposure (#1891): meter the scene the composite reads and
         // step the adapted exposure, on the GPU, before the composite reads
-        // it. Off, nothing is built or recorded and the composite multiplies
-        // by `exposure` as it always did. Stepping twice in a frame would
-        // adapt twice, so a repeat knob draws it once.
+        // it. Off, nothing is built, recorded or described (a frame without
+        // it lists the passes it always did) and the composite multiplies
+        // by `exposure` as before. Stepping twice in a frame would adapt
+        // twice, so a repeat knob draws it once.
         let metering = config.auto_exposure;
         let settle = resources.exposure_settle.frame(metering);
         let mut exposure_state = None;
@@ -2215,10 +2216,6 @@ impl SceneRenderer {
             );
             scopes.note(crate::auto_exposure::LABEL, |p| {
                 p.reads(&[hdr_result_id]);
-            });
-        } else {
-            scopes.skip(crate::auto_exposure::LABEL, || {
-                "auto_exposure is off: the composite takes exposure".to_string()
             });
         }
         // Composite: HDR + bloom + SSAO + volumetric + fog → tonemapped sRGB surface

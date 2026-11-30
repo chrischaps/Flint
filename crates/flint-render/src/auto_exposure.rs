@@ -114,10 +114,10 @@ impl Metering {
 /// The bin a luminance lands in, or `None` for a texel left out (NaN,
 /// infinity): the WGSL's `bin_of`.
 pub fn bin_of(lum: f32) -> Option<usize> {
-    if !(lum < 3.0e38) {
+    if lum.is_nan() || lum >= 3.0e38 {
         return None;
     }
-    if !(lum > LOG_MIN.exp2()) {
+    if lum <= LOG_MIN.exp2() {
         return Some(0);
     }
     let t = (lum.log2() - LOG_MIN) / (LOG_MAX - LOG_MIN);
