@@ -429,10 +429,7 @@ impl SceneRenderer {
         // Each style's frame-to-frame history (#1136): the textures it read
         // as last frame's, which the frame left as they were
         if let Some(pp) = &self.postprocess_pipeline {
-            let frame = self
-                .style_frame_serial
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .wrapping_sub(1);
+            let frame = pp.styles.last_frame();
             let (states, staged) = pp.styles.export_history(device, encoder, frame);
             capture.stage_history(states, staged);
         }

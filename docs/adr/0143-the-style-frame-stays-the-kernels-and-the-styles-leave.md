@@ -497,4 +497,47 @@ named is the one most worth his weighing.
 
 ## As built
 
-Filled in by #1915 to #1917.
+Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
+
+**As built (#1913): the style frame's state leaves `SceneRenderer`.** The
+renderer holds no style state. `style_frame_serial` and `style_history_epoch`
+are `StyleSet`'s (`frame_serial`, `history_epoch`; `next_frame`,
+`last_frame`, `reset_history`), and the motion hold's pass over local
+frames is `StyleMaskState::hold_local_frames`.
+
+- **Panels had one history between them.** ADR 0120 said a style in a
+  panel keeps its history per panel. It didn't: the views swapped their
+  targets but shared `StyleSet`, whose passes hold their history (ASCII's
+  `last` frame, parity, edge past and sized textures; a user style's
+  `History`), and the serial counted every view's frames. Two panels took
+  turns: frames never followed on, so ASCII drew as with history off, and
+  panels of one size read each other's past. On the wobble bench, the right
+  panel differed from its camera drawn alone from frame 0.
+- **A style's state now trades per view.** `StylePass::swap_view(&mut self,
+  &mut Option<Box<dyn Any + Send>>)`, default nothing, is called by
+  `StyleSet::swap_view` around each view's draw with that view's
+  `ViewStyles` (a `ViewSlot` field): its own frame serial and an entry a
+  built style, dropped when the pass is built again. ASCII trades an
+  `AsciiView` (history, edge past, edge, outline, stats, variant, owner and
+  dissolve textures), the user style its `History`. That is ADR 0141 section
+  13's pattern for features, applied to styles. The epoch stays frame-wide.
+- **A run number beside the frame number.** With frames counted per view,
+  two views can draw the same frame number, so the blend's and reveal's
+  slot rings, which reset when the number changes, key on
+  `StyleFrame::run` (every run of the chain), which is the old serial.
+- **Measured.** `tests/stylize.rs::ascii_keeps_one_history_a_panel`: of two
+  panels, under a wobbling camera, 12 frames each equal their camera alone,
+  byte for byte (main: left off by a cell every other frame, right by 2-3
+  cells every frame). The comic page with two panels in ASCII, orbiting,
+  40 frames at 960x540: the moving panel's blocks changing a frame 5.56%
+  before, 5.64% with history off, 1.90% after; the still panel's 0.43%
+  before, 0 after. Goldens: all 144 cases' 164 renders SHA-identical with
+  the branch base's binary (panels' two included), and the kernel's 11
+  cases (15 renders) with a no-package build of each (RTX 4070, Vulkan).
+- **The other built-ins need nothing.** Their sized textures are
+  `frame.target`s, already the view's; what they hold themselves (variant
+  tables, images, palettes) is frame-wide.
+- **Not done.** A capture of a panelled frame exports the history of the
+  frame's own view, which panels never draw, so it exports none and a
+  replay draws its panels fresh (before, it exported the last panel's
+  turn of the shared history). Per-view export is #1938.

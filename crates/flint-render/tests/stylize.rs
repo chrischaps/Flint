@@ -1203,6 +1203,188 @@ fn ascii_holds_its_glyphs_still_under_a_wobbling_camera() {
 /// How far the wobbling camera's target moves, in metres.
 const WOBBLE: f32 = 0.08;
 
+/// Two views of one frame (ADR 0120's comic panels, ADR 0141 section 13):
+/// the frame's camera on the left, and on the right the same camera moved
+/// round the box ([`right_of`]). Each view's picture is kept, for the test
+/// to read after the frame.
+struct TwoPanels {
+    cameras: Vec<Camera>,
+    pictures: std::sync::Arc<std::sync::Mutex<Vec<wgpu::Texture>>>,
+}
+
+/// The right panel's camera: `camera` moved to the box's other side.
+fn right_of(camera: &Camera) -> Camera {
+    let mut right = camera.clone();
+    right.position.x = -camera.position.x - 2.0;
+    right.position.y += 1.5;
+    right
+}
+
+impl flint_render::view_composer::ViewComposer for TwoPanels {
+    fn name(&self) -> &'static str {
+        "two-panels"
+    }
+
+    fn page_pass(&self) -> &'static str {
+        "Two panels"
+    }
+
+    fn bind_scene(&mut self, _: &flint_render::view_composer::ViewSceneCx<'_>) {}
+
+    fn lay_out(&mut self, cx: &flint_render::view_composer::LayOutCx<'_>) -> usize {
+        self.cameras = vec![cx.camera.clone(), right_of(cx.camera)];
+        2
+    }
+
+    fn view(&self, index: usize) -> flint_render::view_composer::View<'_> {
+        flint_render::view_composer::View {
+            name: ["left", "right"][index],
+            size: (SIZE, SIZE),
+            camera: self.cameras[index].clone(),
+            post: None,
+        }
+    }
+
+    fn picture(&self, _: &wgpu::Device, view: &wgpu::TextureView) -> Box<dyn std::any::Any + Send> {
+        self.pictures.lock().unwrap().push(view.texture().clone());
+        Box::new(())
+    }
+
+    fn compose(
+        &mut self,
+        _: &mut flint_render::view_composer::ComposeCx<'_>,
+        _: &[&(dyn std::any::Any + Send)],
+    ) {
+    }
+}
+
+/// #1913: ASCII's temporal history in two panels is one history each. The
+/// styles are the renderer's, shared by its views, so a style's state from
+/// frame to frame trades per view as the panels' targets do
+/// (`StylePass::swap_view`), and each view numbers its own frames. Each
+/// panel's frames, under a wobbling camera that history holds still, are
+/// then the frames that camera draws alone, byte for byte. Before, the
+/// panels took turns with one history: neither followed on from its own
+/// last frame, and both flickered as with history off.
+#[test]
+fn ascii_keeps_one_history_a_panel() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut world = FlintWorld::new();
+    let cube = world.spawn("cube").unwrap();
+    let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());
+    let mut transform = toml::Table::new();
+    transform.insert("rotation".into(), vec3([20.0, 35.0, 0.0]));
+    world
+        .set_component(cube, "transform", transform.into())
+        .unwrap();
+    let mut bounds = toml::Table::new();
+    bounds.insert("min".into(), vec3([-1.0, -1.0, -1.0]));
+    bounds.insert("max".into(), vec3([1.0, 1.0, 1.0]));
+    world.set_component(cube, "bounds", bounds.into()).unwrap();
+
+    const FRAMES: usize = 12;
+    let camera = |i: usize| {
+        let mut camera = Camera::default();
+        let wobble = if i.is_multiple_of(2) { 0.0 } else { WOBBLE };
+        camera.target.x += wobble;
+        camera.target.y += wobble;
+        camera
+    };
+    let renderer = |composer: Option<Box<dyn flint_render::view_composer::ViewComposer>>| {
+        let mut renderer = SceneRenderer::new_headless(
+            gpu.device,
+            gpu.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                composer,
+                ..Default::default()
+            },
+        );
+        let mut config = renderer.post_process_config().clone();
+        config.styles.set_enabled("ascii", true);
+        config.styles.set_option("ascii", "temporal", "on");
+        renderer.set_post_process_config(config);
+        renderer.ensure_style_resources(gpu.device);
+        renderer
+    };
+    let inputs = flint_render::FrameInputs::default();
+
+    // Each camera drawn alone, frame after frame
+    let alone = |of: &dyn Fn(usize) -> Camera| -> Vec<Vec<u8>> {
+        let mut renderer = renderer(None);
+        (0..FRAMES)
+            .map(|i| {
+                renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
+                renderer.render_to(
+                    gpu.device,
+                    gpu.queue,
+                    &gpu.depth_view,
+                    &of(i),
+                    &gpu.color_view,
+                );
+                let _ = flint_render::wait_for_gpu(gpu.device);
+                gpu.pixels()
+            })
+            .collect()
+    };
+    let left_alone = alone(&camera);
+    let right_alone = alone(&|i| right_of(&camera(i)));
+    assert_ne!(
+        left_alone[1], right_alone[1],
+        "the two cameras see the same picture; the bench tests nothing"
+    );
+
+    // The two as panels of one frame
+    let pictures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut panels = renderer(Some(Box::new(TwoPanels {
+        cameras: Vec::new(),
+        pictures: pictures.clone(),
+    })));
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for i in 0..FRAMES {
+        panels.prepare(gpu.device, gpu.queue, &world, &inputs);
+        panels.render_frame_to(
+            gpu.device,
+            gpu.queue,
+            &gpu.depth_view,
+            &camera(i),
+            &gpu.color_view,
+            Some(&world),
+        );
+        let _ = flint_render::wait_for_gpu(gpu.device);
+        let pictures = pictures.lock().unwrap();
+        assert_eq!(pictures.len(), 2, "each view's picture is made once");
+        left.push(read_pixels(gpu.device, gpu.queue, &pictures[0], SIZE));
+        right.push(read_pixels(gpu.device, gpu.queue, &pictures[1], SIZE));
+    }
+    assert_eq!(panels.view_submissions(), 2);
+    let cells = |a: &[Vec<u8>], b: &[Vec<u8>]| -> Vec<usize> {
+        a.iter().zip(b).map(|(a, b)| changed_cells(a, b)).collect()
+    };
+    eprintln!(
+        "cells unlike the camera alone, by frame: left {:?}, right {:?}",
+        cells(&left, &left_alone),
+        cells(&right, &right_alone)
+    );
+    for i in 0..FRAMES {
+        assert!(
+            left[i] == left_alone[i],
+            "frame {i}: the left panel differs from its camera alone ({} cells)",
+            changed_cells(&left[i], &left_alone[i])
+        );
+        assert!(
+            right[i] == right_alone[i],
+            "frame {i}: the right panel differs from its camera alone ({} cells)",
+            changed_cells(&right[i], &right_alone[i])
+        );
+    }
+}
+
 /// Each 8 px cell's mean RGB, row by row.
 fn cell_means(frame: &[u8]) -> Vec<[f32; 3]> {
     let n = SIZE as usize / 8;
@@ -1308,7 +1490,7 @@ fn reprojected_history_reads_the_past_of_the_surface_now_in_the_cell() {
                     &camera,
                     &gpu.color_view,
                 );
-                let _ = flint_render::wait_for_gpu(&gpu.device);
+                let _ = flint_render::wait_for_gpu(gpu.device);
                 gpu.pixels()
             })
             .collect()
@@ -1417,7 +1599,7 @@ fn the_callers_depth_view_makes_no_bind_groups_a_frame() {
             &Camera::default(),
             &gpu.color_view,
         );
-        let _ = flint_render::wait_for_gpu(&gpu.device);
+        let _ = flint_render::wait_for_gpu(gpu.device);
         gpu.pixels()
     };
     let per_frame = |renderer: &mut SceneRenderer, depth: flint_render::DepthTarget<'_>| {

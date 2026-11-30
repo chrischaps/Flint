@@ -129,6 +129,16 @@ impl StyleMaskState {
     pub(crate) fn swap_passes(&mut self, other: &mut StylePasses) {
         std::mem::swap(&mut self.passes, other);
     }
+
+    /// Pass each `grid = "local"` variant's frame through `held` (#544):
+    /// the matrix a motion hold draws its root with, so a held prop's own
+    /// strokes stay on it (`StyleIds::hold_local_frames`).
+    pub(crate) fn hold_local_frames(
+        &mut self,
+        held: impl FnMut(EntityId, [[f32; 4]; 4]) -> [[f32; 4]; 4],
+    ) {
+        self.ids.hold_local_frames(held);
+    }
 }
 
 impl SceneRenderer {
