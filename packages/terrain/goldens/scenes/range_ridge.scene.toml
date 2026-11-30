@@ -56,7 +56,7 @@ archetype = "terrain"
 [entities.range_0_0.transform]
 position = [-3072, 0, -3072]
 [entities.range_0_0.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [0, 0]
 load_radius = 600.0
 lod_distance = 160.0
@@ -66,7 +66,7 @@ archetype = "terrain"
 [entities.range_1_0.transform]
 position = [-3072, 0, -3072]
 [entities.range_1_0.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [1, 0]
 load_radius = 600.0
 lod_distance = 160.0
@@ -76,7 +76,7 @@ archetype = "terrain"
 [entities.range_2_0.transform]
 position = [-3072, 0, -3072]
 [entities.range_2_0.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [2, 0]
 load_radius = 600.0
 lod_distance = 160.0
@@ -86,7 +86,7 @@ archetype = "terrain"
 [entities.range_0_1.transform]
 position = [-3072, 0, -3072]
 [entities.range_0_1.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [0, 1]
 load_radius = 600.0
 lod_distance = 160.0
@@ -96,7 +96,7 @@ archetype = "terrain"
 [entities.range_1_1.transform]
 position = [-3072, 0, -3072]
 [entities.range_1_1.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [1, 1]
 load_radius = 600.0
 lod_distance = 160.0
@@ -106,7 +106,7 @@ archetype = "terrain"
 [entities.range_2_1.transform]
 position = [-3072, 0, -3072]
 [entities.range_2_1.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [2, 1]
 load_radius = 600.0
 lod_distance = 160.0
@@ -116,7 +116,7 @@ archetype = "terrain"
 [entities.range_0_2.transform]
 position = [-3072, 0, -3072]
 [entities.range_0_2.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [0, 2]
 load_radius = 600.0
 lod_distance = 160.0
@@ -126,7 +126,7 @@ archetype = "terrain"
 [entities.range_1_2.transform]
 position = [-3072, 0, -3072]
 [entities.range_1_2.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [1, 2]
 load_radius = 600.0
 lod_distance = 160.0
@@ -136,7 +136,7 @@ archetype = "terrain"
 [entities.range_2_2.transform]
 position = [-3072, 0, -3072]
 [entities.range_2_2.terrain]
-spec = "../../examples/range/range.terrain.toml"
+spec = "../../../terrain/examples/range/range.terrain.toml"
 tile = [2, 2]
 load_radius = 600.0
 lod_distance = 160.0
@@ -146,7 +146,7 @@ archetype = "terrain"
 [entities.peaks.transform]
 position = [-18000, -150, -18000]
 [entities.peaks.terrain]
-spec = "../../examples/range/peaks.terrain.toml"
+spec = "../../../terrain/examples/range/peaks.terrain.toml"
 far = true
 far_blend = 1500.0
 lod_distance = 2000.0
