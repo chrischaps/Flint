@@ -1135,14 +1135,11 @@ impl PlayerApp {
         {
             Ok(path) => match flint_render::open_image(&path) {
                 Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
                     // Premultiplied in display values, as the HUD blends
-                    // (#958)
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        rgba.as_raw(),
-                    );
+                    // (#958), and within egui's texture side (#1838)
+                    let max_side = self.hud.egui_ctx.input(|i| i.max_texture_side);
+                    let color_image =
+                        super::hud_render::sprite_image(name, img.to_rgba8(), max_side);
                     let tex_handle = self.hud.egui_ctx.load_texture(
                         name,
                         color_image,
