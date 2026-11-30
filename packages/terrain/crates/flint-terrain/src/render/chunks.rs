@@ -122,6 +122,11 @@ pub(crate) struct TerrainRenderer {
     /// The entity the loaded terrain belongs to, so a `style_mask` on it
     /// masks the chunks (#310). Set by `TerrainFeature::set_entity`.
     pub(crate) entity: Option<flint_core::EntityId>,
+    /// A far ring (#1890): its layers' colours are loaded with their mips
+    /// (seen from kilometres off, a single level sparkles), and it casts
+    /// no shadow. Every other terrain is drawn as before. Set from
+    /// `TerrainFeature::set_far` by the next put.
+    pub(crate) far: bool,
     /// Each distinct triangle list among the chunks, kept once (a terrain's
     /// chunks share one: the same grid, raised differently), with its edges
     /// as a line list once a wireframe view has asked (#1692). A chunk's
@@ -224,7 +229,11 @@ impl TerrainRenderer {
         for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
             if !layer_path.is_empty() {
                 if let Some(path) = find("terrain layer texture", layer_path) {
-                    let _ = tc.load_file(device, queue, name, &path);
+                    let _ = if self.far {
+                        tc.load_file_mipmapped(device, queue, name, &path)
+                    } else {
+                        tc.load_file(device, queue, name, &path)
+                    };
                 }
             }
         }

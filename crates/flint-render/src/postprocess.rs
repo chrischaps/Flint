@@ -378,6 +378,10 @@ pub struct SsaoUniforms {
     /// Hemisphere sample count (rides the former padding slot — layout
     /// unchanged). The shader treats out-of-range as the full 64.
     pub sample_count: f32,
+    /// View depth past which no occlusion is looked for (#1890,
+    /// `ssao_max_distance`); 0 is none.
+    pub max_distance: f32,
+    pub _pad: [f32; 3],
 }
 
 /// Uniform data for the SSAO blur pass.
@@ -2068,6 +2072,8 @@ impl PostProcessPipeline {
             near: camera.near,
             far: camera.far,
             sample_count: config.ssao_samples.clamp(1, SSAO_KERNEL_SIZE as u32) as f32,
+            max_distance: config.ssao_max_distance.max(0.0),
+            _pad: [0.0; 3],
         };
         queue.write_buffer_counted(
             &self.ssao_uniform_buffer,

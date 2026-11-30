@@ -18,6 +18,11 @@ struct SsaoUniforms {
     // Rides the former padding slot; out-of-range (incl. a zeroed stale
     // uniform) falls back to the full 64-sample kernel, the pre-lever path.
     sample_count: f32,
+    // Past this view depth no occlusion is looked for (#1890); 0 is none
+    max_distance: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 };
 
 @group(0) @binding(0)
@@ -71,6 +76,11 @@ fn fs_ssao(in: VsOut) -> @location(0) f32 {
     }
 
     let frag_pos = view_pos_from_depth(uv, depth);
+    // Past `ssao_max_distance`, as the sky (#1890): a far ring's snow 15 km
+    // off, where the radius is far under a pixel
+    if (params.max_distance > 0.0 && -frag_pos.z > params.max_distance) {
+        return 1.0;
+    }
 
     // Reconstruct normal from depth via finite differences
     let depth_r = textureSampleLevel(depth_texture, depth_sampler, uv + vec2<f32>(texel.x, 0.0), 0.0).r;
