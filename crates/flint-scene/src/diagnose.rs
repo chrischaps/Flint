@@ -425,6 +425,24 @@ pub fn unlisted_fields(scene: &SceneFile, in_use: &flint_core::package::InUse) -
             }
         }
     }
+    // A field of a scene table a left-out package gives its meaning (#1915:
+    // invert's `[post_process.styles.invert]`), once an entry
+    let tables = scene.scene_tables();
+    for package in &in_use.left_out {
+        for entry in package.provides.of(Kind::Field) {
+            let Some((table, field)) = flint_core::package::field_of(entry) else {
+                continue;
+            };
+            if flint_core::package::table_writes_field(entry, &tables) {
+                found.push(
+                    in_use
+                        .unlisted(Kind::Field, entry, &package.name)
+                        .table(table)
+                        .field(field.trim_end_matches(".*")),
+                );
+            }
+        }
+    }
     found
 }
 

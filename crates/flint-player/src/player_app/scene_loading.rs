@@ -32,7 +32,7 @@ pub fn load_user_styles(scene_path: &str) -> flint_render::stylize::StyleRegistr
 pub fn load_user_styles_in(
     scope: &flint_core::project::AssetScope,
 ) -> flint_render::stylize::StyleRegistry {
-    let (styles, messages) = flint_render::stylize::StyleRegistry::new().for_scene(scope);
+    let (styles, messages) = crate::packages::base_styles(None).for_scene(scope);
     for message in messages {
         tracing::warn!("{message}");
     }
@@ -75,7 +75,7 @@ pub fn scene_post_process_in(
 /// surface as the chunks' triangles with no seams. The terrain package's
 /// rebake (#1697) makes it again the same way: `SurfaceGrid::of_ground`.
 pub(super) fn terrain_surface(
-    ground: &flint_geometry::ground::SceneGround,
+    ground: &flint_geometry::ground::GroundTile,
 ) -> flint_package::surfaces::SurfaceGrid {
     flint_package::surfaces::SurfaceGrid::of_ground(ground)
 }

@@ -74,11 +74,17 @@ pub(crate) fn uses(without: &Without, world: &FlintWorld, tables: &toml::Table) 
         .iter()
         .filter(|c| !world.entities_with_component(c).is_empty())
         .map(|c| c.to_string());
-    let fields = without
-        .fields
-        .iter()
-        .filter(|entry| fields_written(entry, world))
-        .map(|entry| entry.to_string());
+    // A component's (`terrain.grass.*`) or a scene table's
+    // (`post_process.styles.invert`, a style package's table, #1915)
+    let fields = without.fields.iter().filter_map(|entry| {
+        if fields_written(entry, world) {
+            Some(entry.to_string())
+        } else if flint_core::package::table_writes_field(entry, tables) {
+            Some(format!("[{entry}]"))
+        } else {
+            None
+        }
+    });
     let scene_tables = without
         .scene_tables
         .iter()

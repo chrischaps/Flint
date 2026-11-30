@@ -297,8 +297,14 @@ impl StylesEditor {
                         "Runs on the finished picture at output resolution, before FXAA"
                     }
                 });
-                // A game binary's own Rust style (#419)
-                if self.styles.is_game_style(style.name) {
+                // A style package's (ADR 0143, #1915): which one
+                if let Some(package) = self.styles.package_of(style.name) {
+                    ui.weak(package).on_hover_text(format!(
+                        "The `{package}` package's style: a game leaves it out with \
+                         `{package} = false` under [packages]"
+                    ));
+                } else if self.styles.is_game_style(style.name) {
+                    // A game binary's own Rust style (#419)
                     ui.weak("game").on_hover_text(
                         "Written in Rust by this game and registered with \
                          StyleRegistry::register; not part of the engine",
@@ -1459,7 +1465,7 @@ mod tests {
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled("watercolor", true);
         pp.styles.set_enabled("ascii", true);
-        pp.styles.set_enabled("invert", true);
+        pp.styles.set_enabled("palette", true);
         let styles = StyleRegistry::new();
         let names = |pp: &PostProcessConfig| -> Vec<&str> {
             chain_of(StyleStage::Display, pp, &styles)
@@ -1467,7 +1473,7 @@ mod tests {
                 .map(|(d, _)| d.name)
                 .collect()
         };
-        assert_eq!(names(&pp), ["watercolor", "ascii", "invert"]);
+        assert_eq!(names(&pp), ["watercolor", "ascii", "palette"]);
         let text = drawn_text(&mut StylesEditor::default(), &mut pp, None);
         assert!(text.contains(&"Display chain:".to_string()), "{text:?}");
         assert!(!text.iter().any(|t| t == "HDR chain:"), "nothing on in HDR");
@@ -1475,15 +1481,15 @@ mod tests {
         // ASCII before watercolor: the two swap orders
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 1);
-        assert_eq!(names(&pp), ["ascii", "watercolor", "invert"]);
+        assert_eq!(names(&pp), ["ascii", "watercolor", "palette"]);
         assert_eq!(pp.styles.order("ascii"), Some(1.0));
         assert_eq!(pp.styles.order("watercolor"), Some(2.0));
         // A tie still moves
-        pp.styles.set_order("invert", Some(2.0));
-        assert_eq!(names(&pp), ["ascii", "watercolor", "invert"]);
+        pp.styles.set_order("palette", Some(2.0));
+        assert_eq!(names(&pp), ["ascii", "watercolor", "palette"]);
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 2);
-        assert_eq!(names(&pp), ["ascii", "invert", "watercolor"]);
+        assert_eq!(names(&pp), ["ascii", "palette", "watercolor"]);
     }
 
     /// A scene's `[post_process.styles]` as a fresh load reads it.

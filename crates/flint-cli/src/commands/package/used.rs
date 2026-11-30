@@ -150,6 +150,15 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                     add(Kind::SceneTable, key, file, &mut found);
                 }
             }
+            // A field of a scene table another package gives its meaning:
+            // a style package's `[post_process.styles.<style>]` (#1915)
+            for p in &packages.packages {
+                for entry in p.provides.of(Kind::Field) {
+                    if flint_core::package::table_writes_field(entry, &doc) {
+                        add(Kind::Field, entry, file, &mut found);
+                    }
+                }
+            }
         }
         if let Some(entities) = doc.get("entities").and_then(|e| e.as_table()) {
             for entity in entities.values().filter_map(|e| e.as_table()) {
@@ -602,6 +611,7 @@ mod tests {
                 "audio",
                 "flipbook",
                 "grass",
+                "invert",
                 "ocean",
                 "panels",
                 "particles",
@@ -629,6 +639,7 @@ mod tests {
                 "first-person",
                 "flipbook",
                 "grass",
+                "invert",
                 "ocean",
                 "panels",
                 "particles",
@@ -683,6 +694,7 @@ mod tests {
                 "first-person",
                 "flipbook",
                 "grass",
+                "invert",
                 "ocean",
                 "panels",
                 "particles",

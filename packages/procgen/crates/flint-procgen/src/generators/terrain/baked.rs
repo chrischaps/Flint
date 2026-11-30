@@ -338,7 +338,8 @@ pub fn param_schema() -> Json {
                 "depth": { "type": "number", "exclusiveMinimum": 0.0, "default": 256.0, "description": "Metres deep (z)" },
                 "height_scale": { "type": "number", "minimum": 0.0, "default": 50.0, "description": "Metres from height 0 to height 1; also how steep the splat rules' slopes are" },
                 "resolution": { "type": "integer", "minimum": 2, "maximum": MAX_RESOLUTION, "default": 256, "description": "Texels a side of both maps" },
-                "chunk_resolution": { "type": "integer", "minimum": 1, "default": 64, "description": "Quads a side of each mesh chunk the runtime builds; not read by the bake" }
+                "chunk_resolution": { "type": "integer", "minimum": 1, "default": 64, "description": "Quads a side of each mesh chunk the runtime builds; not read by the bake" },
+                "tiles": { "type": "integer", "minimum": 2, "description": "A range cut in tiles (#1888): the maps are baked whole, then cut tiles x tiles, each a terrain whose component names its place (`tile = [column, row]`); tiles share their edge's samples, so `resolution - 1` must divide by it. Unset: one terrain" }
             })),
             "height_layers": {
                 "type": "array",

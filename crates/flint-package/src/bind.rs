@@ -23,7 +23,7 @@ use flint_ecs::FlintWorld;
 /// The scene's ground, and what it is at a point (#1819): a package reads
 /// it from its fixed step as `ctx.resources.get::<SceneGround>()` and asks
 /// [`SceneGround::at`] for the height, normal and layer weights there.
-pub use flint_geometry::ground::{GroundPoint, SceneGround, SplatWeights};
+pub use flint_geometry::ground::{GroundPoint, GroundTile, SceneGround, SplatWeights};
 use flint_render::BoundScene;
 
 /// What a binder is lent: the renderer the scene was just bound into, the

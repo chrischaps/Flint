@@ -7,9 +7,9 @@
 //! is the same `#[repr(C)]` type the simulation packs — no per-crate copy.
 //!
 //! flint-render's `particle_pipeline.rs` until #1738, moved whole: the same
-//! WGSL (the core's fog veil texel in front of `particle_shader.wgsl`,
-//! [`source`]), the same states, so the pixels are the same. Every object
-//! is made through the kernel's counted calls (#1091).
+//! states, so the pixels are the same. Its veils are the core's stages over
+//! the shader's two answers ([`source`], #1914). Every object is made
+//! through the kernel's counted calls (#1091).
 
 use bytemuck::{Pod, Zeroable};
 use flint_render::gpu_counts::{CountedDevice, CountedQueue};
@@ -18,12 +18,15 @@ use std::sync::Arc;
 
 pub use crate::frame::{ParticleBlendMode, ParticleInstance};
 
-/// The particles' WGSL: the core's fog veil texel (`wgsl::FOG_VEIL`, ADR
-/// 0141 section 7) and the package's own stages, the bytes flint-render's
-/// `wgsl!("fog_veil.wgsl", "particle_shader.wgsl")` made.
+/// The particles' WGSL: the style frame's veil stages (`wgsl::COVERAGE`
+/// over `wgsl::FOG_VEIL`'s texels, ADR 0141 section 7, #1914) and the
+/// package's own shader, which draws the particles and answers the veils'
+/// two questions (`coverage_of`, `light_coverage_of`), with no veil stage
+/// of its own.
 pub fn source() -> String {
     flint_render::wgsl::compose(&[
         flint_render::wgsl::FOG_VEIL,
+        flint_render::wgsl::COVERAGE,
         include_str!("particle_shader.wgsl"),
     ])
 }
@@ -418,7 +421,7 @@ impl VeilPipelines {
             ),
             style_additive: make(
                 "Style Veil Additive Particle Pipeline",
-                "fs_veil_additive",
+                "fs_veil_light",
                 targets::style_veil(),
             ),
         }
@@ -500,8 +503,8 @@ pub(crate) fn sort_particle_draws(draws: &mut [ParticleDrawCall]) {
 mod tests {
     use super::*;
 
-    /// The shader parses and validates as one module, its fog veil texel
-    /// the core's (was flint-render's `particle_shader_wgsl_parses_and_validates`).
+    /// The shader parses and validates as one module, its veils' stages and
+    /// texels the core's (was flint-render's `particle_shader_wgsl_parses_and_validates`).
     #[test]
     fn the_shader_parses_and_validates() {
         let source = source();
@@ -515,16 +518,53 @@ mod tests {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
     }
 
-    /// The module is the bytes flint-render built before #1738, the fog
-    /// veil's texel and the stages each with a newline after it: the same
-    /// WGSL, so the same pipelines and pixels.
+    /// The veils' four stages are the core's (#1914): the module has them,
+    /// from `wgsl::COVERAGE`, and the package's shader declares none, only
+    /// the answers they read. Each blend mode's stage is the shader's own.
     #[test]
-    fn the_module_is_the_texel_then_the_stages() {
-        let expected = format!(
-            "{}\n{}\n",
-            flint_render::wgsl::FOG_VEIL,
-            include_str!("particle_shader.wgsl")
+    fn the_veils_are_the_cores_stages_over_the_shaders_answers() {
+        let source = source();
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let stages: Vec<&str> = module
+            .entry_points
+            .iter()
+            .filter(|e| e.stage == naga::ShaderStage::Fragment)
+            .map(|e| e.name.as_str())
+            .collect();
+        let veils = [
+            "fs_veil",
+            "fs_veil_light",
+            "fs_fog_veil",
+            "fs_fog_veil_light",
+        ];
+        for stage in veils {
+            assert!(stages.contains(&stage), "{stage} missing: {stages:?}");
+        }
+        for mode in [
+            ParticleBlendMode::Alpha,
+            ParticleBlendMode::Additive,
+            ParticleBlendMode::Premultiplied,
+            ParticleBlendMode::Multiply,
+        ] {
+            assert!(stages.contains(&fragment_entry(mode)), "{mode:?}");
+        }
+        let own = include_str!("particle_shader.wgsl");
+        for stage in veils {
+            assert!(
+                !own.contains(&format!("fn {stage}(")),
+                "particle_shader.wgsl declares {stage}: it answers \
+                 `coverage_of` / `light_coverage_of` and the core draws the veils"
+            );
+        }
+        assert!(own.contains("fn coverage_of(") && own.contains("fn light_coverage_of("));
+        assert_eq!(
+            source,
+            format!(
+                "{}\n{}\n{own}\n",
+                flint_render::wgsl::FOG_VEIL,
+                flint_render::wgsl::COVERAGE
+            )
         );
-        assert_eq!(source(), expected);
     }
 }

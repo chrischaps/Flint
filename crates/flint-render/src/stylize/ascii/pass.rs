@@ -882,6 +882,11 @@ impl StylePass for Ascii {
         true
     }
 
+    /// Each view keeps its own history and its own sized textures (#1913)
+    fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
+        crate::stylize::swap_view_state(view, |theirs: &mut AsciiView| theirs.swap(self));
+    }
+
     /// Its edge cells and their history, tone statistics, variant cells,
     /// snap owners and dissolve state, which it holds itself (#1161)
     fn held_targets(&self) -> Option<&crate::stylize::HeldTargets> {

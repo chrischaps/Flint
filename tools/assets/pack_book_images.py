@@ -1,6 +1,7 @@
-"""Pack the book's PNGs smaller with the same pixels (#1276, ADR 0122).
+"""Pack the book's PNGs, and the goldens, smaller with the same pixels (#1276, #1918, ADR 0122).
 
     python tools/assets/pack_book_images.py                 # every tracked PNG under docs/
+    python tools/assets/pack_book_images.py --goldens       # every tracked golden render (#1918)
     python tools/assets/pack_book_images.py docs/book/src/images/x.png
     python tools/assets/pack_book_images.py --dry-run
 
@@ -24,7 +25,12 @@ palette by eye (`quantize(colors=128)`, as most of the book's sheets are) or
 to JPEG; that is a choice about the picture, made per image.
 
 `scripts/size-check.py` refuses a PNG under `docs/` that still carries alpha
-(unless `ALPHA_EXCEPTIONS` names it) and points here.
+(unless `ALPHA_EXCEPTIONS` names it) and points here, and so it does a
+golden render (`crates/flint-cli/tests/golden/`, `packages/<name>/goldens/`,
+#1918). A golden is compared as RGBA (`flint goldens` reads both sides
+`to_rgba8()`), so its packed file is the same golden; since #1918
+`--bless` writes one packed already (RGB, best zlib), and this is for one
+written before, or by hand. A golden never goes to a lossy palette.
 
 Needs Pillow (`tools/requirements.txt`).
 """
@@ -100,9 +106,13 @@ def pack(path: Path) -> tuple[bytes, bytes, str]:
     return data, data, "already packed"
 
 
-def tracked_pngs() -> list[Path]:
+BOOK = ["docs/*.png"]
+GOLDENS = ["crates/flint-cli/tests/golden/*.png", "packages/*/goldens/*.png"]
+
+
+def tracked_pngs(globs: list[str]) -> list[Path]:
     out = subprocess.run(
-        ["git", "ls-files", "-z", "--", "docs/*.png"], capture_output=True, check=True
+        ["git", "ls-files", "-z", "--", *globs], capture_output=True, check=True
     ).stdout.decode("utf-8")
     return [Path(p) for p in sorted(out.split("\0")) if p and Path(p).is_file()]
 
@@ -110,9 +120,13 @@ def tracked_pngs() -> list[Path]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("paths", nargs="*", type=Path, help="PNGs to pack (default: every tracked PNG under docs/)")
+    ap.add_argument(
+        "--goldens", action="store_true",
+        help="every tracked golden render instead (crates/flint-cli/tests/golden/, packages/*/goldens/)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="say what would change, write nothing")
     args = ap.parse_args()
-    paths = args.paths or tracked_pngs()
+    paths = args.paths or tracked_pngs(GOLDENS if args.goldens else BOOK)
     total_old = total_new = changed = 0
     for p in paths:
         before, after, note = pack(p)

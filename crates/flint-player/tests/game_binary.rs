@@ -34,7 +34,7 @@ fn a_game_binary_without_a_listed_package_names_flint_build() {
     let listed =
         "[packages]\nliving = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
          particles = false\nphysics = false\nrig = false\nterrain = false\nfirst-person = false\naudio = false\n\
-         panels = false\nsprite = false";
+         panels = false\nsprite = false\ngrass = false\nocean = false\ninvert = false";
     let scene = project(&dir.join("listed"), listed);
 
     // The resolver's answer handed over, as cave_game does
@@ -62,7 +62,7 @@ fn a_game_binary_without_a_listed_package_names_flint_build() {
         &dir.join("kernel"),
         "[packages]\ndebug-hud = false\nprocgen = false\nanimation = false\nflipbook = false\n\
          particles = false\nphysics = false\nrig = false\nterrain = false\nfirst-person = false\naudio = false\n\
-         panels = false\nsprite = false",
+         panels = false\nsprite = false\ngrass = false\nocean = false\ninvert = false",
     );
     assert_eq!(app(&kernel).unbuilt_packages(), None);
     assert_eq!(

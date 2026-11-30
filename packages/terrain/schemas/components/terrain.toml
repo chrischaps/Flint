@@ -8,6 +8,7 @@ description = "Heightmap-based terrain with splat-map texture blending: from a r
 # the grass package's part (`packages/grass/schemas/with/terrain/`, #1863).
 [component.terrain.fields]
 spec = { type = "asset", kind = "files", description = "The .terrain.toml the terrain is made from: baked at load (cached), its [geometry] and [textures] the terrain's (its [grass] the grass package's), a key written here winning; saving it while the game runs rebakes the terrain (#1697)" }
+tile = { type = "array", element = "i32", description = "[column, row]: this terrain is that tile of its recipe's range, a recipe whose [geometry] says tiles = n (#1888). The range is baked whole and cut n x n; each tile shares its edge's samples with its neighbours, and stands where the transform puts the range's first corner plus its column's widths and its row's depths, so every tile of a range names the same transform. Takes no heightmap or splat_map" }
 seed = { type = "i64", description = "The seed the recipe bakes at; the spec's [seed] value without it" }
 heightmap = { type = "asset", kind = "files", description = "Path to grayscale heightmap PNG; with a spec, used in place of the bake's" }
 width = { type = "f32", description = "World X extent in units (the spec's, else 256)" }
@@ -15,6 +16,8 @@ depth = { type = "f32", description = "World Z extent in units (the spec's, else
 height_scale = { type = "f32", description = "Maximum Y height, heightmap 1.0 maps to this (the spec's, else 50)" }
 chunk_resolution = { type = "i32", description = "Quads per chunk edge (the spec's, else 64)" }
 lod_distance = { type = "f32", description = "Distance LOD (#1822): metres from the camera within which a chunk draws every vertex; out to twice that it draws every second, past that every fourth, with skirts so no seam opens; the switches scale with the quality key lod_scale, and a chunk keeps its level until the camera is 1/16 of this past a switch (#1861). 0 draws every chunk whole (default 0)" }
+far = { type = "bool", description = "A far ring (#1890): a terrain that is only seen, the mountains past the playable ground. It has no collider and is no one's ground (no terrain_height, no grass), places none of its recipe's scatter and casts no shadow; it is drawn as one mesh with a hole where the scene's other terrains are, stitched to their border, its heights rising from the border's to its own over far_blend. lod_distance then measures from the playable ground: every sample within it, every second to twice it, every fourth to four times, every eighth past (default false)" }
+far_blend = { type = "f32", description = "A far ring's metres from the playable ground's border over which its heights rise from the border's to its recipe's, eased (default 1000)" }
 texture_tile = { type = "f32", description = "UV tiling factor for layer textures (the spec's, else 16)" }
 splat_map = { type = "asset", kind = "files", description = "Path to RGBA splat map PNG; with a spec, used in place of the bake's" }
 layer0_texture = { type = "asset", kind = "files", description = "Texture for splat R channel, e.g. grass (the spec's, else none)" }

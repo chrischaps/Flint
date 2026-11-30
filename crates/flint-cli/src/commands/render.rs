@@ -77,7 +77,7 @@ use still::*;
 /// `--list-styles [--json]`: the registry as text or JSON, with the user
 /// styles beside the scene when one is given.
 fn list_styles(args: &RenderArgs) -> Result<()> {
-    use flint_render::stylize::{catalog, StyleRegistry};
+    use flint_render::stylize::catalog;
     // The scene's user styles, and its palettes and fonts as choices (#322)
     // found from the scene's project by the one asset search (ADR 0114);
     // with no scene, from the working directory
@@ -85,7 +85,8 @@ fn list_styles(args: &RenderArgs) -> Result<()> {
         true => flint_core::project::AssetScope::for_dir(Path::new(".")),
         false => flint_core::project::AssetScope::for_scene(Path::new(&args.scene)),
     };
-    let mut styles = StyleRegistry::new();
+    let mut styles =
+        crate::base_styles_for((!args.scene.is_empty()).then(|| Path::new(&args.scene)));
     if !args.scene.is_empty() {
         for message in styles.load_for(&assets) {
             eprintln!("warning: {message}");
@@ -330,7 +331,10 @@ pub(super) fn render(
     // The scene's project, found once: its user styles, looks, palettes,
     // glyph sets and papers are all searched from it (ADR 0114). Its binding
     // registers the user styles, and every renderer binds it (#739)
-    let binding = flint_render::SceneBinding::for_scene(Path::new(&args.scene));
+    let binding = flint_render::SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(Path::new(&args.scene)),
+        &crate::base_styles_for(Some(Path::new(&args.scene))),
+    );
     for message in binding.style_messages() {
         eprintln!("warning: {message}");
     }
@@ -766,12 +770,21 @@ fn bind_capture_scene(
         },
     );
     if let Some(terrain) = &terrain {
-        say!(
-            "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
-            terrain.heightmap.width,
-            terrain.heightmap.depth,
-            terrain.chunks
-        );
+        let first = terrain.first();
+        match terrain.tiles.len() {
+            1 => say!(
+                "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                first.chunks
+            ),
+            n => say!(
+                "[terrain] Loaded {n} terrains: {}x{} heightmaps, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                terrain.chunks()
+            ),
+        }
     }
 
     // CLI overrides win over scene-authored values

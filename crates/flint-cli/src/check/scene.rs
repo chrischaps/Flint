@@ -133,8 +133,7 @@ impl Memo {
             .entry(scene_dir.to_path_buf())
             .or_insert_with(|| {
                 let scope = flint_core::project::AssetScope::for_dir(scene_dir);
-                let (styles, messages) =
-                    flint_render::stylize::StyleRegistry::new().for_scene(&scope);
+                let (styles, messages) = crate::base_styles().for_scene(&scope);
                 (styles, Some(messages))
             })
             .0

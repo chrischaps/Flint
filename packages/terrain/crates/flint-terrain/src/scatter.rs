@@ -130,6 +130,39 @@ fn cell_draws(rule_seed: u64, column: u32, row: u32) -> Draws {
     Draws(mix.next_u64())
 }
 
+/// What a range's rules place on one tile of it (#1888): every placement
+/// over the whole range, as a terrain of its own made from the recipe would
+/// make them, kept where it lies on the tile. A placement on a border is
+/// the tile's past it only on the range's far edges (each tile holds
+/// `[start, end)` of x and z, the last ones the end too), so no tree stands
+/// on two tiles and none is two trees. Positions stay in the range's frame,
+/// the tiles' entity's transform. A tile places at most what
+/// [`SCATTER_LIMIT`] lets the range place, a tile's share each.
+fn tile_placements(
+    spec: &TerrainSpec,
+    recipe: &crate::source::Recipe,
+    made: &crate::source::MadeTerrain,
+    tile: &crate::tile::MadeTile,
+) -> Scattered {
+    let maps = &recipe.maps;
+    let tiles = tile.range.tiles;
+    let heights = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
+    let mut range = made.config.clone();
+    range.width *= tiles as f32;
+    range.depth *= tiles as f32;
+    let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
+    let mut all = place_up_to(spec, maps, &heights, &range, recipe.seed, limit);
+    let [c, r] = tile.range.tile;
+    let holds = |at: f32, i: u32, size: f32| {
+        let (from, to) = (i as f32 * size, (i + 1) as f32 * size);
+        at >= from && (at < to || (i + 1 == tiles && at <= to))
+    };
+    let (w, d) = (made.config.width, made.config.depth);
+    all.placements
+        .retain(|p| holds(p.position[0], c, w) && holds(p.position[2], r, d));
+    all
+}
+
 /// Every placement `spec`'s scatter rules make over `maps` (the recipe's
 /// bake, whose heights and splat the rules test) at `seed` (the bake's),
 /// on the surface `heightmap` draws at `config`'s size (the terrain's, a
@@ -141,14 +174,30 @@ pub fn place(
     config: &TerrainConfig,
     seed: u64,
 ) -> Scattered {
+    place_up_to(spec, maps, heightmap, config, seed, SCATTER_LIMIT)
+}
+
+/// [`place`] with `limit` in place of [`SCATTER_LIMIT`]: a range's, which
+/// is the limit once a tile (#1888).
+fn place_up_to(
+    spec: &TerrainSpec,
+    maps: &TerrainMaps,
+    heightmap: &Heightmap,
+    config: &TerrainConfig,
+    seed: u64,
+    limit: usize,
+) -> Scattered {
     let mut out = Scattered::default();
     // Spawned placements and cards alone count toward their own limits
     let (mut spawned, mut cards) = (0, 0);
+    let card_limit = IMPOSTOR_LIMIT.saturating_mul((limit / SCATTER_LIMIT).max(1));
     for (index, rule) in spec.scatter.iter().enumerate() {
+        // Spawned trees against `limit` (a range's, once a tile, #1888),
+        // cards alone against theirs, scaled for a range the same way
         let room = if rule.spawns() {
-            SCATTER_LIMIT - spawned
+            limit.saturating_sub(spawned)
         } else {
-            IMPOSTOR_LIMIT - cards
+            card_limit.saturating_sub(cards)
         };
         let cap = rule.max.map_or(room, |m| (m as usize).min(room));
         let kept = place_rule(
@@ -519,13 +568,16 @@ pub fn scatter_made(
     }
     flint_core::scope!("terrain::scatter");
     let start = web_time::Instant::now();
-    let scattered = place(
-        spec,
-        &recipe.maps,
-        &made.heightmap,
-        &made.config,
-        recipe.seed,
-    );
+    let scattered = match &made.tile {
+        None => place(
+            spec,
+            &recipe.maps,
+            &made.heightmap,
+            &made.config,
+            recipe.seed,
+        ),
+        Some(tile) => tile_placements(spec, recipe, made, tile),
+    };
     let models = ModelAssets::of(spec, &recipe.source.path, scene_dir);
     let spawned = spawn(
         world,

@@ -62,12 +62,16 @@ impl StyleSpec {
                 style_spec_help(styles)
             ));
         }
-        let descriptor = styles.find(name).ok_or_else(|| {
-            format!(
-                "unknown style '{name}'; registered: {} (`--style help` lists their keys)",
-                styles.names().join(", ")
-            )
-        })?;
+        let descriptor = styles
+            .find(name)
+            .ok_or_else(|| match styles.missing(name) {
+                // A package's style the game doesn't have (#1915)
+                Some(why) => format!("unknown style '{name}': {why}"),
+                None => format!(
+                    "unknown style '{name}'; registered: {} (`--style help` lists their keys)",
+                    styles.names().join(", ")
+                ),
+            })?;
         let mut parsed = StyleSpec {
             name: name.to_string(),
             enabled: true,
@@ -498,22 +502,22 @@ mod tests {
     #[test]
     fn off_turns_a_scene_style_off() {
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("invert", true);
+        config.styles.set_enabled("style_swatch", true);
         apply_style_spec(
             &mut config,
-            "invert:off",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:off",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(!config.styles.is_enabled("invert"));
+        assert!(!config.styles.is_enabled("style_swatch"));
         apply_style_spec(
             &mut config,
-            "invert:enabled=true,strength=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:enabled=true,amount=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("invert"));
-        assert_eq!(config.styles.param("invert", "strength"), Some(0.5));
+        assert!(config.styles.is_enabled("style_swatch"));
+        assert_eq!(config.styles.param("style_swatch", "amount"), Some(0.5));
     }
 
     #[test]
@@ -535,24 +539,22 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "invert:order=0,strength=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:order=0,amount=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.order("invert"), Some(0.0));
-        assert_eq!(config.styles.param("invert", "strength"), Some(0.5));
+        assert_eq!(config.styles.order("style_swatch"), Some(0.0));
+        assert_eq!(config.styles.param("style_swatch", "amount"), Some(0.5));
         apply_style_spec(
             &mut config,
             "kuwahara:order=-1",
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
         )
         .unwrap();
         assert_eq!(config.styles.order("kuwahara"), Some(-1.0));
         assert!(config.styles.is_enabled("kuwahara"));
-        assert!(
-            StyleSpec::parse("ascii:order=soon", &crate::stylize::StyleRegistry::new()).is_err()
-        );
-        assert!(style_spec_help(&crate::stylize::StyleRegistry::new()).contains("order=<n>"));
+        assert!(StyleSpec::parse("ascii:order=soon", &crate::style_swatch::registry()).is_err());
+        assert!(style_spec_help(&crate::style_swatch::registry()).contains("order=<n>"));
     }
 
     #[test]
@@ -587,33 +589,25 @@ mod tests {
     #[test]
     fn mistakes_name_what_would_have_worked() {
         let unknown =
-            StyleSpec::parse("watercolour", &crate::stylize::StyleRegistry::new()).unwrap_err();
+            StyleSpec::parse("watercolour", &crate::style_swatch::registry()).unwrap_err();
         assert!(unknown.contains("ascii"), "{unknown}");
-        let key =
-            StyleSpec::parse("ascii:size=3", &crate::stylize::StyleRegistry::new()).unwrap_err();
+        let key = StyleSpec::parse("ascii:size=3", &crate::style_swatch::registry()).unwrap_err();
         assert!(key.contains("cell=8"), "{key}");
-        let choice = StyleSpec::parse("ascii:color=purple", &crate::stylize::StyleRegistry::new())
-            .unwrap_err();
+        let choice =
+            StyleSpec::parse("ascii:color=purple", &crate::style_swatch::registry()).unwrap_err();
         assert!(choice.contains("source"), "{choice}");
         // Open lists only suggest (#318): a glyph set's own ramp, a palette file
-        assert!(
-            StyleSpec::parse("ascii:ramp=runes", &crate::stylize::StyleRegistry::new()).is_ok()
-        );
+        assert!(StyleSpec::parse("ascii:ramp=runes", &crate::style_swatch::registry()).is_ok());
         assert!(StyleSpec::parse(
             "ascii:palette=palettes/dusk.palette.toml",
-            &crate::stylize::StyleRegistry::new()
+            &crate::style_swatch::registry()
         )
         .is_ok());
-        let nan = StyleSpec::parse(
-            "invert:strength=lots",
-            &crate::stylize::StyleRegistry::new(),
-        )
-        .unwrap_err();
+        let nan = StyleSpec::parse("style_swatch:amount=lots", &crate::style_swatch::registry())
+            .unwrap_err();
         assert!(nan.contains("number"), "{nan}");
-        assert!(StyleSpec::parse("ascii:cell", &crate::stylize::StyleRegistry::new()).is_err());
-        assert!(
-            StyleSpec::parse("kuwahara:cell=3", &crate::stylize::StyleRegistry::new()).is_err()
-        );
+        assert!(StyleSpec::parse("ascii:cell", &crate::style_swatch::registry()).is_err());
+        assert!(StyleSpec::parse("kuwahara:cell=3", &crate::style_swatch::registry()).is_err());
     }
 
     #[test]

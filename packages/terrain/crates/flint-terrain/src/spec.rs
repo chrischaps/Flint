@@ -308,6 +308,20 @@ pub struct GeometryConfig {
     pub resolution: u32,
     #[serde(default = "default_64u")]
     pub chunk_resolution: u32,
+    /// A range cut in tiles (#1888): the recipe is baked whole, `width` by
+    /// `depth` at `resolution`, then cut `tiles` x `tiles`, each a terrain
+    /// of its own that names its place (`tile = [column, row]`). Tiles
+    /// share their edge's samples, so `resolution - 1` must divide by it.
+    /// Unset: one terrain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<u32>,
+}
+
+impl GeometryConfig {
+    /// The tiles a side the range is cut in: 1 for a recipe of one terrain.
+    pub fn tiles(&self) -> u32 {
+        self.tiles.unwrap_or(1).max(1)
+    }
 }
 
 impl Default for GeometryConfig {
@@ -318,6 +332,7 @@ impl Default for GeometryConfig {
             height_scale: 50.0,
             resolution: 256,
             chunk_resolution: 64,
+            tiles: None,
         }
     }
 }

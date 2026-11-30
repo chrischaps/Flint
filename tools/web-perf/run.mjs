@@ -8,7 +8,7 @@
 //          [--dpr 1,2] [--size 1920x1080] [--seconds 25] [--reads 2]
 //          [--query '&fps=native'] [--passes 'Style mask,ASCII'] [--begin auto|click] [--rounds 1]
 //          [--port 9381] [--browser chrome|firefox] [--chrome <path>] [--firefox <path>] [--prefs k=v,...] [--trace]
-//          [--save-trace] [--isolate]
+//          [--save-trace] [--isolate] [--profile <dir>]
 //
 // <site-dir> is served on 127.0.0.1 for the run; a URL is used as it is.
 // <bundle> is relative to the page (`games/<id>/<id>.flintpack` in a
@@ -24,7 +24,9 @@
 // with the scope recorder, `trunk build --features trace`) and keeps the file
 // as <out>/<label>.trace.json, summed up by scopes.mjs (#1266). --isolate
 // serves the folder cross-origin isolated (COOP + COEP), which a browser
-// needs before it gives `performance.now()` its finer step.
+// needs before it gives `performance.now()` its finer step. --profile <dir>
+// runs Firefox's own profiler over the whole run and keeps its raw profile as
+// <dir>/firefox@dpr<d>.json (#1349).
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
@@ -32,7 +34,7 @@ import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { parsePerfLine, range } from './perfline.mjs';
-import { TRACE_JS, summarizeTrace, traceLine } from './trace.mjs';
+import { TRACE_JS, TRACE_PRELOAD_JS, summarizeTrace, traceLine } from './trace.mjs';
 import { scopesLine, summarizeScopes } from './scopes.mjs';
 
 // ---- arguments -------------------------------------------------------------
@@ -48,7 +50,7 @@ for (let i = 0; i < argv.length; i++) {
 }
 const [site, bundle, sceneList] = positional;
 if (!site || !bundle || !sceneList || !flags.out) {
-  console.error('usage: node tools/web-perf/run.mjs <site-dir|url> <bundle> <scene,...> --out <dir> [--dpr 1,2] [--size 1920x1080] [--seconds 25] [--reads 2] [--query ...] [--passes ...] [--begin auto|click] [--rounds 1] [--port 9381] [--browser chrome|firefox] [--chrome <path>] [--firefox <path>] [--prefs k=v,...] [--trace] [--save-trace] [--isolate]');
+  console.error('usage: node tools/web-perf/run.mjs <site-dir|url> <bundle> <scene,...> --out <dir> [--dpr 1,2] [--size 1920x1080] [--seconds 25] [--reads 2] [--query ...] [--passes ...] [--begin auto|click] [--rounds 1] [--port 9381] [--browser chrome|firefox] [--chrome <path>] [--firefox <path>] [--prefs k=v,...] [--trace] [--save-trace] [--isolate] [--profile <dir>]');
   process.exit(2);
 }
 const outDir = resolve(flags.out);
@@ -62,6 +64,9 @@ const begin = flags.begin ?? 'auto';
 const trace = 'trace' in flags;
 const saveTrace = 'save-trace' in flags;
 const isolate = 'isolate' in flags;
+// --profile <dir>: Firefox's own profiler over the whole run, saved as
+// <dir>/firefox@dpr<d>.json when the browser shuts down (#1349, as #121 did)
+const geckoProfile = flags.profile ? resolve(flags.profile) : null;
 const extraPrefs = Object.fromEntries(
   (flags.prefs ?? '').split(',').filter(Boolean).map((kv) => {
     const [k, v = ''] = kv.split('=');
@@ -228,6 +233,8 @@ async function openChrome(dpr, css) {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Page.bringToFront');
+  // --trace starts in the page at the gate's lift, not when the driver sees it
+  if (trace) await send('Page.addScriptToEvaluateOnNewDocument', { source: TRACE_PRELOAD_JS });
   // --save-trace: the page's downloads land in a folder of the run's own
   const downloads = mkdtempSync(join(tmpdir(), 'flint-web-perf-dl-'));
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
@@ -292,10 +299,29 @@ async function openFirefox(dpr, css) {
   };
   const lines = Object.entries(prefs).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`);
   writeFileSync(join(profile, 'user.js'), lines.join('\n') + '\n');
+  // The Gecko profiler starts with the browser and writes its profile as the
+  // browser shuts down, which takes a while: close() waits for the file
+  const geckoFile = geckoProfile ? join(geckoProfile, `firefox@dpr${dpr}.json`) : null;
+  if (geckoFile) {
+    mkdirSync(geckoProfile, { recursive: true });
+    rmSync(geckoFile, { force: true });
+  }
   const firefox = spawn(firefoxPath, [
     '--remote-debugging-port', String(cdpPort), '-profile', profile, '-no-remote', '-new-instance',
     '-width', String(css[0] + 40), '-height', String(css[1] + 140),
-  ], { stdio: 'ignore' });
+  ], {
+    stdio: 'ignore',
+    env: geckoFile ? {
+      ...process.env,
+      MOZ_PROFILER_STARTUP: '1',
+      MOZ_PROFILER_STARTUP_ENTRIES: '67108864',
+      MOZ_PROFILER_STARTUP_INTERVAL: '1',
+      MOZ_PROFILER_STARTUP_FEATURES: 'js,stackwalk,cpu,markersallthreads,ipcmessages',
+      // every thread: the WebGPU work runs in the GPU process, on threads whose names vary
+      MOZ_PROFILER_STARTUP_FILTERS: '*',
+      MOZ_PROFILER_SHUTDOWN: geckoFile,
+    } : process.env,
+  });
   let failed = null;
   firefox.on('error', (e) => (failed = e));
   let ws;
@@ -344,6 +370,8 @@ async function openFirefox(dpr, css) {
   const tree = await send('browsingContext.getTree', {});
   const context = tree.result?.contexts?.[0]?.context;
   await send('browsingContext.activate', { context });
+  // --trace starts in the page at the gate's lift, not when the driver sees it
+  if (trace) await send('script.addPreloadScript', { functionDeclaration: `() => ${TRACE_PRELOAD_JS}` });
   // BiDi hands back typed values; the driver only asks for primitives
   const evaluate = async (expression, userActivation = false) => {
     const m = await send('script.evaluate', {
@@ -365,6 +393,19 @@ async function openFirefox(dpr, css) {
       await send('browser.close', {}, 5000);
       ws.close();
     } catch {}
+    if (geckoFile) {
+      // the profile is written at the end of shutdown, in pieces, with
+      // pauses between them: wait until it's whole JSON (or two minutes)
+      for (let i = 0; i < 240; i++) {
+        await sleep(500);
+        if (!existsSync(geckoFile) || (await portAnswers(cdpPort))) continue;
+        try {
+          JSON.parse(readFileSync(geckoFile, 'utf8'));
+          break;
+        } catch {}
+      }
+      console.log(existsSync(geckoFile) ? `[web-perf] Firefox profile: ${geckoFile}` : `[web-perf] no Firefox profile came (${geckoFile})`);
+    }
     firefox.kill();
     for (let i = 0; i < 40 && (await portAnswers(cdpPort)); i++) await sleep(250);
     // Firefox holds its profile (and its downloads) for a moment after it's told to go
@@ -503,6 +544,9 @@ async function playPage(browserHandle, scene, dpr, css, round = 0) {
     const t = JSON.parse((await evaluate(`JSON.stringify(window.__flintTrace ?? null)`)) ?? 'null');
     if (t) {
       result.trace = summarizeTrace(t);
+      // when Begin came, in ms from the page's start: known when the page
+      // started the trace at the lift itself (TRACE_PRELOAD_JS, #1349)
+      result.trace.gateLiftedMs = t.atLift ? Math.round(t.start) : null;
       log(`${label} trace: ${traceLine(result.trace)}`);
     }
   }

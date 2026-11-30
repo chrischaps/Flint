@@ -305,6 +305,12 @@ impl PlayerApp {
         // scene's styles in place of the last scene's (#742): the game's
         // kept, and a user style only another scene could see gone
         let scope = self.asset_scope();
+        // A style package the project's `[packages]` leaves out draws
+        // nothing (#1915): its style leaves the run's registry, and the
+        // package's left-out line says what the scene lost
+        if let Some(in_use) = self.schema_dirs.packages.as_ref() {
+            self.core.styles.leave_out_packages(|p| !in_use.is_on(p));
+        }
         let binding =
             flint_render::SceneBinding::over(scope, &self.core.styles).with_environment(env);
         for message in binding.style_messages() {

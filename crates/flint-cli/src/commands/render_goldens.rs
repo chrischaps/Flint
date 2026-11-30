@@ -970,7 +970,8 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
         let Some(packages) = packages else {
             continue;
         };
-        let uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
+        let mut uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
+        super::golden_lists::arg_uses(&case.args, packages, &mut uses);
         misplaced.extend(super::golden_lists::misplaced(
             &case.name,
             list.manifest.suite.package.as_deref(),
@@ -1439,8 +1440,7 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
             if let Some(parent) = golden.parent() {
                 std::fs::create_dir_all(parent).ok();
             }
-            got.save(&golden)
-                .with_context(|| format!("writing {}", golden.display()))?;
+            save_golden(&got, &golden).with_context(|| format!("writing {}", golden.display()))?;
             if let (Some(path), Some(text)) = (&text_golden, &got_text) {
                 std::fs::write(path, text)
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -1643,9 +1643,77 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
     Ok(())
 }
 
+/// A golden as `--bless` writes it (#1918): RGB when every pixel is opaque,
+/// as a render's are, at the encoder's best compression. A golden is read
+/// back `to_rgba8()`, so this is the render pixel for pixel, in fewer bytes
+/// than `RgbaImage::save` wrote (fast zlib, an alpha of 255 everywhere):
+/// measured at #1918, 18 to 71% of them by case (`ascii-full-dither` 157.7
+/// to 28.3 KB), within about 1% of `pack_book_images.py --goldens`, which
+/// packed all the goldens to 58% of them (29.41 to 17.14 MB). Every byte
+/// here is in every game's `engine/` (ADR 0122), and `scripts/size-check.py`
+/// refuses a golden PNG that still carries alpha.
+fn save_golden(img: &image::RgbaImage, path: &Path) -> Result<()> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    let (w, h) = img.dimensions();
+    let raw = img.as_raw();
+    let opaque = raw.chunks_exact(4).all(|p| p[3] == 255);
+    let rgb;
+    let (bytes, colour) = if opaque {
+        rgb = image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
+        (rgb.as_raw().as_slice(), ExtendedColorType::Rgb8)
+    } else {
+        (raw.as_slice(), ExtendedColorType::Rgba8)
+    };
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::Adaptive)
+        .write_image(bytes, w, h, colour)?;
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1918: a blessed golden is RGB when the render is opaque, reads back
+    /// as the same RGBA pixels, and is smaller than `RgbaImage::save`'s.
+    #[test]
+    fn a_blessed_golden_is_packed_and_reads_back_the_same_pixels() {
+        let dir = std::env::temp_dir().join(format!("flint-save-golden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbaImage::from_fn(97, 61, |x, y| {
+            image::Rgba([
+                (x * 7 % 251) as u8,
+                (y * 13 % 241) as u8,
+                ((x ^ y) % 199) as u8,
+                255,
+            ])
+        });
+        let packed = dir.join("packed.png");
+        let plain = dir.join("plain.png");
+        save_golden(&img, &packed).unwrap();
+        img.save(&plain).unwrap();
+        let back = image::open(&packed).unwrap();
+        assert_eq!(back.color(), image::ColorType::Rgb8);
+        assert_eq!(back.to_rgba8(), img);
+        let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+        assert!(
+            size(&packed) < size(&plain),
+            "{} vs {}",
+            size(&packed),
+            size(&plain)
+        );
+
+        // A render with any transparency keeps its alpha
+        let mut clear = img.clone();
+        clear.put_pixel(3, 4, image::Rgba([1, 2, 3, 128]));
+        save_golden(&clear, &packed).unwrap();
+        let back = image::open(&packed).unwrap();
+        assert_eq!(back.color(), image::ColorType::Rgba8);
+        assert_eq!(back.to_rgba8(), clear);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn solid(v: u8) -> image::RgbaImage {
         image::RgbaImage::from_pixel(10, 10, image::Rgba([v, v, v, 255]))

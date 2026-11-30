@@ -810,10 +810,7 @@ fn parse_style(key: &str, style: &str, k: &str, values: &[String]) -> Result<Swe
         // `StyleSpec` refuses a value past its param's range (#355), which
         // would draw the same column twice
         let word = format!("{style}:{k}={value}");
-        match flint_render::stylize::StyleSpec::parse(
-            &word,
-            &flint_render::stylize::StyleRegistry::new(),
-        ) {
+        match flint_render::stylize::StyleSpec::parse(&word, &crate::base_styles()) {
             Ok(_) => {}
             // Maybe a user style (#274), registered only once the scene's
             // folder is read; the column's apply checks it

@@ -2,8 +2,9 @@
 # and a forest around it, drawn with everything the backcountry epic (#1818)
 # gave the terrain: distance LOD (#1822), snow layers with their own normal
 # maps and roughness, the rock triplanar (#1823), the pines instanced (#1824)
-# and placed by the recipe (#1825). The slope a skiing prototype starts
-# from, and the scene a regression in any of them shows up in.
+# and placed by the recipe (#1825), and past its edges a far ring of peaks
+# to the horizon (#1890). The slope a skiing prototype starts from, and the
+# scene a regression in any of them shows up in.
 #
 #   flint play packages/terrain/examples/mountain/mountain.scene.toml
 #   flint render packages/terrain/examples/mountain/mountain.scene.toml -o mountain.png --no-grid
@@ -28,17 +29,31 @@ description = "A 2 km slope: a bowl, a glade and a scattered forest, on four sno
 position = [-40.0, 880.0, 820.0]
 target = [10.0, 140.0, -520.0]
 fov = 45.0
-far = 4000.0
+# Past the far ring's edge, 16 km off
+far = 20000.0
 
-# Snow is bright: an exposure under 1 keeps the sunlit powder from
-# clipping to flat white, so its ripples and the crust's ridges still read.
-# Tuned by eye against the one sun below; there is no auto exposure (the
-# epic defers it)
+# The light adapts as eyes do (#1891): the frame meters itself and the
+# exposure follows, up in the forest's shade, down on the sunlit apron,
+# and the brightest of the snow is always held under clipping, so the
+# powder's ripples and the crust's ridges still read. A meter puts the
+# middle of what it sees at middle grey, which would make snow grey, so
+# `exposure` is the compensation that says this is snow (3 is about the
+# fixed 0.9 this scene was tuned to by eye). The ceiling of 1 stop lets
+# the trees lift out of black but keep their shade: a forest still darker
+# than the open slope.
 [post_process]
-exposure = 0.9
+auto_exposure = true
+exposure = 3.0
+exposure_max = 1.0
 fog_enabled = true
 fog_color = [0.72, 0.80, 0.90]
-fog_density = 0.00008
+# Thin enough that the far ring's range stands clear 15 km off, as on a
+# cold day, and fades into the sky's colour at its rim
+fog_density = 0.00005
+# No occlusion looked for past 2 km (#1890), where the 0.5 m radius is a
+# third of a pixel at 1080p and finds nothing: past it the far ring's snow
+# would cost SSAO a horizon's worth of work
+ssao_max_distance = 2000.0
 bloom_enabled = true
 bloom_intensity = 0.03
 vignette_enabled = true
@@ -97,3 +112,20 @@ position = [-1024, 0, -1024]
 [entities.mountain.terrain]
 spec = "mountain.terrain.toml"
 lod_distance = 160.0
+
+# The far ring (#1890): 32 km of mountains round the slope, out to the
+# horizon on every side, which no one skis. `far = true` draws it as one
+# mesh with a hole where the Mountain is, stitched to its border, and gives
+# it no collider, no forest and no shadow; its heights rise from the
+# Mountain's border to the recipe's over `far_blend`. `lod_distance` here
+# measures from the Mountain: every sample within 2 km, every second to
+# 4 km, every fourth to 8, every eighth past
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-16000, -150, -16000]
+[entities.peaks.terrain]
+spec = "peaks.terrain.toml"
+far = true
+far_blend = 1000.0
+lod_distance = 2000.0

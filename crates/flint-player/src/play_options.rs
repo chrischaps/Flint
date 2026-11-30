@@ -321,8 +321,8 @@ impl PlayOptions {
 /// (a user style registers later); anything else that doesn't parse is the
 /// error. Also clap's check of `--style`.
 pub fn check_style_word(word: &str) -> Result<(), String> {
-    use flint_render::stylize::{StyleRegistry, StyleSpec};
-    match StyleSpec::parse(word, &StyleRegistry::new()) {
+    use flint_render::stylize::StyleSpec;
+    match StyleSpec::parse(word, &crate::packages::base_styles(None)) {
         Ok(_) => Ok(()),
         Err(e) if e.starts_with("unknown style") => Ok(()),
         Err(e) => Err(e),

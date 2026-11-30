@@ -30,7 +30,7 @@ fn text_lists_kuwahara_and_invert_with_stages_and_ranges() {
     );
     assert!(text.contains("4  [1 .. 8, integer]"), "{text}");
     assert!(
-        text.contains("invert (Invert) [display, builtin]"),
+        text.contains("invert (Invert) [display, package]"),
         "{text}"
     );
     assert!(text.contains("strength  1  [0 .. 1]"), "{text}");
@@ -97,7 +97,13 @@ fn json_parses_and_has_ranges() {
     assert_eq!(invert["stage"], "display");
     assert_eq!(invert["params"][0]["name"], "strength");
     assert_eq!(invert["params"][0]["max"], 1.0);
-    assert!(styles.iter().all(|s| s["source"] == "builtin"));
+    // A style package's says whose it is (#1915); the rest are the kernel's
+    assert_eq!(invert["source"], "package");
+    assert_eq!(invert["package"], "invert");
+    assert!(styles
+        .iter()
+        .filter(|s| s["name"] != "invert")
+        .all(|s| s["source"] == "builtin"));
 }
 
 #[test]

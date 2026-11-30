@@ -169,6 +169,48 @@ pub(super) struct Ascii {
     pub(super) text: Mutex<Option<TextCapture>>,
 }
 
+/// What ASCII keeps for one view of the frame (#1913,
+/// [`StylePass::swap_view`]): its tone and edge history, and the textures
+/// it holds at the view's size, which carry last frame's cells, owners and
+/// dissolve into this one. Each comic panel trades its own in, so two
+/// panels keep two histories and neither remakes the other's textures.
+#[derive(Default)]
+pub(super) struct AsciiView {
+    variant_cells: [Option<Owned>; 2],
+    snap_owners: Option<Owned>,
+    dissolve: [Option<Owned>; 2],
+    stats_runs: Option<Owned>,
+    stats_rows: Option<Owned>,
+    stats: Option<Owned>,
+    history: History,
+    outlines: Option<Owned>,
+    edge_cells: Option<Owned>,
+    edge_thin: Option<Owned>,
+    edge_slots: Option<Owned>,
+    edge_past: EdgePast,
+}
+
+impl AsciiView {
+    /// Trade every field with `ascii`'s.
+    pub(super) fn swap(&mut self, ascii: &mut Ascii) {
+        fn trade<T>(mine: &mut T, theirs: &mut Mutex<T>) {
+            std::mem::swap(mine, theirs.get_mut().unwrap_or_else(|e| e.into_inner()));
+        }
+        trade(&mut self.variant_cells, &mut ascii.variant_cells);
+        trade(&mut self.snap_owners, &mut ascii.snap_owners);
+        trade(&mut self.dissolve, &mut ascii.dissolve);
+        trade(&mut self.stats_runs, &mut ascii.stats_runs);
+        trade(&mut self.stats_rows, &mut ascii.stats_rows);
+        trade(&mut self.stats, &mut ascii.stats);
+        trade(&mut self.history, &mut ascii.history);
+        trade(&mut self.outlines, &mut ascii.outlines);
+        trade(&mut self.edge_cells, &mut ascii.edge_cells);
+        trade(&mut self.edge_thin, &mut ascii.edge_thin);
+        trade(&mut self.edge_slots, &mut ascii.edge_slots);
+        trade(&mut self.edge_past, &mut ascii.edge_past);
+    }
+}
+
 /// The text pass's texel per cell: glyph code, ink, ground, styled.
 pub(super) const TEXT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 pub(super) const TEXT_TEXEL_BYTES: u32 = 16;

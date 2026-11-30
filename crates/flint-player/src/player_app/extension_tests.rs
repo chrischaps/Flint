@@ -768,7 +768,7 @@ mod game_styles {
     /// Takes a built-in's name: refused, and the extension's other style
     /// still registers.
     static TAKEN: StyleDescriptor =
-        StyleDescriptor::new("invert", "Not invert", StyleStage::Display, never_built);
+        StyleDescriptor::new("ascii", "Not ascii", StyleStage::Display, never_built);
 
     struct Sepia;
 
@@ -799,8 +799,8 @@ mod game_styles {
         assert!(std::ptr::eq(sepia, &SEPIA));
         assert!(styles.is_game_style("utest_ext_sepia"));
         // The built-in kept its place
-        assert_eq!(styles.find("invert").unwrap().label, "Invert");
-        assert!(!styles.is_game_style("invert"));
+        assert_eq!(styles.find("ascii").unwrap().label, "ASCII");
+        assert!(!styles.is_game_style("ascii"));
 
         let config = app.scene_post_config();
         assert!(config.styles.is_enabled("utest_ext_sepia"));

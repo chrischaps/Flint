@@ -34,12 +34,17 @@ pub enum TerrainSplat<'a> {
     None,
     /// A name the project's search takes from the scene's folder.
     File(&'a str),
-    /// RGBA8 weights, `size` texels a side.
-    Pixels { rgba: &'a [u8], size: u32 },
+    /// RGBA8 weights, `width` by `height` texels (a tile's window of its
+    /// range's map need not be square, #1888).
+    Pixels {
+        rgba: &'a [u8],
+        width: u32,
+        height: u32,
+    },
 }
 
 /// The texture cache's name for the terrain's splat map.
-pub(crate) const SPLAT: &str = "terrain_splat";
+const SPLAT: &str = "terrain_splat";
 /// The texture cache's names for the four layers the splat map blends.
 const LAYERS: [&str; 4] = [
     "terrain_layer0",
@@ -56,10 +61,53 @@ const NORMALS: [&str; 4] = [
     "terrain_layer3_normal",
 ];
 
+/// The texture cache's names for one terrain's maps: the first terrain's
+/// are the names above, each one after it the same with `#n` after
+/// (#1888), so several terrains share one cache and keep their own splat.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TextureNames {
+    pub(crate) splat: String,
+    layers: [String; 4],
+    normals: [String; 4],
+}
+
+impl TextureNames {
+    /// The names of the `n`-th terrain the feature loaded.
+    pub(crate) fn of(n: u32) -> Self {
+        let named = |name: &str| match n {
+            0 => name.to_string(),
+            n => format!("{name}#{n}"),
+        };
+        Self {
+            splat: named(SPLAT),
+            layers: LAYERS.map(named),
+            normals: NORMALS.map(named),
+        }
+    }
+
+    /// Every name, for forgetting the textures.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.splat.as_str())
+            .chain(self.layers.iter().map(String::as_str))
+            .chain(self.normals.iter().map(String::as_str))
+    }
+}
+
+impl Default for TextureNames {
+    fn default() -> Self {
+        Self::of(0)
+    }
+}
+
 /// The terrain's chunk draws, the material they share, and the entity it
 /// belongs to. Empty until a loader runs; `clear` empties it again.
 #[derive(Default)]
 pub(crate) struct TerrainRenderer {
+    /// Its maps' names in the feature's texture cache (#1888).
+    pub(crate) names: TextureNames,
+    /// Which of its edges another tile of its range lies beyond (#1888,
+    /// `RangeTile::neighbours`): the chunks there hang skirts too.
+    pub(crate) beside: u8,
     /// One draw per chunk, each with its own vertex, index and transform
     /// buffers. Every loader writes this, through `upload_chunks`.
     pub(crate) draws: Vec<TerrainDrawCall>,
@@ -74,6 +122,11 @@ pub(crate) struct TerrainRenderer {
     /// The entity the loaded terrain belongs to, so a `style_mask` on it
     /// masks the chunks (#310). Set by `TerrainFeature::set_entity`.
     pub(crate) entity: Option<flint_core::EntityId>,
+    /// A far ring (#1890): its layers' colours are loaded with their mips
+    /// (seen from kilometres off, a single level sparkles), and it casts
+    /// no shadow. Every other terrain is drawn as before. Set from
+    /// `TerrainFeature::set_far` by the next put.
+    pub(crate) far: bool,
     /// Each distinct triangle list among the chunks, kept once (a terrain's
     /// chunks share one: the same grid, raised differently), with its edges
     /// as a line list once a wireframe view has asked (#1692). A chunk's
@@ -140,8 +193,7 @@ impl TerrainRenderer {
     ) {
         // A terrain loaded again (its recipe rebaked, #1697, or another
         // scene's) takes its own maps, not the cache's last ones
-        tc.remove_texture(SPLAT);
-        for name in LAYERS.into_iter().chain(NORMALS) {
+        for name in self.names.all() {
             tc.remove_texture(name);
         }
 
@@ -160,25 +212,34 @@ impl TerrainRenderer {
             TerrainSplat::None | TerrainSplat::File("") => {}
             TerrainSplat::File(name) => {
                 if let Some(path) = find("terrain splat map", name) {
-                    let _ = tc.load_file(device, queue, SPLAT, &path);
+                    let _ = tc.load_file(device, queue, &self.names.splat, &path);
                 }
             }
-            TerrainSplat::Pixels { rgba, size } => {
-                if let Err(e) = tc.upload_rgba(device, queue, SPLAT, size, size, rgba, false) {
+            TerrainSplat::Pixels {
+                rgba,
+                width,
+                height,
+            } => {
+                let splat = &self.names.splat;
+                if let Err(e) = tc.upload_rgba(device, queue, splat, width, height, rgba, false) {
                     tracing::warn!("terrain splat map: {e}");
                 }
             }
         }
-        for (name, layer_path) in LAYERS.iter().zip(layer_paths) {
+        for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
             if !layer_path.is_empty() {
                 if let Some(path) = find("terrain layer texture", layer_path) {
-                    let _ = tc.load_file(device, queue, name, &path);
+                    let _ = if self.far {
+                        tc.load_file_mipmapped(device, queue, name, &path)
+                    } else {
+                        tc.load_file(device, queue, name, &path)
+                    };
                 }
             }
         }
         // The normal maps with their mips: ripples seen down a long slope
         // would sparkle from a single level
-        for (name, surface) in NORMALS.iter().zip(surfaces) {
+        for (name, surface) in self.names.normals.iter().zip(surfaces) {
             if !surface.normal.is_empty() {
                 if let Some(path) = find("terrain layer normal map", &surface.normal) {
                     if let Err(e) = tc.load_file_mipmapped(device, queue, name, &path) {
@@ -220,11 +281,12 @@ impl TerrainRenderer {
         surfaces: &[LayerSurface; 4],
         spec_dir: &Path,
     ) {
-        tc.remove_texture(SPLAT);
+        let splat = &self.names.splat;
+        tc.remove_texture(splat);
         let _ = tc.upload_rgba(
-            device, queue, SPLAT, splat_res, splat_res, splat_data, false,
+            device, queue, splat, splat_res, splat_res, splat_data, false,
         );
-        for (name, layer_path) in LAYERS.iter().zip(layer_paths) {
+        for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
             if !layer_path.is_empty() {
                 tc.remove_texture(name);
                 let path = spec_dir.join(layer_path);
@@ -233,7 +295,7 @@ impl TerrainRenderer {
                 }
             }
         }
-        for (name, surface) in NORMALS.iter().zip(surfaces) {
+        for (name, surface) in self.names.normals.iter().zip(surfaces) {
             tc.remove_texture(name);
             if !surface.normal.is_empty() {
                 let path = spec_dir.join(&surface.normal);
@@ -278,7 +340,7 @@ impl TerrainRenderer {
         self.layered = surfaces.iter().any(|s| !s.is_plain());
         self.layer_roughness = surfaces.each_ref().map(|s| s.roughness);
         let flags = std::array::from_fn(|i| {
-            let normal = textures.get(NORMALS[i]).is_some();
+            let normal = textures.get(&self.names.normals[i]).is_some();
             (if normal { LAYER_NORMAL } else { 0 })
                 | (if surfaces[i].triplanar {
                     LAYER_TRIPLANAR
@@ -305,13 +367,13 @@ impl TerrainRenderer {
 
         // Binding 0 is the uniforms; then each texture is a view and a
         // sampler, the splat map's at 1 and 2, layer i's at 3 + 2i and 4 + 2i.
-        let texture = |name| textures.get(name).unwrap_or(&textures.default_white);
+        let texture = |name: &str| textures.get(name).unwrap_or(&textures.default_white);
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: buffer.as_entire_binding(),
         }];
-        for (i, tex) in std::iter::once(SPLAT)
-            .chain(LAYERS)
+        for (i, tex) in std::iter::once(self.names.splat.as_str())
+            .chain(self.names.layers.iter().map(String::as_str))
             .map(texture)
             .enumerate()
         {
@@ -327,15 +389,17 @@ impl TerrainRenderer {
         }
         // The normal maps (#1823), a missing one flat; their one sampler is
         // the first loaded one's (each is made alike: repeating, mipmapped)
-        let normal = |name| textures.get(name).unwrap_or(&textures.default_normal);
-        for (i, name) in NORMALS.into_iter().enumerate() {
+        let normal = |name: &str| textures.get(name).unwrap_or(&textures.default_normal);
+        for (i, name) in self.names.normals.iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
                 binding: normal_binding(i as u32),
                 resource: wgpu::BindingResource::TextureView(&normal(name).view),
             });
         }
-        let sampler = NORMALS
-            .into_iter()
+        let sampler = self
+            .names
+            .normals
+            .iter()
             .find_map(|name| textures.get(name))
             .unwrap_or(&textures.default_normal);
         entries.push(wgpu::BindGroupEntry {
@@ -391,7 +455,7 @@ impl TerrainRenderer {
         for chunk in chunks {
             // With distance LOD, the chunk's levels and the skirts under
             // its inner edges (#1822); without, its own mesh, as before
-            let levels = lod.then(|| crate::chunk::chunk_levels(chunk, grid));
+            let levels = lod.then(|| crate::chunk::chunk_levels_beside(chunk, grid, self.beside));
             let (positions, normals, uvs) = match &levels {
                 Some(l) => (&l.positions, &l.normals, &l.uvs),
                 None => (&chunk.positions, &chunk.normals, &chunk.uvs),
@@ -543,21 +607,6 @@ impl TerrainRenderer {
     pub(crate) fn wire_of(&self, level: &ChunkLevel) -> Option<(&wgpu::Buffer, u32)> {
         let (buffer, count) = self.shapes.get(level.shape)?.wire.as_ref()?;
         Some((buffer, *count))
-    }
-
-    /// Clear terrain draw calls (for scene transitions)
-    pub(crate) fn clear(&mut self) {
-        self.draws.clear();
-        self.shapes.clear();
-        self.entity = None;
-        self.lod_distance = 0.0;
-        self.stride = 1;
-        self.drawn.clear();
-        self.held.clear();
-        self.material_bind_group = None;
-        self.material_buffer = None;
-        self.layered = false;
-        self.layer_roughness = [None; 4];
     }
 }
 

@@ -268,6 +268,9 @@ pub fn tiles_in_order(
 
 /// A kind on the GPU.
 struct GpuKind {
+    /// The terrain whose scatter placed its trees (a scene may hold
+    /// several, #1888): what a rebake of that terrain replaces.
+    owner: flint_core::EntityId,
     model: String,
     count: u32,
     tiles: Vec<Tile>,
@@ -470,17 +473,24 @@ impl ImpostorFeature {
             .collect()
     }
 
-    /// Forget every kind (a rebake, or the next scene).
+    /// Forget every kind (the next scene).
     pub fn clear(&mut self) {
         self.kinds.clear();
     }
 
-    /// Upload `kinds`, after those already in. A device without the
-    /// pipelines keeps none and says so.
+    /// Forget the kinds the terrain `owner` placed (its rebake), keeping
+    /// every other terrain's.
+    pub fn forget(&mut self, owner: flint_core::EntityId) {
+        self.kinds.retain(|k| k.owner != owner);
+    }
+
+    /// Upload `kinds`, the terrain `owner`'s trees, after those already
+    /// in. A device without the pipelines keeps none and says so.
     pub fn add_kinds(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        owner: flint_core::EntityId,
         kinds: Vec<ImpostorKind>,
     ) {
         let Some(pipelines) = self.pipelines.clone() else {
@@ -507,7 +517,7 @@ impl ImpostorFeature {
                 continue;
             }
             self.kinds
-                .push(upload_kind(device, queue, &pipelines, &frame, kind));
+                .push(upload_kind(device, queue, &pipelines, &frame, owner, kind));
         }
     }
 
@@ -542,6 +552,7 @@ fn upload_kind(
     queue: &wgpu::Queue,
     pipelines: &ImpostorPipelines,
     frame: &wgpu::Buffer,
+    owner: flint_core::EntityId,
     mut kind: ImpostorKind,
 ) -> GpuKind {
     let shape = kind.atlas.images.shape;
@@ -655,6 +666,7 @@ fn upload_kind(
         ],
     });
     GpuKind {
+        owner,
         model: kind.model,
         count: kind.trees.len() as u32,
         tiles,

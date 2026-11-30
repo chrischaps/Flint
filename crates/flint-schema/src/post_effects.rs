@@ -379,9 +379,21 @@ macro_rules! post_effects {
         $callback! {
             { $($pass)* }
 
-            exposure "Exposure" "The picture's brightness before tone mapping" {
+            exposure "Exposure" "The picture's brightness before tone mapping, fixed or adapting to the light as eyes do" {
                 exposure: f32 = 1.0, [0.05, 8.0] log;
-                    "Exposure", "Exposure multiplier before tone mapping"
+                    "Exposure", "Exposure multiplier before tone mapping. With auto_exposure on, the compensation: 2 meters a stop brighter (snow wants about 4 to 8), and the brightest of the picture is still kept from clipping"
+                auto_exposure: bool = false, toggle;
+                    "Auto exposure", "Meter each frame's light and adapt to it: a centre-weighted histogram of the HDR picture, its middle put at middle grey times exposure, its brightest 2% held under clipping"
+                exposure_min: f32 = -4.0, [-10.0, 10.0] slider;
+                    "Darkest (EV)", "With auto_exposure, the lowest the exposure goes, in stops: 0 is x1, -1 half, -4 a sixteenth"
+                exposure_max: f32 = 4.0, [-10.0, 10.0] slider;
+                    "Brightest (EV)", "With auto_exposure, the highest the exposure goes, in stops: 0 is x1, +1 double, +4 sixteen times"
+                exposure_speed_brighten: f32 = 3.0, [0.05, 20.0] log;
+                    "Brighten speed", "With auto_exposure, how fast the picture comes up in the dark, per second: 3 is 95% of the way in a second"
+                exposure_speed_darken: f32 = 5.0, [0.05, 20.0] log;
+                    "Darken speed", "With auto_exposure, how fast the picture comes down in bright light, per second: 5 is 95% of the way in 0.6 s"
+                exposure_center_weight: f32 = 0.5, [0.0, 1.0] slider;
+                    "Centre weight", "With auto_exposure, how much more the middle of the frame counts than its edges: 0 meters the whole frame alike, 1 leaves the corners out"
             }
 
             vignette "Vignette" "Corners darkened toward the frame's edge" {
@@ -421,6 +433,8 @@ macro_rules! post_effects {
                     "Bias", "Depth a sample must clear to occlude, against self-shadowing acne"
                 ssao_samples: u32 = 64, [1.0, 64.0] count;
                     "Samples", "Hemisphere samples per pixel, 1 to 64 (64 is full quality). The heaviest per-pixel cost in the post stack; 16 is usually indistinguishable on soft or matte scenes and about 4x cheaper"
+                ssao_max_distance: f32 = 0.0, [0.0, 20000.0] slider;
+                    "Max distance", "Metres from the eye past which no occlusion is looked for, as for the sky: where the radius is far under a pixel it finds none, and the kernel's cost is a horizon's worth of pixels (#1890). 0 is no limit"
             }
 
             dof "Depth of field" "Blur away from a focus distance" {

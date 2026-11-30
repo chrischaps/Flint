@@ -1,0 +1,69 @@
+# The Mountain's far ring, from the headwall (#1890): its golden
+# `terrain-far-ring`. Standing at the top of the example's slope and looking
+# down the fall line, the range runs on past the Mountain's 2 km to the
+# horizon, 15 km off: the valley the Mountain stands in, the ridges on both
+# sides, and the high range across its far end.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/far.scene.toml --output far.png --no-grid
+#
+# Like `terrain-mountain`'s scene, this names the example's own recipes,
+# the Mountain and its peaks, not frozen copies, so a change to either is
+# made on purpose and re-blessed. The example's sky, sun and fog are
+# copied here; its camera is moved up to the headwall.
+
+[scene]
+name = "The Mountain's far ring"
+version = "1.0"
+description = "The terrain package's example slope with its far ring, from the headwall, for a golden (#1890)"
+
+# On the headwall's crest, looking down the fall line to the far range
+[camera]
+position = [0.0, 1035.0, 1005.0]
+target = [0.0, -150.0, -4500.0]
+fov = 50.0
+far = 20000.0
+
+[post_process]
+exposure = 0.9
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00005
+# No occlusion looked for past 2 km (#1890), where the 0.5 m radius is a
+# third of a pixel at 1080p and finds nothing: past it the far ring's snow
+# would cost SSAO a horizon's worth of work
+ssao_max_distance = 2000.0
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.85, 0.42, 0.3]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "../../../terrain/examples/mountain/mountain.terrain.toml"
+lod_distance = 160.0
+
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-16000, -150, -16000]
+[entities.peaks.terrain]
+spec = "../../../terrain/examples/mountain/peaks.terrain.toml"
+far = true
+lod_distance = 2000.0
