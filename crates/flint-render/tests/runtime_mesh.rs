@@ -2458,6 +2458,75 @@ fn every_instance_of_a_skinned_model_stays_skinned() {
     assert!(loaded.models.iter().all(|m| !m.was_expanded));
 }
 
+/// Every copy of a model that expands into its glTF nodes draws from one
+/// upload of each node (#1832). Each copy used to upload its nodes again,
+/// and the buffers that replaced were freed only at the next poll, which a
+/// load never makes: a forest of 1,000 trees of three `__LOD_n` nodes ran
+/// the GPU out of memory before its first frame. With the kept-geometry
+/// cache off, as a game runs, twelve lanterns make the buffers one does,
+/// and a reload (the file read again) uploads each node once, not once a
+/// copy.
+#[test]
+fn copies_of_a_node_expanded_model_share_one_upload() {
+    use flint_render::gpu_counts;
+    use flint_render::model_loader::{load_models_from_world, ModelLoadConfig};
+    // Alone: the counts are the process's. The cache is off while the
+    // lease is held (it puts the harness's setting back), or a re-upload
+    // would find its bytes kept and make nothing
+    let gpu = gpu_or_skip!(alone);
+    flint_render::pipeline_cache::set_enabled(false);
+    let demo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/scenes/x.scene.toml"
+    );
+    let config = ModelLoadConfig::from_scene_path(demo);
+    let lanterns = |n: usize| {
+        let mut world = FlintWorld::new();
+        for i in 0..n {
+            let id = world.spawn(format!("lantern_{i}")).unwrap();
+            let mut model = toml::Table::new();
+            model.insert("asset".into(), "Lantern".into());
+            world.set_component(id, "model", model.into()).unwrap();
+        }
+        world
+    };
+    let load = |renderer: &mut SceneRenderer, world: &mut FlintWorld| {
+        let before = gpu_counts::totals();
+        let loaded = load_models_from_world(world, renderer, gpu.device, gpu.queue, &config);
+        (gpu_counts::totals().since(&before).buffers, loaded)
+    };
+
+    let (one, _) = load(&mut gpu.renderer(), &mut lanterns(1));
+    let mut renderer = gpu.renderer();
+    let mut world = lanterns(12);
+    let (twelve, loaded) = load(&mut renderer, &mut world);
+    assert!(one > 0, "a lantern uploads its meshes");
+    assert_eq!(twelve, one, "twelve lanterns upload what one does");
+    assert_eq!(loaded.models.len(), 12);
+    for model in &loaded.models {
+        assert!(
+            model.was_expanded,
+            "{} expands into its nodes",
+            model.asset_name
+        );
+        let nodes = model.node_map.as_ref().expect("a node map");
+        let drawn = nodes
+            .values()
+            .filter_map(|&id| world.view(id, "model").opt_str("asset").map(str::to_owned))
+            .filter(|asset| renderer.mesh_cache().contains(asset))
+            .count();
+        assert_eq!(drawn, 3, "each copy draws its three meshes from the cache");
+    }
+
+    // A reload into the same renderer reads the file again, in case it
+    // changed, and uploads its nodes afresh: once, for all twelve
+    let (reload, _) = load(&mut renderer, &mut lanterns(12));
+    assert!(
+        reload > 0 && reload < one,
+        "a reload uploads the nodes once ({reload} buffers), the whole model not again ({one})"
+    );
+}
+
 /// A scene's `grass_ground` loads through `flint_grass::render::load_scene_grass_ground`,
 /// the one loader the player, `flint render` and the scene viewer share
 /// (#332: the viewer had none, so `flint edit` showed a meadow bare). Its
