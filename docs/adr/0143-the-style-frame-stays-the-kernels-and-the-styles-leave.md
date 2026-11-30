@@ -497,4 +497,166 @@ named is the one most worth his weighing.
 
 ## As built
 
-Filled in by #1915 to #1917.
+Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
+
+**As built (#1915): invert is a package.** `packages/invert/` (standard
+tier, crate `flint-invert`) holds the style's descriptor, pass and WGSL; the
+kernel registers fourteen styles and names invert nowhere outside tests.
+
+- **The Package API registers styles** (decision 5):
+  `Registry::style(&'static StyleDescriptor)` and `Registry::look(name,
+  text)` fill a `flint_package::styles::PackageStyles`, which
+  `Registry::styles()` hands out and the CLI's points carry (`points_of`
+  inserts it beside the render features). Every host's base registry is
+  `PackageStyles::base(in_use)`: the player's `GameCore::styles`
+  (`packages::base_styles`), the CLI's `base_styles` / `base_styles_for`
+  (every `--style` parser, `flint check`, `flint schema`, `flint style
+  list`, `--list-styles`, `flint render`'s binding, the replay's), and the
+  viewer's (`app::base_styles`, from the points). A package's style
+  registers as a game style through `StyleRegistry::register_from(package,
+  d)`, so `package_of(name)` says whose it is: `--list-styles --json` gives
+  `"source": "package"` and `"package"`, and F4 tags the row with the
+  package's name. `RendererConfig::styles` lets a host hand a renderer its
+  base before a binding does (the GPU tests use it). Looks a package
+  registers go to `look::add_package_look`, a list beside the compiled-in
+  nine, found by name the same way; no package registers one yet.
+- **Ranks, with one more than the record said.** Invert carries
+  `default_order(6.0)`. Taking it out of the list also moved the indices
+  of the three styles after it, so `mask_view`, `edges_view` and `contour`
+  carry theirs too (7, 8, 9). A game or user style's place is
+  `StyleRegistry::rank(index)`: `stylize::OPEN_RANK` (15) plus the game and
+  user styles before it, a package's style counting none, so it is 15 on
+  whatever packages are in. `chain_order` takes the rank. A tie between
+  equal explicit orders still breaks by registry position, where a package's
+  style now sits after the built-ins; nothing in the repository writes
+  such a tie.
+- **The frame's WGSL is public** (part of #1939): `stylize::prelude`
+  (`CORE`, `NOISE`, `MASK_READ`, `MASK_SLOT`, `STYLE_IMAGE`,
+  `STYLE_IMAGE_LAYER`, `BLIT`, `BLEND_TEAR`, `TEAR_MASK`) as `Piece`s, and
+  `kit::Wgsl::compose(&[pieces])` concatenates them at run time (interned,
+  one copy a process) with each file's name kept. A package's own piece is
+  `Piece::own(package, file, text)`, named `<package>:<file>`; with
+  `FLINT_STYLE_SHADER_DIR` set it is read from `<dir>/<package>/<file>`
+  when that is there, else `<dir>/<file>` (`dev_shader::file_path`), and
+  the folder is recognised by `prelude_core.wgsl` (`dev_shader::MARKER`).
+  `shared_wgsl_tests.rs` holds every `flint_*` prelude function to its
+  piece across the kernel and every package crate's WGSL (a pasted
+  `flint_luma` in `invert.wgsl` failed it).
+- **What a scene lost** (the done-when's `check` and player): a
+  `[provides] fields` entry may name a scene table's field
+  (`post_process.styles.invert`, the form #1896 gave components), read by
+  `flint_core::package::table_writes_field`. `flint_scene::unlisted_fields`
+  makes it `unlisted-package` when `[packages]` leaves the package out,
+  `flint package used` names the package for it, the player's unbuilt line
+  (`missing_features::uses`) counts it in a build without the package, and
+  the package's own `when_left_out` line says it for a build that has it.
+  The registry carries what it lacks (`note_missing`, from the package list
+  and the player's `WITHOUT`), so `[post_process.styles.invert]` warns
+  `unknown style 'invert' ...: the `invert` package's style, and [packages]
+  in flint.toml leaves it out, so its table draws nothing` instead of
+  listing the registered names. `owners.rs` accepts a field entry under a
+  scene table's open table.
+- **Goldens**: the case moved from the rig's list to
+  `packages/invert/goldens/invert-with-rig.goldens.toml` (`with = ["rig"]`:
+  pbr_test draws the skinned YBot), its goldens byte for byte. A case's own
+  `--style <name>` counts as a use of the package that brings the style
+  (`golden_lists::arg_uses`), so a case that draws invert by its flag alone
+  is invert's.
+- **The kernel's tests**: `style_swatch` (`test-support`, beside
+  `feature_swatch`) has a param, an option, a colour, a component and a
+  history target (`style_swatch.past`); the frame's unit tests that used
+  invert use it (a whole-frame-only mask test uses the palette style
+  instead, since the swatch is per-entity). flint-render's GPU tests that
+  draw invert take `flint-invert` as a dev-dependency
+  (`tests/stylize.rs`, `tests/dev_shader.rs`, which now reads the
+  package's file from `<dir>/invert/`, and `tests/pipeline_cache.rs`, which
+  reads it from the folder itself).
+- **Names**: `RENDERER_WORDS` excuses `invert` in `glyph_atlas/mod.rs`,
+  `glyph_atlas/set.rs` and `stylize/reveal.rs`, each with its reason.
+- **The 2d template** writes `invert = false` (nine lines), which
+  `init::tests` and `scripts/package-kernel-2d.py` hold.
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  branch base's binary, then with this one: 146 cases, 168 render files
+  SHA-identical, the same 86 pipelines built (the drift on
+  `terrain-forest` and `terrain-lod-seams` is main's, the same bytes
+  before and after). A flint with no package runs the kernel's 11 cases
+  with drift none and skips invert's list by name. `flint check` and
+  `flint playtest` were run on a `flint init` project whose scene has a
+  `[post_process.styles.invert]`, with the package left out and with a
+  flint built without it; each names the package and what to do.
+
+**As built (#1913): the style frame's state leaves `SceneRenderer`.** The
+renderer holds no style state. `style_frame_serial` and `style_history_epoch`
+are `StyleSet`'s (`frame_serial`, `history_epoch`; `next_frame`,
+`last_frame`, `reset_history`), and the motion hold's pass over local
+frames is `StyleMaskState::hold_local_frames`.
+
+- **Panels had one history between them.** ADR 0120 said a style in a
+  panel keeps its history per panel. It didn't: the views swapped their
+  targets but shared `StyleSet`, whose passes hold their history (ASCII's
+  `last` frame, parity, edge past and sized textures; a user style's
+  `History`), and the serial counted every view's frames. Two panels took
+  turns: frames never followed on, so ASCII drew as with history off, and
+  panels of one size read each other's past. On the wobble bench, the right
+  panel differed from its camera drawn alone from frame 0.
+- **A style's state now trades per view.** `StylePass::swap_view(&mut self,
+  &mut Option<Box<dyn Any + Send>>)`, default nothing, is called by
+  `StyleSet::swap_view` around each view's draw with that view's
+  `ViewStyles` (a `ViewSlot` field): its own frame serial and an entry a
+  built style, dropped when the pass is built again. ASCII trades an
+  `AsciiView` (history, edge past, edge, outline, stats, variant, owner and
+  dissolve textures), the user style its `History`. That is ADR 0141 section
+  13's pattern for features, applied to styles. The epoch stays frame-wide.
+- **A run number beside the frame number.** With frames counted per view,
+  two views can draw the same frame number, so the blend's and reveal's
+  slot rings, which reset when the number changes, key on
+  `StyleFrame::run` (every run of the chain), which is the old serial.
+- **Measured.** `tests/stylize.rs::ascii_keeps_one_history_a_panel`: of two
+  panels, under a wobbling camera, 12 frames each equal their camera alone,
+  byte for byte (main: left off by a cell every other frame, right by 2-3
+  cells every frame). The comic page with two panels in ASCII, orbiting,
+  40 frames at 960x540: the moving panel's blocks changing a frame 5.56%
+  before, 5.64% with history off, 1.90% after; the still panel's 0.43%
+  before, 0 after. Goldens: all 144 cases' 164 renders SHA-identical with
+  the branch base's binary (panels' two included), and the kernel's 11
+  cases (15 renders) with a no-package build of each (RTX 4070, Vulkan).
+- **The other built-ins need nothing.** Their sized textures are
+  `frame.target`s, already the view's; what they hold themselves (variant
+  tables, images, palettes) is frame-wide.
+- **Not done.** A capture of a panelled frame exports the history of the
+  frame's own view, which panels never draw, so it exports none and a
+  replay draws its panels fresh (before, it exported the last panel's
+  turn of the shared history). Per-view export is #1938.
+
+**As built (#1912): the post chain owns its targets.** Before any style
+moves, the chain stands without them. `StyleTargets` was a field of
+`PostProcessResources` and `StyleSet` of
+`PostProcessPipeline`; the composite drew into the style target "style
+display in", FXAA's intermediate was the display stage's `Final` slot,
+bloom asked the HDR styles whether one `feeds_bloom`, and the fog veil was
+left out by asking whether the HDR stage returned anything.
+
+- **The hand-offs are the chain's.** `post_targets::StageTargets`
+  (`PostProcessResources::stage`) holds the HDR stage's ping-pong, the
+  composite's output when display styles follow it and the display ping,
+  each made the first frame a stage asks. The style frame borrows them
+  (`StyleFrame::stage`). Their labels and description ids are unchanged.
+- **What the HDR stage hands back is a value the chain reads**,
+  `post_targets::HdrStage`: its result, `feeds_bloom`, the result's name.
+  `ran()` leaves the fog veil out; `bloom_source` is the result only when a
+  style that ran feeds bloom.
+- **The style frame's state is beside the chain**, in
+  `SceneRenderer::style_frame`: the built `StyleSet` and the view's
+  `StyleTargets` (a comic panel's view swaps its own targets, and its
+  `ViewStyles` through `StyleSet::swap_view`, #1913).
+- **The chain's code names no style type**, held by
+  `tests/post_chain_names_no_style.rs` over `postprocess.rs`,
+  `post_targets.rs`, `auto_exposure.rs` and `scene_renderer/post_chain.rs`.
+  The chain calls the style frame's hooks in `scene_renderer/style_stages.rs`
+  at its two places. The `[post_process]` config, which holds the styles'
+  tables, moved to `post_config.rs`.
+- **`tear_mask.wgsl` is the public prelude's `wgsl::TEAR_MASK`.**
+- **A run with no style registered** (`StyleRegistry::empty()`, what a game
+  with no style package will draw with) makes no style target, and draws
+  the frame the built-ins draw with none on.
+- Every golden is byte-identical, all-on and kernel (the PR lists the run).

@@ -1,6 +1,7 @@
 //! Scene renderer - converts FlintWorld entities to GPU meshes
 
 use crate::gpu_counts::{CountedDevice, CountedQueue};
+mod answers;
 mod assets;
 mod binding;
 mod capture;
@@ -19,12 +20,14 @@ mod msaa;
 mod overdraw;
 mod pipelines;
 mod post;
+mod post_chain;
 mod render_passes;
 mod selection;
 mod sky;
 mod splines;
 mod stats;
 mod style_mask;
+mod style_stages;
 mod views;
 
 pub use binding::{BoundScene, SceneBinding};
@@ -424,6 +427,11 @@ pub struct RendererConfig {
     /// (`flint_package::render::RenderFeatures::composer`). None: the
     /// frame is one view.
     pub composer: Option<Box<dyn crate::view_composer::ViewComposer>>,
+    /// The styles it draws with until a scene's binding brings its own
+    /// (`bind_scene`, `set_styles`): a host's base registry, the kernel's
+    /// styles and the style packages' it lists (ADR 0143 decision 5,
+    /// #1915). None: the kernel's styles alone.
+    pub styles: Option<crate::stylize::StyleRegistry>,
 }
 
 impl Default for RendererConfig {
@@ -433,6 +441,7 @@ impl Default for RendererConfig {
             sample_count: 1,
             features: Vec::new(),
             composer: None,
+            styles: None,
         }
     }
 }
@@ -527,6 +536,10 @@ pub struct SceneRenderer {
     /// Per-entity styles (#263): who is styled, how far, the mask and
     /// albedo passes (ADR 0118, #736).
     style_mask: style_mask::StyleMaskState,
+    /// The style frame's two places in the post chain (ADR 0143, #1912):
+    /// the styles' built passes and this view's styles' own textures. The
+    /// chain holds neither.
+    style_frame: style_stages::StyleFrameState,
     /// What the composite fogs translucent draws at their own depth with
     /// (#513): the veil's pipelines and whether this frame drew it.
     fog_veil: fog_veil::FogVeilState,
@@ -623,11 +636,6 @@ pub struct SceneRenderer {
     /// OS scale factor. Styles sized in points (ASCII cells, #265) scale by
     /// it. Hosts with a window set it; 1 headless.
     pixels_per_point: f32,
-    /// Frames drawn through the post chain, handed to styles as
-    /// [`StyleFrame::frame`](crate::stylize::StyleFrame::frame) (#277).
-    style_frame_serial: std::sync::atomic::AtomicU64,
-    /// Bumped by [`reset_style_history`](Self::reset_style_history).
-    style_history_epoch: u64,
     /// The clock what sways in the wind reads this frame
     /// (`FrameInputs::sway_time`, else `time`), lent to the features (#1742).
     sway_time: f32,
@@ -761,6 +769,7 @@ impl SceneRenderer {
             overdraw: Default::default(),
             views: views::ViewState::new(config.composer),
             style_mask: style_mask::StyleMaskState::new(),
+            style_frame: Default::default(),
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,
             ascii_forced: false,
@@ -803,10 +812,8 @@ impl SceneRenderer {
             bitmap_font_scope: None,
             scene_dir: None,
             asset_scope: std::sync::Mutex::new(None),
-            styles: crate::stylize::StyleRegistry::new(),
+            styles: config.styles.unwrap_or_default(),
             pixels_per_point: 1.0,
-            style_frame_serial: std::sync::atomic::AtomicU64::new(0),
-            style_history_epoch: 0,
             sway_time: 0.0,
             device_lost: false,
         }
@@ -1024,7 +1031,6 @@ impl SceneRenderer {
                 // ride the matrix it is drawn with, the held one
                 let hold = &mut self.motion_hold;
                 self.style_mask
-                    .ids
                     .hold_local_frames(|root, live| hold.matrix(root, live));
             }
         }

@@ -58,6 +58,7 @@ mod registry;
 pub mod render;
 pub mod sound;
 mod stage;
+pub mod styles;
 mod subsystem;
 pub mod surfaces;
 

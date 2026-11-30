@@ -247,7 +247,8 @@ impl SceneRenderer {
                 out.push(fc::target("fog_veil_behind", &v.behind));
                 out.push(fc::target("fog_veil", &v.veil));
             }
-            for t in r.styles.entries() {
+            // The stage's hand-offs and the styles' own, by name (#1912)
+            for t in self.style_target_entries() {
                 out.push(TargetDescription {
                     id: t.name.to_string(),
                     format: format!("{:?}", t.format),

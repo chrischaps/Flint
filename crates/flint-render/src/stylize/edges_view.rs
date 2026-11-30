@@ -41,7 +41,9 @@ pub(super) static STYLE: StyleDescriptor =
                 .label("Near misses")
                 .help("How much a strength under the threshold shows"),
         ])
-        .needs(&[StyleNeed::Edges]);
+        .needs(&[StyleNeed::Edges])
+        // Its chain place since #301, kept as invert left the kernel (#1915)
+        .default_order(8.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;

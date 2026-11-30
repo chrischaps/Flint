@@ -256,6 +256,9 @@ flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = f
 # sprite pass as a render feature; `player` registers it with the `sprite`
 # and `screen_ui` modules
 flint-sprite = { path = "packages/sprite/crates/flint-sprite", default-features = false }
+# The invert package (#1915, ADR 0143): the first style family out of the
+# kernel; `player` registers its style on the Package API
+flint-invert = { path = "packages/invert/crates/flint-invert", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

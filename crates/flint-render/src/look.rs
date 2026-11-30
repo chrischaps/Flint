@@ -61,9 +61,36 @@ const BUILTIN: &[(&str, &str)] = &[
     ),
 ];
 
-/// The names of the looks compiled in.
+/// The looks style packages brought (ADR 0143 decision 4, #1915), each
+/// once by name: a host adds the package list's at launch
+/// ([`add_package_look`]), so a look goes with its family's package.
+static PACKAGE_LOOKS: std::sync::RwLock<Vec<(&'static str, &'static str)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Add a look a style package brings (`Registry::look`), from the run's
+/// launch: found by name as a compiled-in look is, after the engine's own.
+/// The same name again keeps the first.
+pub fn add_package_look(name: &'static str, text: &'static str) {
+    let mut looks = PACKAGE_LOOKS.write().unwrap_or_else(|e| e.into_inner());
+    if !BUILTIN.iter().chain(looks.iter()).any(|(n, _)| *n == name) {
+        looks.push((name, text));
+    }
+}
+
+/// The compiled-in looks: the engine's, then the style packages'.
+fn builtins() -> Vec<(&'static str, &'static str)> {
+    let packages = PACKAGE_LOOKS.read().unwrap_or_else(|e| e.into_inner());
+    BUILTIN
+        .iter()
+        .copied()
+        .chain(packages.iter().copied())
+        .collect()
+}
+
+/// The names of the looks compiled in, the style packages' after the
+/// engine's.
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
-    BUILTIN.iter().map(|(name, _)| *name)
+    builtins().into_iter().map(|(name, _)| name)
 }
 
 /// A look as written.
@@ -453,7 +480,7 @@ pub fn find_in(name_or_path: &str, scope: &AssetScope) -> Result<Look, String> {
             .map_err(|e| format!("reading look {}: {e}", path.display()))?;
         return Look::parse(&file_stem(path), &text, &shown(path));
     }
-    if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == name_or_path) {
+    if let Some((name, text)) = builtins().into_iter().find(|(n, _)| *n == name_or_path) {
         return Look::parse(name, text, "built-in");
     }
     let names: Vec<String> = list_in(scope).into_iter().map(|l| l.name).collect();
@@ -507,8 +534,8 @@ pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
             Err(e) => skipped.push(format!("skipping {}: {e}", shown(&path))),
         }
     }
-    for (name, text) in BUILTIN {
-        if !looks.iter().any(|l| l.name == *name) {
+    for (name, text) in builtins() {
+        if !looks.iter().any(|l| l.name == name) {
             if let Ok(look) = Look::parse(name, text, "built-in") {
                 looks.push(look);
             }
@@ -664,11 +691,11 @@ mod tests {
         let look = Look::parse(
             "t",
             "[post_process.styles.watercolour]\nenabled = true\n\
-             [post_process.styles.invert]\nenabled = true",
+             [post_process.styles.style_swatch]\nenabled = true",
             "test",
         )
         .unwrap();
-        let styles = crate::stylize::StyleRegistry::new();
+        let styles = crate::style_swatch::registry();
         let warnings = look.style_warnings(&[&styles]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -676,11 +703,11 @@ mod tests {
                 && warnings[0].contains("did you mean `watercolor`?"),
             "{warnings:?}"
         );
-        // No registry at all: still named
-        assert_eq!(look.style_warnings(&[]).len(), 1);
+        // No registry at all: both named (the swatch is no built-in)
+        assert_eq!(look.style_warnings(&[]).len(), 2);
         // A look naming built-ins alone has nothing to say
         let plain =
-            Look::parse("p", "[post_process.styles.invert]\nenabled = true", "test").unwrap();
+            Look::parse("p", "[post_process.styles.ascii]\nenabled = true", "test").unwrap();
         assert!(plain.style_warnings(&[&styles]).is_empty());
     }
 

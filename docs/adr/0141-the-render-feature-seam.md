@@ -315,6 +315,38 @@ count the feature returns (`record` reports `listed: n`). That replaces
 `grass_cut` and the "also" special cases. 2D sprites are #1665's
 (section 16).
 
+**As built (#1911, Phase 4b's 4b-B): the style passes read the answers.**
+After Phase 4a the payloads the context names (`self.terrain.draws`,
+`pipelines.particle`, `particle_buffers`) had left with their features,
+but the style passes still matched on `Draw` for the core's own kinds, and
+reached `main_pipe(item).woozy()`, `pipelines.wooze_standard` and
+`pipelines.billboard`'s layouts. Now one file asks and the passes read
+what it answers: `scene_renderer/answers.rs`, where
+`SceneRenderer::answers(item)` gives `styled`, `geometry`
+(`Geometry::Mesh(MeshView)` or a billboard's `Geometry::Quad`), `bounds`,
+`albedo` and `coverage` (`Covers::None`, `Covers::Mesh { mesh, soft_edge }`,
+`Covers::Own`). A feature's item answers from its `KindAnswers` and
+`MeshRef` alone, and `Static` and `Billboard` answer the same questions from
+their draws, so the table above is now one code path for every row.
+`MeshView` is the handles borrowed, plus `woozy`: the vertex stage the
+scene drew it with, which replaced `MainPipe::woozy` and `masks_woozy`.
+`Asking` (`asking()`, `Asking::of`) is the same without a borrow of the
+renderer, for a selector inside `DrawList::cut_pass`. `mask_draw`,
+`albedo_mesh`, the style veil's selector and the style bounds (moved from
+render_passes.rs to style_mask.rs beside them) and the fog veil's `veils`
+read nothing else. No `KindAnswers` field was added: the four answers were
+there, and the core kinds needed answers, not new questions.
+`scripts/package-names-check.py`'s rule 5 holds the two files
+(`scene_renderer/style_mask.rs`, `fog_veil.rs`) to it: a `Draw::` variant,
+a payload type, `.draw`, `.answers`, `self.pipelines` or `main_pipe` fails,
+and main's two files failed it 46 times. Two answers changed to what they
+always meant, with no pixel moved: the mask no longer culls an `AsMesh` item
+by its bounds itself (every walk is over drawn items, which the kind's
+`cull` answer culled with the same frustum), and the style bounds hold an
+item only when the mask draws it. All 144 goldens' 308 outputs were
+byte-identical before and after (every package on), and the kernel's with
+no package.
+
 ### 4. Vertex stages are the core's; pipelines and draws are the features'
 
 A depth-matched pass has to put every vertex where the scene put it, so it
@@ -524,6 +556,49 @@ and hot reload work as they do.
 - **Every loop in a feature's WGSL must end on every input**, as #945 asks
   of the core's. Its modules are trusted code, and loop bounding is off.
 
+**As built (#1914, Phase 4b's 4b-E): one fragment contract for the veils
+and the albedo.** The veils' and the style albedo's fragment stages are the
+style frame's, written once. A module answers what they ask of a fragment,
+and the core's meshes and a feature answer in the same words:
+
+- `wgsl::COVERAGE` (`coverage.wgsl`) holds the four veil stages, `fs_veil`,
+  `fs_veil_light`, `fs_fog_veil` and `fs_fog_veil_light`, with the style
+  veil's texel. The module that composes it names its fragment input
+  `VertexOutput` (with `@builtin(position) clip_position`), composes
+  `FOG_VEIL`'s texels, and answers `coverage_of(in) -> f32` (how much of
+  what's behind it the fragment hides) and `light_coverage_of(in) -> f32`
+  (the same, drawn so it only adds light), each in [0, 1].
+- `wgsl::ALBEDO` (`albedo.wgsl`, new) holds `fs_albedo` over
+  `albedo_of(in) -> vec3<f32>`.
+- `pbr_surface.wgsl` keeps no stage. It answers all three questions:
+  `coverage_of` is the old `veil_alpha`, `light_coverage_of` is the same (a
+  mesh that adds light covers as its alpha says, which is what its fog veil
+  and style veil drew), and `albedo_of` is the old `fs_albedo`'s body
+  before the clamp. The core's two mesh modules (`wgsl_sources::SCENE`,
+  `SKINNED`) and the rig's take `COVERAGE` and `ALBEDO` right after it.
+- The particles' shader has no veil stage either. It answers
+  `coverage_of` (its alpha) and `light_coverage_of` (alpha times its
+  brightest channel), and its module is `FOG_VEIL`, `COVERAGE`, then its
+  own. The additive style veil's entry is `fs_veil_light`, the old
+  `fs_veil_additive`, named as the fog veil's light stage is.
+- The fog veil's stages moved too, which the ticket didn't name. Section 7
+  calls `COVERAGE` the fragment stages of both veils, and `Coverage::Own`
+  is one answer for both, so one contract has to cover both. A feature that
+  kept its own fog stages would still speak a second one.
+- **The names check holds it** (`scripts/package-names-check.py` rule 6): a
+  render feature's WGSL (every `.wgsl` under a package crate's
+  `src/render/`) that declares or calls any `fn` that `coverage.wgsl`,
+  `albedo.wgsl` or `fog_veil.wgsl` declare, or has `style` as a word of a
+  name, fails. A listed piece that is gone fails too. The Rust side is
+  `wgsl_sources::the_vertex_side_is_written_once`, which now finds each
+  stage and the texel declared once, in its piece, across this crate, its
+  tests' raw strings and every package crate.
+- **Byte identity**: each answer is the expression the old stage held, and
+  the only new operation is a clamp of a value already clamped (the style
+  veil's texel over `coverage_of`), which is exact. Against main's binary
+  built before the edit (RTX 4070), every golden output was byte-identical
+  all-on and with no package, on Vulkan and DX12 (counts in the PR).
+
 ### 8. What a feature reads from a scene
 
 - **Its own components**, through `world.view(id, comp::X)` (ADR 0115),
@@ -615,7 +690,8 @@ golden is byte-identical. Four amendments, each the least the move needed:
    so does the style veil's `fs_veil`, rather than moving into `COVERAGE`
    (section 7). `COVERAGE`'s `style_veil_texel` is the same clamp, but a
    changed module risks a driver's codegen moving golden pixels (#879), and
-   the move's done-when is byte identity.
+   the move's done-when is byte identity. #1914 moved them, still
+   byte-identical (section 7's "As built (#1914)").
 
 What it doesn't do yet, filed for this epic: a feature kind's scene draws
 are untimed by `--draw-times` and left out of the overdraw view
@@ -903,12 +979,17 @@ flint-rig, flint-particles, flint-asset-gen, flint-scene and flint-core.
 - **The core holds its state.** `style_frame_serial`, `style_history_epoch`
   and `hold_local_frames` are on `SceneRenderer`. `StyleRegistry` comes
   from `SceneBinding`, and the debug config changes with it.
+  (Since #1913 the serial and the epoch are `StyleSet`'s and the hold is
+  `StyleMaskState`'s; ADR 0143, "As built (#1913)".)
 - **Its fragment stages are in core shaders**: `fs_veil` and `fs_albedo` in
   `pbr_surface.wgsl`, `fs_veil` and `fs_veil_additive` in
-  `particle_shader.wgsl`.
+  `particle_shader.wgsl`. (#1914 made them `wgsl::COVERAGE`'s and
+  `wgsl::ALBEDO`'s, over each module's answers: section 7.)
 - **Panels split it.** `ViewSlot` swaps `PostProcessResources` and the
   `StylePasses`, but `StyleSet` stays in `PostProcessPipeline` and its
   serial is shared across panels.
+  (Since #1913 each view also trades a `ViewStyles`: its own serial and
+  each style's state, through `StylePass::swap_view`.)
 
 **What the walk-through shows:** the part of stylize every draw has to
 answer is a frame-wide service, not a feature. That part is the mask, the

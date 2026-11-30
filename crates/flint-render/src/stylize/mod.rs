@@ -48,7 +48,7 @@
 //!   -> SSAO, volumetric (scene depth), bloom (original HDR, or the
 //!      Hdr styles' result when one feeds bloom, #300)
 //!   -> composite: fog, DoF, bloom add, tonemap, grade, vignette, grain, render modes
-//!   -> Display styles (ASCII, pencil, invert) surface format, output resolution
+//!   -> Display styles (ASCII, pencil, a package's invert) surface format, output resolution
 //!   -> FXAA
 //!   -> surface
 //! ```
@@ -101,6 +101,7 @@ pub mod history;
 pub mod images;
 pub mod kit;
 pub mod ownership;
+pub mod prelude;
 mod registry;
 pub mod reveal;
 mod spec;
@@ -158,7 +159,9 @@ register_styles!(
     pencil,
     palette,
     display_bloom,
-    invert,
+    // Invert stood here (index 6) until #1915 made it the `invert`
+    // package's: it keeps that place as its `default_order`, and the
+    // styles after it carry theirs (7, 8, 9), so no chain moves
     mask_view,
     edges_view,
     // Last of the built-ins, so the ink goes over every other HDR style
@@ -208,6 +211,15 @@ mod tests {
 
     fn never_built(_: &StyleDevice) -> Box<dyn StylePass> {
         unreachable!("never built")
+    }
+
+    /// The kernel's styles and the test style (#1915): what the frame's
+    /// tests read a whole-frame style's table against, now that invert,
+    /// which they used, is its package's.
+    fn with_swatch() -> StyleRegistry {
+        let mut styles = StyleRegistry::new();
+        styles.register(&crate::style_swatch::STYLE).unwrap();
+        styles
     }
 
     static GAME_WASH: StyleDescriptor =
@@ -388,7 +400,9 @@ mod tests {
             assert!(a.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{a}");
             assert!(!names[i + 1..].contains(a), "{a} registered twice");
         }
-        assert!(names.contains(&"kuwahara") && names.contains(&"invert"));
+        assert!(names.contains(&"kuwahara"));
+        // Invert is its package's since #1915: the kernel registers none of it
+        assert!(!names.contains(&"invert"));
     }
 
     #[test]
@@ -641,10 +655,10 @@ mod tests {
         assert!(live.same_style("ascii", &authored));
         assert_eq!(live.param("ascii", "glow"), None);
         // Restoring a style the scene never set removes it
-        live.set_enabled("invert", true);
-        live.restore("invert", &authored);
-        assert!(!live.is_enabled("invert"));
-        assert!(live.same_style("invert", &StyleSettings::default()));
+        live.set_enabled("style_swatch", true);
+        live.restore("style_swatch", &authored);
+        assert!(!live.is_enabled("style_swatch"));
+        assert!(live.same_style("style_swatch", &StyleSettings::default()));
     }
 
     #[test]
@@ -672,32 +686,73 @@ mod tests {
 
     #[test]
     fn order_keys_rearrange_a_stage_and_default_to_registration() {
+        // A style a package brings at the place it had as a built-in
+        // (invert's 6, #1915), and the test style as a game's (rank 15)
+        static NEGATIVE: StyleDescriptor =
+            StyleDescriptor::new("utest_negative", "N", StyleStage::Display, never_built)
+                .default_order(6.0);
+        let mut registry = with_swatch();
+        registry.register_from("utest_pkg", &NEGATIVE).unwrap();
+        let shown = [
+            "watercolor",
+            "ascii",
+            "pencil",
+            "utest_negative",
+            "style_swatch",
+        ];
         let names = |config: &PostProcessConfig| -> Vec<&str> {
-            StyleRegistry::new()
+            registry
                 .stage_chain(StyleStage::Display, config)
                 .iter()
                 .map(|(d, _)| d.name)
-                .filter(|n| ["watercolor", "ascii", "pencil", "invert"].contains(n))
+                .filter(|n| shown.contains(n))
                 .collect()
         };
         // Nothing said: registration order, which is today's
         let mut config = PostProcessConfig::default();
-        assert_eq!(names(&config), ["watercolor", "ascii", "pencil", "invert"]);
-        // ... but for a descriptor's own default place (#746: the reality
-        // styles, registered last, run first)
-        let mut registered: Vec<&str> = builtins()
-            .iter()
-            .filter(|d| d.stage == StyleStage::Display && d.default_order.is_none())
-            .map(|d| d.name)
-            .collect();
-        let placed = ["matrix", "blood", "drunk", "tron", "underwater"];
-        registered.splice(0..0, placed);
+        assert_eq!(
+            names(&config),
+            [
+                "watercolor",
+                "ascii",
+                "pencil",
+                "utest_negative",
+                "style_swatch"
+            ]
+        );
+        // ... but for a descriptor's own default place: the reality styles,
+        // registered last, run first (#746), and the styles after invert's
+        // old index keep theirs (#1915)
         let chain: Vec<&str> = StyleRegistry::new()
             .stage_chain(StyleStage::Display, &config)
             .iter()
             .map(|(d, _)| d.name)
             .collect();
-        assert_eq!(chain, registered);
+        assert_eq!(
+            chain,
+            [
+                "matrix",
+                "blood",
+                "drunk",
+                "tron",
+                "underwater",
+                "watercolor",
+                "ascii",
+                "pencil",
+                "palette",
+                "display_bloom",
+                "mask_view",
+                "edges_view",
+            ]
+        );
+        // The ranks the registry gives: a built-in its index, a package's
+        // style none of the game's, a game style 15 on
+        assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 2);
+        assert_eq!(
+            registry.rank(registry.index_of("style_swatch").unwrap()),
+            OPEN_RANK
+        );
+        assert_eq!(registry.package_of("utest_negative"), Some("utest_pkg"));
 
         // Watercolor over ASCII, from the scene's syntax
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
@@ -706,25 +761,51 @@ mod tests {
             order = 10
             [ascii]
             order = 2.5
-            [invert]
+            [style_swatch]
             enabled = false
             order = "first"
             "#,
         )
         .unwrap();
-        let (styles, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert_eq!(warnings, vec!["styles.invert.order must be a number"]);
+        let (styles, warnings) = StyleSettings::from_tables(&tables, &registry);
+        assert_eq!(warnings, vec!["styles.style_swatch.order must be a number"]);
         assert_eq!(styles.order("watercolor"), Some(10.0));
         config.styles = styles;
-        assert_eq!(names(&config), ["ascii", "pencil", "invert", "watercolor"]);
+        assert_eq!(
+            names(&config),
+            [
+                "ascii",
+                "pencil",
+                "utest_negative",
+                "watercolor",
+                "style_swatch"
+            ]
+        );
         // A tie keeps registration order: pencil (3) and ascii at 3
         config.styles.set_order("ascii", Some(3.0));
-        assert_eq!(names(&config), ["ascii", "pencil", "invert", "watercolor"]);
+        assert_eq!(
+            names(&config),
+            [
+                "ascii",
+                "pencil",
+                "utest_negative",
+                "watercolor",
+                "style_swatch"
+            ]
+        );
         // Defaults puts it back
         config.styles.reset("watercolor");
         config.styles.set_order("ascii", None);
-        assert_eq!(names(&config), ["watercolor", "ascii", "pencil", "invert"]);
+        assert_eq!(
+            names(&config),
+            [
+                "watercolor",
+                "ascii",
+                "pencil",
+                "utest_negative",
+                "style_swatch"
+            ]
+        );
         // Ordering a style it has no table for doesn't switch it on
         config.styles.set_order("pencil", Some(0.0));
         assert!(!config.styles.is_enabled("pencil"));
@@ -835,27 +916,25 @@ mod tests {
     fn tables_switch_styles_on_and_warn_on_unknowns() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
             r#"
-            [invert]
-            strength = 0.5
+            [style_swatch]
+            amount = 0.5
             [nope]
             x = 1
             "#,
         )
         .unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(settings.is_enabled("invert"));
-        assert_eq!(settings.param("invert", "strength"), Some(0.5));
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
+        assert!(settings.is_enabled("style_swatch"));
+        assert_eq!(settings.param("style_swatch", "amount"), Some(0.5));
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unknown style 'nope'"), "{warnings:?}");
 
         let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[invert]\nenabled = false\nstrength = 1\nwobble = 3\n").unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(!settings.is_enabled("invert"));
+            toml::from_str("[style_swatch]\nenabled = false\namount = 1\nwobble = 3\n").unwrap();
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
+        assert!(!settings.is_enabled("style_swatch"));
         assert_eq!(
-            settings.param("invert", "strength"),
+            settings.param("style_swatch", "amount"),
             Some(1.0),
             "integers read as numbers"
         );
@@ -865,19 +944,19 @@ mod tests {
 
     #[test]
     fn a_table_value_outside_its_range_warns_and_is_kept() {
-        let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[invert]\nstrength = 2\n[ascii]\ncell = 8\ntint = [0.3, 1.5, 0.4]\n")
-                .unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+        let tables: BTreeMap<String, toml::Table> = toml::from_str(
+            "[style_swatch]\namount = 2\n[ascii]\ncell = 8\ntint = [0.3, 1.5, 0.4]\n",
+        )
+        .unwrap();
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
         // Kept as written, as a stray option is: F4 shows it
-        assert_eq!(settings.param("invert", "strength"), Some(2.0));
+        assert_eq!(settings.param("style_swatch", "amount"), Some(2.0));
         assert_eq!(settings.param("ascii", "tint_g"), Some(1.5));
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
             warnings
                 .iter()
-                .any(|w| w.starts_with("styles.invert.strength=2 is outside its range 0..1")),
+                .any(|w| w.starts_with("styles.style_swatch.amount=2 is outside its range 0..1")),
             "{warnings:?}"
         );
         assert!(
@@ -991,11 +1070,10 @@ mod tests {
         assert!(!kuwahara.feeds_bloom);
         assert!(!kuwahara.feeds_bloom_in(&PostProcessConfig::default()));
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[kuwahara]\nfeeds_bloom = true\n[ascii]\nfeeds_bloom = true\n[invert]\nfeeds_bloom = 1\n",
+            "[kuwahara]\nfeeds_bloom = true\n[ascii]\nfeeds_bloom = true\n[style_swatch]\nfeeds_bloom = 1\n",
         )
         .unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
         let config = PostProcessConfig {
             styles: settings.clone(),
             ..Default::default()
@@ -1015,7 +1093,7 @@ mod tests {
             .any(|w| w.contains("ascii") && w.contains("display")));
         assert!(warnings
             .iter()
-            .any(|w| w.contains("invert.feeds_bloom must be true or false")));
+            .any(|w| w.contains("style_swatch.feeds_bloom must be true or false")));
         // Copy TOML writes it back, and Defaults clears it
         assert!(style_toml(kuwahara, &config).contains("feeds_bloom = true"));
         let mut reset = settings;
@@ -1103,14 +1181,14 @@ mod tests {
 
     #[test]
     fn descriptor_params_fall_back_to_defaults() {
-        let invert = builtin("invert").unwrap();
+        let invert = &crate::style_swatch::STYLE;
         let mut config = PostProcessConfig::default();
         assert!(!invert.is_enabled(&config));
-        assert_eq!(invert.param(&config, "strength"), 1.0);
-        config.styles.set_enabled("invert", true);
-        config.styles.set_param("invert", "strength", 0.25);
+        assert_eq!(invert.param(&config, "amount"), 0.5);
+        config.styles.set_enabled("style_swatch", true);
+        config.styles.set_param("style_swatch", "amount", 0.25);
         assert!(invert.is_enabled(&config));
-        assert_eq!(invert.param(&config, "strength"), 0.25);
+        assert_eq!(invert.param(&config, "amount"), 0.25);
 
         let kuwahara = builtin("kuwahara").unwrap();
         assert!(!kuwahara.is_enabled(&config));

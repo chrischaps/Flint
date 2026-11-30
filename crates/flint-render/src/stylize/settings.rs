@@ -371,10 +371,17 @@ impl StyleSettings {
         let mut warnings = Vec::new();
         for (name, table) in tables {
             let Some(descriptor) = styles.find(name) else {
-                warnings.push(format!(
-                    "unknown style '{name}' in [post_process.styles]; registered: {}",
-                    styles.names().join(", ")
-                ));
+                warnings.push(match styles.missing(name) {
+                    // A package's style the game doesn't have (#1915)
+                    Some(why) => format!(
+                        "unknown style '{name}' in [post_process.styles]: {why}, so its \
+                         table draws nothing"
+                    ),
+                    None => format!(
+                        "unknown style '{name}' in [post_process.styles]; registered: {}",
+                        styles.names().join(", ")
+                    ),
+                });
                 continue;
             };
             let mut setting = StyleSetting {

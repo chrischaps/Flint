@@ -520,9 +520,11 @@ pub enum Coverage {
     AsSkinned,
     /// The feature draws its coverage through
     /// [`draw_items`](RenderFeature::draw_items) with
-    /// [`PassKind::FogVeil`] and [`PassKind::StyleVeil`], over the core's
-    /// texels ([`crate::wgsl::FOG_VEIL`], [`crate::wgsl::COVERAGE`]) and
-    /// into [`targets`]' states.
+    /// [`PassKind::FogVeil`] and [`PassKind::StyleVeil`], with its own
+    /// vertex stage and the core's fragment stages
+    /// ([`crate::wgsl::COVERAGE`]'s `fs_veil` / `fs_veil_light` /
+    /// `fs_fog_veil` / `fs_fog_veil_light` over the shader's `coverage_of`
+    /// and `light_coverage_of`, #1914), into [`targets`]' states.
     Own,
 }
 
@@ -825,8 +827,9 @@ pub mod targets {
         }
     }
 
-    /// The style veil's colour target (#290): `style_veil_texel`,
-    /// premultiplied, red only, into its `R8Unorm`. Draw against
+    /// The style veil's colour target (#290): `fs_veil` / `fs_veil_light`'s
+    /// texel ([`crate::wgsl::COVERAGE`]), premultiplied, red only, into its
+    /// `R8Unorm`. Draw against
     /// [`depth`]`(false)`, single-sample.
     pub fn style_veil() -> wgpu::ColorTargetState {
         wgpu::ColorTargetState {

@@ -26,8 +26,14 @@
 
 /// A built-in shader: its compiled-in text and the files it was
 /// concatenated from, relative to `crates/flint-render/src/stylize`.
-/// Made by [`wgsl!`]; a bare `&'static str` converts to one with no files,
-/// which is never read from disk.
+/// Made by [`wgsl!`], or for a style package by [`Wgsl::compose`] over the
+/// frame's public pieces ([`super::prelude`]) and its own; a bare
+/// `&'static str` converts to one with no files, which is never read from
+/// disk.
+///
+/// A package's own file is named `<package>:<file>` (`invert:invert.wgsl`):
+/// with `FLINT_STYLE_SHADER_DIR` set it is read from `<dir>/<package>/<file>`
+/// when that is there, else `<dir>/<file>` (#1915, ADR 0143 decision 4).
 #[derive(Clone, Copy, Debug)]
 pub struct Wgsl {
     pub text: &'static str,
@@ -37,6 +43,43 @@ pub struct Wgsl {
 impl From<&'static str> for Wgsl {
     fn from(text: &'static str) -> Self {
         Self { text, files: &[] }
+    }
+}
+
+impl Wgsl {
+    /// `pieces` concatenated in order, as [`wgsl!`] concatenates its files,
+    /// with each one's file name kept, so the text is the same bytes the
+    /// files make together and hot reload reads each piece again (#1915,
+    /// #1939). The frame's pieces are [`super::prelude`]'s; a package's own
+    /// is [`Piece::own`](super::prelude::Piece::own). The text and names are
+    /// interned ([`super::intern`]): one copy a process, whatever builds it
+    /// again.
+    pub fn compose(pieces: &[super::prelude::Piece]) -> Self {
+        let text: String = pieces.iter().map(|p| p.text).collect();
+        let files: Vec<String> = pieces.iter().map(|p| p.file_name()).collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        Self {
+            text: super::intern(&text),
+            files: super::intern_list(&files),
+        }
+    }
+}
+
+/// Where a shader file named `file` is read from under `dir`: the folder
+/// itself for the frame's own (`../palette.wgsl` included), and for a
+/// package's `<package>:<file>` its folder beneath `dir` when that holds
+/// it, else `dir` (module docs).
+pub fn file_path(dir: &std::path::Path, file: &str) -> std::path::PathBuf {
+    match file.split_once(':') {
+        Some((package, own)) => {
+            let beneath = dir.join(package).join(own);
+            if flint_core::vfs::is_file(&beneath) {
+                beneath
+            } else {
+                dir.join(own)
+            }
+        }
+        None => dir.join(file),
     }
 }
 
@@ -55,6 +98,11 @@ pub(crate) use wgsl;
 
 /// The variable that turns it on.
 pub const VAR: &str = flint_core::env::STYLE_SHADER_DIR.name;
+
+/// The file that says a folder is the styles' shader folder: the frame's
+/// prelude, which every built-in reads (it was `invert.wgsl` until invert
+/// left the kernel, #1915).
+pub const MARKER: &str = "prelude_core.wgsl";
 
 /// How many [`StyleSet::ensure`](super::StyleSet::ensure) calls (frames)
 /// pass between looks at the files' stamps: a quarter second at 60 fps.
@@ -119,11 +167,14 @@ mod imp {
         let mut slot = DIR.write().unwrap_or_else(|e| e.into_inner());
         slot.get_or_insert_with(|| {
             let dir = flint_core::env::STYLE_SHADER_DIR.path()?;
-            if !flint_core::vfs::is_file(dir.join("invert.wgsl")) {
+            // The frame's prelude is in every built-in's shader, and stays
+            // the kernel's whichever style packages a game lists (#1915)
+            if !flint_core::vfs::is_file(dir.join(super::MARKER)) {
                 tracing::warn!(
-                    "{}={}: no invert.wgsl there; it should name crates/flint-render/src/stylize",
+                    "{}={}: no {} there; it should name crates/flint-render/src/stylize",
                     super::VAR,
-                    dir.display()
+                    dir.display(),
+                    super::MARKER
                 );
             }
             // A warning, so a variable left set is seen
@@ -180,7 +231,11 @@ mod imp {
             return Cow::Borrowed(src.text);
         }
         let key = src.files.join(" + ");
-        let paths: Vec<PathBuf> = src.files.iter().map(|f| tidy(&dir.join(f))).collect();
+        let paths: Vec<PathBuf> = src
+            .files
+            .iter()
+            .map(|f| tidy(&super::file_path(&dir, f)))
+            .collect();
         // Stamp before reading: a write between the two reloads again
         {
             let mut watched = lock(&WATCHED);
@@ -463,6 +518,27 @@ mod tests {
         assert!(e.ends_with("    3 |     return x;"), "{e}");
         let good = [parts[0].clone(), parts[0].replace("helper", "two")];
         assert!(check(&good.concat(), &paths, &good).is_ok());
+    }
+
+    /// A package's own file is read from its folder beneath the shader
+    /// folder when that holds it, else from the folder itself; the frame's
+    /// own files are the folder's (#1915).
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test's own scratch files
+    fn a_package_file_is_found_beneath_the_folder_or_in_it() {
+        let dir = std::env::temp_dir().join(format!("flint_dev_shader_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = super::file_path;
+        assert_eq!(
+            path(&dir, "prelude_core.wgsl"),
+            dir.join("prelude_core.wgsl")
+        );
+        assert_eq!(path(&dir, "toy:toy.wgsl"), dir.join("toy.wgsl"));
+        std::fs::create_dir_all(dir.join("toy")).unwrap();
+        std::fs::write(dir.join("toy").join("toy.wgsl"), "").unwrap();
+        assert_eq!(path(&dir, "toy:toy.wgsl"), dir.join("toy").join("toy.wgsl"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -19,12 +19,8 @@ const BLOOM_SLOT_STRIDE: u64 = crate::bind_cache::SLOT_STRIDE;
 /// HDR texture format used for the intermediate scene buffer and bloom chain.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The reality tear's mask and the noise under it (#397), shared by the
-/// composite and the style mask so a `blend_source = "tear"` prop turns
-/// exactly where the composite tears. Prepended to each: WGSL has no include.
-pub const TEAR_MASK_WGSL: &str = include_str!("tear_mask.wgsl");
-
-/// The composite's source: [`TEAR_MASK_WGSL`], the tonemap curve every lit
+/// The composite's source: [`wgsl::TEAR_MASK`](crate::wgsl::TEAR_MASK) (the
+/// frame's tear and grain's `hash2`, in the public prelude since #1912), the tonemap curve every lit
 /// shader shares (`tonemap.wgsl`, #738), then `composite_shader.wgsl`, with
 /// the fog veil's path (#513) folded out.
 pub const COMPOSITE_WGSL: &str = concat!(
@@ -87,165 +83,7 @@ pub fn tear_params(config: &PostProcessConfig, time: f32) -> [f32; 4] {
     ]
 }
 
-/// The macro [`flint_schema::post_effects!`] calls to make
-/// [`PostProcessConfig`] (#741): one field a built-in effect's key, named
-/// and defaulted as the scene's, then the renderer's own fields (what a
-/// script or the game sets, never a scene), passed through with their
-/// defaults; and the copy from a scene's [`flint_scene::PostProcessDef`].
-macro_rules! post_process_config {
-    (
-        {
-            $(
-                $(#[$xmeta:meta])*
-                pub $xfield:ident : $xtype:ty = $xdefault:expr
-            ),* $(,)?
-        }
-        $(
-            $effect:ident $elabel:literal $ehelp:literal {
-                $(
-                    $key:ident : $kind:ident = $default:expr,
-                    $([$min:literal, $max:literal])? $widget:ident $(($speed:literal))?;
-                    $label:literal, $help:literal
-                )*
-            }
-        )*
-    ) => {
-        /// Post-processing configuration (runtime-adjustable parameters).
-        ///
-        /// Every built-in effect key of a scene's `[post_process]` is a
-        /// field here of the same name and default, made from the effects'
-        /// descriptors ([`flint_schema::post_effects`], #741); the fields
-        /// after them are the renderer's own.
-        #[derive(Debug, Clone)]
-        pub struct PostProcessConfig {
-            $($(
-                #[doc = $help]
-                pub $key: flint_schema::post_type!($kind),
-            )*)*
-            $(
-                $(#[$xmeta])*
-                pub $xfield: $xtype,
-            )*
-        }
-
-        impl Default for PostProcessConfig {
-            fn default() -> Self {
-                Self {
-                    $($( $key: $default, )*)*
-                    $( $xfield: $xdefault, )*
-                }
-            }
-        }
-
-        impl PostProcessConfig {
-            /// The built-in effect key `key`'s field, to read or set by name
-            /// (the F4 panel's widgets, `--sweep post.<key>`). `None` for a
-            /// key that is no effect's.
-            pub fn param_mut(&mut self, key: &str) -> Option<flint_schema::post_effects::PostParamMut<'_>> {
-                match key {
-                    $($( stringify!($key) => Some(flint_schema::post_param_mut!($kind, &mut self.$key)), )*)*
-                    _ => None,
-                }
-            }
-
-            /// The built-in effect key `key`'s value. `None` for a key that
-            /// is no effect's.
-            pub fn param(&self, key: &str) -> Option<flint_schema::post_effects::PostValue> {
-                match key {
-                    $($( stringify!($key) => Some(flint_schema::post_value!($kind, self.$key)), )*)*
-                    _ => None,
-                }
-            }
-
-            /// Every built-in effect key from a scene's block.
-            fn copy_params(&mut self, def: &flint_scene::PostProcessDef) {
-                $($( self.$key = def.$key; )*)*
-            }
-        }
-    };
-}
-
-flint_schema::post_effects!(post_process_config {
-    pub enabled: bool = true,
-    /// Ground fog (ADR 0106): fog on floors of its own, read from the map
-    /// set with `SceneRenderer::set_ground_fog`, so a mist can fill hollows
-    /// at many heights. Its density per metre at a texel's floor where the
-    /// texel's amount is 1; 0 (the default) is off, as is a renderer with
-    /// no map. Unlit and in `ground_fog_color` (linear), it lies under the
-    /// distance fog and the aerial tint, and rides `enabled`, not
-    /// `fog_enabled`.
-    pub ground_fog_density: f32 = 0.0,
-    pub ground_fog_color: [f32; 3] = [0.8, 0.82, 0.86],
-    /// It falls by e every `1 / ground_fog_falloff` metres over the floor.
-    pub ground_fog_falloff: f32 = 0.5,
-    /// Steps each view ray marches through it, 1..=64 (clamped at upload).
-    pub ground_fog_steps: u32 = 24,
-    /// This frame's drawing, from the wooze field. Whoever owns the clock stamps
-    /// it each frame with `SceneRenderer::set_boil`; a scene with no field never
-    /// does, and its amount of 0 turns both boils off.
-    pub boil: flint_core::field_frame::BoilFrame = Default::default(),
-    /// Registered stylize passes' settings by style name (#262), from a
-    /// scene's `[post_process.styles.<name>]` (Kuwahara's included, #298:
-    /// a scene's old `kuwahara_*` keys are folded in on the way).
-    pub styles: crate::stylize::StyleSettings = Default::default(),
-});
-
-impl PostProcessConfig {
-    /// True when any grade component deviates from neutral. The shader
-    /// gates the grade block on this (uploaded as grade_enabled) so the
-    /// neutral path is the original code verbatim — pow(x, 1.0) is not
-    /// trusted to be bit-exact across drivers.
-    pub fn grade_active(&self) -> bool {
-        self.grade_lift != [0.0; 3] || self.grade_gamma != [1.0; 3] || self.grade_gain != [1.0; 3]
-    }
-
-    /// The shading boil's two amounts (#214): Kuwahara's paint and the
-    /// contour's ink, each its style's `boil` parameter (#599).
-    pub fn boil_amounts(&self) -> (f32, f32) {
-        let boil =
-            |style: &str| crate::stylize::builtin(style).map_or(0.0, |d| d.param(self, "boil"));
-        (boil("kuwahara"), boil("contour"))
-    }
-
-    /// Set the shading boil's two amounts ([`boil_amounts`](Self::boil_amounts)).
-    /// Neither style is switched on or off, and an amount already held
-    /// writes nothing, so a style with no table doesn't get one.
-    pub fn set_boil_amounts(&mut self, paint: f32, ink: f32) {
-        let (was_paint, was_ink) = self.boil_amounts();
-        if paint != was_paint {
-            self.styles.set_param("kuwahara", "boil", paint);
-        }
-        if ink != was_ink {
-            self.styles.set_param("contour", "boil", ink);
-        }
-    }
-}
-
-/// Convert a `PostProcessDef` (scene TOML) to a `PostProcessConfig` (renderer).
-///
-/// Every built-in effect key is copied by the code its descriptor makes
-/// (#741), so a new key can't be forgotten here.
-/// Lives here (not in the player) so every front end that renders a scene —
-/// player, CLI render, viewer — applies the authored `[post_process]` block
-/// through one function. The style tables are read against `styles`, the
-/// registry the scene is drawn with (#742): a table naming a style it
-/// doesn't hold is dropped with a warning.
-pub fn post_process_config_from_def(
-    pp_def: &flint_scene::PostProcessDef,
-    styles: &crate::stylize::StyleRegistry,
-) -> PostProcessConfig {
-    let mut config = PostProcessConfig::default();
-    config.copy_params(pp_def);
-    // The old `kuwahara_*` (#298) and `contour_*` (#599) keys arrive folded
-    // into their styles' tables
-    let (styles, warnings) =
-        crate::stylize::StyleSettings::from_tables(&pp_def.style_tables(), styles);
-    for warning in warnings {
-        tracing::warn!("{warning}");
-    }
-    config.styles = styles;
-    config
-}
+pub use crate::post_config::{post_process_config_from_def, PostProcessConfig};
 
 /// Uniform data for the composite fullscreen pass.
 #[repr(C)]
@@ -622,9 +460,11 @@ pub struct PostProcessResources {
     pub volumetric_view: wgpu::TextureView,
     pub volumetric_blur_texture: wgpu::Texture,
     pub volumetric_blur_view: wgpu::TextureView,
-    /// The stylize chain's ping-pong targets and the styles' own
-    /// intermediates, made on first use (#262).
-    pub styles: crate::stylize::StyleTargets,
+    /// The chain's hand-offs when a style stage sits between its passes
+    /// (#1912): the HDR stage's ping-pong, which bloom and the composite
+    /// read, and the composite's output and the display stage's ping.
+    /// Made the first frame a stage asks; the style frame borrows them.
+    pub stage: crate::post_targets::StageTargets,
     // FXAA intermediate (full resolution, surface format) — only allocated when enabled
     pub fxaa: Option<FxaaResources>,
     /// The picture behind the translucent draws and their fog veil (#513),
@@ -711,9 +551,6 @@ pub struct PostProcessPipeline {
     pub volumetric_blur_uniform_buffer: wgpu::Buffer,
     // 1x1 black HDR fallback when volumetric is disabled
     pub volumetric_black_view: wgpu::TextureView,
-    /// Stylize passes whose pipelines exist (#262): built when a style is
-    /// first switched on, via `SceneRenderer::ensure_style_resources`.
-    pub styles: crate::stylize::StyleSet,
     /// The composite's target format, which display-stage styles draw in.
     pub surface_format: wgpu::TextureFormat,
     // FXAA pipeline — only created when enabled (ADR 0050)
@@ -1812,7 +1649,6 @@ impl PostProcessPipeline {
             volumetric_blur_uniform_buffer,
             volumetric_black_view,
             ground_fog_empty_view,
-            styles: Default::default(),
             surface_format,
             // FXAA is created on demand via ensure_fxaa_resources (ADR 0050)
             fxaa: None,
@@ -1913,7 +1749,7 @@ impl PostProcessPipeline {
         device: &wgpu::Device,
         resources: &PostProcessResources,
         config: &PostProcessConfig,
-        source: &crate::stylize::StyleInput<'_>,
+        source: &crate::post_targets::PostInput<'_>,
         mut after_step: Option<BloomStepHook<'_>>,
     ) {
         let mips = resources.bloom_mip_count;
@@ -2374,7 +2210,7 @@ impl PostProcessPipeline {
         camera: &Camera,
         time: f32,
         ground_fog: Option<&crate::ground_fog::GroundFogGpu>,
-        scene: &crate::stylize::StyleInput<'_>,
+        scene: &crate::post_targets::PostInput<'_>,
         fog_veil: Option<&FogVeilTargets>,
         // The auto exposure meter's state, when this frame metered (#1891):
         // then it multiplies by the adapted exposure, else by `exposure`
@@ -2841,8 +2677,9 @@ pub(crate) fn fullscreen_pass(
 impl PostProcessResources {
     /// What the frame's own targets here hold, bytes (#1091): the HDR
     /// buffer, bloom's mips, SSAO's and the volumetrics' pairs, FXAA's
-    /// intermediate and the fog veil. The style chain's are counted apart
-    /// ([`StyleTargets::summary`](crate::stylize::StyleTargets::summary)).
+    /// intermediate and the fog veil. The style stages' hand-offs
+    /// ([`stage`](Self::stage)) are counted with the styles' own textures,
+    /// as the style chain's (`SceneRenderer::style_target_summary`).
     pub fn scene_target_bytes(&self) -> u64 {
         use crate::gpu_counts::bytes_of;
         let mut bytes = bytes_of(&self.hdr_texture)
@@ -3027,7 +2864,7 @@ impl PostProcessResources {
             volumetric_view,
             volumetric_blur_texture,
             volumetric_blur_view,
-            styles: Default::default(),
+            stage: Default::default(),
             // FXAA intermediate is allocated on demand (ADR 0050)
             fxaa: None,
             fog_veil: None,
@@ -3108,61 +2945,6 @@ fn generate_ssao_noise() -> [u8; 64] {
 mod tests {
     use super::*;
 
-    /// #741: every built-in effect key is a field of the scene's block and
-    /// of the config, each defaulting to its descriptor's default, and a
-    /// scene's value reaches the config by the generated copy.
-    #[test]
-    fn every_effect_key_is_a_scene_key_and_a_config_field() {
-        use flint_schema::post_effects;
-        let mut def = flint_scene::PostProcessDef::default();
-        let mut config = PostProcessConfig::default();
-        for p in post_effects::params() {
-            assert_eq!(def.param(p.key), Some(p.default), "{} in the scene", p.key);
-            assert_eq!(
-                config.param(p.key),
-                Some(p.default),
-                "{} in the config",
-                p.key
-            );
-            assert!(config.param_mut(p.key).is_some(), "{}", p.key);
-            // A value off the default, set by name, comes through the copy
-            let end = match p.default.numbers().first() {
-                Some(&n) if n == p.max => p.min,
-                _ => p.max,
-            };
-            let changed = match p.default {
-                post_effects::PostValue::Bool(b) => toml::Value::Boolean(!b),
-                post_effects::PostValue::U32(_) => toml::Value::Integer(end as i64),
-                post_effects::PostValue::F32(_) => toml::Value::Float(end as f64),
-                post_effects::PostValue::Rgb(_) => {
-                    toml::Value::Array(vec![toml::Value::Float(end as f64); 3])
-                }
-            };
-            def.param_mut(p.key).unwrap().set(&changed).unwrap();
-        }
-        config = post_process_config_from_def(&def, &crate::stylize::StyleRegistry::new());
-        for p in post_effects::params() {
-            assert_eq!(config.param(p.key), def.param(p.key), "{} copied", p.key);
-            assert_ne!(config.param(p.key), Some(p.default), "{} changed", p.key);
-        }
-        assert!(config.param("styles").is_none() && config.param("boil").is_none());
-    }
-
-    #[test]
-    fn old_kuwahara_keys_make_the_same_config_as_the_table() {
-        let old: flint_scene::PostProcessDef =
-            toml::from_str("kuwahara_enabled = true\nkuwahara_radius = 4").unwrap();
-        let table: flint_scene::PostProcessDef =
-            toml::from_str("[styles.kuwahara]\nradius = 4").unwrap();
-        let old = post_process_config_from_def(&old, &crate::stylize::StyleRegistry::new());
-        assert!(old.styles.is_enabled("kuwahara"));
-        assert_eq!(old.styles.param("kuwahara", "radius"), Some(4.0));
-        assert_eq!(
-            old.styles,
-            post_process_config_from_def(&table, &crate::stylize::StyleRegistry::new()).styles
-        );
-    }
-
     /// The Rust uniform struct must byte-match the WGSL PostProcessUniforms
     /// in composite_shader.wgsl. Layout: 12 scalars + texel_size vec2 +
     /// fog block (through dither_intensity) = 112 bytes, inv_view_proj mat4
@@ -3174,32 +2956,10 @@ mod tests {
     /// at 256..288 (ADR 0101), ground fog rows (color+density / origin+size
     /// / floor base, ceiling, falloff, steps / texel, max lod, enabled, pad)
     /// at 288..352 (ADR 0106).
-    /// Boil is opt-in twice over: a scene asks for it, and has a field.
-    #[test]
-    fn boil_and_contour_default_off() {
-        let config = PostProcessConfig::default();
-        assert!(!config.styles.is_enabled("contour"));
-        assert_eq!(config.styles.param("kuwahara", "boil"), None);
-        assert_eq!(config.styles.param("contour", "boil"), None);
-        assert_eq!(config.boil, Default::default());
-    }
-
     #[test]
     fn composite_uniforms_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<PostProcessUniforms>(), 352);
         assert_eq!(std::mem::size_of::<PostProcessUniforms>() % 16, 0);
-    }
-
-    /// Grade neutrality is a CPU decision (grade_enabled), never float-math
-    /// identity: defaults must read as inactive.
-    #[test]
-    fn grade_defaults_are_inactive() {
-        let config = PostProcessConfig::default();
-        assert!(!config.grade_active());
-        assert_eq!(config.film_grain, 0.0);
-        let mut warm = config.clone();
-        warm.grade_gain = [1.05, 1.0, 0.95];
-        assert!(warm.grade_active());
     }
 
     /// `height_fog_depth` in composite_shader.wgsl, line for line.

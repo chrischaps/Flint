@@ -167,40 +167,22 @@ fn fs_particle_multiply(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * a, a);
 }
 
-// The style veil (#290): how much of the pixel this particle covers, for
-// the entity style mask, so fire in front of a styled entity takes that
-// share of the pixel back from the style. Drawn single-sample into an
-// R8Unorm target with "over" blending, depth-tested against the scene.
-@fragment
-fn fs_veil(in: VertexOutput) -> @location(0) vec4<f32> {
+// What the veils ask of a particle (#290, #513): the core's
+// `coverage.wgsl` draws both veils from these two answers (`fs_veil`,
+// `fs_veil_light`, `fs_fog_veil`, `fs_fog_veil_light`, #1914), so fire in
+// front of a styled entity takes its share of the pixel back from the
+// style, and the fog weighs it at its own depth, as every mesh's does.
+
+// How much of what's behind it a particle hides: its alpha
+fn coverage_of(in: VertexOutput) -> f32 {
     let c = textureSample(particle_texture, particle_sampler, in.uv) * in.color;
-    return vec4<f32>(clamp(c.a, 0.0, 1.0));
+    return clamp(c.a, 0.0, 1.0);
 }
 
 // An additive particle covers by the light it adds: its alpha times its
 // brightest channel (clamped), so a faint ember veils faintly.
-@fragment
-fn fs_veil_additive(in: VertexOutput) -> @location(0) vec4<f32> {
+fn light_coverage_of(in: VertexOutput) -> f32 {
     let c = textureSample(particle_texture, particle_sampler, in.uv) * in.color;
     let light = max(c.r, max(c.g, c.b));
-    return vec4<f32>(clamp(c.a * min(light, 1.0), 0.0, 1.0));
-}
-
-// The fog veil (#513), as shader.wgsl's (fog_veil.wgsl's texel, #1244): the
-// particle's weight and depth for the composite's fog, and how much of
-// what's behind it hides.
-@fragment
-fn fs_fog_veil(in: VertexOutput) -> @location(0) vec4<f32> {
-    let c = textureSample(particle_texture, particle_sampler, in.uv) * in.color;
-    let w = clamp(c.a, 0.0, 1.0);
-    return fog_veil_texel(w, in.clip_position.z);
-}
-
-// An additive particle weighs in by the light it adds and hides nothing.
-@fragment
-fn fs_fog_veil_light(in: VertexOutput) -> @location(0) vec4<f32> {
-    let c = textureSample(particle_texture, particle_sampler, in.uv) * in.color;
-    let light = max(c.r, max(c.g, c.b));
-    let w = clamp(c.a * min(light, 1.0), 0.0, 1.0);
-    return fog_veil_light_texel(w, in.clip_position.z);
+    return clamp(c.a * min(light, 1.0), 0.0, 1.0);
 }

@@ -20,7 +20,7 @@ bash scripts/ci.sh             # What a PR must pass, in seconds; `issue.sh land
 bash scripts/ci.sh --full      #   ...plus what CI's clippy and wasm jobs run (two builds)
 ```
 
-**Build output:** keep `target/` per worktree; never point several at one `CARGO_TARGET_DIR` (#762). Disk runs out: a release or `--profile profiling` build adds GBs, so delete your worktree's `target/release` when done. What `ci.sh` checks, disk guards, the dev profile: `scripts/CLAUDE.md`.
+**Build output:** keep `target/` per worktree; never point several at one `CARGO_TARGET_DIR` (#762). A release or `--profile profiling` build adds GBs: delete your `target/release` when done. What `ci.sh` checks, disk guards, the dev profile: `scripts/CLAUDE.md`.
 
 ## Development Workflow
 
@@ -32,14 +32,14 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
    ```
 2. **`flint edit <file>`** -- Editor for a scene (hot-reload), a `.glb` or a spec.
 3. **`flint gen <spec>`** -- A procgen spec to a GLB or PNG.
-4. **`flint play <scene>`** -- Full game runtime with physics, scripting, audio, and input.
+4. **`flint play <scene>`** -- The game: physics, scripts, audio, input.
 5. **`flint capture <shots.toml>`** -- A shot list as deterministic frame sequences.
 
 **For AI agents:** before playing, rendering or bundling, `flint check <dir|scene> [--json]` is the pre-flight (#687): every problem of a project in one run. Every command that opens no window takes the global `--json` (#710): one JSON document on stdout; read answers from it. After a gameplay change, `flint playtest <scene> --input-script <file>` (#714) plays it headless and fails on what didn't happen. After visual changes, always run `flint render` to verify before moving on.
 
 ## Architecture
 
-45-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+46-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
@@ -71,6 +71,7 @@ flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-ocean    Sea, lakes
   ├── flint-panels   Comic panels
   ├── flint-sprite   Sprites, 2D text
+  ├── flint-invert   Invert, a style
   ├── flint-physics  Rapier, joints
   ├── flint-runtime  Clock, input, events, states, saves, pads
   ├── flint-viewer   Inspector, gizmos, undo
