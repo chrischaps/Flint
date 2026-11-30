@@ -861,6 +861,7 @@ mod probe_tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // a test reads its own files off the disk
     fn save_writes_the_tuned_values_into_the_scene_file() {
         let dir = std::env::temp_dir().join(format!("flint-ocean-panel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
