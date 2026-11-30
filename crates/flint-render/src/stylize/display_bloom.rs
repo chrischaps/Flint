@@ -79,7 +79,10 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
         .help("1 keeps the glowing pixel's hue, 0 glows white"),
 ])
 // A display style draws after bloom; it is the bloom here
-.feeds_bloom(false);
+.feeds_bloom(false)
+// Its chain place since #321: the index it had before the palette style,
+// ahead of it, left the kernel (#1916, ADR 0143 decision 4)
+.default_order(5.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;

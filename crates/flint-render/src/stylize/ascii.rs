@@ -173,7 +173,7 @@ use super::{
 use crate::glyph_atlas::{
     calibrated_bounds, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphStack, RampMap, BUILTIN_SET,
 };
-use crate::palette::{Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS};
+use crate::palette::{palette_choices, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS};
 use bytemuck::{Pod, Zeroable};
 use flint_core::project::AssetKind;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,12 +223,6 @@ pub const RAMPS: &[&str] = &[
 /// scene can see (`fonts/*.glyphs.toml`, by the project's search).
 fn font_choices(scope: &ChoiceScope<'_>) -> Vec<String> {
     choices_with(&[BUILTIN_SET], scope.files(AssetKind::GlyphSets))
-}
-
-/// The palettes to offer (#322): the built-ins, then every palette the
-/// scene can see (`palettes/*.palette.toml`, by the project's search).
-pub(super) fn palette_choices(scope: &ChoiceScope<'_>) -> Vec<String> {
-    choices_with(BUILTIN_PALETTES, scope.files(AssetKind::Palettes))
 }
 
 /// The ramps the chosen font has (#322): a project's set names its own,

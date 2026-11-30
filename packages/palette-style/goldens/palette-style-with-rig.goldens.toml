@@ -1,0 +1,43 @@
+# The palette-style package's goldens (#1916, ADR 0143): its two cases,
+# which were the rig's list's (and the kernel's stylize list's before
+# #1811), their goldens moved byte for byte. A case is the package's when
+# it draws the palette style, by a scene's `[post_process.styles.palette]`
+# or its own `--style palette` (`golden_lists::arg_uses`), so a build
+# without the package skips it.
+#
+# Their scene, the plain props bench, draws the skinned YBot too, which is
+# the rig's (`[provides] model_parts = ["skin"]`), so the list runs only in
+# a build with both, as invert-with-rig does.
+#
+#   cargo run --bin flint -- goldens packages/palette-style/goldens/palette-style-with-rig.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+
+[suite]
+name = "palette-style-with-rig"
+package = "palette-style"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Palette quantize (#324): a ladder dithered in 2-point blocks, and nearest
+# inks undithered. A colour on an ink boundary flips a whole block by a big
+# step, so these take the glyph styles' tolerance, not the smooth one
+[[case]]
+name = "palette-phosphor-dither"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "palette:palette=phosphor,dither=1,pixel=2"]
+
+[[case]]
+name = "palette-cga16"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "palette:palette=cga16"]

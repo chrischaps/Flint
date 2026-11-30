@@ -16,8 +16,8 @@ input = "config/input.toml"
 
 # The engine's packages the game uses (ADR 0136). The kernel and the
 # standard packages (physics, first-person, audio, animation, flipbook, rig,
-# particles, terrain, grass, panels, ocean, sprite, invert, procgen,
-# debug-hud) are
+# particles, terrain, grass, panels, ocean, sprite, invert, palette-style,
+# procgen, debug-hud) are
 # in unless set to false, as `grass = false`; a feature package is in only
 # when it is listed here, as `living = "*"` (living props), `music`,
 # `rhythm`, `vehicle` or `ai`. Leaving one out leaves out its components,

@@ -154,6 +154,44 @@ fn the_mask_and_its_slots_are_read_in_one_place() {
     }
 }
 
+/// One palette matcher (#320; the frame's since #1916, ADR 0143 decision
+/// 1, which made the palette style's `ascii_and_palette_compile_one_matcher`
+/// this): the prelude's `PALETTE` piece is `palette.wgsl`, ASCII's glyph
+/// shader holds it once and whole, and no other file in the kernel or any
+/// package declares its `pal_pick`, which a palette reader composes
+/// instead (the palette-style package's own test holds its shader to it).
+#[test]
+fn the_palette_matcher_is_written_once() {
+    use crate::palette::PALETTE_WGSL;
+    let piece = super::prelude::PALETTE;
+    assert!(std::ptr::eq(piece.text, PALETTE_WGSL));
+    assert_eq!(piece.file, "../palette.wgsl");
+    assert_eq!(
+        super::ascii::GLYPH_SHADER
+            .text
+            .matches(PALETTE_WGSL)
+            .count(),
+        1
+    );
+    let mut files = wgsl_files();
+    files.extend(package_wgsl_files());
+    assert!(
+        files
+            .iter()
+            .any(|(name, _)| name.starts_with("packages/palette-style/")),
+        "the palette-style package's shader is read"
+    );
+    for (file, text) in &files {
+        for (name, _) in functions(text) {
+            assert!(
+                !functions(PALETTE_WGSL).iter().any(|(n, _)| *n == name),
+                "{file}: `fn {name}` is the frame's palette matcher's (src/palette.wgsl); \
+                 compose `stylize::prelude::PALETTE` rather than copy it"
+            );
+        }
+    }
+}
+
 /// The user prelude is the same text, not a copy that could drift.
 #[test]
 fn the_user_prelude_includes_the_shared_chunks() {

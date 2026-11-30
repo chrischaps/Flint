@@ -499,6 +499,58 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1916, family 1 of 8): palette is the `palette-style`
+package's.** `packages/palette-style/` (standard tier, crate
+`flint-palette-style`) holds the style's descriptor, pass and its own
+`quantize.wgsl` (the built-in's `stylize/palette.wgsl`, renamed so it
+can't be mistaken for the kernel's `src/palette.wgsl`). The style is still
+`palette`; only `[packages]` says `palette-style`.
+
+- **The reach ended first** (decision 1): ASCII's `palette_choices` is
+  the frame's `palette::palette_choices`, and the matcher is a public
+  piece, `stylize::prelude::PALETTE` (`../palette.wgsl`,
+  `palette::PALETTE_WGSL`, composed after the reader's own file, which
+  defines `palette_ink` and `palette_ink_lab`). The palette style's
+  `ascii_and_palette_compile_one_matcher` became the frame's
+  `shared_wgsl_tests::the_palette_matcher_is_written_once` (ASCII's glyph
+  shader holds the piece once, whole; no file in the kernel or a package
+  declares any of its `pal_*` functions) and the package's
+  `the_shader_holds_the_frames_matcher_once`.
+- **Ranks**: palette carries `default_order(4.0)`, and display bloom, the
+  one built-in after it without one, `default_order(5.0)`. The rest (7, 8,
+  9, the reality styles' 0.5) already had theirs.
+- **The kernel's tests**: two `style_mask` ownership tests used palette as
+  their whole-frame-only style that yields and reads no mask; they use
+  contour, the other such style that stays until family 2. flint-widgets'
+  chain-line test uses display bloom. The palette GPU test left
+  `tests/stylize.rs` for the package's `tests/palette.rs`, on flint-render's
+  `tests/shared_gpu` by `#[path]` (as panels' and sprite's do), with a
+  second test that the kernel alone has no palette and draws its table
+  plain.
+- **Goldens**: `palette-phosphor-dither` and `palette-cga16` moved from
+  the rig's list to `packages/palette-style/goldens/palette-style-with-rig.goldens.toml`
+  (`with = ["rig"]`: the plain props bench draws the YBot), byte for byte.
+- **Names**: none. Rule 4 reads `palette-style` as the words `palette`
+  then `style`, which no name left in flint-render runs together, so
+  `RENDERER_WORDS` gained nothing (the section above predicted it).
+- **2d template**: `palette-style = false` (ten lines).
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  branch base's binary on the base commit's tree, then with this branch's
+  on its own: 146 cases pass on both, **310 of 310 render files
+  SHA-identical** (the two palette cases among them), the same 86
+  pipelines built. `terrain-forest` and `terrain-lod-seams` drift from
+  their goldens identically on both sides (main's). A flint with no
+  package runs the kernel's 11 cases with drift none and skips
+  palette-style's list by name. The package matrix:
+  a player with `palette-style` alone is 299 crates, the no-package
+  player's 298 and the package's one. A `flint init` project whose scene
+  has a `[post_process.styles.palette]`, with `palette-style = false`:
+  `flint check` gives `error[unlisted-package] ... the field
+  post_process.styles.palette is the palette-style package's ... hint:
+  remove palette-style = false`, and `flint playtest` passes saying
+  `[palette-style] [packages] in flint.toml leaves out palette-style: the
+  scene's [post_process.styles.palette] draws in its own colours`.
+
 **As built (#1915): invert is a package.** `packages/invert/` (standard
 tier, crate `flint-invert`) holds the style's descriptor, pass and WGSL; the
 kernel registers fourteen styles and names invert nowhere outside tests.

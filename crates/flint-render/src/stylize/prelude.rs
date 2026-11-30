@@ -101,6 +101,17 @@ pub const TEAR_MASK: Piece = Piece {
     package: None,
 };
 
+/// The frame's palette matcher (#320, #1916; ADR 0143 decision 1):
+/// `pal_pick` and its helpers, which every palette reader picks a nearest
+/// ink with (ASCII's `color = "palette"`, the palette-style package). It
+/// names no ink table: put it after your own `palette_ink(i)` and
+/// `palette_ink_lab(i)`. Its CPU twin is `Palette::pick`.
+pub const PALETTE: Piece = Piece {
+    file: "../palette.wgsl",
+    text: crate::palette::PALETTE_WGSL,
+    package: None,
+};
+
 /// Every piece, for tests and tools.
 pub const ALL: &[Piece] = &[
     CORE,
@@ -112,6 +123,7 @@ pub const ALL: &[Piece] = &[
     BLIT,
     BLEND_TEAR,
     TEAR_MASK,
+    PALETTE,
 ];
 
 #[cfg(test)]

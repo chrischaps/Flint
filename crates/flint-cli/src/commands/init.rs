@@ -201,7 +201,8 @@ impl Template {
                 "panels = false         # comic panels, the frame as a page of views: delete to get panels back\n",
                 "ocean = false          # the sea, lakes and rivers: delete to get water back\n",
                 "invert = false         # the invert style, a picture's negative: delete to get it back\n",
-                "sprite = \"*\"           # sprites, their 2D text and fills: the scene draws with it\n",
+                "palette-style = false  # the palette style, the frame in a palette's colours: delete to get it back\n",
+                "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
             ),
             _ => "",
         }
@@ -734,14 +735,14 @@ mod tests {
     }
 
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
-    /// first-person, rig, particles, terrain, grass (#1742), panels, ocean
-    /// and invert (#1915, the first style package), each a standard
-    /// package of the engine's manifests, and lists sprite (#1665); walk
-    /// and blank list nothing, so every standard package is in. CI's
-    /// `kernel 2d` job builds and plays the 2d project with the rest of the
-    /// tier set false too.
+    /// first-person, rig, particles, terrain, grass (#1742), panels, ocean,
+    /// invert (#1915, the first style package) and palette-style (#1916),
+    /// each a standard package of the engine's manifests, and lists sprite
+    /// (#1665); walk and blank list nothing, so every standard package is
+    /// in. CI's `kernel 2d` job builds and plays the 2d project with the
+    /// rest of the tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_nine_standard_packages() {
+    fn the_2d_template_leaves_out_ten_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -765,6 +766,7 @@ mod tests {
                 "grass",
                 "invert",
                 "ocean",
+                "palette-style",
                 "panels",
                 "particles",
                 "physics",
@@ -772,7 +774,7 @@ mod tests {
                 "terrain"
             ]
         );
-        assert_eq!(two_d.len(), 10, "{two_d:?}");
+        assert_eq!(two_d.len(), 11, "{two_d:?}");
         assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
@@ -905,6 +907,7 @@ mod tests {
             .collect();
         let count = [
             "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve",
         ][off.len()];
         assert!(
             file("AGENTS.md").contains(&format!("{count} `= false` lines")),
