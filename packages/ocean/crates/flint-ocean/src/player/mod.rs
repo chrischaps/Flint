@@ -7,11 +7,13 @@
 //! | the scene's build | the [`OceanSubsystem`], which enables the `ocean` module |
 //! | `Stage::MadeAssets` | with physics in the build too (the manifest's `[with.physics]`), each `ocean_contact` on a dynamic body takes the solver's velocity (#749) |
 //! | before `prepare` | the frame's [`OceanInput`] lent to the feature |
+//! | a scene's panels | the F3 Ocean Debug panel ([`panel::for_scene`]), at the kernel's `ScenePanels` point, for a scene with an `ocean` (#1837) |
 //!
 //! Every scene builds the subsystem, so a script may sample the sea in any
 //! scene, as it always could (a flat one without an ocean).
 
 mod module;
+pub mod panel;
 
 use crate::OceanInput;
 use flint_package::{FrameCtx, Package, Registry, SceneCtx, StageCtx, Subsystem};
@@ -31,14 +33,17 @@ impl Package for OceanPackage {
 
     /// Its render feature (every host's renderer draws the sea through it;
     /// the command line's points copy it from here), its subsystem (every
-    /// scene has one), its script module and its line for a project that
-    /// leaves it out.
+    /// scene has one), its script module, its line for a project that
+    /// leaves it out, and its F3 panel where a debug HUD takes panels.
     fn register(&self, registry: &mut Registry) {
         registry
             .render_feature(crate::render::OceanFeature::make)
             .scene_subsystem(for_scene)
             .when_left_out(left_out)
             .script_modules(&[&OCEAN_MODULE]);
+        if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
+            panels.0.push((crate::PACKAGE_NAME, panel::for_scene));
+        }
     }
 }
 

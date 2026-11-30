@@ -63,7 +63,8 @@ pub struct VehiclesPanel {
 }
 
 /// The panel, in a scene with a vehicle.
-pub fn for_scene(world: &FlintWorld) -> Option<Box<dyn DebugPanel>> {
+pub fn for_scene(scene: &flint_package::panels::PanelScene) -> Option<Box<dyn DebugPanel>> {
+    let world = scene.world;
     (!world.entities_with_component(VEHICLE).is_empty()).then(|| {
         Box::new(VehiclesPanel {
             open: false,

@@ -392,7 +392,9 @@ enough for thousands.
 
 The **Ocean Debug** panel (`F3` in the player) exposes the whole component
 live — spectrum, colors, foam, contact foam, band edges, clarity, grid — and
-**Commit to File** writes your tuning back into the scene TOML.
+**Commit to File** writes your tuning back into the scene TOML. The panel is
+this package's own (#1837): a player with the debug HUD shows it for a scene
+with an `ocean`, and a game with `ocean = false` has no such panel.
 
 Its **Diagnostics → Wave probe** box is a standing CPU/GPU parity check: an
 orange cross and stem pinned to the CPU's `sample_height` six metres ahead of

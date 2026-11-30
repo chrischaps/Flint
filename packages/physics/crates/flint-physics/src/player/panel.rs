@@ -188,7 +188,8 @@ impl DebugPanel for PhysicsDebugPanel {
 
 /// The Physics panel when the scene has a body or a collider, at the
 /// kernel's `ScenePanels` point.
-pub(super) fn for_scene(world: &flint_ecs::FlintWorld) -> Option<Box<dyn DebugPanel>> {
+pub(super) fn for_scene(scene: &flint_package::panels::PanelScene) -> Option<Box<dyn DebugPanel>> {
+    let world = scene.world;
     use flint_core::components as comp;
     let has_any = [comp::RIGIDBODY, comp::COLLIDER]
         .into_iter()

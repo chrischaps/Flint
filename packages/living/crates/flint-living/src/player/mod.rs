@@ -190,8 +190,9 @@ fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 /// The Living Props panel, for a scene with any `living_prop` entity
 /// (#218). The subsystem's drain mirrors the grove into it.
 #[cfg(feature = "debug-hud")]
-fn living_panel(world: &FlintWorld) -> Option<Box<dyn flint_debug_ui::DebugPanel>> {
-    (!world
+fn living_panel(scene: &flint_debug_ui::PanelScene) -> Option<Box<dyn flint_debug_ui::DebugPanel>> {
+    (!scene
+        .world
         .entities_with_component(crate::components::LIVING_PROP)
         .is_empty())
     .then(|| Box::new(crate::panel::LivingPropsDebugPanel::new()) as Box<_>)
