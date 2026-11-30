@@ -8,8 +8,9 @@
 # panels #1739, terrain's #1740, the ocean #1741, grass #1742, GPU skinning
 # #1744 and sprites #1665. Wooze's vertex stage is the core's for good
 # (#1743). scripts/package-names-check.py holds flint-render to naming no
-# feature (#1746). Stylize is still the kernel's: Phase 4b decides where it
-# goes, so its lines stay grouped for that move.
+# feature (#1746). Stylize is still the kernel's: Phase 4b (ADR 0143, epic
+# #1909) keeps the style frame here and moves each built-in style family to
+# a package of its own, so its lines stay grouped for that move.
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
 
