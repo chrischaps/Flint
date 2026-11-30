@@ -267,7 +267,8 @@ impl DebugPanel for ParticlesDebugPanel {
 /// `particle_effect` entity (ADR 0068), at the kernel's `ScenePanels` point
 /// (#1622: debug-hud's until then, made in the same place among the F3
 /// panels). Rows are refreshed each frame by its `sync`.
-pub(super) fn for_scene(world: &flint_ecs::FlintWorld) -> Option<Box<dyn DebugPanel>> {
+pub(super) fn for_scene(scene: &flint_package::panels::PanelScene) -> Option<Box<dyn DebugPanel>> {
+    let world = scene.world;
     use flint_core::components as comp;
     let has_any = !world
         .entities_with_component(comp::PARTICLE_EMITTER)

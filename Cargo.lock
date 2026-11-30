@@ -1859,7 +1859,6 @@ dependencies = [
  "egui",
  "flint-core",
  "flint-ecs",
- "flint-geometry",
  "flint-package",
  "flint-render",
  "flint-scene",
@@ -2061,6 +2060,7 @@ name = "flint-ocean"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "egui",
  "flint-core",
  "flint-ecs",
  "flint-geometry",
@@ -2071,6 +2071,7 @@ dependencies = [
  "flint-scene",
  "flint-schema",
  "flint-script",
+ "flint-widgets",
  "naga",
  "rhai",
  "serde_json",

@@ -35,6 +35,10 @@ const MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../../../packages/music/package.toml"),
     ),
     (
+        "ocean",
+        include_str!("../../../../packages/ocean/package.toml"),
+    ),
+    (
         "particles",
         include_str!("../../../../packages/particles/package.toml"),
     ),
@@ -118,7 +122,12 @@ fn game(packages: &str) -> Arc<MemorySource> {
         "game/engine/packages/terrain/schemas/components/terrain.toml",
         include_str!("../../../../packages/terrain/schemas/components/terrain.toml"),
     );
+    files.insert(
+        "game/engine/packages/ocean/schemas/components/ocean.toml",
+        include_str!("../../../../packages/ocean/schemas/components/ocean.toml"),
+    );
     files.insert("game/scenes/grove.scene.toml", GROVE);
+    files.insert(SEA_SCENE, SEA);
     files.insert("game/scenes/grassy.scene.toml", GRASSY);
     files.insert("game/scripts/keeper.rhai", KEEPER);
     Arc::new(files)
@@ -345,5 +354,39 @@ fn no_packages_table_leaves_nothing_out() {
         let (app, log) = warned(play);
         assert_eq!(living_enabled(&app), Some(true));
         assert!(!log.contains("unlisted-package"), "{log}");
+    });
+}
+
+/// A bay with a sea (#1837).
+const SEA: &str = r#"
+[scene]
+name = "Bay"
+
+[entities.sea.ocean]
+amplitude = 0.8
+"#;
+
+const SEA_SCENE: &str = "game/scenes/bay.scene.toml";
+
+/// Whether the scene's F3 panels hold the Ocean Debug panel.
+fn has_ocean_panel(app: &PlayerApp) -> bool {
+    app.debug_panels().iter().any(|p| p.name() == "Ocean Debug")
+}
+
+/// The Ocean Debug panel is the ocean package's (#1837): made at the
+/// kernel's `ScenePanels` point for a scene with a sea, and none where
+/// `[packages]` leaves the ocean out. (Its Save into the scene's file:
+/// flint-ocean's `player::panel` tests.)
+#[test]
+fn the_ocean_debug_panel_comes_with_the_ocean_package_and_goes_without_it() {
+    if crate::packages::lacks("debug-hud") || !crate::packages::registry().has("ocean") {
+        return;
+    }
+    vfs::scoped(game(""), || {
+        assert!(has_ocean_panel(&play_scene(SEA_SCENE)));
+    });
+    vfs::scoped(game("ocean = false\n"), || {
+        let (app, _log) = warned(|| play_scene(SEA_SCENE));
+        assert!(!has_ocean_panel(&app));
     });
 }

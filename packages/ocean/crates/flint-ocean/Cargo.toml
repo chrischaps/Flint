@@ -16,9 +16,13 @@ default = []
 render = ["dep:flint-render", "dep:wgpu", "dep:serde_json"]
 # Its player part (`player::PACKAGE`): the render feature registered for
 # every host's renderer, the subsystem (every scene has one) that lends the
-# frame's input, and the `ocean` script module. flint-player's generated
+# frame's input, the `ocean` script module, and the F3 Ocean Debug panel at
+# the kernel's `ScenePanels` point (#1837). flint-player's generated
 # `ocean` feature turns it on.
-player = ["render", "dep:flint-package", "dep:flint-script", "dep:rhai"]
+player = [
+    "render", "dep:flint-package", "dep:flint-script", "dep:rhai", "dep:flint-widgets",
+    "dep:flint-scene", "dep:egui",
+]
 # With the physics package too (the manifest's `[with.physics]`): an
 # `ocean_contact` on a dynamic body foams with the solver's velocity
 # (#749). The launchers turn it on when a game lists both.
@@ -39,6 +43,10 @@ serde_json = { workspace = true, optional = true }
 flint-package = { workspace = true, optional = true }
 flint-script = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
+# The Ocean Debug panel's widgets and its Save into the scene file (#1837)
+flint-widgets = { workspace = true, optional = true }
+flint-scene = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
 flint-physics = { workspace = true, optional = true }
 
 [dev-dependencies]

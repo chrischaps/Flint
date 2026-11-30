@@ -1,22 +1,44 @@
-//! Live-tuning panel for the `ocean` component (F3 family).
+//! The F3 Ocean Debug panel: the `ocean` component tuned live. The ocean
+//! package's since #1837 (debug-hud made it before), made at the kernel's
+//! `ScenePanels` point for a scene with an `ocean` ([`for_scene`]), so a
+//! game with `ocean = false` has no such panel.
 //!
 //! Edits are pushed by the player into the world's `ocean` component, so the
 //! renderer (spectrum regen on param change) and the script API
 //! (`ocean_height`) both pick them up on the next frame — one source of
-//! truth, three consumers.
+//! truth, three consumers. Its Save writes them into the scene file, and its
+//! CPU/GPU parity probe draws as the panel's own world lines (#749).
 
-use crate::widgets::drag_f32;
-use crate::DebugPanel;
+use crate::components::OCEAN;
 use flint_core::world_line::WorldLine;
 use flint_ecs::ComponentView;
 use flint_geometry::ocean::{OceanParams, WaveSpectrum};
+use flint_package::panels::{DebugPanel, PanelCtx, PanelScene, WorldView};
 use flint_scene::SceneDocument;
+use flint_widgets::drag_f32;
 use std::path::PathBuf;
 
-/// The component the panel tunes: the ocean package's `ocean` (#1741),
-/// read with flint-geometry's wave model, so the panel names the
-/// package's component by its name and links none of its crate.
-pub const OCEAN: &str = "ocean";
+/// The panel's title.
+pub const OCEAN_DEBUG_PANEL: &str = "Ocean Debug";
+
+/// The scene's Ocean Debug panel, when an entity of it carries an `ocean`
+/// (the first, as the renderer draws one sea a scene), seeded from it and
+/// saving into the scene's file.
+pub fn for_scene(scene: &PanelScene) -> Option<Box<dyn DebugPanel>> {
+    let world = scene.world;
+    let &id = world.entities_with_component(OCEAN).iter().next()?;
+    let name = world.get_name(id)?.to_string();
+    let ocean = world.view(id, OCEAN);
+    if !ocean.exists() {
+        return None;
+    }
+    let config = OceanPanelConfig::from_component(&ocean);
+    Some(Box::new(OceanDebugPanel::new(
+        config,
+        PathBuf::from(scene.scene_path),
+        name,
+    )))
+}
 
 fn drag_i64(
     ui: &mut egui::Ui,
@@ -314,7 +336,7 @@ impl OceanDebugPanel {
     fn commit_to_file(&self) -> Result<(), String> {
         let mut doc = SceneDocument::from_file(&self.scene_path)?;
         for (field, value) in self.config.to_fields() {
-            doc.patch_field(&self.ocean_entity_name, "ocean", field, &value)?;
+            doc.patch_field(&self.ocean_entity_name, OCEAN, field, &value)?;
         }
         doc.save(&self.scene_path)
     }
@@ -330,7 +352,7 @@ impl OceanDebugPanel {
 
 impl DebugPanel for OceanDebugPanel {
     fn name(&self) -> &str {
-        "Ocean Debug"
+        OCEAN_DEBUG_PANEL
     }
 
     fn weight(&self) -> u32 {
@@ -339,7 +361,7 @@ impl DebugPanel for OceanDebugPanel {
 
     /// Push an edit into the world's `ocean` component: the renderer's
     /// extraction and the script API both read from there.
-    fn sync(&mut self, ctx: &mut crate::PanelCtx) {
+    fn sync(&mut self, ctx: &mut PanelCtx) {
         if !self.dirty {
             return;
         }
@@ -351,6 +373,24 @@ impl DebugPanel for OceanDebugPanel {
             }
         }
         self.dirty = false;
+    }
+
+    /// The parity probe, when its box is ticked (#749): a cross pinned to
+    /// the CPU's wave height ahead of the camera, on the clock the
+    /// renderer's waves run on, drawn with the world's lines so it tests
+    /// against the drawn sea.
+    fn world_lines(&mut self, view: &WorldView, out: &mut Vec<WorldLine>) {
+        if !self.show_probe {
+            return;
+        }
+        let Some(id) = view.world.get_id(&self.ocean_entity_name) else {
+            return;
+        };
+        let ocean = view.world.view(id, OCEAN);
+        if !ocean.exists() {
+            return;
+        }
+        out.extend(self.probe_lines(&ocean, view.time, view.eye, view.forward));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -779,5 +819,75 @@ mod probe_tests {
             .iter()
             .all(|(name, _)| *name != "show_probe"));
         assert!(!p.is_dirty());
+    }
+
+    #[test]
+    fn a_scene_without_a_sea_has_no_panel_and_one_with_a_sea_has_it() {
+        let empty = FlintWorld::new();
+        let scene = |world| PanelScene {
+            world,
+            scene_path: "levels/bay.scene.toml",
+        };
+        assert!(for_scene(&scene(&empty)).is_none());
+        let (world, _) = sea("amplitude = 0.8");
+        let made = for_scene(&scene(&world)).expect("a sea has its panel");
+        assert_eq!(made.name(), OCEAN_DEBUG_PANEL);
+        let panel = made.as_any().downcast_ref::<OceanDebugPanel>().unwrap();
+        assert_eq!(panel.entity_name(), "ocean");
+        assert_eq!(panel.scene_path, PathBuf::from("levels/bay.scene.toml"));
+    }
+
+    #[test]
+    fn the_panel_draws_its_probe_as_its_own_world_lines() {
+        let (world, id) = sea("amplitude = 0.8\nseed = 4");
+        let mut p = panel(&world.view(id, OCEAN));
+        let view = WorldView {
+            world: &world,
+            time: 7.25,
+            eye: [1.0, 3.0, 2.0],
+            forward: [0.6, -0.5, -0.8],
+        };
+        let mut out = Vec::new();
+        p.world_lines(&view, &mut out);
+        assert!(out.is_empty(), "off until ticked");
+        p.set_probe_shown(true);
+        p.world_lines(&view, &mut out);
+        let direct = p.probe_lines(&world.view(id, OCEAN), 7.25, view.eye, view.forward);
+        assert_eq!(out.len(), 3);
+        assert!(out
+            .iter()
+            .zip(&direct)
+            .all(|(a, b)| a.a == b.a && a.b == b.b));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test reads its own files off the disk
+    fn save_writes_the_tuned_values_into_the_scene_file() {
+        let dir = std::env::temp_dir().join(format!("flint-ocean-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("bay.scene.toml");
+        std::fs::write(
+            &file,
+            "[scene]\nname = \"bay\"\n\n[entities.sea.ocean]\namplitude = 0.8\n",
+        )
+        .unwrap();
+        let mut world = FlintWorld::new();
+        let id = world.spawn("sea").unwrap();
+        let data: toml::Value = toml::from_str("amplitude = 0.8").unwrap();
+        world.set_component(id, OCEAN, data).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let mut made = for_scene(&PanelScene {
+            world: &world,
+            scene_path: &path,
+        })
+        .unwrap();
+        let panel = made.as_any_mut().downcast_mut::<OceanDebugPanel>().unwrap();
+        panel.config.amplitude = 1.25;
+        panel.commit_to_file().unwrap();
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let amplitude =
+            flint_core::toml_util::toml_f64(&saved["entities"]["sea"]["ocean"]["amplitude"]);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(amplitude, Some(1.25));
     }
 }

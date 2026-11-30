@@ -11,8 +11,7 @@ use crate::config::{
 };
 use crate::render::GrassFeature;
 use flint_core::components as comp;
-use flint_ecs::FlintWorld;
-use flint_package::panels::{DebugPanel, PanelCtx};
+use flint_package::panels::{DebugPanel, PanelCtx, PanelScene};
 use flint_scene::SceneDocument;
 use flint_widgets::{drag_f32, drag_vec3, drag_xyz};
 use std::path::PathBuf;
@@ -23,7 +22,8 @@ use std::path::PathBuf;
 
 /// The panel for a scene that may grow grass: one with a `grass_ground`, or
 /// a `terrain` (whose grass a recipe or a script may turn on).
-pub fn for_scene(world: &FlintWorld) -> Option<Box<dyn DebugPanel>> {
+pub fn for_scene(scene: &PanelScene) -> Option<Box<dyn DebugPanel>> {
+    let world = scene.world;
     let has = |c: &str| !world.entities_with_component(c).is_empty();
     (has(comp::GRASS_GROUND) || has(comp::TERRAIN))
         .then(|| Box::new(GrassDebugPanel::waiting()) as Box<dyn DebugPanel>)

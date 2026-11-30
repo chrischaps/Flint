@@ -28,7 +28,6 @@ flint-widgets = { workspace = true }
 # The script card's rows (`player::cards`)
 flint-script = { workspace = true, optional = true }
 flint-core = { workspace = true }
-flint-geometry = { workspace = true }
 flint-render = { workspace = true }
 flint-scene = { workspace = true }
 flint-ecs = { workspace = true }

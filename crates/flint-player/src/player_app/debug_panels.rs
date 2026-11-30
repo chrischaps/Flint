@@ -113,11 +113,15 @@ impl PlayerApp {
         else {
             return Vec::new();
         };
+        let scene = flint_package::panels::PanelScene {
+            world: &self.core.world,
+            scene_path: &self.core.scene_path,
+        };
         makers
             .0
             .iter()
             .filter(|(package, _)| !self.core.leaves_out(package))
-            .filter_map(|(_, make)| make(&self.core.world))
+            .filter_map(|(_, make)| make(&scene))
             .collect()
     }
 
