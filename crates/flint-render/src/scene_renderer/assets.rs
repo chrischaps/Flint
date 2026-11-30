@@ -230,7 +230,15 @@ impl SceneRenderer {
             Ok(font) => match &mut self.texture_cache {
                 Some(cache) => {
                     let (rgba, [w, h]) = font.rgba();
-                    match cache.upload_rgba(device, queue, &font.texture, w, h, &rgba, false) {
+                    match cache.upload_rgba(
+                        device,
+                        queue,
+                        &font.texture,
+                        w,
+                        h,
+                        &rgba,
+                        crate::MapKind::Colour,
+                    ) {
                         Ok(_) => Some(font),
                         Err(e) => {
                             tracing::warn!("ui_text font `{spec}`: {e}");
@@ -321,7 +329,15 @@ impl SceneRenderer {
         is_normal_map: bool,
     ) -> Result<bool, String> {
         if let Some(cache) = &mut self.texture_cache {
-            cache.upload_rgba(device, queue, name, width, height, data, is_normal_map)
+            cache.upload_rgba(
+                device,
+                queue,
+                name,
+                width,
+                height,
+                data,
+                crate::MapKind::linear_if(is_normal_map),
+            )
         } else {
             Err("Texture cache not initialized".to_string())
         }
