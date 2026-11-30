@@ -121,26 +121,41 @@ pub fn read_ground(
 /// ([`crate::scatter`]), and said: a line with each rule's count, a warning
 /// for a rule capped and for names already taken. Nothing for a terrain
 /// with no recipe or no rule. Its models are looked for from the recipe's
-/// folder and the scene's, `scene_dir` (#1880). Returns the ids spawned.
+/// folder and the scene's, `scene_dir` (#1880). Returns what it placed and
+/// spawned, which [`impostors`] draws the far trees of.
 pub fn scatter(
     world: &mut FlintWorld,
     entity: EntityId,
     name: &str,
     made: &MadeTerrain,
     scene_dir: &std::path::Path,
-) -> Vec<EntityId> {
+) -> Option<crate::scatter::ScatterReport> {
     let (Some(report), Some(recipe)) = (
         crate::scatter::scatter_made(world, entity, name, made, scene_dir),
         &made.recipe,
     ) else {
-        return Vec::new();
+        return None;
     };
     for capped in report.scattered.capped.iter().filter(|c| c.by_limit) {
+        let cards = recipe
+            .source
+            .spec
+            .scatter
+            .iter()
+            .any(|r| r.name == capped.rule && !r.spawns());
+        let (limit, what) = if cards {
+            (
+                crate::scatter::IMPOSTOR_LIMIT,
+                "of trees drawn only as cards",
+            )
+        } else {
+            (crate::scatter::SCATTER_LIMIT, "")
+        };
         tracing::warn!(
-            "Terrain '{name}': scatter rule '{}' stopped at {} placements: a terrain places at most {}",
+            "Terrain '{name}': scatter rule '{}' stopped at {} placements: a terrain places at most {limit}{}{what}",
             capped.rule,
             capped.kept,
-            crate::scatter::SCATTER_LIMIT
+            if what.is_empty() { "" } else { " " },
         );
     }
     if let Some(first) = report.spawned.taken_names.first() {
@@ -150,7 +165,133 @@ pub fn scatter(
         );
     }
     tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
-    report.spawned.ids
+    Some(report)
+}
+
+/// The far trees of a terrain's scatter (#1892): each model a rule with an
+/// `impostor` places, baked into its atlas ([`impostor::bake::atlas_of`],
+/// kept on the disk by the model's bytes) and handed to the renderer's
+/// impostor feature with every one of its placements (`report`'s), in the
+/// world where the terrain at `entity` stands. A model that can't be baked
+/// (not a file the scene's search finds, a file with no triangles) is
+/// warned, and its trees keep their meshes at every distance: their `lod`
+/// is taken off. Replaces the impostors drawn before.
+#[allow(clippy::too_many_arguments)]
+pub fn impostors(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    report: Option<&crate::scatter::ScatterReport>,
+    scope: &flint_core::project::AssetScope,
+) {
+    use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
+    let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
+        return;
+    };
+    feature.clear();
+    let (Some(recipe), Some(report)) = (&made.recipe, report) else {
+        return;
+    };
+    let spec = &recipe.source.spec;
+    if spec.scatter.iter().all(|r| r.impostor.is_none()) {
+        return;
+    }
+    flint_core::scope!("terrain::impostors");
+    let start = web_time::Instant::now();
+    let at = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    let models = crate::scatter::ModelAssets::of(spec, &recipe.source.path, &scope.scene_dir);
+    // Each model's trees, in the placements' order
+    let mut kinds: Vec<(String, Vec<ImpostorInstance>, Vec<String>)> = Vec::new();
+    for p in &report.scattered.placements {
+        let Some(imp) = spec.scatter.get(p.rule).and_then(|r| r.impostor) else {
+            continue;
+        };
+        let band = if imp.mesh {
+            // A fade of 0 is a cut at `distance` (the mesh's draw distance):
+            // a band a millimetre wide, since one of no width hands nothing
+            // over (lod_fade.wgsl)
+            [imp.distance, imp.distance + imp.fade.max(1e-3)]
+        } else {
+            impostor::ALWAYS
+        };
+        let origin = [
+            at[0] + p.position[0],
+            at[1] + p.position[1],
+            at[2] + p.position[2],
+        ];
+        // A tree's rank is its name's, so it keeps it while the forest
+        // round it changes
+        let rank = (name_rank(&p.name) as f64 / u32::MAX as f64) as f32;
+        let tree = ImpostorInstance::new(origin, p.scale, p.yaw, band).thinned(rank, imp.thin);
+        let asset = models.get(&p.model).to_string();
+        let named = format!("{name}__{}", p.name);
+        match kinds.iter_mut().find(|k| k.0 == asset) {
+            Some(kind) => {
+                kind.1.push(tree);
+                kind.2.push(named);
+            }
+            None => kinds.push((asset, vec![tree], vec![named])),
+        }
+    }
+    let config = flint_render::model_loader::ModelLoadConfig {
+        project: scope.project.clone(),
+        scene_dir: scope.scene_dir.clone(),
+        overrides: Default::default(),
+        asked_first: Vec::new(),
+    };
+    let cache = crate::source::cache_dir(&scope.project, &scope.scene_dir);
+    let mut ready = Vec::new();
+    for (asset, trees, names) in kinds {
+        let atlas = flint_render::model_loader::resolve_model_path(&config, &asset)
+            .map_err(|missing| config.not_found_text(&missing))
+            .and_then(|path| impostor::bake::atlas_of(&path, cache.as_deref()));
+        match atlas {
+            Ok(atlas) => {
+                tracing::info!(
+                    "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance",
+                    trees.len()
+                );
+                ready.push(ImpostorKind {
+                    model: asset,
+                    atlas,
+                    trees,
+                });
+            }
+            Err(why) => {
+                tracing::warn!(
+                    "Terrain '{name}': '{asset}' has no impostor ({why}); its trees are meshes at every distance"
+                );
+                for n in &names {
+                    if let Some(id) = world.get_id(n) {
+                        let _ = world.remove_component(id, "lod");
+                    }
+                }
+            }
+        }
+    }
+    let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
+        return;
+    };
+    feature.add_kinds(device, queue, ready);
+    tracing::debug!(
+        "Terrain '{name}': impostors ready in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
+/// A placement's rank among its kind, from its name (FNV-1a, folded).
+fn name_rank(name: &str) -> u32 {
+    let h = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3)
+    });
+    let h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    ((h ^ (h >> 33)) >> 32) as u32
 }
 
 /// Load the first `terrain` entity of `world` into `renderer`: its chunks
@@ -171,8 +312,20 @@ pub fn bind_terrain(
     let scope = renderer.asset_scope();
     let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
     // What grows on it (#1825): spawned before the host loads the scene's
-    // models, so they draw, and before physics builds, so they stand
-    scatter(world, entity, &name, &made, &scope.scene_dir);
+    // models, so they draw, and before physics builds, so they stand; and
+    // past a distance, drawn as cards (#1892)
+    let report = scatter(world, entity, &name, &made, &scope.scene_dir);
+    impostors(
+        renderer,
+        device,
+        queue,
+        world,
+        entity,
+        &name,
+        &made,
+        report.as_ref(),
+        &scope,
+    );
     Some(build_terrain(
         renderer, device, queue, world, entity, &name, made,
     ))

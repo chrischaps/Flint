@@ -50,7 +50,8 @@ impl Package for TerrainPackage {
             .scene_subsystem(for_scene)
             .when_left_out(left_out)
             .script_modules(&[&TERRAIN_MODULE])
-            .render_feature(crate::render::TerrainFeature::make);
+            .render_feature(crate::render::TerrainFeature::make)
+            .render_feature(crate::render::impostor::ImpostorFeature::make);
     }
 }
 

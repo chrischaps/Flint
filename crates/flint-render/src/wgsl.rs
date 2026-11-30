@@ -56,8 +56,13 @@ pub const FOG_VEIL: &str = include_str!("fog_veil.wgsl");
 /// feature composes it with [`FOG_VEIL`] for its two veil stages.
 pub const COVERAGE: &str = include_str!("coverage.wgsl");
 
+/// The dithered handover at a distance (#1892): `lod_fade_amount` and
+/// `lod_dither`, which the core's faded instanced copies test one way and a
+/// feature's impostors the other, so a pixel is one side's or the other's.
+pub const LOD_FADE: &str = include_str!("lod_fade.wgsl");
+
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 14] = [
+pub const ALL: [(&str, &str); 15] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
@@ -72,6 +77,7 @@ pub const ALL: [(&str, &str); 14] = [
     ("wooze_noise.wgsl", WOOZE_NOISE),
     ("fog_veil.wgsl", FOG_VEIL),
     ("coverage.wgsl", COVERAGE),
+    ("lod_fade.wgsl", LOD_FADE),
 ];
 
 /// A feature's module: the prelude pieces it names, then its own WGSL, in

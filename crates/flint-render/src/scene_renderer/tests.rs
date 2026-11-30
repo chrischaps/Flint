@@ -152,7 +152,12 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
             });
             // #1824's instanced pair, and its casters', once each
             if !woozy {
-                main.push(MainPipe::MeshInstanced { double_sided });
+                for faded in bools {
+                    main.push(MainPipe::MeshInstanced {
+                        double_sided,
+                        faded,
+                    });
+                }
             }
         }
         for mode in modes {
@@ -187,6 +192,7 @@ fn every_main_and_shadow_pipeline_has_a_name_of_its_own() {
     }
     // The particles' four are their feature's since #1738, the terrain's
     // three since #1740, the skinned meshes' and echoes' thirteen the rig's
-    // since #1744; #1824 added the instanced pair to each pass
-    assert_eq!(names.len(), 14 + 10);
+    // since #1744; #1824 added the instanced pair to each pass, #1892 the
+    // scene pass's faded pair
+    assert_eq!(names.len(), 16 + 10);
 }

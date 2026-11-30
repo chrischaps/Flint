@@ -1082,6 +1082,11 @@ pub struct CameraCx<'a> {
     /// feature's levels the core kept for this camera (#1861: the terrain
     /// remembers each chunk's, for its switch margin).
     pub lod_scale: f32,
+    /// The renderer's draw-distance scale (#1892): what an entity's
+    /// `lod.draw_distance` and `lod.fade` are taken at, so a feature
+    /// handing over from a mesh (the terrain's impostors) takes its band
+    /// at the same.
+    pub draw_scale: f32,
     /// Whether the refraction grab ([`Place::Grab`]) runs this frame: a
     /// feature asked, and the frame draws through the HDR chain, shaded.
     pub grab: bool,

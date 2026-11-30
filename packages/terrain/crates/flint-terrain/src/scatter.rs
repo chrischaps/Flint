@@ -46,6 +46,11 @@ use std::path::{Path, PathBuf};
 /// the rest are left out and said.
 pub const SCATTER_LIMIT: usize = 100_000;
 
+/// The most placements one terrain draws only as cards (#1892: a rule
+/// with `impostor.mesh = false`), which spawn nothing and so don't count
+/// toward [`SCATTER_LIMIT`]: each is 32 bytes on the GPU and six vertices.
+pub const IMPOSTOR_LIMIT: usize = 1_000_000;
+
 /// One placement, in the terrain's own frame (its first corner at the
 /// origin, +X along its width, +Z along its depth).
 #[derive(Debug, Clone, PartialEq)]
@@ -81,7 +86,8 @@ pub struct Scattered {
 pub struct Capped {
     pub rule: String,
     pub kept: usize,
-    /// The terrain's [`SCATTER_LIMIT`] stopped it, not its `max`.
+    /// The terrain's [`SCATTER_LIMIT`] (or, for cards alone,
+    /// [`IMPOSTOR_LIMIT`]) stopped it, not its `max`.
     pub by_limit: bool,
 }
 
@@ -136,8 +142,14 @@ pub fn place(
     seed: u64,
 ) -> Scattered {
     let mut out = Scattered::default();
+    // Spawned placements and cards alone count toward their own limits
+    let (mut spawned, mut cards) = (0, 0);
     for (index, rule) in spec.scatter.iter().enumerate() {
-        let room = SCATTER_LIMIT - out.placements.len();
+        let room = if rule.spawns() {
+            SCATTER_LIMIT - spawned
+        } else {
+            IMPOSTOR_LIMIT - cards
+        };
         let cap = rule.max.map_or(room, |m| (m as usize).min(room));
         let kept = place_rule(
             index,
@@ -149,6 +161,12 @@ pub fn place(
             cap,
             &mut out.placements,
         );
+        let n = kept.unwrap_or(0);
+        if rule.spawns() {
+            spawned += n;
+        } else {
+            cards += n;
+        }
         if kept.is_some_and(|n| n >= cap) {
             out.capped.push(Capped {
                 rule: rule.name.clone(),
@@ -357,6 +375,10 @@ pub struct Spawned {
 /// Each placement made an entity under `terrain` (named `terrain_name`):
 /// its transform, model (its `model.asset` from `models`) and, with its
 /// rule's `collider`, a static body and a capsule standing on the ground.
+/// A rule with an `impostor` gives its trees a `lod` that dithers the mesh
+/// away from `distance` to `distance + fade` (#1892), where the card takes
+/// over; one whose trees are only cards (`impostor.mesh = false`) spawns
+/// nothing.
 pub fn spawn(
     world: &mut FlintWorld,
     terrain: EntityId,
@@ -367,6 +389,10 @@ pub fn spawn(
 ) -> Spawned {
     let mut spawned = Spawned::default();
     for p in placements {
+        let rule = spec.scatter.get(p.rule);
+        if rule.is_some_and(|r| !r.spawns()) {
+            continue;
+        }
         let name = format!("{terrain_name}__{}", p.name);
         let Ok(id) = world.spawn(&name) else {
             spawned.taken_names.push(name);
@@ -396,9 +422,21 @@ pub fn spawn(
                 toml::Value::String(models.get(&p.model).into()),
             )]),
         );
-        let capsule = spec
-            .scatter
-            .get(p.rule)
+        if let Some(imp) = rule.and_then(|r| r.impostor) {
+            let fade = imp.fade.max(0.0);
+            let _ = world.set_component(
+                id,
+                "lod",
+                table(vec![
+                    (
+                        "draw_distance",
+                        toml::Value::Float((imp.distance + fade) as f64),
+                    ),
+                    ("fade", toml::Value::Float(fade as f64)),
+                ]),
+            );
+        }
+        let capsule = rule
             .and_then(|rule| rule.collider.capsule())
             .filter(|&(r, h)| r > 0.0 && h > 0.0);
         if let Some((radius, height)) = capsule {
@@ -675,6 +713,71 @@ mod tests {
                 by_limit: false
             }]
         );
+    }
+
+    /// An impostor rule's trees carry the handover (#1892): a `lod` whose
+    /// draw distance is where the card has taken over and whose fade is
+    /// the band; a rule of cards alone spawns nothing, and its count
+    /// isn't the terrain's spawn limit's.
+    #[test]
+    fn an_impostor_rules_trees_hand_over_and_cards_alone_spawn_nothing() {
+        let (mut spec, maps, hm, config) = ramp(33);
+        let mut near = pines(0.05);
+        near.impostor = Some(crate::spec::ScatterImpostor {
+            distance: 300.0,
+            fade: 40.0,
+            mesh: true,
+            thin: 0.0,
+        });
+        let mut far = pines(0.05);
+        far.name = "far".into();
+        far.impostor = Some(crate::spec::ScatterImpostor {
+            mesh: false,
+            ..Default::default()
+        });
+        spec.scatter.push(near);
+        spec.scatter.push(far);
+        let placed = place(&spec, &maps, &hm, &config, 2);
+        assert!(placed.count_of(0) > 0 && placed.count_of(1) > 0);
+        let mut world = FlintWorld::new();
+        let hill = world.spawn("hill").unwrap();
+        let spawned = spawn(
+            &mut world,
+            hill,
+            "hill",
+            &spec,
+            &placed.placements,
+            &ModelAssets::default(),
+        );
+        assert_eq!(
+            spawned.ids.len(),
+            placed.count_of(0),
+            "cards alone spawn nothing"
+        );
+        let lod = world.view(spawned.ids[0], "lod");
+        assert_eq!(lod.f32("draw_distance", 0.0), 340.0);
+        assert_eq!(lod.f32("fade", 0.0), 40.0);
+        assert!(!spec.scatter[1].spawns() && spec.scatter[0].spawns());
+    }
+
+    #[test]
+    fn cards_alone_count_toward_their_own_limit() {
+        let (mut spec, maps, hm, config) = ramp(65);
+        let mut spawned = pines(10.0);
+        spawned.max = Some(30);
+        let mut cards = pines(10.0);
+        cards.name = "cards".into();
+        cards.impostor = Some(crate::spec::ScatterImpostor {
+            mesh: false,
+            ..Default::default()
+        });
+        spec.scatter.push(spawned);
+        spec.scatter.push(cards);
+        let placed = place(&spec, &maps, &hm, &config, 4);
+        // The cards rule isn't stopped by what the first spawned
+        assert_eq!(placed.count_of(0), 30);
+        assert!(placed.count_of(1) > 30, "{}", placed.count_of(1));
+        const { assert!(IMPOSTOR_LIMIT > SCATTER_LIMIT) };
     }
 
     #[test]

@@ -60,7 +60,9 @@ pub(crate) struct Member {
 
 /// One copy's matrices as `instances` holds them (mesh_vertex.wgsl's
 /// `InstanceTransform`): its model and the inverse transpose its normals
-/// take, both from its draw.
+/// take, both from its draw. A faded copy's band (#1892) is the inverse
+/// transpose's last column (`[from, to, 0, 1]`, metres times the
+/// draw-distance scale), which no normal reads: they are taken with w = 0.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct InstanceGpu {
@@ -78,6 +80,8 @@ struct Key {
     index_count: u32,
     material: usize,
     double_sided: bool,
+    /// Its copies dither away with distance (#1892): a pipeline of their own.
+    faded: bool,
 }
 
 /// An item's key, when it may join a batch: an opaque static mesh of a
@@ -94,6 +98,7 @@ fn key_of(item: &DrawItem) -> Option<Key> {
             index_count: d.index_count,
             material: Arc::as_ptr(&d.material_bind_group) as usize,
             double_sided: d.double_sided,
+            faded: d.fade.is_some(),
         }),
         Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => None,
     }
@@ -106,6 +111,8 @@ pub(super) struct Batch {
     pub index_count: u32,
     pub material_bind_group: Arc<wgpu::BindGroup>,
     pub double_sided: bool,
+    /// Its copies dither away with distance (#1892, `lod.fade`).
+    pub faded: bool,
     /// Its slots in the instance array (and in [`Instancing::members`]).
     pub slots: Range<u32>,
     /// This camera's scene pass: the first member it draws (its index in
@@ -210,8 +217,16 @@ impl Instancing {
     /// Find the frame's batches among the opaque statics just extracted,
     /// and mark their members. After shallow wooze has marked its draws.
     /// An entity `alone` names draws as itself: one the style mask or the
-    /// selection outline draws again, through its own transform.
-    pub fn group(&mut self, draws: &mut DrawList, alone: impl Fn(flint_core::EntityId) -> bool) {
+    /// selection outline draws again, through its own transform. A faded
+    /// copy (#1892) batches even alone, since only a batch fades; its band
+    /// is written times `draw_scale`, the draw-distance scale its cut is
+    /// taken at.
+    pub fn group(
+        &mut self,
+        draws: &mut DrawList,
+        alone: impl Fn(flint_core::EntityId) -> bool,
+        draw_scale: f32,
+    ) {
         flint_core::scope!("instancing::group");
         let items = draws.layer_mut(Layer::OpaqueStatic);
         self.keyed.clear();
@@ -235,7 +250,7 @@ impl Instancing {
                     .iter()
                     .take_while(|(k, _)| *k == key)
                     .count();
-            if end - start >= MIN_BATCH {
+            if end - start >= MIN_BATCH || key.faded {
                 self.runs
                     .push((start as u32, end as u32, self.keyed[start].1));
             }
@@ -260,6 +275,7 @@ impl Instancing {
                 index_count: d.index_count,
                 material_bind_group: d.material_bind_group.clone(),
                 double_sided: d.double_sided,
+                faded: d.fade.is_some(),
                 slots,
                 lead: None,
                 scene: 0..0,
@@ -274,9 +290,13 @@ impl Instancing {
                     slot: self.members.len() as u32,
                 });
                 self.members.push(i);
+                let mut model_inv_transpose = d.model_inv_transpose;
+                if let Some([from, to]) = d.fade {
+                    model_inv_transpose[3] = [from * draw_scale, to * draw_scale, 0.0, 1.0];
+                }
                 self.transforms.push(InstanceGpu {
                     model: d.model,
-                    model_inv_transpose: d.model_inv_transpose,
+                    model_inv_transpose,
                 });
             }
         }
