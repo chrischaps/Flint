@@ -358,6 +358,17 @@ opt-level = 3
 [profile.dev.package.fearless_simd]
 opt-level = 3
 
+# And the physics (#1839): Rapier and Parry, where nalgebra's maths is
+# instantiated. Unoptimized, a step of the Mountain's forest (2,300 static
+# trunks, a ball rolling) cost a debug playtest ~21 ms, and CI's two runs of
+# it 3 minutes. With nothing moving, 5,000 trunks cost Rapier's step 1.5 ms
+# in debug against 10 us optimized. No float maths is reordered at any
+# opt-level, so a debug playtest's report is the same bytes either way.
+[profile.dev.package.rapier3d]
+opt-level = 3
+[profile.dev.package.parry3d]
+opt-level = 3
+
 # A sampling profiler's build (#1101; book: guides/profiling.md, "When
 # scopes aren't enough"): release's code with line tables in every crate,
 # dependencies included, so Superluminal, samply and WPA name the function

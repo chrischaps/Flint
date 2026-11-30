@@ -3,20 +3,11 @@
 use crate::component::{index_remove, ComponentIndex, ComponentsMut, DynamicComponents};
 use crate::entity::EntityInfo;
 use crate::view::ReadReports;
+use crate::written::{WriteLog, WriteMark};
 use flint_core::toml_util::{toml_to_vec3, toml_vec4};
 use flint_core::{mat4_mul, EntityId, FlintError, Result, Transform, Vec3};
 use flint_schema::SchemaRegistry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Where every [`FlintWorld::write_stamp`] comes from: one counter for the
-/// process, so no two writes anywhere share a stamp, and an entity of a
-/// world made again (a reload) never reads as one a system already saw.
-static NEXT_WRITE_STAMP: AtomicU64 = AtomicU64::new(1);
-
-fn next_write_stamp() -> u64 {
-    NEXT_WRITE_STAMP.fetch_add(1, Ordering::Relaxed)
-}
 
 /// Static empty set returned by `entities_with_component` for missing components.
 static EMPTY_ENTITY_SET: BTreeSet<EntityId> = BTreeSet::new();
@@ -77,6 +68,8 @@ pub struct FlintWorld {
     next_id: u64,
     /// What the typed readers ([`FlintWorld::view`]) have reported, once each
     read_reports: ReadReports,
+    /// Every stamp taken, with its entity, lately (#1839)
+    written: WriteLog,
 }
 
 impl Default for FlintWorld {
@@ -96,6 +89,7 @@ impl FlintWorld {
             component_index: HashMap::new(),
             next_id: 1,
             read_reports: ReadReports::new(),
+            written: WriteLog::new(),
         }
     }
 
@@ -153,7 +147,7 @@ impl FlintWorld {
             EntityRecord {
                 name,
                 components: DynamicComponents::new(),
-                writes: next_write_stamp(),
+                writes: self.written.note(id),
             },
         );
         Ok(())
@@ -210,6 +204,8 @@ impl FlintWorld {
         }
         for &entity in &gone {
             self.parents.remove(&entity);
+            // Gone is a change too: a reader of the log finds no stamp
+            self.written.note(entity);
             if let Some(record) = self.entities.remove(&entity) {
                 self.name_map.remove(&record.name);
                 for comp_name in record.components.data.keys() {
@@ -273,7 +269,7 @@ impl FlintWorld {
     /// (#691). `None` for an id that names no live entity.
     pub fn get_components_mut(&mut self, id: EntityId) -> Option<ComponentsMut<'_>> {
         let record = self.entities.get_mut(&id)?;
-        record.writes = next_write_stamp();
+        record.writes = self.written.note(id);
         Some(ComponentsMut::new(
             id,
             &mut record.components,
@@ -286,7 +282,7 @@ impl FlintWorld {
     /// take away a component.
     pub fn get_component_mut(&mut self, id: EntityId, component: &str) -> Option<&mut toml::Value> {
         let record = self.entities.get_mut(&id)?;
-        record.writes = next_write_stamp();
+        record.writes = self.written.note(id);
         record.components.get_mut(component)
     }
 
@@ -302,11 +298,29 @@ impl FlintWorld {
         self.entities.get(&id).map(|e| e.writes)
     }
 
+    /// Where this world's writes are now: a [`WriteMark`] to ask
+    /// [`Self::written_since`] from later (#1839).
+    pub fn write_mark(&self) -> WriteMark {
+        self.written.mark()
+    }
+
+    /// Every entity whose stamp moved since `mark` (written, spawned,
+    /// reparented or despawned), in the order of the writes, once a write
+    /// (so an entity written twice comes twice), or `None` when that isn't
+    /// known: the mark is another world's or from before a
+    /// [`clear`](Self::clear), or older than the last
+    /// [`WRITE_LOG`](crate::WRITE_LOG) writes. A system that keeps what it
+    /// read from many entities visits these instead of all of them, and
+    /// all of them on `None`.
+    pub fn written_since(&self, mark: WriteMark) -> Option<impl Iterator<Item = EntityId> + '_> {
+        self.written.since(mark)
+    }
+
     /// Move a child's stamp: its parent link changed, and with it its
     /// world matrix.
     fn touch(&mut self, id: EntityId) {
         if let Some(record) = self.entities.get_mut(&id) {
-            record.writes = next_write_stamp();
+            record.writes = self.written.note(id);
         }
     }
 
@@ -513,6 +527,7 @@ impl FlintWorld {
         self.children.clear();
         self.component_index.clear();
         self.read_reports.clear();
+        self.written.forget();
     }
 
     /// Get transform from an entity's components
