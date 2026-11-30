@@ -12,6 +12,7 @@
  * (Chrome does; Firefox 159 has no `longtask` entries).
  */
 export const TRACE_JS = `(() => {
+  if (window.__flintTrace) return true; // TRACE_PRELOAD_JS started it at the lift
   const t = (window.__flintTrace = { start: performance.now(), frames: [], longTasks: [] });
   const tick = (now) => { t.frames.push(Math.round((now - t.start) * 10) / 10); requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
@@ -20,6 +21,29 @@ export const TRACE_JS = `(() => {
       .observe({ type: 'longtask', buffered: false });
   } catch {}
   return true;
+})()`;
+
+/**
+ * Installed before the page's own scripts (CDP
+ * `Page.addScriptToEvaluateOnNewDocument`, BiDi `script.addPreloadScript`):
+ * the page starts TRACE_JS itself the moment the gate takes `data-gone`. The
+ * driver only polls for the lift every 500 ms and then asks for the adapter,
+ * so a trace it started missed whatever came in the first second after
+ * Begin: #1349's 2.8 s freeze, caught in 1 run of 3 (#1349).
+ */
+export const TRACE_PRELOAD_JS = `(() => {
+  const start = () => { (0, eval)(${JSON.stringify(TRACE_JS)}); window.__flintTrace.atLift = true; };
+  const watch = () => {
+    const gate = document.getElementById('gate');
+    if (!gate) return;
+    if (gate.hasAttribute('data-gone')) return start();
+    const seen = new MutationObserver(() => {
+      if (gate.hasAttribute('data-gone')) { seen.disconnect(); start(); }
+    });
+    seen.observe(gate, { attributes: true, attributeFilter: ['data-gone'] });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
+  else watch();
 })()`;
 
 /**

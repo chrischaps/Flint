@@ -1337,8 +1337,20 @@ at 33 to 38 fps for its first 15 to 18 s, then at 60. A page with no Flint
 at all does the same, and wgpu 23, wgpu 30 and main measured alike. That
 was #949's "Sun Prints hitches to 33 ms". `layout.frame_rate=60` removes
 it, so compare builds with `run.mjs --prefs layout.frame_rate=60`; the
-numbers are in `tools/web-perf/README.md`. What remains is a freeze of about
-2 s just after Begin, most often on main (#1349).
+numbers are in `tools/web-perf/README.md`.
+
+**The first frames' freeze (#1349).** The browser builds a scene's
+pipelines as its first frames draw, in its GPU process, and the page gets no
+frame until they're built: 2.3 to 2.8 s for Sun Prints in Firefox, 1.1 to
+2.6 s in Chrome, every run. In Firefox the compositor waits on that WebGPU
+work (no `DidComposite` comes back). It used
+to land just after Begin, because the gate opened before the player had a
+device. The gate now opens once `on_submitted_work_done` after the third
+present resolves (`web_startup::when_first_frames_shown`), so the wait is
+the page's loading and play starts smooth. A pipeline made later, in play,
+probably stops the page the same way; make it ahead (styles' `prepare_look`
+and `preload_looks`). How it was found, and the numbers:
+`tools/web-perf/README.md`.
 
 ## Full screen (#135)
 
