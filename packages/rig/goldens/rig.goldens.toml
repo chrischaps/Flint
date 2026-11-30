@@ -542,18 +542,8 @@ scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "contour:blend=0"]
 matches = ["--no-grid"]
 
-# Palette quantize (#324): a ladder dithered in 2-point blocks, and nearest
-# inks undithered. A colour on an ink boundary flips a whole block by a big
-# step, so these take the glyph styles' tolerance, not the smooth one
-[[case]]
-name = "palette-phosphor-dither"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "palette:palette=phosphor,dither=1,pixel=2"]
-
-[[case]]
-name = "palette-cga16"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "palette:palette=cga16"]
+# Palette quantize (#324) is the palette-style package's since #1916:
+# packages/palette-style/goldens/palette-style-with-rig.goldens.toml
 
 # Watercolor (#272): the whole frame painted (on the plain bench, so every
 # prop is paint), over Kuwahara, and per entity. Its paper and glaze edges are fine detail

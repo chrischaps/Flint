@@ -157,7 +157,9 @@ register_styles!(
     watercolor,
     ascii,
     pencil,
-    palette,
+    // The palette style stood here (index 4) until #1916 made it the
+    // `palette-style` package's: it keeps that place as its
+    // `default_order`, and display bloom after it carries its own (5)
     display_bloom,
     // Invert stood here (index 6) until #1915 made it the `invert`
     // package's: it keeps that place as its `default_order`, and the
@@ -722,7 +724,7 @@ mod tests {
         );
         // ... but for a descriptor's own default place: the reality styles,
         // registered last, run first (#746), and the styles after invert's
-        // old index keep theirs (#1915)
+        // and palette's old indices keep theirs (#1915, #1916)
         let chain: Vec<&str> = StyleRegistry::new()
             .stage_chain(StyleStage::Display, &config)
             .iter()
@@ -739,12 +741,14 @@ mod tests {
                 "watercolor",
                 "ascii",
                 "pencil",
-                "palette",
                 "display_bloom",
                 "mask_view",
                 "edges_view",
             ]
         );
+        // Display bloom keeps the place it had behind palette (#1916)
+        assert_eq!(builtin("display_bloom").unwrap().default_order, Some(5.0));
+        assert!(!is_builtin("palette"), "the palette-style package's");
         // The ranks the registry gives: a built-in its index, a package's
         // style none of the game's, a game style 15 on
         assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 2);

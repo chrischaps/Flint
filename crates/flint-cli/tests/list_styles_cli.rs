@@ -100,9 +100,14 @@ fn json_parses_and_has_ranges() {
     // A style package's says whose it is (#1915); the rest are the kernel's
     assert_eq!(invert["source"], "package");
     assert_eq!(invert["package"], "invert");
+    // The palette style keeps its name; its package is palette-style (#1916)
+    let palette = style("palette");
+    assert_eq!(palette["source"], "package");
+    assert_eq!(palette["package"], "palette-style");
+    assert_eq!(palette["options"][0]["name"], "palette");
     assert!(styles
         .iter()
-        .filter(|s| s["name"] != "invert")
+        .filter(|s| s["name"] != "invert" && s["name"] != "palette")
         .all(|s| s["source"] == "builtin"));
 }
 
