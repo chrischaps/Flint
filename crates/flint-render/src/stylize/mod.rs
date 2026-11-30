@@ -27,9 +27,9 @@
 //!   [`PostProcessConfig::styles`], which a scene sets with
 //!   `[post_process.styles.<name>]`; the F4 Rendering & Effects menu draws
 //!   its sliders from the descriptor. Every style lives there, Kuwahara
-//!   and contour included (#298, #599; a scene's older `kuwahara_*` and
-//!   `contour_*` keys are folded into their tables on load,
-//!   `flint_scene::fold_legacy_style_keys`).
+//!   included (#298, #599; a scene's older `kuwahara_*` keys, and a
+//!   registered style's `legacy_keys`, are folded into their tables on
+//!   load, `flint_scene::fold_legacy_style_keys`).
 //!
 //! ## Order
 //!
@@ -166,9 +166,10 @@ register_styles!(
     // styles after it carry theirs (7, 8, 9), so no chain moves
     mask_view,
     edges_view,
-    // Last of the built-ins, so the ink goes over every other HDR style
-    // (Kuwahara's paint) as the old post pass did (#599)
-    contour,
+    // Contour stood here (index 9) until #1916 made it the `contour`
+    // package's: it keeps that place as its `default_order`, last of the
+    // HDR chain, so the ink still goes over Kuwahara's paint (#599).
+    //
     // The reality styles (#746, render modes 1-5 until then). Registered
     // after the rest so no older style's index (which a scene's `order`
     // counts against) moves, and each placed by `default_order` first of
@@ -196,6 +197,44 @@ pub fn builtin(name: &str) -> Option<&'static StyleDescriptor> {
 /// Whether `name` is one of the styles compiled into the engine.
 pub fn is_builtin(name: &str) -> bool {
     builtin(name).is_some()
+}
+
+/// Every descriptor a registry has registered in this run, past the
+/// built-ins ([`StyleRegistry::register`]): a package's and a game's. A
+/// descriptor is a `'static` value, so knowing it holds nothing alive.
+static KNOWN: std::sync::RwLock<Vec<&'static StyleDescriptor>> = std::sync::RwLock::new(Vec::new());
+
+/// What a registered descriptor tells the run beyond its registry (ADR
+/// 0143 decision 4): its old flat keys go to the scene reader, and it is
+/// known to [`shading_boil`]. Each descriptor once. [`StyleRegistry::register`]
+/// calls it, and so does the Package API as a package registers its style
+/// (`flint_package::Registry::style`), which every host does at start, so
+/// a scene read before any style registry is made still knows the keys.
+pub fn note_known(descriptor: &'static StyleDescriptor) {
+    let mut known = KNOWN.write().unwrap_or_else(|e| e.into_inner());
+    if known.iter().any(|d| std::ptr::eq(*d, descriptor)) {
+        return;
+    }
+    known.push(descriptor);
+    flint_scene::add_legacy_style_keys(descriptor.name, descriptor.legacy_keys);
+}
+
+/// The style and param that are the shading boil's `part` (#214, ADR 0143
+/// decision 4): the first param marked [`StyleParam::shading_boil`] among
+/// the built-ins, then the styles registered in this run. `None` when no
+/// style that is here has one (a build without the package that inks).
+pub fn shading_boil(part: ShadingBoil) -> Option<(&'static StyleDescriptor, &'static str)> {
+    let marked = |d: &'static StyleDescriptor| {
+        d.params
+            .iter()
+            .find(|p| p.shading_boil == Some(part))
+            .map(|p| (d, p.name))
+    };
+    if let Some(found) = REGISTRY.iter().copied().find_map(marked) {
+        return Some(found);
+    }
+    let known = KNOWN.read().unwrap_or_else(|e| e.into_inner());
+    known.iter().copied().find_map(marked)
 }
 
 /// Where the style called `name` stands in `styles`: an index into the

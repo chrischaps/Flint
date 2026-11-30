@@ -254,6 +254,9 @@ impl Registry {
     /// render feature and no subsystem; its place in a chain is its
     /// descriptor's `default_order`.
     pub fn style(&mut self, style: &'static flint_render::stylize::StyleDescriptor) -> &mut Self {
+        // Its old flat keys and shading boil, known to the run from here,
+        // before any scene is read (ADR 0143 decision 4, #1955)
+        flint_render::stylize::note_known(style);
         self.styles.add(self.current, style);
         self
     }

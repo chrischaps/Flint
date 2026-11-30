@@ -522,25 +522,8 @@ name = "pencil-draw-entities-torn"
 scene = "tests/fixtures/scenes/stylize_props_pencil_draw.scene.toml"
 args = ["--no-grid", "--set", "post.tear=0.5"]
 
-# Contour (#214; a registered style since #599): ink from depth's second
-# difference and luminance edges, so the flat ground draws no line. Lines
-# are high contrast, so they take the suite's tolerance, not the smooth one
-[[case]]
-name = "contour"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "contour:width=1.5"]
-
-# Last of the HDR chain: the ink over Kuwahara's paint, never smeared by it
-[[case]]
-name = "contour-over-kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "contour:width=1.5"]
-
-[[case]]
-name = "contour-blend-zero"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "contour:blend=0"]
-matches = ["--no-grid"]
+# Contour (#214) is the contour package's since #1916:
+# packages/contour/goldens/contour-with-rig.goldens.toml
 
 # Palette quantize (#324) is the palette-style package's since #1916:
 # packages/palette-style/goldens/palette-style-with-rig.goldens.toml

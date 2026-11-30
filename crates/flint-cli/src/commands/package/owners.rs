@@ -51,6 +51,10 @@ pub struct SchemaFile {
     /// package may give its meaning (#1915: invert's
     /// `post_process.styles.invert`).
     pub open_tables: Vec<String>,
+    /// The items it extends (`extend = true`) rather than declares: in a
+    /// package's own folder, the kernel's table or component the package
+    /// adds fields to (#1955: contour's old flat keys in `[post_process]`).
+    pub extends: Vec<(Kind, String)>,
 }
 
 /// A workspace member: its folder (from the root) and its name.
@@ -105,6 +109,7 @@ pub fn schema_files(schemas: &Path, prefix: &str) -> Vec<SchemaFile> {
                     .parse()
                     .unwrap_or_else(|e| panic!("{spelled}: not TOML: {e}"));
                 let mut items = Vec::new();
+                let mut extends = Vec::new();
                 for (key, kind) in [
                     ("component", Kind::Component),
                     ("archetype", Kind::Archetype),
@@ -112,6 +117,13 @@ pub fn schema_files(schemas: &Path, prefix: &str) -> Vec<SchemaFile> {
                 ] {
                     if let Some(toml::Value::Table(t)) = table.get(key) {
                         items.extend(t.keys().map(|n| (kind, n.clone())));
+                        extends.extend(
+                            t.iter()
+                                .filter(|(_, s)| {
+                                    s.get("extend").and_then(|e| e.as_bool()) == Some(true)
+                                })
+                                .map(|(n, _)| (kind, n.clone())),
+                        );
                     }
                 }
                 let mut fields = Vec::new();
@@ -134,6 +146,9 @@ pub fn schema_files(schemas: &Path, prefix: &str) -> Vec<SchemaFile> {
                             if open {
                                 open_tables.push(format!("{name}.{field}"));
                             }
+                            // A scene table's own field is one too (#1955:
+                            // `post_process.contour_width`)
+                            fields.push(format!("{name}.{field}"));
                         }
                     }
                 }
@@ -142,6 +157,7 @@ pub fn schema_files(schemas: &Path, prefix: &str) -> Vec<SchemaFile> {
                     items,
                     fields,
                     open_tables,
+                    extends,
                 });
             }
         }
@@ -380,7 +396,14 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
             // In its package's folder (#1332): what a game leaves out has
             // to be a folder it can leave out
             let folder = folder_of(&file.path);
-            if folder != *owner {
+            // A package's part of a kernel item (#1955): a file that only
+            // extends the kernel's tables or components, in the package's
+            // own folder, which a game leaving the package out leaves out
+            // with it. Its fields are claimed in the manifest's `fields`
+            let kernels_extended = *owner == KERNEL
+                && folder != KERNEL
+                && file.items.iter().all(|item| file.extends.contains(item));
+            if folder != *owner && !kernels_extended {
                 out.push(format!(
                     "{}: its items are {owner}'s, and the file is in {}: move it to {}",
                     file.path,
@@ -748,12 +771,14 @@ fn a_schema_file_outside_its_packages_folder_fails_naming_where_it_goes() {
         items: living.items.clone(),
         fields: living.fields.clone(),
         open_tables: Vec::new(),
+        extends: Vec::new(),
     });
     inv.schemas.push(SchemaFile {
         path: "packages/music/schemas/components/transform.toml".into(),
         items: vec![(Kind::Component, "transform".into())],
         fields: Vec::new(),
         open_tables: Vec::new(),
+        extends: Vec::new(),
     });
     let found = problems(&engine_packages(), &inv);
     assert_eq!(

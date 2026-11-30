@@ -40,6 +40,22 @@ pub struct StyleParam {
     pub max: f32,
     /// Its label, help, whole-number stepping and conditions.
     pub ui: StyleUi,
+    /// Which amount of the shading boil it is (#214, ADR 0143 decision 4),
+    /// if it is one: Kuwahara's paint, contour's ink. The kernel reads and
+    /// writes the boil through the params marked so
+    /// ([`PostProcessConfig::boil_amounts`]), naming no style.
+    pub shading_boil: Option<ShadingBoil>,
+}
+
+/// The shading boil's two amounts (#214): how far each drawing of the
+/// wooze field moves the paint, and the ink. A style's param says which
+/// it is with [`StyleParam::shading_boil`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadingBoil {
+    /// The paint's (Kuwahara's `boil`).
+    Paint,
+    /// The ink's (contour's `boil`).
+    Ink,
 }
 
 impl StyleParam {
@@ -58,7 +74,16 @@ impl StyleParam {
             min: *range.start(),
             max: *range.end(),
             ui: StyleUi::NONE,
+            shading_boil: None,
         }
+    }
+
+    /// It is the shading boil's `part` (#214, ADR 0143 decision 4): the
+    /// kernel's boil amounts, a wooze preset's `[boil]` and living's tuning
+    /// read and write it through the registry.
+    pub const fn shading_boil(mut self, part: ShadingBoil) -> Self {
+        self.shading_boil = Some(part);
+        self
     }
 
     /// What the F4 menu calls it ("Cell size (pt)"); unset, its name made
@@ -591,6 +616,12 @@ pub struct StyleDescriptor {
     /// (#746): `None` is its registration index ([`chain_order`]). Lets a
     /// style registered late run early without moving any other's index.
     pub default_order: Option<f32>,
+    /// Its old flat `[post_process]` keys, each `(flat key, its key in the
+    /// style's table)`: `("contour_width", "width")` (#599, ADR 0143
+    /// decision 4). A registry that registers the style hands them to the
+    /// scene reader ([`flint_scene::add_legacy_style_keys`]), which folds
+    /// them into the style's table, so flint-scene names no style.
+    pub legacy_keys: &'static [(&'static str, &'static str)],
     /// Build the style's pipelines. May panic on a broken driver; the
     /// framework catches it.
     pub create: fn(&StyleDevice) -> Box<dyn StylePass>,
@@ -634,6 +665,7 @@ impl StyleDescriptor {
             blends_itself: false,
             draws_blend: None,
             default_order: None,
+            legacy_keys: &[],
             create,
         }
     }
@@ -721,6 +753,12 @@ impl StyleDescriptor {
     /// `order` uses: registration indices.
     pub const fn default_order(mut self, order: f32) -> Self {
         self.default_order = Some(order);
+        self
+    }
+
+    /// Its old flat `[post_process]` keys ([`legacy_keys`](Self::legacy_keys)).
+    pub const fn legacy_keys(mut self, keys: &'static [(&'static str, &'static str)]) -> Self {
+        self.legacy_keys = keys;
         self
     }
 }
