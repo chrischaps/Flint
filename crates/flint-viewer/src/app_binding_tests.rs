@@ -198,6 +198,7 @@ fn the_viewer_draws_a_scenes_terrain_in_the_style_mask() {
         viewer_state("../../../packages/terrain/goldens/scenes/style_terrain.scene.toml");
     let (mut renderer, terrain) = staged(&mut state, device, queue);
     let terrain = terrain.expect("the viewer loaded the scene's terrain");
+    let terrain = terrain.first();
     assert_eq!(state.world.get_name(terrain.entity), Some("ground"));
     let feature = renderer.feature::<flint_terrain::render::TerrainFeature>();
     assert_eq!(feature.map(|t| t.total_chunks()), Some(16));

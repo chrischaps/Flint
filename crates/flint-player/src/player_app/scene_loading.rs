@@ -75,7 +75,7 @@ pub fn scene_post_process_in(
 /// surface as the chunks' triangles with no seams. The terrain package's
 /// rebake (#1697) makes it again the same way: `SurfaceGrid::of_ground`.
 pub(super) fn terrain_surface(
-    ground: &flint_geometry::ground::SceneGround,
+    ground: &flint_geometry::ground::GroundTile,
 ) -> flint_package::surfaces::SurfaceGrid {
     flint_package::surfaces::SurfaceGrid::of_ground(ground)
 }

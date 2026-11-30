@@ -766,12 +766,21 @@ fn bind_capture_scene(
         },
     );
     if let Some(terrain) = &terrain {
-        say!(
-            "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
-            terrain.heightmap.width,
-            terrain.heightmap.depth,
-            terrain.chunks
-        );
+        let first = terrain.first();
+        match terrain.tiles.len() {
+            1 => say!(
+                "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                first.chunks
+            ),
+            n => say!(
+                "[terrain] Loaded {n} terrains: {}x{} heightmaps, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                terrain.chunks()
+            ),
+        }
     }
 
     // CLI overrides win over scene-authored values

@@ -1,6 +1,6 @@
 //! Terrain configuration and orchestration
 
-use crate::chunk::{generate_chunk, TerrainChunk};
+use crate::chunk::{generate_tile_chunk, TerrainChunk};
 use crate::heightmap::{Heightmap, HeightmapFiles};
 
 /// Configuration for terrain generation, parsed from the `terrain` component
@@ -233,6 +233,9 @@ pub struct Terrain {
     pub chunks_z: u32,
     /// All generated chunks
     pub chunks: Vec<TerrainChunk>,
+    /// Where it lies in the range it was cut from (#1888), `None` for a
+    /// terrain of its own.
+    pub range: Option<flint_geometry::ground::RangeTile>,
 }
 
 impl Terrain {
@@ -242,6 +245,18 @@ impl Terrain {
     /// `chunk_resolution` quads, with the heightmap distributed across
     /// all chunks. For small heightmaps, a single chunk is used.
     pub fn generate(heightmap: &Heightmap, config: &TerrainConfig) -> Self {
+        Self::generate_tile(heightmap, config, None)
+    }
+
+    /// [`generate`](Self::generate) for a tile cut from a range (#1888):
+    /// its chunks' normals read `range`'s ring past its edge and their uvs
+    /// its splat window ([`crate::chunk::generate_tile_chunk`]). `None` is
+    /// a terrain of its own.
+    pub fn generate_tile(
+        heightmap: &Heightmap,
+        config: &TerrainConfig,
+        range: Option<flint_geometry::ground::RangeTile>,
+    ) -> Self {
         flint_core::scope!("terrain::generate");
         let res = config.chunk_resolution.max(2);
 
@@ -254,7 +269,16 @@ impl Terrain {
 
         for row in 0..chunks_z {
             for col in 0..chunks_x {
-                let chunk = generate_chunk(heightmap, config, col, row, res, chunks_x, chunks_z);
+                let chunk = generate_tile_chunk(
+                    heightmap,
+                    config,
+                    col,
+                    row,
+                    res,
+                    chunks_x,
+                    chunks_z,
+                    range.as_ref(),
+                );
                 chunks.push(chunk);
             }
         }
@@ -269,6 +293,7 @@ impl Terrain {
             chunks_x,
             chunks_z,
             chunks,
+            range,
         }
     }
 
@@ -305,7 +330,7 @@ impl Terrain {
         (vertices, triangles)
     }
 
-    /// The kernel's ground (#1623) for this terrain, made from `config`, of
+    /// The kernel's ground tile (#1623, #1888) for this terrain, made from `config`, of
     /// the entity `entity` named `name`, its grid's first corner at
     /// `origin`, painted with `splat`: what a host stands the scene on
     /// (physics' heightfield) and the `terrain` module samples. The
@@ -318,8 +343,8 @@ impl Terrain {
         config: &TerrainConfig,
         origin: [f32; 3],
         splat: Option<flint_geometry::ground::SplatWeights>,
-    ) -> flint_geometry::ground::SceneGround {
-        flint_geometry::ground::SceneGround {
+    ) -> flint_geometry::ground::GroundTile {
+        flint_geometry::ground::GroundTile {
             entity,
             name: name.to_string(),
             grid: self.height_grid(),
@@ -329,6 +354,7 @@ impl Terrain {
             height_scale: config.height_scale,
             chunks: self.chunks.len(),
             splat,
+            range: self.range.clone(),
         }
     }
 

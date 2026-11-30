@@ -315,6 +315,38 @@ count the feature returns (`record` reports `listed: n`). That replaces
 `grass_cut` and the "also" special cases. 2D sprites are #1665's
 (section 16).
 
+**As built (#1911, Phase 4b's 4b-B): the style passes read the answers.**
+After Phase 4a the payloads the context names (`self.terrain.draws`,
+`pipelines.particle`, `particle_buffers`) had left with their features,
+but the style passes still matched on `Draw` for the core's own kinds, and
+reached `main_pipe(item).woozy()`, `pipelines.wooze_standard` and
+`pipelines.billboard`'s layouts. Now one file asks and the passes read
+what it answers: `scene_renderer/answers.rs`, where
+`SceneRenderer::answers(item)` gives `styled`, `geometry`
+(`Geometry::Mesh(MeshView)` or a billboard's `Geometry::Quad`), `bounds`,
+`albedo` and `coverage` (`Covers::None`, `Covers::Mesh { mesh, soft_edge }`,
+`Covers::Own`). A feature's item answers from its `KindAnswers` and
+`MeshRef` alone, and `Static` and `Billboard` answer the same questions from
+their draws, so the table above is now one code path for every row.
+`MeshView` is the handles borrowed, plus `woozy`: the vertex stage the
+scene drew it with, which replaced `MainPipe::woozy` and `masks_woozy`.
+`Asking` (`asking()`, `Asking::of`) is the same without a borrow of the
+renderer, for a selector inside `DrawList::cut_pass`. `mask_draw`,
+`albedo_mesh`, the style veil's selector and the style bounds (moved from
+render_passes.rs to style_mask.rs beside them) and the fog veil's `veils`
+read nothing else. No `KindAnswers` field was added: the four answers were
+there, and the core kinds needed answers, not new questions.
+`scripts/package-names-check.py`'s rule 5 holds the two files
+(`scene_renderer/style_mask.rs`, `fog_veil.rs`) to it: a `Draw::` variant,
+a payload type, `.draw`, `.answers`, `self.pipelines` or `main_pipe` fails,
+and main's two files failed it 46 times. Two answers changed to what they
+always meant, with no pixel moved: the mask no longer culls an `AsMesh` item
+by its bounds itself (every walk is over drawn items, which the kind's
+`cull` answer culled with the same frustum), and the style bounds hold an
+item only when the mask draws it. All 144 goldens' 308 outputs were
+byte-identical before and after (every package on), and the kernel's with
+no package.
+
 ### 4. Vertex stages are the core's; pipelines and draws are the features'
 
 A depth-matched pass has to put every vertex where the scene put it, so it

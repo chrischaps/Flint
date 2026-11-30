@@ -664,6 +664,61 @@ On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_di
 
 Look at the levels with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
 
+## A Range in Tiles
+
+A recipe makes one terrain, and one terrain is one heightmap: 2049 x 2049 is 2 km at 1 m texels. A mountain range bigger than that is several terrains side by side, and where two meet, nothing may notice the border: not the light, not the snow, not a ski (Flint#1888).
+
+A recipe says it is a range by how many tiles it is cut in, a side. Its `[geometry]` is the whole range's; each tile is a terrain entity that names the recipe and its place in it:
+
+```toml
+# range.terrain.toml: 4 km of mountains, cut 2 x 2 into 2048 m tiles
+[geometry]
+width = 4096.0
+depth = 4096.0
+height_scale = 900.0
+resolution = 1025      # 4 m texels; resolution - 1 must divide by tiles
+chunk_resolution = 32
+tiles = 2
+```
+
+```toml
+# Every tile names the same transform: the range's first corner
+[entities.range_sw]
+archetype = "terrain"
+[entities.range_sw.transform]
+position = [-2048, 0, -2048]
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]           # [column along x, row along z]
+
+[entities.range_se]
+archetype = "terrain"
+[entities.range_se.transform]
+position = [-2048, 0, -2048]
+[entities.range_se.terrain]
+spec = "range.terrain.toml"
+tile = [1, 0]
+# ...and [0, 1], [1, 1]
+```
+
+![Four terrain tiles meeting at the middle of the frame, ridges and shadows running across both borders](../images/terrain-range.jpg)
+
+*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain, 103 pixels of a 1280 x 720 frame differ by more than two levels of 255: single pixels, each alone, on the borders where they cross the far ridges, and only with distance LOD on. The depth there is the whole range's to the bit, so it is shading, not a gap (Flint#1922). From a skier's height no pixel differs by more than one level.*
+
+**The range is baked whole, then cut.** The recipe bakes once, as a recipe of one terrain would (through the same cache), so its falloffs, its erosion and its splat rules see the whole range: water that runs across a border carries its sediment with it, and a falloff's island is the range's island. Each tile is then its share of the bake:
+
+- **Heights:** `(resolution - 1) / tiles + 1` samples a side. A border's samples belong to both tiles, so the two stand at the same height along it, and their colliders meet edge to edge.
+- **Normals:** each tile keeps a ring of its neighbours' samples just past its edge, and its border vertices take their normal from both sides, so the two tiles shade the border alike, to the bit.
+- **Snow:** each tile reads the window of the range's splat map it covers, with a texel or two of its neighbours' past the edge, so the blend runs on over the border.
+- **Levels of detail:** with `lod_distance`, a chunk on a border with another tile hangs its skirts there too, so either side may draw any level.
+- **What grows on it:** a recipe's `[[scatter]]` is placed over the whole range and each tile spawns what stands on its own area, so no tree stands twice on a seam and none is missing from one.
+
+A tile stands where its entity's transform puts the range's corner, plus its column's widths and its row's depths. A recipe with `tiles` named by a terrain with no `tile` draws the whole range as one terrain. A tile takes no `heightmap` or `splat_map` of its own (it is cut from its recipe), and `flint check` names a tile outside its range or a resolution that can't be cut.
+
+**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
+
+**Not yet:** tiles stream in and out by distance (Flint#1889), and a coarse far ring of peaks past them (Flint#1890). Grass, one field a scene, grows on the first tile.
+
 ## An Example: The Mountain
 
 The package ships an example, [`packages/terrain/examples/mountain/`](https://github.com/chrischaps/Flint/tree/main/packages/terrain/examples/mountain): one 2 km slope with everything on this page at once, and the regression test for all of it (Flint#1826). From the top down: a granite headwall over a bowl, an open apron below it, a glade on a bench, and a forest of about 2,300 pines, on four layers (powder with wind ripples, crust carved into sastrugi, ice, and the rock triplanar) with `lod_distance = 160`.
@@ -689,7 +744,7 @@ The playtest lets a 3 m ball go on the apron and waits for it to reach the glade
 
 Terrain is fully cleared and reloaded during [scene transitions](scripting.md). When `load_scene()` is called:
 
-1. Current terrain draw calls and physics collider are removed
+1. Current terrains' draw calls and physics colliders are removed
 2. New scene is loaded
 3. New terrain (if any) is generated, uploaded to GPU, and registered with physics
 4. `terrain_height()` reads the new heightmap
@@ -710,13 +765,14 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **One terrain per scene** --- currently only the first terrain entity is loaded
+- **Every tile loaded at once** --- a range's tiles are all built at the scene's load; streaming them by distance is Flint#1889
+- **One grass field a scene** --- of several terrains, grass grows on the first
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 
-See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: several terrains a scene, and more.
+See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features.
 
 ## Further Reading
 
