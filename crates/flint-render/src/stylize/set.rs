@@ -1007,23 +1007,6 @@ pub fn plan_textures(steps: &[(Slot, Slot)], owns_input: bool) -> usize {
     (owns_input && !steps.is_empty()) as usize + (0..2).filter(|n| used(Slot::Ping(*n))).count()
 }
 
-/// Ids of the views a style's input can be, for keying bind groups.
-pub(crate) mod input_id {
-    /// The scene's HDR buffer.
-    pub const HDR: u64 = 0;
-    /// The HDR stage's ping targets: `HDR_PING + n`.
-    pub const HDR_PING: u64 = 1;
-    /// What the composite writes when display styles follow it.
-    pub const DISPLAY_IN: u64 = 3;
-    /// The display stage's ping targets: `DISPLAY_PING + n`.
-    pub const DISPLAY_PING: u64 = 4;
-    /// FXAA's intermediate, when the display stage draws through it (#302).
-    pub const FXAA_IN: u64 = 6;
-}
-
-pub(super) const HDR_PINGS: [&str; 2] = ["style hdr ping 0", "style hdr ping 1"];
-pub(super) const DISPLAY_PINGS: [&str; 2] = ["style display ping 0", "style display ping 1"];
-
 /// A GPU-timer scope around one style: `(label, encoder, draw)`.
 pub(crate) type Scope<'s> = dyn FnMut(&'static str, &mut wgpu::CommandEncoder, &mut dyn FnMut(&mut wgpu::CommandEncoder))
     + 's;
@@ -1051,9 +1034,10 @@ pub(crate) fn run_stage<'a>(
     scope: &mut Scope<'_>,
 ) -> Option<(Arc<StyleTexture>, u64)> {
     debug_assert_eq!(styles.len(), steps.len());
-    let (names, base) = match stage {
-        StyleStage::Hdr => (HDR_PINGS, input_id::HDR_PING),
-        StyleStage::Display => (DISPLAY_PINGS, input_id::DISPLAY_PING),
+    // The stage's ping-pong is the post chain's, borrowed (#1912)
+    let ping_of = |n: u8| match stage {
+        StyleStage::Hdr => crate::post_targets::StageTarget::HdrPing(n),
+        StyleStage::Display => crate::post_targets::StageTarget::DisplayPing(n),
     };
     let mut result = None;
     let pings: [Option<Arc<StyleTexture>>; 2] = std::array::from_fn(|n| {
@@ -1061,7 +1045,15 @@ pub(crate) fn run_stage<'a>(
         steps
             .iter()
             .any(|(s, d)| *s == slot || *d == slot)
-            .then(|| frame.target(names[n], frame.format))
+            .then(|| {
+                frame.stage.get(
+                    frame.device,
+                    ping_of(n as u8),
+                    frame.format,
+                    frame.width,
+                    frame.height,
+                )
+            })
     });
     let ping = |n: u8| pings[n as usize].as_ref().expect("a ping the steps name");
     // A grid the ownership cut snaps to (#534), asked before any style of
@@ -1081,7 +1073,7 @@ pub(crate) fn run_stage<'a>(
             },
             Slot::Ping(n) => StyleInput {
                 view: &ping(n).view,
-                id: base + u64::from(n),
+                id: ping_of(n).id(),
             },
             Slot::Final => {
                 let to = to.as_ref().expect("planned with a final target");
@@ -1093,7 +1085,7 @@ pub(crate) fn run_stage<'a>(
         };
         let dst_view = match dst {
             Slot::Ping(n) => {
-                result = Some((ping(n).clone(), base + u64::from(n)));
+                result = Some((ping(n).clone(), ping_of(n).id()));
                 &ping(n).view
             }
             Slot::Final => {

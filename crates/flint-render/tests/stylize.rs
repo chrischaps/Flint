@@ -550,6 +550,72 @@ fn display_styles_with_fxaa_hold_two_full_size_textures() {
     }
 }
 
+/// #1912: the post chain draws with no style registered at all and makes
+/// no style target, neither a style's own texture nor one of the chain's
+/// stage hand-offs (the HDR ping-pong, the composite's display input).
+/// With bloom, SSAO, fog and FXAA on, the frame is the one the built-in
+/// registry draws with no style on, byte for byte, and FXAA's intermediate
+/// is the one full-size texture either holds.
+#[test]
+fn the_post_chain_draws_with_no_style_registered_and_makes_no_style_target() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let world = box_world();
+    let renderer = |styles: Option<flint_render::stylize::StyleRegistry>| {
+        let mut r = SceneRenderer::new_headless(
+            gpu.device,
+            gpu.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig::default(),
+        );
+        if let Some(styles) = styles {
+            r.set_styles(styles);
+        }
+        let mut config = r.post_process_config().clone();
+        config.bloom_enabled = true;
+        config.ssao_enabled = true;
+        config.fog_enabled = true;
+        config.fxaa = true;
+        r.set_post_process_config(config);
+        r.ensure_style_resources(gpu.device);
+        r.ensure_fxaa_resources(gpu.device);
+        r
+    };
+    let mut none = renderer(Some(flint_render::stylize::StyleRegistry::empty()));
+    assert!(none.styles().names().is_empty());
+    let mut builtins = renderer(None);
+    let (a, b) = (
+        [gpu.frame(&mut none, &world), gpu.frame(&mut none, &world)],
+        [
+            gpu.frame(&mut builtins, &world),
+            gpu.frame(&mut builtins, &world),
+        ],
+    );
+    assert!(a[1] == b[1], "no style registered drew another frame");
+    assert!(a[0] == a[1] && b[0] == b[1]);
+    for r in [&none, &builtins] {
+        assert_eq!(r.style_target_entries(), vec![]);
+        assert_eq!(r.gpu_memory().style_targets, 0);
+        assert_eq!(r.collect_stats().full_size_targets, 1);
+    }
+    // And a style switched on makes them, so the counts above can see one
+    let mut config = builtins.post_process_config().clone();
+    config.styles.set_enabled("invert", true);
+    builtins.set_post_process_config(config);
+    builtins.ensure_style_resources(gpu.device);
+    gpu.frame(&mut builtins, &world);
+    let names: Vec<_> = builtins
+        .style_target_entries()
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names, vec!["style display in"]);
+}
+
 /// #297: FXAA switched on through the config alone, as the viewer's scene
 /// load, F11 toggle and hot reload do, is drawn on the next frame, the
 /// same as when the host builds it first; and so is FXAA turned on after

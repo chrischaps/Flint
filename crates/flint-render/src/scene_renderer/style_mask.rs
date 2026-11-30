@@ -188,14 +188,14 @@ impl SceneRenderer {
             }
             _ => None,
         };
-        let veil_target = resources.styles.get(
+        let veil_target = self.style_frame.targets.get(
             device,
             crate::style_mask::VEIL_TARGET,
             crate::style_mask::VEIL_FORMAT,
             resources.width,
             resources.height,
         );
-        let mask = resources.styles.get(
+        let mask = self.style_frame.targets.get(
             device,
             crate::style_mask::MASK_TARGET,
             crate::style_mask::STYLE_MASK_FORMAT,
@@ -331,7 +331,7 @@ impl SceneRenderer {
         let Some(resources) = &self.postprocess_resources else {
             return;
         };
-        let target = resources.styles.get(
+        let target = self.style_frame.targets.get(
             device,
             crate::style_albedo::ALBEDO_TARGET,
             crate::style_albedo::ALBEDO_FORMAT,

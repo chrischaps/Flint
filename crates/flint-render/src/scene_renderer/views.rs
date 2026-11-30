@@ -34,6 +34,9 @@ pub(crate) struct ViewSlot {
     depth_upscale: Option<crate::render_scale::DepthUpscale>,
     surface_size: (u32, u32),
     style_passes: super::style_mask::StylePasses,
+    /// The styles' own textures at this view's size (#1912: the style
+    /// frame's, beside the chain's resources).
+    style_targets: crate::stylize::StyleTargets,
     /// What the styles keep for this view (#1913): its frame count and
     /// each style's history, traded with the renderer's `StyleSet`.
     styles: crate::stylize::ViewStyles,
@@ -437,9 +440,8 @@ impl SceneRenderer {
         swap(&mut self.depth_upscale, &mut slot.depth_upscale);
         swap(&mut self.surface_size, &mut slot.surface_size);
         self.style_mask.swap_passes(&mut slot.style_passes);
-        if let Some(pp) = &mut self.postprocess_pipeline {
-            pp.styles.swap_view(&mut slot.styles);
-        }
+        swap(&mut self.style_frame.targets, &mut slot.style_targets);
+        self.style_frame.set.swap_view(&mut slot.styles);
         swap(&mut self.selection_outline, &mut slot.selection_outline);
         // Each feature trades its own (ADR 0141 section 13)
         for (feature, view) in self.features.list.iter_mut().zip(&mut slot.features) {

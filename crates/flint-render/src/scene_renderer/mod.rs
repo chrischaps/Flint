@@ -20,12 +20,14 @@ mod msaa;
 mod overdraw;
 mod pipelines;
 mod post;
+mod post_chain;
 mod render_passes;
 mod selection;
 mod sky;
 mod splines;
 mod stats;
 mod style_mask;
+mod style_stages;
 mod views;
 
 pub use binding::{BoundScene, SceneBinding};
@@ -528,6 +530,10 @@ pub struct SceneRenderer {
     /// Per-entity styles (#263): who is styled, how far, the mask and
     /// albedo passes (ADR 0118, #736).
     style_mask: style_mask::StyleMaskState,
+    /// The style frame's two places in the post chain (ADR 0143, #1912):
+    /// the styles' built passes and this view's styles' own textures. The
+    /// chain holds neither.
+    style_frame: style_stages::StyleFrameState,
     /// What the composite fogs translucent draws at their own depth with
     /// (#513): the veil's pipelines and whether this frame drew it.
     fog_veil: fog_veil::FogVeilState,
@@ -757,6 +763,7 @@ impl SceneRenderer {
             overdraw: Default::default(),
             views: views::ViewState::new(config.composer),
             style_mask: style_mask::StyleMaskState::new(),
+            style_frame: Default::default(),
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,
             ascii_forced: false,
