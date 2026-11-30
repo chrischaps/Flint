@@ -21,14 +21,42 @@
 //! `Rgba16Float` (linear light, whatever the surface is). `levels` is in
 //! points: on a 2x display it takes one more level, so the halo keeps its
 //! size against the glyph cells beside it.
+//!
+//! A style in a package of its own (#1966, ADR 0143): the first package
+//! style with a chain of targets of its own sizes, its shader the frame's
+//! prelude and its own `display_bloom.wgsl` ([`Wgsl::compose`]), its chain
+//! place the index it had as a built-in ([`ORDER`]).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-use super::kit;
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
-    StyleStage,
-};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass, StyleStage,
+};
+
+/// The package's name, as its manifest's `[package] name`. The style is
+/// `display_bloom` (a style's name is an identifier); only `[packages]`
+/// says `display-bloom`.
+pub const PACKAGE_NAME: &str = "display-bloom";
+
+/// Its own WGSL: the threshold, the down and up steps and the composite.
+const OWN: Piece = Piece::own(
+    PACKAGE_NAME,
+    "display_bloom.wgsl",
+    include_str!("display_bloom.wgsl"),
+);
+
+/// Where it ran in the display chain as a built-in: index 5, after palette
+/// (4) and before invert (6). A scene's `order` counts against these (ADR
+/// 0143 decision 4).
+pub const ORDER: f32 = 5.0;
+
+/// The style's shader: the prelude's colour helpers, then its own pass, in
+/// the built-in's order (`wgsl!("prelude_core.wgsl", "display_bloom.wgsl")`).
+pub fn shader() -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, OWN])
+}
 
 /// The most levels the chain draws.
 pub const MAX_LEVELS: usize = 8;
@@ -52,7 +80,8 @@ const SLOT_STRIDE: u64 = 256;
 /// Threshold, a downsample and an upsample per further level, composite.
 const SLOTS: usize = 2 * MAX_LEVELS;
 
-pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
+/// The display bloom style.
+pub static STYLE: StyleDescriptor = StyleDescriptor::new(
     "display_bloom",
     "Display bloom",
     StyleStage::Display,
@@ -82,17 +111,13 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
 .feeds_bloom(false)
 // Its chain place since #321: the index it had before the palette style,
 // ahead of it, left the kernel (#1916, ADR 0143 decision 4)
-.default_order(5.0);
+.default_order(ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;
     let uniform_bgl = kit::uniform_layout(device, "Display Bloom Uniform BGL");
     let sampled_bgl = kit::sampled_layout(device, "Display Bloom Source BGL");
-    let module = kit::shader(
-        device,
-        "Display Bloom Shader",
-        kit::wgsl!("prelude_core.wgsl", "display_bloom.wgsl"),
-    );
+    let module = kit::shader(device, "Display Bloom Shader", shader());
     let chain_layouts = [&uniform_bgl, &sampled_bgl];
     let pipeline = |label: &str, entry: &str, format, blend, layouts: &[_]| {
         kit::fullscreen_pipeline_with(device, label, &module, entry, layouts, format, blend)
@@ -244,20 +269,22 @@ impl StylePass for DisplayBloom {
 
         let uniform = |slot: usize| {
             frame.bind("display_bloom.uniform", slot as u64, || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("Display Bloom Uniform BG"),
-                    layout: &self.uniform_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.uniforms,
-                            offset: slot as u64 * SLOT_STRIDE,
-                            size: wgpu::BufferSize::new(
-                                std::mem::size_of::<BloomUniforms>() as u64
-                            ),
-                        }),
-                    }],
-                })
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some("Display Bloom Uniform BG"),
+                        layout: &self.uniform_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.uniforms,
+                                offset: slot as u64 * SLOT_STRIDE,
+                                size: wgpu::BufferSize::new(
+                                    std::mem::size_of::<BloomUniforms>() as u64
+                                ),
+                            }),
+                        }],
+                    })
             })
         };
         // A mip's bind group. Kept with the chain: the mips' sizes follow
@@ -265,20 +292,22 @@ impl StylePass for DisplayBloom {
         // its targets
         let mip = |i: usize| {
             frame.bind("display_bloom.mip", i as u64, || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("Display Bloom Mip BG"),
-                    layout: &self.sampled_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&mips[i].view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(frame.linear_sampler),
-                        },
-                    ],
-                })
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some("Display Bloom Mip BG"),
+                        layout: &self.sampled_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&mips[i].view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(frame.linear_sampler),
+                            },
+                        ],
+                    })
             })
         };
         let source = frame.sampled_input("display_bloom.input", &self.sampled_bgl, input);
@@ -288,14 +317,12 @@ impl StylePass for DisplayBloom {
                     clear: bool,
                     pipeline: &wgpu::RenderPipeline,
                     groups: &[&wgpu::BindGroup]| {
-            crate::postprocess::fullscreen_pass(
-                encoder,
-                label,
-                target,
-                clear.then_some(wgpu::Color::BLACK),
-                pipeline,
-                groups,
-            );
+            // Cleared to black, or added over what the target holds
+            if clear {
+                kit::fullscreen_pass(encoder, label, target, pipeline, groups);
+            } else {
+                kit::fullscreen_pass_over(encoder, label, target, pipeline, groups);
+            }
         };
 
         pass(
@@ -358,6 +385,29 @@ mod tests {
         assert_eq!(mip_size(1920, 1080, 0), (960, 540));
         assert_eq!(mip_size(1920, 1080, 3), (120, 67));
         assert_eq!(mip_size(3, 3, 4), (1, 1));
+    }
+
+    /// The shader with the piece it is built with, on the validator the
+    /// player's GPU runs, and its chain place the built-in's (#1966).
+    #[test]
+    fn the_shader_validates_and_keeps_its_place() {
+        let wgsl = shader();
+        let module = naga::front::wgsl::parse_str(wgsl.text).expect("failed to parse");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect("failed to validate");
+        assert_eq!(
+            wgsl.files,
+            ["prelude_core.wgsl", "display-bloom:display_bloom.wgsl"]
+        );
+        assert_eq!(STYLE.default_order, Some(5.0));
+        assert!(
+            !STYLE.yields,
+            "it draws over every pixel, as the composite does"
+        );
     }
 
     #[test]

@@ -1871,6 +1871,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-display-bloom"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-package",
+ "flint-render",
+ "naga",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-ecs"
 version = "0.1.0"
 dependencies = [
@@ -2219,6 +2230,7 @@ dependencies = [
  "flint-contour",
  "flint-core",
  "flint-debug-ui",
+ "flint-display-bloom",
  "flint-ecs",
  "flint-first-person",
  "flint-flipbook",

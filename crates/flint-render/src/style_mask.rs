@@ -3237,18 +3237,18 @@ mod tests {
     /// #384: the views that look at the whole picture on purpose don't
     /// yield; every other built-in does, with no code of its own.
     #[test]
-    fn only_debug_views_and_the_glow_draw_over_entities() {
+    fn only_debug_views_and_the_reality_styles_draw_over_entities() {
         let over: Vec<&str> = crate::stylize::builtins()
             .iter()
             .filter(|d| !d.yields)
             .map(|d| d.name)
             .collect();
         // The reality styles (#746) were the composite's: they draw over
-        // every pixel as it did, so a prop in a tear reads their picture
+        // every pixel as it did, so a prop in a tear reads their picture.
+        // Display bloom, the glow, does too, from its package (#1966)
         assert_eq!(
             over,
             [
-                "display_bloom",
                 "mask_view",
                 "edges_view",
                 "matrix",
