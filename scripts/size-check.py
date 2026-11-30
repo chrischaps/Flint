@@ -27,6 +27,11 @@ normalized), so every checkout reads what CI's Linux checkout reads:
 5. **A book PNG has no alpha channel** (#1276), but those `ALPHA_EXCEPTIONS`
    names. A render or screenshot is saved RGBA with every pixel opaque;
    `tools/assets/pack_book_images.py` drops the channel, same pixels.
+   **Nor does a golden render** (#1918: `crates/flint-cli/tests/golden/*.png`,
+   `packages/<name>/goldens/*.png`), which `flint goldens` reads back as
+   RGBA either way: `--bless` writes one packed, and a golden copied in
+   from elsewhere (a WARP variant from CI's artifact) is packed with
+   `pack_book_images.py --goldens`.
 
 Standard library only: CI runs it before anything is installed.
 """
@@ -78,7 +83,8 @@ for _image in (
 # tenth or so to grow into. 2026-11-14 (#759): 168.8 MB under 185. Reset
 # 2026-11-20 when the examples left for flint-examples (#984, ADR 0131):
 # 158.0 MB. Reset 2026-11-28 when the book left for flint-book (#1753):
-# 162.7 MB before, 97.0 after.
+# 162.7 MB before, 97.0 after. Held 2026-11-29 (#1918): 105.3 MB, then
+# 93.1 once the goldens were packed (same pixels).
 TREE_BYTES = 107 * MB
 # What a game's engine/ carries, by part. The first area whose prefix
 # matches a path takes it; "engine" is everything else. The book itself is
@@ -88,7 +94,9 @@ AREAS = [
     # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages); 11.0 at #1842,
     # with room for Phase 4a's pages and their images (#1734)
     ("book", ("docs/",), 14 * MB),
-    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
+    # 45.7 (#984: the 19.2 MB the fixtures borrowed); 49.9 after Phase 4a's
+    # package lists (#1905), held at 37.7 by packing the goldens (#1918)
+    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
     # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it;
     # 25.2 at #1842. All source: crates, schemas, styles, scripts, tools
@@ -103,7 +111,8 @@ BINARY = {
 }
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".hdr"}
 NOT_TEXTURES = ("docs/", "crates/flint-cli/tests/golden/")
-# Book PNGs whose transparency the page needs, each with why (#1276).
+# Book PNGs whose transparency the page needs, and goldens whose render
+# does, each with why (#1276, #1918).
 ALPHA_EXCEPTIONS: dict[str, str] = {}
 
 def tracked() -> tuple[list[Path], set[str]]:
@@ -210,6 +219,17 @@ def is_package_golden(path: str) -> bool:
     return len(parts) > 3 and parts[0] == "packages" and parts[2] == "goldens"
 
 
+def is_golden_render(path: str) -> bool:
+    """A golden PNG a case compares with (#1918): the kernel's list's, or a
+    package's, beside its manifest (not a texture its scenes load)."""
+    parts = path.split("/")
+    if not path.endswith(".png"):
+        return False
+    if len(parts) == 5 and path.startswith("crates/flint-cli/tests/golden/"):
+        return True
+    return len(parts) == 4 and parts[0] == "packages" and parts[2] == "goldens"
+
+
 def area_of(path: str) -> str:
     if is_book(path):
         return "book"
@@ -247,6 +267,12 @@ def check(files: list[Path], names: set[str], report: bool) -> list[str]:
             problems.append(
                 f"{p}: a book PNG with an alpha channel; a render's is 255 everywhere, about 8% of the file "
                 f"(python tools/assets/pack_book_images.py {p}: same pixels; a needed alpha: ALPHA_EXCEPTIONS)"
+            )
+        if is_golden_render(p) and png_size(data) and data[25] in (4, 6) and p not in ALPHA_EXCEPTIONS:
+            problems.append(
+                f"{p}: a golden PNG with an alpha channel; a render's is 255 everywhere, about 40% of the file "
+                f"as `RgbaImage::save` writes it (python tools/assets/pack_book_images.py --goldens: the same "
+                f"golden, read back as RGBA; `flint goldens --bless` writes one packed; a needed alpha: ALPHA_EXCEPTIONS)"
             )
         if p.startswith(NOT_TEXTURES) or is_book(p) or is_package_golden(p):
             continue

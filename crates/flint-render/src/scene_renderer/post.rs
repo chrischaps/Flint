@@ -175,6 +175,35 @@ impl SceneRenderer {
         &self.authored_postprocess
     }
 
+    /// The auto exposure meter's state after the last frame submitted
+    /// (#1891): `None` before a frame metered. It waits on the GPU, so it
+    /// is for tests and tools, never a frame.
+    pub fn read_exposure(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<crate::auto_exposure::ExposureState> {
+        let state = &self.postprocess_resources.as_ref()?.exposure.get()?.state;
+        let size = std::mem::size_of::<crate::auto_exposure::ExposureState>() as u64;
+        let staging = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Auto Exposure Read-back"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Auto Exposure Read-back"),
+        });
+        encoder.copy_buffer_to_buffer(state, 0, &staging, 0, size);
+        queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        crate::wait_for_gpu(device).ok()?;
+        let read = *bytemuck::from_bytes::<crate::auto_exposure::ExposureState>(
+            &staging.slice(..).get_mapped_range().ok()?,
+        );
+        Some(read)
+    }
+
     /// The configuration drawn: [`post_process_config`](Self::post_process_config)
     /// with the quality settings' caps applied.
     pub fn effective_post_process_config(&self) -> &PostProcessConfig {
@@ -498,9 +527,13 @@ impl SceneRenderer {
     /// Forget what styles remember of earlier frames (ASCII's temporal
     /// stability, #277): call it when the picture stops following on from
     /// the last one, on a scene change or a camera cut. The next frame is
-    /// drawn as if it were the first.
+    /// drawn as if it were the first, auto exposure included: it meters
+    /// that frame and settles at once instead of adapting (#1891).
     pub fn reset_style_history(&mut self) {
         self.style_history_epoch = self.style_history_epoch.wrapping_add(1);
+        if let Some(resources) = &self.postprocess_resources {
+            resources.exposure_settle.ask();
+        }
     }
 
     /// The post time styles, grain and the tear read this frame: the

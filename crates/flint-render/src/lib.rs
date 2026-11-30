@@ -16,6 +16,7 @@ extern crate self as flint_render;
 mod shared_gpu;
 
 pub mod atlas;
+pub mod auto_exposure;
 pub(crate) mod billboard_pipeline;
 pub mod bind_cache;
 pub mod bitmap_font;

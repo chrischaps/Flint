@@ -107,7 +107,10 @@ The root file keeps the short edit -> validate -> play loop; this is the rest of
    sheet of golden | render | diff, failures first, #329; `--case` with an exact name picks that case
    alone, otherwise every name containing it, #388); a pass that isn't byte-identical with its golden
    prints `DRIFT`, is `"drift": true` in the report, and the run ends naming every drifted case
-   or saying none; `--bless-drifted` re-blesses only those, for a catch-up commit (#387); `cargo test -p flint-cli
+   or saying none; `--bless-drifted` re-blesses only those, for a catch-up commit (#387); a bless writes
+   the golden packed (`save_golden`, #1918: RGB when every pixel is opaque, best zlib, read back `to_rgba8()`
+   as the same pixels; `size-check.py` refuses a golden PNG with alpha, so one copied in from CI's artifact
+   goes through `tools/assets/pack_book_images.py --goldens` first); `cargo test -p flint-cli
    --test render_goldens` runs it, writing to its own `target/tmp/stylize-goldens-<pid>` (#421: two runs
    in one target dir shared a fixed folder and failed each other), removed on a pass and kept, its path
    printed, on a failure; `FLINT_GOLDENS_OUT=<dir>` names a folder kept either way (CI's WARP job sets
