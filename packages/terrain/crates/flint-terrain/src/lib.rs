@@ -25,6 +25,7 @@ pub mod brush;
 pub mod chunk;
 #[cfg(feature = "cli")]
 pub mod cli;
+pub mod far;
 pub mod heightmap;
 #[cfg(feature = "player")]
 pub mod player;
@@ -114,6 +115,9 @@ mod tests {
                 "roughness" => float(config.roughness),
                 k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
                 "lod_distance" => float(config.lod_distance),
+                // A far ring's (#1890), read by `far::FarRing::of`
+                "far" => Some(toml::Value::Boolean(false)),
+                "far_blend" => float(far::DEFAULT_BLEND),
                 _ => None,
             }
         };

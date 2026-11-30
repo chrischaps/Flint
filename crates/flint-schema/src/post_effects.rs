@@ -433,6 +433,8 @@ macro_rules! post_effects {
                     "Bias", "Depth a sample must clear to occlude, against self-shadowing acne"
                 ssao_samples: u32 = 64, [1.0, 64.0] count;
                     "Samples", "Hemisphere samples per pixel, 1 to 64 (64 is full quality). The heaviest per-pixel cost in the post stack; 16 is usually indistinguishable on soft or matte scenes and about 4x cheaper"
+                ssao_max_distance: f32 = 0.0, [0.0, 20000.0] slider;
+                    "Max distance", "Metres from the eye past which no occlusion is looked for, as for the sky: where the radius is far under a pixel it finds none, and the kernel's cost is a horizon's worth of pixels (#1890). 0 is no limit"
             }
 
             dof "Depth of field" "Blur away from a focus distance" {
