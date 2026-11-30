@@ -2187,6 +2187,40 @@ impl SceneRenderer {
                 id: crate::stylize::input_id::HDR,
             },
         };
+        // Auto exposure (#1891): meter the scene the composite reads and
+        // step the adapted exposure, on the GPU, before the composite reads
+        // it. Off, nothing is built or recorded and the composite multiplies
+        // by `exposure` as it always did. Stepping twice in a frame would
+        // adapt twice, so a repeat knob draws it once.
+        let metering = config.auto_exposure;
+        let settle = resources.exposure_settle.frame(metering);
+        let mut exposure_state = None;
+        if metering {
+            scopes.run_refusing(
+                crate::auto_exposure::LABEL,
+                encoder,
+                &mut |encoder| {
+                    exposure_state = Some(pp.meter_exposure(
+                        device,
+                        queue,
+                        encoder,
+                        resources,
+                        scene.view,
+                        config,
+                        self.style_dt,
+                        settle,
+                    ));
+                },
+                Some(crate::pass_knobs::KEEPS_HISTORY),
+            );
+            scopes.note(crate::auto_exposure::LABEL, |p| {
+                p.reads(&[hdr_result_id]);
+            });
+        } else {
+            scopes.skip(crate::auto_exposure::LABEL, || {
+                "auto_exposure is off: the composite takes exposure".to_string()
+            });
+        }
         // Composite: HDR + bloom + SSAO + volumetric + fog → tonemapped sRGB surface
         // (always runs — this is what converts Rgba16Float → surface format)
         let composite_timed = !fxaa_active && scopes.timer.is_some();
@@ -2237,6 +2271,7 @@ impl SceneRenderer {
                 .fog_veil
                 .as_ref()
                 .filter(|_| self.fog_veil.drawn && hdr_scene.is_none()),
+            exposure_state,
             if fxaa_active {
                 None
             } else {

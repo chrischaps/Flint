@@ -174,6 +174,9 @@ impl SceneRenderer {
         ) {
             tracing::warn!("{warning}");
         }
+        // A new scene's first frame follows on from nothing: no style
+        // history, and its light metered afresh, not adapted to from the
+        // last scene's (#1891)
         self.reset_style_history();
         self.clear_motion_holds();
         self.reset_ambient();
