@@ -30,12 +30,19 @@ target = [10.0, 140.0, -520.0]
 fov = 45.0
 far = 4000.0
 
-# Snow is bright: an exposure under 1 keeps the sunlit powder from
-# clipping to flat white, so its ripples and the crust's ridges still read.
-# Tuned by eye against the one sun below; there is no auto exposure (the
-# epic defers it)
+# The light adapts as eyes do (#1891): the frame meters itself and the
+# exposure follows, up in the forest's shade, down on the sunlit apron,
+# and the brightest of the snow is always held under clipping, so the
+# powder's ripples and the crust's ridges still read. A meter puts the
+# middle of what it sees at middle grey, which would make snow grey, so
+# `exposure` is the compensation that says this is snow (3 is about the
+# fixed 0.9 this scene was tuned to by eye). The ceiling of 1 stop lets
+# the trees lift out of black but keep their shade: a forest still darker
+# than the open slope.
 [post_process]
-exposure = 0.9
+auto_exposure = true
+exposure = 3.0
+exposure_max = 1.0
 fog_enabled = true
 fog_color = [0.72, 0.80, 0.90]
 fog_density = 0.00008

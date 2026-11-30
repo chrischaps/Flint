@@ -862,6 +862,12 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
             out.push(format!("{name}: its reveal region (recorded as text only)"));
         }
     }
+    // The meter's adapted exposure stays on the GPU (#1891): a replay
+    // meters its frame afresh, settled, where the capture may have been
+    // part of the way through adapting
+    if config.auto_exposure {
+        out.push("auto exposure: metered afresh and settled at once".to_string());
+    }
     let runtime: Vec<String> = world
         .entities_with_component(flint_core::components::MODEL)
         .iter()
