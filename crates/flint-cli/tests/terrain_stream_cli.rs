@@ -113,3 +113,59 @@ fn a_still_binds_only_the_tiles_its_camera_needs() {
         "one tile, not nine: {text}"
     );
 }
+
+/// #1893: the tiles a still leaves out still stand, as their stand-ins.
+/// Straight down over the middle tile from 1,200 m, the bind builds that
+/// tile alone (its neighbours are 128 m off, past their 100 m), and the
+/// four corner tiles, 2 x 256 m off the middle's centre each way, draw
+/// where until #1893 the clear colour showed.
+#[test]
+fn a_still_draws_the_tiles_it_left_out_as_their_stand_ins() {
+    let out_png = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_stand_ins.png");
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .env("RUST_LOG", "flint_terrain=info")
+        .args([
+            "render",
+            SCENE,
+            "--output",
+            out_png.to_str().unwrap(),
+            "--width",
+            "160",
+            "--height",
+            "160",
+            "--target",
+            "384,0,384",
+            "--distance",
+            "1200",
+            "--pitch",
+            "89.9",
+            "--yaw",
+            "0",
+            "--no-grid",
+        ])
+        .output()
+        .expect("run flint");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("8 terrain tiles left to stream in drawn as stand-ins"),
+        "{text}"
+    );
+    let image = image::open(&out_png).unwrap().to_rgb8();
+    // Past the range's edge: the clear colour
+    let outside = *image.get_pixel(2, 2);
+    // The corner tiles' middles: 256 m of 693 m (1,200 m x tan 30) from the
+    // frame's middle, 80 px, so 30 px each way
+    for (x, y) in [(50, 50), (110, 50), (50, 110), (110, 110)] {
+        assert_ne!(
+            *image.get_pixel(x, y),
+            outside,
+            "nothing drawn at ({x}, {y}), a corner tile left out"
+        );
+    }
+}

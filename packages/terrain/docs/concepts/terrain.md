@@ -774,7 +774,9 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 
 **What it costs.** On the bench, a camera flown across the range at 40 m/s (release, a discrete laptop GPU, vsync off), the frame's own time spent streaming was under 0.2 ms in 99 frames of 100, and 4.9 ms at worst, over a pass with twelve tiles coming and going. The frame's median was 5.9 ms with streaming, against 16.6 ms with all nine tiles drawn at once.
 
-**Not yet:** a tile that isn't in yet draws nothing, so a load radius should reach past where the camera can see a gap. A [far ring](#a-far-ring) cuts its hole round the tiles the scene's load built, so it doesn't yet follow the tiles as they come and go (Flint#1945). Grass grows on the first tile the scene's load built.
+**A tile that isn't in still stands (Flint#1893).** A range is in view from anywhere on it, out to its far edge kilometres off, so every tile that streams keeps a *stand-in* from the scene's load on: the tile as one mesh at its coarsest level of detail (every fourth vertex of a 64-quad chunk, each with the position, normal and uv the tile's own chunk gives it), a skirt hung round its edge, with the tile's own material. It draws, and casts its shadow, whenever the tile isn't in, and goes the frame the tile's chunks are all up. A tile past twice its `lod_distance` draws exactly those triangles, so with a load radius past that (the Range example's 600 m against 320) nothing of the shape changes as a tile comes or goes. The trees a tile's `[[scatter]]` places are handed to the [impostors](#trees-past-a-distance) at the load too, every tile's, so the far forest stands on the stand-ins: a tile that streams in spawns its trees' meshes, which fade in near the camera over cards already there, and one that streams out leaves its cards. A [far ring](#a-far-ring) stands round the whole range, the tiles not in as well, stitched to their border. On the bench the eight stand-ins (and their trees) are made in 90 ms at the load from the bake cache, about 450 ms with the Range example's 66,000 trees to place.
+
+**Not yet:** grass grows on the first tile the scene's load built. Saving a far ring's recipe while the game runs doesn't rebake it (Flint#1945), and a tile's stand-in keeps the recipe it was loaded with.
 
 ## A Far Ring
 
@@ -803,7 +805,7 @@ lod_distance = 2000.0               # here, measured from the playable ground
 
 **One mesh, coarser with distance.** The ring is cut into chunks of its `chunk_resolution`, and each chunk takes one step through its samples for good, by how far it lies from the playable ground: every sample within `lod_distance`, every second out to twice that, every fourth to four times, every eighth past. A cell then covers about the same share of the screen near and far. Where two steps meet, each side hangs a skirt as deep as the slit can open. The player never leaves the playable ground, so the steps are fixed when the scene loads, and the whole ring is one mesh: the Mountain's is 628,536 triangles, 7% of what its 2049 x 2049 grid makes whole, built in about 90 ms at the load.
 
-**A hole where the ground is.** The ring leaves out every cell over the other terrains of the scene (the box around them all), so the two never draw over each other and nothing fights in depth. A strip stitches the ring's inner edge to the ground's own border vertices, at their heights, so the two surfaces meet along one line with no slit.
+**A hole where the ground is.** The ring leaves out every cell over the other terrains of the scene (the box around them all, a streamed range's tiles not yet in among them), so the two never draw over each other and nothing fights in depth. A strip stitches the ring's inner edge to the ground's own border vertices, at their heights, so the two surfaces meet along one line with no slit.
 
 **Its heights lean on the border.** At the ground's border the ring takes the border's height, and it rises (or falls) to its recipe's heights over `far_blend` metres. What it leans on is the border's height averaged along it over as far as the point is from it, so the ground's ridges run on into the ring and soften, rather than every bump of the edge drawing a streak out across the valley. Shape the recipe as the land past the ground should lie: the Mountain's presses a valley down its fall line out of ridged noise, and lays a high range across the valley's end, 9 to 17 km from the top.
 
@@ -855,8 +857,8 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **A tile not yet in draws nothing** --- a streamed tile is invisible until it is up, and a far ring's hole is cut round the tiles the scene's load built (Flint#1945)
-- **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with, and saving its recipe while the game runs doesn't rebake it
+- **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with (every tile of a streamed range, in or not), and saving its recipe while the game runs doesn't rebake it (Flint#1945)
+- **A body needs its tile in** --- physics stands a body only on ground that is in, which is ground within a tile's load radius of the camera: a dynamic body the camera leaves behind falls through once its tile streams out (Flint#1975)
 - **One grass field a scene** --- of several terrains, grass grows on the first
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play

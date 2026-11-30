@@ -93,6 +93,10 @@ pub struct TerrainFeature {
     /// drawn nowhere until [`commit`](Self::commit) puts each among the
     /// rest, whole.
     staging: Vec<TerrainRenderer>,
+    /// Each streamed tile's stand-in (#1893, [`crate::stand_in`]): one
+    /// coarse mesh a tile, drawn while that entity has no terrain in
+    /// `terrains`, so a range out of reach is still the range.
+    stand_ins: Vec<TerrainRenderer>,
     /// The layer textures and normal maps loaded for the scene, by file
     /// (#1889): what a staged terrain takes its layers from.
     kept: chunks::KeptLayers,
@@ -353,6 +357,93 @@ impl TerrainFeature {
         self.terrains.iter().any(|t| t.entity == Some(entity))
     }
 
+    /// Put `entity`'s stand-in (#1893): `chunk` (a tile's
+    /// [`stand_in`](crate::stand_in::stand_in), one draw) placed by
+    /// `transform`, with the material its tile has. It is drawn whenever
+    /// `entity` has no terrain of its own ([`has`](Self::has)): before its
+    /// tile streams in, and again after it streams out. Its layers and
+    /// normal maps are the ones the scene loaded from the same files, when
+    /// it has. Replaces the stand-in `entity` had. Nothing before the
+    /// renderer built its pipelines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_stand_in(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scope: &AssetScope,
+        entity: EntityId,
+        chunk: &TerrainChunk,
+        transform: &Transform,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        splat: TerrainSplat<'_>,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        scene_dir: &Path,
+    ) {
+        let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
+            return;
+        };
+        let tc = self
+            .textures
+            .get_or_insert_with(|| TextureCache::new(device, queue));
+        if let Some(at) = self.stand_ins.iter().position(|t| t.entity == Some(entity)) {
+            let old = self.stand_ins.remove(at);
+            for name in old.names.all() {
+                tc.remove_texture(name);
+            }
+        }
+        let mut terrain = TerrainRenderer {
+            names: TextureNames::of(self.named),
+            entity: Some(entity),
+            ..Default::default()
+        };
+        self.named += 1;
+        terrain.load_material(
+            device,
+            queue,
+            tp,
+            tc,
+            scope,
+            texture_tile,
+            metallic,
+            roughness,
+            splat,
+            layer_paths,
+            surfaces,
+            scene_dir,
+            Some(&mut self.kept),
+            true,
+        );
+        terrain.total_chunks = 1;
+        terrain.upload_chunks(device, layout, std::slice::from_ref(chunk), transform);
+        self.stand_ins.push(terrain);
+    }
+
+    /// The stand-ins put (#1893), drawn now or not.
+    pub fn stand_in_count(&self) -> usize {
+        self.stand_ins.len()
+    }
+
+    /// The stand-ins drawn now: those whose entity has no terrain in.
+    pub fn stand_ins_drawn(&self) -> usize {
+        self.stand_ins.iter().filter(|s| self.shows(s)).count()
+    }
+
+    /// Whether stand-in `s` draws: its tile isn't in.
+    fn shows(&self, s: &TerrainRenderer) -> bool {
+        !self.terrains.iter().any(|t| t.entity == s.entity)
+    }
+
+    /// Everything drawn, in item order: the terrains, then the stand-ins
+    /// of the tiles that aren't in.
+    fn drawn(&self) -> impl Iterator<Item = &TerrainRenderer> {
+        self.terrains
+            .iter()
+            .chain(self.stand_ins.iter().filter(|s| self.shows(s)))
+    }
+
     /// `terrain`'s own maps dropped from the cache.
     fn forget_maps(&mut self, terrain: &TerrainRenderer) {
         if let Some(tc) = &mut self.textures {
@@ -555,7 +646,12 @@ impl TerrainFeature {
     /// next bind).
     pub fn clear(&mut self) {
         if let Some(tc) = &mut self.textures {
-            for terrain in self.terrains.iter().chain(&self.staging) {
+            for terrain in self
+                .terrains
+                .iter()
+                .chain(&self.staging)
+                .chain(&self.stand_ins)
+            {
                 for name in terrain.names.all() {
                     tc.remove_texture(name);
                 }
@@ -564,6 +660,7 @@ impl TerrainFeature {
         }
         self.terrains.clear();
         self.staging.clear();
+        self.stand_ins.clear();
         self.named = 0;
         self.lod_distance = 0.0;
     }
@@ -591,24 +688,19 @@ impl TerrainFeature {
     /// Whether a loaded terrain draws through the layered stages (#1823):
     /// a layer of it has a normal map, its own roughness or triplanar on.
     pub fn layered(&self) -> bool {
-        self.terrains.iter().any(|t| t.layered)
+        self.drawn().any(|t| t.layered)
     }
 
     /// The levels a chunk of any terrain has at most: an item's number
     /// counts by it (chunk `n` of every terrain's, in order, level `l` is
     /// item `n * stride + l`).
     fn stride(&self) -> u32 {
-        self.terrains
-            .iter()
-            .map(|t| t.stride)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+        self.drawn().map(|t| t.stride).max().unwrap_or(1).max(1)
     }
 
     /// The terrain and its chunk an item's chunk number `n` is.
     fn locate(&self, mut n: usize) -> Option<(&TerrainRenderer, usize)> {
-        for terrain in &self.terrains {
+        for terrain in self.drawn() {
             if n < terrain.draws.len() {
                 return Some((terrain, n));
             }
@@ -694,6 +786,41 @@ fn lod_of(
     }
 }
 
+impl TerrainRenderer {
+    /// What a camera writes for this terrain: each chunk's transform, and
+    /// the material's frame flags (tonemapping, the debug view and the
+    /// chunk grid, #1692, after texture_tile, metallic, roughness).
+    fn write_camera(&self, cx: &CameraCx<'_>) {
+        for chunk in &self.draws {
+            let uniforms = TransformUniforms {
+                view_proj: cx.view_proj,
+                model: chunk.model,
+                model_inv_transpose: chunk.model_inv_transpose,
+                camera_pos: cx.camera_pos,
+                _pad: 0.0,
+            };
+            cx.queue.write_buffer_counted(
+                &chunk.transform_buffer,
+                0,
+                bytemuck::cast_slice(&[uniforms]),
+            );
+        }
+        if let Some(buf) = &self.material_buffer {
+            let flags = TerrainFrameFlags {
+                enable_tonemapping: cx.tonemapping,
+                debug_mode: cx.debug_mode,
+                _pad: 0,
+                chunks: self.grid,
+            };
+            cx.queue.write_buffer_counted(
+                buf,
+                TerrainUniforms::FRAME_OFFSET,
+                bytemuck::bytes_of(&flags),
+            );
+        }
+    }
+}
+
 /// Whether `mode` is one of the wireframe views, which draw the chunks'
 /// edges.
 fn wireframe(mode: DebugMode) -> bool {
@@ -746,7 +873,7 @@ impl RenderFeature for TerrainFeature {
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_>, _: &FlintWorld, _: &FeatureInputs<'_>) {
-        if self.terrains.iter().all(|t| t.draws.is_empty()) {
+        if self.drawn().all(|t| t.draws.is_empty()) {
             return;
         }
         // A layered terrain (#1823): its pipeline, the first frame one draws
@@ -767,7 +894,7 @@ impl RenderFeature for TerrainFeature {
                 }
             }
             if lines {
-                for terrain in &mut self.terrains {
+                for terrain in self.terrains.iter_mut().chain(&mut self.stand_ins) {
                     terrain.ensure_wires(cx.device);
                 }
             }
@@ -816,6 +943,41 @@ impl RenderFeature for TerrainFeature {
             }
             base += chunks.draws.len() as u32;
         }
+        // The stand-ins of the tiles not in (#1893): one item each, at every
+        // distance, after every terrain's, cast as their tiles would be
+        for s in self.stand_ins.iter().filter(|s| self.shows(s)) {
+            for (n, d) in s.draws.iter().enumerate() {
+                let Some(level) = d.levels.first() else {
+                    continue;
+                };
+                cx.push(
+                    CHUNK,
+                    FeatureItem {
+                        entity: s.entity,
+                        blend: Blend::Opaque,
+                        casts_shadow: true,
+                        index: (base + n as u32) * stride,
+                        mesh: Some(MeshRef {
+                            vertex: d.vertex_buffer.clone(),
+                            index: level.index_buffer.clone(),
+                            index_count: level.index_count,
+                            model: d.model,
+                            transform: d.transform_bind_group.clone(),
+                            material: None,
+                            double_sided: false,
+                            bones: None,
+                            shadow_bones: None,
+                            kept: None,
+                        }),
+                        bounds: Some((d.aabb_min, d.aabb_max)),
+                        triangles: 0,
+                        soft_edge: false,
+                        lod: None,
+                    },
+                );
+            }
+            base += s.draws.len() as u32;
+        }
     }
 
     fn entity_components(&self) -> &'static [&'static str] {
@@ -834,6 +996,10 @@ impl RenderFeature for TerrainFeature {
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
         self.view = cx.debug;
+        // The stand-ins drawn (#1893): one level, so no level to keep
+        for s in self.stand_ins.iter().filter(|s| self.shows(s)) {
+            s.write_camera(cx);
+        }
         for chunks in &mut self.terrains {
             // The level the core keeps of each chunk for this camera
             // (#1861): the band `prepare` pushed that `drawn_from` takes,
@@ -853,36 +1019,7 @@ impl RenderFeature for TerrainFeature {
                     .flatten()
                     .map(|l| l as u8);
             }
-            // Each chunk's transform for this camera
-            for chunk in &chunks.draws {
-                let uniforms = TransformUniforms {
-                    view_proj: cx.view_proj,
-                    model: chunk.model,
-                    model_inv_transpose: chunk.model_inv_transpose,
-                    camera_pos: cx.camera_pos,
-                    _pad: 0.0,
-                };
-                cx.queue.write_buffer_counted(
-                    &chunk.transform_buffer,
-                    0,
-                    bytemuck::cast_slice(&[uniforms]),
-                );
-            }
-            // The material's frame flags: tonemapping, the debug view and
-            // the chunk grid (#1692), after texture_tile, metallic, roughness
-            if let Some(buf) = &chunks.material_buffer {
-                let flags = TerrainFrameFlags {
-                    enable_tonemapping: cx.tonemapping,
-                    debug_mode: cx.debug_mode,
-                    _pad: 0,
-                    chunks: chunks.grid,
-                };
-                cx.queue.write_buffer_counted(
-                    buf,
-                    TerrainUniforms::FRAME_OFFSET,
-                    bytemuck::bytes_of(&flags),
-                );
-            }
+            chunks.write_camera(cx);
         }
     }
 

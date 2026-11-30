@@ -434,7 +434,7 @@ pub fn far_mesh(
 
 /// The most a line of `heights` (one a sample) parts from itself drawn
 /// through every `step`th sample: how far that edge's slit can open.
-fn deviation(heights: &[f32], step: usize) -> f32 {
+pub(crate) fn deviation(heights: &[f32], step: usize) -> f32 {
     if step <= 1 || heights.len() < 2 {
         return 0.0;
     }

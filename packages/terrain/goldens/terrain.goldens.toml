@@ -125,3 +125,14 @@ args = ["--no-grid", "--target", "120.0,675.0,120.0", "--distance", "236.5", "--
 name = "terrain-far-ring"
 scene = "packages/terrain/goldens/scenes/far.scene.toml"
 args = ["--no-grid"]
+
+# The Range from its ridge (#1893): the package's example range, 6 km in
+# nine tiles of one recipe, the one under the camera in and the other eight
+# drawn as their stand-ins, a forest of 66,000 pines (most of them cards)
+# down the face to the valley, and the far ring's ridges to the horizon,
+# all lit by the light's own meter. Its scene names the example's own
+# recipes, so an edit to the range moves this golden
+[[case]]
+name = "terrain-range-ridge"
+scene = "packages/terrain/goldens/scenes/range_ridge.scene.toml"
+args = ["--no-grid"]

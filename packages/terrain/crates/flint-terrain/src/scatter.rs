@@ -144,6 +144,19 @@ fn tile_placements(
     made: &crate::source::MadeTerrain,
     tile: &crate::tile::MadeTile,
 ) -> Scattered {
+    let mut all = range_placements(spec, recipe, made, tile);
+    keep_tiles(&mut all, made, tile);
+    all
+}
+
+/// Every placement over the whole range `tile` is cut from: what
+/// [`tile_placements`] keeps a tile's share of.
+fn range_placements(
+    spec: &TerrainSpec,
+    recipe: &crate::source::Recipe,
+    made: &crate::source::MadeTerrain,
+    tile: &crate::tile::MadeTile,
+) -> Scattered {
     let maps = &recipe.maps;
     let tiles = tile.range.tiles;
     let heights = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
@@ -151,7 +164,16 @@ fn tile_placements(
     range.width *= tiles as f32;
     range.depth *= tiles as f32;
     let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
-    let mut all = place_up_to(spec, maps, &heights, &range, recipe.seed, limit);
+    place_up_to(spec, maps, &heights, &range, recipe.seed, limit)
+}
+
+/// `all`'s placements that stand on `tile`, kept.
+fn keep_tiles(
+    all: &mut Scattered,
+    made: &crate::source::MadeTerrain,
+    tile: &crate::tile::MadeTile,
+) {
+    let tiles = tile.range.tiles;
     let [c, r] = tile.range.tile;
     let holds = |at: f32, i: u32, size: f32| {
         let (from, to) = (i as f32 * size, (i + 1) as f32 * size);
@@ -160,7 +182,32 @@ fn tile_placements(
     let (w, d) = (made.config.width, made.config.depth);
     all.placements
         .retain(|p| holds(p.position[0], c, w) && holds(p.position[2], r, d));
-    all
+}
+
+/// What a range's rules place over the whole range a tile `made` is cut
+/// from (#1893), with no world: placed once, it is every tile's
+/// [`placed`] by [`share_of`], where `placed` places the range again for
+/// each tile. `None` for a terrain that isn't a tile, has no recipe, or
+/// whose recipe has no rule.
+pub fn range_placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
+    let recipe = made.recipe.as_ref()?;
+    let spec = &recipe.source.spec;
+    let tile = made.tile.as_ref()?;
+    if spec.scatter.is_empty() {
+        return None;
+    }
+    flint_core::scope!("terrain::scatter::range");
+    Some(range_placements(spec, recipe, made, tile))
+}
+
+/// The share of `all` (a [`range_placed`]) that tile `made` holds: its
+/// [`placed`], to the placement.
+pub fn share_of(all: &Scattered, made: &crate::source::MadeTerrain) -> Scattered {
+    let mut share = all.clone();
+    if let Some(tile) = &made.tile {
+        keep_tiles(&mut share, made, tile);
+    }
+    share
 }
 
 /// Every placement `spec`'s scatter rules make over `maps` (the recipe's

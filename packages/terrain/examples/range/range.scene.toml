@@ -1,0 +1,204 @@
+# The Range (#1893): 6 km of mountain at the game's scale, streamed, to
+# the horizon. One recipe (`range.terrain.toml`) baked whole and cut 3 x 3
+# into 2048 m tiles (#1888): a crest along the north with two bowls under
+# it and a spur between them, the faces below, and a valley along the
+# south whose slopes are a forest of tens of thousands of pines, placed by
+# the recipe and drawn past 250 m as cards (#1892). Each tile streams in
+# within 600 m of the camera (#1889) with its collider, its chunks and its
+# meshed pines, and until then, and after, draws as its stand-in: one mesh
+# at its coarsest level, its far trees' cards standing on it (#1893). Past
+# the range a far ring (`peaks.terrain.toml`, #1890) runs to the horizon.
+# The light meters itself (#1891), with no hand-tuned exposure.
+#
+#   flint play packages/terrain/examples/range/range.scene.toml
+#   flint render packages/terrain/examples/range/range.scene.toml -o range.png --no-grid
+#
+# Played, the camera chases a red ball down the face into the forest
+# (scripts/ball.rhai, which the playtest holds to reaching the forest and
+# hitting a trunk), then flies on across every tile of the range on a loop
+# (scripts/flight.rhai), which is what the frame-time number is measured
+# on. README.md has the commands and the numbers.
+
+[scene]
+name = "The Range"
+version = "1.0"
+description = "6 km of mountain in nine streamed tiles, a forest of tens of thousands of pines, a far ring to the horizon (#1893)"
+
+# Behind the ball low on the face, where the flight's chase begins, so
+# the tiles under it are in from the first frame: looking down the face to
+# the valley's forest and the ridges across it
+[camera]
+position = [-390.0, 254.8, -558.0]
+target = [-400.0, 225.0, -700.0]
+fov = 55.0
+# Past the far ring's edge, 18 km off
+far = 24000.0
+
+# The light adapts as eyes do (#1891), and nothing here tunes it: the
+# frame meters itself, the exposure follows it down on the sunlit snow and
+# up in the forest's shade, and the brightest of the snow is held under
+# clipping
+[post_process]
+auto_exposure = true
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00004
+# No occlusion looked for past 2 km (#1890): past it SSAO finds nothing
+ssao_max_distance = 2000.0
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+# Low in the south-west, late in a winter's day: the bowls' west walls in
+# shade, the spur's east flank lit, long shadows across the valley
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.6, 0.35, -0.72]
+color = [1.0, 0.91, 0.78]
+intensity = 3.2
+
+# The ball the playtest rolls: 3 m across, low on the face, damped
+# to a skier's speed and swept so no trunk is thin enough to miss
+[entities.ball]
+[entities.ball.transform]
+position = [-400.0, 238.84, -600.0]
+[entities.ball.bounds]
+min = [-1.5, -1.5, -1.5]
+max = [1.5, 1.5, 1.5]
+shape = "sphere"
+[entities.ball.material]
+color = [0.78, 0.12, 0.10, 1.0]
+roughness = 0.4
+[entities.ball.rigidbody]
+body_type = "dynamic"
+mass = 200.0
+linear_damping = 0.06
+angular_damping = 0.2
+ccd = true
+[entities.ball.collider]
+shape = "sphere"
+size = [3.0, 3.0, 3.0]
+friction = 0.4
+[entities.ball.script]
+source = "ball.rhai"
+
+# The camera: after the ball, then across the range (scripts/flight.rhai)
+[entities.flight]
+[entities.flight.script]
+source = "flight.rhai"
+
+# The nine tiles: every one names the range's corner, and stands its
+# column's and its row's 2048 m from it. Each is in within `load_radius`
+# of the camera and goes past 1.25 times it; its chunks draw whole within
+# 160 m, every second vertex to 320 m and every fourth past, which is what
+# its stand-in draws, so a tile coming or going 600 m off changes nothing
+# of its shape
+[entities.range_0_0]
+archetype = "terrain"
+[entities.range_0_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_0.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_0]
+archetype = "terrain"
+[entities.range_1_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_0.terrain]
+spec = "range.terrain.toml"
+tile = [1, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_0]
+archetype = "terrain"
+[entities.range_2_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_0.terrain]
+spec = "range.terrain.toml"
+tile = [2, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_0_1]
+archetype = "terrain"
+[entities.range_0_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_1.terrain]
+spec = "range.terrain.toml"
+tile = [0, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_1]
+archetype = "terrain"
+[entities.range_1_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_1.terrain]
+spec = "range.terrain.toml"
+tile = [1, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_1]
+archetype = "terrain"
+[entities.range_2_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_1.terrain]
+spec = "range.terrain.toml"
+tile = [2, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_0_2]
+archetype = "terrain"
+[entities.range_0_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_2.terrain]
+spec = "range.terrain.toml"
+tile = [0, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_2]
+archetype = "terrain"
+[entities.range_1_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_2.terrain]
+spec = "range.terrain.toml"
+tile = [1, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_2]
+archetype = "terrain"
+[entities.range_2_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_2.terrain]
+spec = "range.terrain.toml"
+tile = [2, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+# The far ring (#1890): 36 km of mountains round the range, centred on it
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-18000, -150, -18000]
+[entities.peaks.terrain]
+spec = "peaks.terrain.toml"
+far = true
+far_blend = 1500.0
+lod_distance = 2000.0

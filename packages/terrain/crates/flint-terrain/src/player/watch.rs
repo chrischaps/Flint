@@ -178,7 +178,7 @@ impl SpecWatch {
                 *entity,
                 name,
                 &made,
-                report.as_ref(),
+                report.as_ref().map(|r| &r.scattered),
                 &scope,
             );
             let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
