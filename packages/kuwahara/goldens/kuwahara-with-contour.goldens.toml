@@ -1,0 +1,28 @@
+# The kuwahara package's case that draws the contour package's ink over its
+# paint (#1957): a list of its own beside kuwahara-with-rig, run only in a
+# build with kuwahara, contour and the rig (the bench's YBot).
+#
+#   cargo run --bin flint -- goldens packages/kuwahara/goldens/kuwahara-with-contour.goldens.toml
+
+[suite]
+name = "kuwahara-with-contour"
+package = "kuwahara"
+with = ["rig", "contour"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Last of the HDR chain: the ink over Kuwahara's paint, never smeared by it
+[[case]]
+name = "contour-over-kuwahara"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "contour:width=1.5"]

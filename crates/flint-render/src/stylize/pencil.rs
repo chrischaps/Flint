@@ -279,7 +279,10 @@ pub(super) static STYLE: StyleDescriptor =
         // The contour's depth steps and creases (#743)
         .needs(&[super::StyleNeed::Edges])
         .draws_blend(draws_on)
-        .component("pencil_style");
+        .component("pencil_style")
+        // Its chain place since it was registered, kept as Kuwahara before
+        // it left the kernel (#1957, ADR 0143 decision 4)
+        .default_order(3.0);
 
 /// Whether pencil draws this blend on itself (#879): the whole frame's
 /// (`None`) when its table says `transition = "draw"`, an entity variant's

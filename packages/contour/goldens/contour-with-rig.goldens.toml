@@ -1,4 +1,4 @@
-# The contour package's goldens (#1916, ADR 0143): its three cases, which
+# The contour package's goldens (#1916, ADR 0143): its cases, which
 # were the rig's list's (and the kernel's stylize list's before #1811),
 # their goldens moved byte for byte. A case is the package's when it draws
 # the contour style, by a scene's `[post_process.styles.contour]` or its
@@ -37,11 +37,8 @@ name = "contour"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "contour:width=1.5"]
 
-# Last of the HDR chain: the ink over Kuwahara's paint, never smeared by it
-[[case]]
-name = "contour-over-kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "contour:width=1.5"]
+# Its ink over Kuwahara's paint is a case of the kuwahara package's list
+# with contour (#1957): packages/kuwahara/goldens/kuwahara-with-contour.goldens.toml
 
 [[case]]
 name = "contour-blend-zero"

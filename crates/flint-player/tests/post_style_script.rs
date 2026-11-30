@@ -7,7 +7,7 @@ use flint_ecs::FlintWorld;
 use flint_player::{
     reset_post_style, set_post_style, set_post_style_param, StyleApplied, POST_STYLE_CHANGED,
 };
-use flint_render::{stylize, PostProcessConfig};
+use flint_render::PostProcessConfig;
 use flint_runtime::GameEvent;
 use flint_script::engine::ScriptEngine;
 use flint_script::ScriptHost;
@@ -15,7 +15,7 @@ use flint_script::ScriptHost;
 /// The kernel's styles and the invert package's (#1915), which the scripts
 /// here switch on and fade, as a player that lists the package does.
 fn styles() -> flint_render::stylize::StyleRegistry {
-    let mut styles = flint_render::stylize::StyleRegistry::new();
+    let mut styles = flint_player::packages::base_styles(None);
     styles
         .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
         .unwrap();
@@ -124,8 +124,9 @@ fn a_script_sets_fades_and_clears_a_whole_frame_style() {
     authored.styles.set_enabled("invert", true);
     authored.styles.set_param("invert", "strength", 0.3);
     let mut config = authored.clone();
-    let kuwahara = stylize::builtin("kuwahara").unwrap();
+    // Kuwahara is its package's since #1957: the player's base styles hold it
     let styles = styles();
+    let kuwahara = styles.find("kuwahara").unwrap();
     let invert = styles.find("invert").unwrap();
 
     let (events, failures) = frame(&mut engine, &mut world, &mut config, &authored);

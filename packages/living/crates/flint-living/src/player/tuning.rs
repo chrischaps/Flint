@@ -1116,12 +1116,16 @@ pub mod panel {
                 frames_starved: props.stats().frames_starved,
                 blends_starved: props.stats().blends_starved,
             };
+            // Whether the styles whose params are the boil's paint and ink
+            // (`StyleParam::shading_boil`, ADR 0143 decision 4) are on: none
+            // is named here, and a build without one has no pass for it
             let (paint_pass, ink_pass) = ctx.renderer.as_ref().map_or((false, false), |renderer| {
+                use flint_render::stylize::{shading_boil, ShadingBoil};
                 let config = renderer.post_process_config();
-                (
-                    config.styles.is_enabled("kuwahara"),
-                    config.styles.is_enabled("contour"),
-                )
+                let on = |part| {
+                    shading_boil(part).is_some_and(|(d, _)| config.styles.is_enabled(d.name))
+                };
+                (on(ShadingBoil::Paint), on(ShadingBoil::Ink))
             });
             let ab = self
                 .living_ab_state()

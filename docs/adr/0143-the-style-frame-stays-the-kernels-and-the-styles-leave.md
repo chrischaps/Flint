@@ -499,6 +499,64 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1957, family 3 of 8): Kuwahara is the `kuwahara` package's.**
+`packages/kuwahara/` (standard tier, crate `flint-kuwahara`) holds the
+style's descriptor, pass and three shaders, and its look `ink_wash`
+(`styles/ink_wash.look.toml` there, registered with `Registry::look`).
+With it gone, the kernel names neither half of the shading boil and keeps
+no old flat key: decision 4's `LEGACY_STYLE_KEYS` and `boil_amounts` rows
+are done.
+
+- **The kernel's last names**: flint-scene's `LEGACY_STYLE_KEYS`, the
+  typed `kuwahara_*` fields and `set_boil`'s `"kuwahara"` arm are gone;
+  every old flat key is a registered style's (`legacy_style_keys()` is the
+  run's list alone), and the six `kuwahara_*` schema lines are the
+  package's `schemas/scene/post_process.toml`.
+  `ensure_kuwahara_resources` is removed. Living's tuning asks
+  `stylize::shading_boil(part)` whether the paint's and ink's styles are
+  on; procgen's look commit finds a flat boil key through
+  `legacy_style_keys()`. Procgen's preset format still has `[boil]
+  kuwahara / contour` keys, its file format's words.
+- **Ranks**: Kuwahara keeps `default_order(0.0)`; watercolor, ASCII and
+  pencil, which stood after it, carry 1, 2 and 3.
+- **The kernel's tests**: about twenty unit tests used Kuwahara as their
+  whole-frame HDR example. They draw `style_swatch::HDR` (`hdr_swatch`: an
+  HDR style with `radius`, `sharpness`, `anisotropy` and two old flat
+  keys) from `style_swatch::registry()`, the look tests use `watercolor`,
+  and flint-widgets' blend-slider test uses watercolor. `tests/stylize.rs`'s
+  chain and blend tests take flint-kuwahara as a dev-dependency (its
+  `invert_styles()` registers both). `tests/shading_boil.rs` moved whole
+  to the package's `tests/kuwahara.rs`. The player's style-script tests
+  read the player's `packages::base_styles`, as the player does.
+- **A package's look**: `golden_lists::arg_uses` counts `--look <name>`
+  as a use of the package whose folder ships `styles/<name>.look.toml`.
+- **Goldens**: `kuwahara`, `kuwahara-blend-zero`, `watercolor-kuwahara`
+  and `look-ink-wash` moved from the rig's list to
+  `packages/kuwahara/goldens/kuwahara-with-rig.goldens.toml`, and
+  `contour-over-kuwahara` from contour's list to
+  `kuwahara-with-contour.goldens.toml` (`with = ["rig", "contour"]`), all
+  byte for byte, `.warp.png` variants with them.
+- **Names**: the string rule excuses `render_retired.rs`'s `--kuwahara-*`
+  table, as it does contour's; rule 4 found only the removed alias.
+- **2d template**: `kuwahara = false` (twelve lines).
+- **The root CLAUDE.md**: the `AudioManager` / `Gilrs` gotcha moved to
+  `crates/flint-player/CLAUDE.md`, which leaves room for the families
+  after this.
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  base commit's binary on the base commit's tree, then this branch's on
+  its own: 147 cases pass on both, **312 of 312 render files
+  SHA-identical** (the five Kuwahara cases among them), the same 88
+  pipelines built. `terrain-forest` and `terrain-lod-seams` drift
+  identically on both sides (main's). A flint with no package runs the
+  kernel's 11 cases with drift none and skips both Kuwahara lists by
+  name. The matrix's trees hold (the player with kuwahara alone is 299
+  crates). In a `flint init` project with `kuwahara = false`, the old
+  `kuwahara_enabled` / `kuwahara_radius` are `error[unlisted-package]
+  ... is the kuwahara package's`, and `flint playtest` passes saying the
+  scene's flat key, or its `look = "ink_wash"`, `draws unpainted`; with
+  the package in, `flint check` finds nothing. `flint check` doesn't yet
+  name the package for a left-out package's look.
+
 **As built (#1955, family 2 of 8): contour is the `contour` package's.**
 `packages/contour/` (standard tier, crate `flint-contour`) holds the
 style's descriptor, pass and `contour.wgsl`, the first package that reads

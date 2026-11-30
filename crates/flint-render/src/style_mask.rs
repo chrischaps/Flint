@@ -2758,6 +2758,9 @@ mod tests {
     fn with_ink() -> crate::stylize::StyleRegistry {
         let mut styles = crate::stylize::StyleRegistry::new();
         styles.register(&INK).unwrap();
+        // The HDR swatch beside it, a second whole-frame style that yields
+        // (Kuwahara was, until #1957)
+        styles.register(&crate::style_swatch::HDR).unwrap();
         styles
     }
 
@@ -3215,16 +3218,16 @@ mod tests {
             .foreign_ids(ascii, &config, &ids)
             .contains(&id("box")));
 
-        // Neither Kuwahara nor ink reads the mask, but Kuwahara yields
+        // Neither the HDR swatch nor ink reads the mask, but the HDR swatch yields
         // to ink's box, so the mask is drawn for it
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("kuwahara", true);
+        config.styles.set_enabled("hdr_swatch", true);
         config.styles.set_enabled("ink", true);
         let mut world = FlintWorld::new();
         with_component(&mut world, "box", "style_mask", "style = \"ink\"");
         let (only_box, _) = resolved_in(&world, &config, &styles);
         assert!(styles.any_uses_mask(&config, &only_box));
-        config.styles.set_enabled("kuwahara", false);
+        config.styles.set_enabled("hdr_swatch", false);
         assert!(
             !styles.any_uses_mask(&config, &only_box),
             "ink alone has nobody to yield to"

@@ -153,7 +153,9 @@ mod blend;
 mod reality;
 
 register_styles!(
-    kuwahara,
+    // Kuwahara stood here (index 0) until #1957 made it the `kuwahara`
+    // package's: it keeps that place as its `default_order`, and the three
+    // after it carry theirs (1, 2, 3), so no chain moves
     watercolor,
     ascii,
     pencil,
@@ -441,9 +443,12 @@ mod tests {
             assert!(a.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{a}");
             assert!(!names[i + 1..].contains(a), "{a} registered twice");
         }
-        assert!(names.contains(&"kuwahara"));
-        // Invert is its package's since #1915: the kernel registers none of it
-        assert!(!names.contains(&"invert"));
+        assert!(names.contains(&"watercolor"));
+        // Invert (#1915), palette, contour and Kuwahara (#1916) are their
+        // packages': the kernel registers none of them
+        for gone in ["invert", "palette", "contour", "kuwahara"] {
+            assert!(!names.contains(&gone), "{gone}");
+        }
     }
 
     #[test]
@@ -788,9 +793,14 @@ mod tests {
         // Display bloom keeps the place it had behind palette (#1916)
         assert_eq!(builtin("display_bloom").unwrap().default_order, Some(5.0));
         assert!(!is_builtin("palette"), "the palette-style package's");
+        // Watercolor, ASCII and pencil keep the places they had behind
+        // Kuwahara (#1957)
+        for (name, order) in [("watercolor", 1.0), ("ascii", 2.0), ("pencil", 3.0)] {
+            assert_eq!(builtin(name).unwrap().default_order, Some(order), "{name}");
+        }
         // The ranks the registry gives: a built-in its index, a package's
         // style none of the game's, a game style 15 on
-        assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 2);
+        assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 1);
         assert_eq!(
             registry.rank(registry.index_of("style_swatch").unwrap()),
             OPEN_RANK
@@ -1108,24 +1118,25 @@ mod tests {
 
     #[test]
     fn feeds_bloom_reads_from_the_table_for_hdr_styles_only() {
-        let kuwahara = builtin("kuwahara").unwrap();
-        // Kuwahara's default is unchanged: bloom reads the original scene
-        assert!(!kuwahara.feeds_bloom);
-        assert!(!kuwahara.feeds_bloom_in(&PostProcessConfig::default()));
+        let hdr_swatch = &crate::style_swatch::HDR;
+        // the HDR swatch's default is unchanged: bloom reads the original scene
+        assert!(!hdr_swatch.feeds_bloom);
+        assert!(!hdr_swatch.feeds_bloom_in(&PostProcessConfig::default()));
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[kuwahara]\nfeeds_bloom = true\n[ascii]\nfeeds_bloom = true\n[style_swatch]\nfeeds_bloom = 1\n",
+            "[hdr_swatch]\nfeeds_bloom = true\n[ascii]\nfeeds_bloom = true\n[style_swatch]\nfeeds_bloom = 1\n",
         )
         .unwrap();
-        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
+        let (settings, warnings) =
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         let config = PostProcessConfig {
             styles: settings.clone(),
             ..Default::default()
         };
-        assert!(kuwahara.feeds_bloom_in(&config));
-        // A table switches its style on, Kuwahara's too since #298
-        assert!(kuwahara.is_enabled(&config));
+        assert!(hdr_swatch.feeds_bloom_in(&config));
+        // A table switches its style on, the HDR swatch's too since #298
+        assert!(hdr_swatch.is_enabled(&config));
         assert!(
-            warnings.iter().all(|w| !w.contains("kuwahara")),
+            warnings.iter().all(|w| !w.contains("hdr_swatch")),
             "{warnings:?}"
         );
         // ASCII draws after bloom: warned, ignored
@@ -1138,10 +1149,10 @@ mod tests {
             .iter()
             .any(|w| w.contains("style_swatch.feeds_bloom must be true or false")));
         // Copy TOML writes it back, and Defaults clears it
-        assert!(style_toml(kuwahara, &config).contains("feeds_bloom = true"));
+        assert!(style_toml(hdr_swatch, &config).contains("feeds_bloom = true"));
         let mut reset = settings;
-        reset.reset("kuwahara");
-        assert_eq!(reset.feeds_bloom("kuwahara"), None);
+        reset.reset("hdr_swatch");
+        assert_eq!(reset.feeds_bloom("hdr_swatch"), None);
     }
 
     #[test]
@@ -1233,10 +1244,10 @@ mod tests {
         assert!(invert.is_enabled(&config));
         assert_eq!(invert.param(&config, "amount"), 0.25);
 
-        let kuwahara = builtin("kuwahara").unwrap();
-        assert!(!kuwahara.is_enabled(&config));
-        assert_eq!(kuwahara.param(&config, "radius"), 4.0);
-        config.styles.set_enabled("kuwahara", true);
-        assert!(kuwahara.is_enabled(&config));
+        let hdr_swatch = &crate::style_swatch::HDR;
+        assert!(!hdr_swatch.is_enabled(&config));
+        assert_eq!(hdr_swatch.param(&config, "radius"), 4.0);
+        config.styles.set_enabled("hdr_swatch", true);
+        assert!(hdr_swatch.is_enabled(&config));
     }
 }
