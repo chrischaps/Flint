@@ -19,7 +19,7 @@
 //! kernel's plain data, as ADR 0138 decision 5 says. [`SceneGround`] is the
 //! other half: the ground a package built for a scene, handed to the host.
 
-use crate::heightmap::{HeightGrid, Heightmap};
+use crate::heightmap::{HeightGrid, HeightRing, Heightmap};
 use flint_core::EntityId;
 
 /// A [`Heightmap`] placed in the world. Build it once (it scans the samples
@@ -150,15 +150,26 @@ impl GroundField {
 }
 
 /// A scene's ground as the package that built it hands it to the host
-/// (#1623, ADR 0138 decision 5): the terrain's, made when the renderer binds
-/// the scene. The player registers physics' static heightfield over
-/// [`grid`](Self::grid) where [`origin`](Self::origin) puts it (#1219), and
-/// the terrain package's `terrain_height` samples
-/// [`heightmap`](Self::heightmap); `flint render` says its size. What the
-/// ground is at a point (#1819) is [`at`](Self::at): a package reads it from
-/// the run's resources, the `terrain` script module from its own copy.
+/// (#1623, ADR 0138 decision 5): the terrains', made when the renderer
+/// binds the scene, one [`GroundTile`] each (#1888: a range is several,
+/// side by side). The player registers physics' static heightfield over
+/// each tile's [`grid`](GroundTile::grid) where its
+/// [`origin`](GroundTile::origin) puts it (#1219), and the terrain
+/// package's `terrain_height` asks [`height`](Self::height); `flint
+/// render` says its size. What the ground is at a point (#1819) is
+/// [`at`](Self::at), answered by whichever tile the point is on: a package
+/// reads it from the run's resources, the `terrain` script module from its
+/// own copy.
 #[derive(Debug, Clone)]
 pub struct SceneGround {
+    /// Its terrains, in the order the scene names them; never empty.
+    pub tiles: Vec<GroundTile>,
+}
+
+/// One terrain of a scene's ground: its heights, where it lies, and what
+/// paints it.
+#[derive(Debug, Clone)]
+pub struct GroundTile {
     /// The entity it was built from.
     pub entity: EntityId,
     pub name: String,
@@ -178,6 +189,40 @@ pub struct SceneGround {
     /// layers weigh at each texel. `None`: the terrain names none, and
     /// [`weights`](Self::weights) reads all layer 0.
     pub splat: Option<SplatWeights>,
+    /// Where it lies in the range it was cut from (#1888), `None` for a
+    /// terrain of its own.
+    pub range: Option<RangeTile>,
+}
+
+/// A tile's place in the range its recipe was baked as (#1888): what makes
+/// two tiles that share an edge one surface there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeTile {
+    /// Its column (along x) and row (along z) in the range.
+    pub tile: [u32; 2],
+    /// The range's tiles a side.
+    pub tiles: u32,
+    /// The samples just outside it, its neighbours': its normals read them.
+    pub ring: HeightRing,
+    /// Where its (u, v) reads its splat map, a window cut from the range's:
+    /// `[u scale, u offset, v scale, v offset]`.
+    pub splat_window: [f32; 4],
+}
+
+impl RangeTile {
+    /// The tile's (u, v) in its splat map's window.
+    pub fn splat_uv(&self, u: f32, v: f32) -> (f32, f32) {
+        let [su, ou, sv, ov] = self.splat_window;
+        (u * su + ou, v * sv + ov)
+    }
+
+    /// Which of its edges another tile of the range lies beyond, a bit
+    /// each in the chunks' order: -z, +z, -x, +x.
+    pub fn neighbours(&self) -> u8 {
+        let [c, r] = self.tile;
+        let last = self.tiles.saturating_sub(1);
+        (r > 0) as u8 | ((r < last) as u8) << 1 | ((c > 0) as u8) << 2 | ((c < last) as u8) << 3
+    }
 }
 
 /// A splat map's four layer weights, as the file or the bake stores them:
@@ -266,9 +311,80 @@ pub fn dominant(weights: &[f32; 4]) -> usize {
 }
 
 impl SceneGround {
+    /// A ground of one terrain.
+    pub fn one(tile: GroundTile) -> Self {
+        Self { tiles: vec![tile] }
+    }
+
+    /// Its first terrain: the scene's only one, unless it lays a range.
+    pub fn first(&self) -> &GroundTile {
+        &self.tiles[0]
+    }
+
+    /// The tile of `entity`, if it is one.
+    pub fn tile_of(&self, entity: EntityId) -> Option<&GroundTile> {
+        self.tiles.iter().find(|t| t.entity == entity)
+    }
+
+    /// The tile world (x, z) is on: the first whose map holds it (two that
+    /// share an edge agree on it), else the nearest, whose edge answers.
+    pub fn tile_at(&self, x: f32, z: f32) -> &GroundTile {
+        let mut best = (f32::INFINITY, 0);
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let away = tile.distance(x, z);
+            if away <= 0.0 {
+                return tile;
+            }
+            if away < best.0 {
+                best = (away, i);
+            }
+        }
+        &self.tiles[best.1]
+    }
+
     /// Height, normal and layer weights at world (x, z), in one call: what a
-    /// package asks from its fixed step (`ctx.resources.get::<SceneGround>()`).
-    /// A point off the map reads the nearest edge's.
+    /// package asks from its fixed step (`ctx.resources.get::<SceneGround>()`),
+    /// answered by the tile the point is on. A point off every map reads the
+    /// nearest edge's.
+    pub fn at(&self, x: f32, z: f32) -> GroundPoint {
+        self.tile_at(x, z).at(x, z)
+    }
+
+    /// World y of the drawn surface at world (x, z).
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.tile_at(x, z).height(x, z)
+    }
+
+    /// The surface's unit normal at world (x, z).
+    pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
+        self.tile_at(x, z).normal(x, z)
+    }
+
+    /// The four layers' weights at world (x, z).
+    pub fn weights(&self, x: f32, z: f32) -> [f32; 4] {
+        self.tile_at(x, z).weights(x, z)
+    }
+
+    /// The chunks every tile is drawn in.
+    pub fn chunks(&self) -> usize {
+        self.tiles.iter().map(|t| t.chunks).sum()
+    }
+}
+
+impl GroundTile {
+    /// How far world (x, z) is from the tile's map in x and z: 0 on it.
+    pub fn distance(&self, x: f32, z: f32) -> f32 {
+        let dx = (self.origin[0] - x)
+            .max(x - (self.origin[0] + self.size[0]))
+            .max(0.0);
+        let dz = (self.origin[2] - z)
+            .max(z - (self.origin[2] + self.size[1]))
+            .max(0.0);
+        dx.hypot(dz)
+    }
+
+    /// Height, normal and layer weights at world (x, z), in one call. A
+    /// point off the map reads the nearest edge's.
     pub fn at(&self, x: f32, z: f32) -> GroundPoint {
         GroundPoint {
             height: self.height(x, z),
@@ -312,13 +428,28 @@ impl SceneGround {
         let (i, fx) = cell(u, columns);
         let (j, fz) = cell(v, rows);
         let vertex = |i: usize, j: usize| {
-            self.heightmap.compute_normal(
+            let (u, v) = (
                 i as f32 / (columns - 1) as f32,
                 j as f32 / (rows - 1) as f32,
-                self.size[0],
-                self.size[1],
-                self.height_scale,
-            )
+            );
+            match &self.range {
+                // A tile's edge reads its neighbours, as its chunks do (#1888)
+                Some(range) => self.heightmap.ringed_normal(
+                    &range.ring,
+                    u,
+                    v,
+                    self.size[0],
+                    self.size[1],
+                    self.height_scale,
+                ),
+                None => self.heightmap.compute_normal(
+                    u,
+                    v,
+                    self.size[0],
+                    self.size[1],
+                    self.height_scale,
+                ),
+            }
         };
         // Barycentric weights in the triangle holding (fx, fz): (tl, bl, br)
         // below the diagonal (fz >= fx), (tl, br, tr) above it
@@ -342,6 +473,11 @@ impl SceneGround {
     /// them; with no splat map, all layer 0.
     pub fn weights(&self, x: f32, z: f32) -> [f32; 4] {
         let (u, v) = self.uv(x, z);
+        // A tile's map is a window of its range's (#1888)
+        let (u, v) = match &self.range {
+            Some(range) => range.splat_uv(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)),
+            None => (u, v),
+        };
         match &self.splat {
             Some(splat) => splat.sample(u, v),
             None => [1.0, 0.0, 0.0, 0.0],

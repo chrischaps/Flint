@@ -29,7 +29,7 @@ pub use pipeline::{
 };
 
 use crate::terrain::LayerSurface;
-use chunks::TerrainRenderer;
+use chunks::{TerrainRenderer, TextureNames};
 use flint_core::components as comp;
 use flint_core::project::AssetScope;
 use flint_core::{EntityId, Transform};
@@ -66,8 +66,9 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     wireframe: Lines::Own,
 }];
 
-/// The terrain's render feature: the bound terrain's chunks and material,
-/// and the pipelines they draw through.
+/// The terrain's render feature: the bound terrains' chunks and materials,
+/// and the pipelines they draw through. A scene's every terrain (#1888: a
+/// range's tiles side by side), each with its own material and maps.
 #[derive(Default)]
 pub struct TerrainFeature {
     /// The lit pipeline, at the scene's sample count.
@@ -82,11 +83,13 @@ pub struct TerrainFeature {
     /// The scene's transform layout, a chunk's group 0, kept from
     /// `build_pipelines` for the loads that come after it.
     transform_layout: Option<wgpu::BindGroupLayout>,
-    /// The splat map and the four layers, its own cache (the renderer's
-    /// held them until #1740).
+    /// The splat maps and the layers, its own cache (the renderer's
+    /// held them until #1740), each terrain's under its own names.
     textures: Option<TextureCache>,
-    /// The loaded terrain.
-    chunks: TerrainRenderer,
+    /// The loaded terrains, in the order they were put.
+    terrains: Vec<TerrainRenderer>,
+    /// Distance LOD for the next terrain put or loaded (#1822).
+    lod_distance: f32,
     /// The debug view this camera draws in, from `camera`.
     view: DebugMode,
 }
@@ -102,18 +105,24 @@ impl TerrainFeature {
         Box::new(Self::new())
     }
 
-    /// Load `chunks` placed by `transform`, with their material: the splat
-    /// map (a file the project's search finds from `scene_dir`, or the
-    /// pixels a recipe's bake made), the four layers and their surfaces
-    /// (#1823: normal maps, roughness, triplanar). Replaces a terrain
-    /// loaded before. Nothing before the renderer built its pipelines.
+    /// Put `entity`'s terrain: `chunks` placed by `transform`, with their
+    /// material: the splat map (a file the project's search finds from
+    /// `scene_dir`, or the pixels a recipe's bake made), the four layers
+    /// and their surfaces (#1823: normal maps, roughness, triplanar).
+    /// Replaces the one `entity` put before, else is drawn beside the
+    /// terrains loaded (#1888). `beside` says which of its edges another
+    /// tile of its range lies beyond (`RangeTile::neighbours`; 0 for a
+    /// terrain of its own): with distance LOD its chunks hang skirts there.
+    /// Nothing before the renderer built its pipelines.
     #[allow(clippy::too_many_arguments)]
-    pub fn load(
+    pub fn put(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scope: &AssetScope,
+        entity: EntityId,
         chunks: &[TerrainChunk],
+        beside: u8,
         transform: &Transform,
         texture_tile: f32,
         metallic: f32,
@@ -129,7 +138,20 @@ impl TerrainFeature {
         let tc = self
             .textures
             .get_or_insert_with(|| TextureCache::new(device, queue));
-        self.chunks.load_terrain(
+        let at = match self.terrains.iter().position(|t| t.entity == Some(entity)) {
+            Some(at) => at,
+            None => {
+                self.terrains.push(TerrainRenderer {
+                    names: TextureNames::of(self.terrains.len() as u32),
+                    ..Default::default()
+                });
+                self.terrains.len() - 1
+            }
+        };
+        let terrain = &mut self.terrains[at];
+        terrain.lod_distance = self.lod_distance;
+        terrain.beside = beside;
+        terrain.load_terrain(
             device,
             queue,
             tp,
@@ -146,11 +168,23 @@ impl TerrainFeature {
             surfaces,
             scene_dir,
         );
+        // A style_mask on the terrain entity masks its chunks (#310)
+        terrain.entity = Some(entity);
+    }
+
+    /// The first terrain, made if there is none, the rest forgotten: what
+    /// the terrain editor draws its one terrain into.
+    fn only(&mut self) -> &mut TerrainRenderer {
+        self.terrains.truncate(1);
+        if self.terrains.is_empty() {
+            self.terrains.push(TerrainRenderer::default());
+        }
+        &mut self.terrains[0]
     }
 
     /// Load chunks from raw data (heightmap-generated chunks and the splat
     /// map's RGBA, `splat_res` a side), the layers' paths from `spec_dir`:
-    /// the terrain editor's full upload.
+    /// the terrain editor's full upload. The feature's one terrain then.
     #[allow(clippy::too_many_arguments)]
     pub fn load_from_data(
         &mut self,
@@ -167,13 +201,18 @@ impl TerrainFeature {
         surfaces: &[LayerSurface; 4],
         spec_dir: &Path,
     ) {
+        if self.pipeline.is_none() || self.transform_layout.is_none() {
+            return;
+        }
+        let lod_distance = self.lod_distance;
+        self.only().lod_distance = lod_distance;
         let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
             return;
         };
         let tc = self
             .textures
             .get_or_insert_with(|| TextureCache::new(device, queue));
-        self.chunks.load_terrain_from_data(
+        self.terrains[0].load_terrain_from_data(
             device,
             queue,
             tp,
@@ -192,49 +231,56 @@ impl TerrainFeature {
         );
     }
 
-    /// Only the chunks' geometry again, the material kept: a brush stroke.
+    /// Only the first terrain's geometry again, the material kept: a brush
+    /// stroke.
     pub fn reload_geometry(
         &mut self,
         device: &wgpu::Device,
         chunks: &[TerrainChunk],
         transform: &Transform,
     ) {
-        if let Some(layout) = &self.transform_layout {
-            self.chunks
-                .reload_terrain_geometry(device, layout, chunks, transform);
+        if let (Some(layout), Some(terrain)) = (&self.transform_layout, self.terrains.first_mut()) {
+            terrain.reload_terrain_geometry(device, layout, chunks, transform);
         }
     }
 
-    /// Write the splat map's texels in place (the terrain editor's paint):
-    /// `rgba` the size the map was loaded at.
+    /// Write the first terrain's splat map's texels in place (the terrain
+    /// editor's paint): `rgba` the size the map was loaded at.
     pub fn update_splat(&self, queue: &wgpu::Queue, rgba: &[u8]) -> Result<(), String> {
-        match &self.textures {
-            Some(tc) => tc.update_rgba(queue, chunks::SPLAT, rgba),
-            None => Err("no terrain is loaded".into()),
+        match (&self.textures, self.terrains.first()) {
+            (Some(tc), Some(terrain)) => tc.update_rgba(queue, &terrain.names.splat, rgba),
+            _ => Err("no terrain is loaded".into()),
         }
     }
 
-    /// Name the entity the loaded terrain belongs to (#310): a `style_mask`
+    /// Name the entity the first terrain belongs to (#310): a `style_mask`
     /// (or a style's own component) on it, or on an ancestor, then masks the
     /// chunks like any styled mesh. `None` leaves the terrain unmasked.
+    /// [`put`](Self::put) names each terrain's itself.
     pub fn set_entity(&mut self, entity: Option<EntityId>) {
-        self.chunks.entity = entity;
+        if let Some(terrain) = self.terrains.first_mut() {
+            terrain.entity = entity;
+        }
     }
 
-    /// Change the loaded terrain's material at run time (#1698): its
+    /// Change `entity`'s terrain's material at run time (#1698): its
     /// `texture_tile`, `metallic` and `roughness`, written into the uniform
-    /// every chunk shares, so the next frame draws them. One 12-byte write,
-    /// no new buffer or bind group (and, for a layered terrain, its layers'
-    /// roughness again, the ones that take the terrain's); nothing with no
-    /// terrain.
+    /// every chunk of it shares, so the next frame draws them. One 12-byte
+    /// write, no new buffer or bind group (and, for a layered terrain, its
+    /// layers' roughness again, the ones that take the terrain's); nothing
+    /// when no terrain of `entity` is loaded.
     pub fn set_material(
         &mut self,
         queue: &wgpu::Queue,
+        entity: EntityId,
         texture_tile: f32,
         metallic: f32,
         roughness: f32,
     ) {
-        if let Some(buf) = &self.chunks.material_buffer {
+        let Some(terrain) = self.terrains.iter().find(|t| t.entity == Some(entity)) else {
+            return;
+        };
+        if let Some(buf) = &terrain.material_buffer {
             // texture_tile, metallic, roughness lead TerrainUniforms; the
             // per-frame flags at byte 12 are left as they are
             queue.write_buffer_counted(
@@ -242,57 +288,93 @@ impl TerrainFeature {
                 0,
                 bytemuck::cast_slice(&[texture_tile, metallic, roughness]),
             );
-            if self.chunks.layered {
+            if terrain.layered {
                 queue.write_buffer_counted(
                     buf,
                     std::mem::offset_of!(TerrainUniforms, layers) as u64,
-                    bytemuck::cast_slice(&self.chunks.layer_roughness(roughness)),
+                    bytemuck::cast_slice(&terrain.layer_roughness(roughness)),
                 );
             }
         }
     }
 
-    /// Distance LOD for the next load (#1822): a chunk draws whole within
-    /// `metres` of the camera, every second vertex out to twice that and
-    /// every fourth past it, each level hanging skirts so no seam opens
+    /// Distance LOD for the next load or put (#1822): a chunk draws whole
+    /// within `metres` of the camera, every second vertex out to twice that
+    /// and every fourth past it, each level hanging skirts so no seam opens
     /// between neighbours drawn at different levels. The core picks each
     /// camera's level before the shadow pass, so the shadows cast the level
     /// the camera sees, and the quality key `lod_scale` scales the
     /// switches. 0 (the default, and after `clear`) draws every chunk
-    /// whole, as before. Takes effect at the next `load`.
+    /// whole, as before.
     pub fn set_lod_distance(&mut self, metres: f32) {
-        self.chunks.lod_distance = if metres.is_finite() {
+        self.lod_distance = if metres.is_finite() {
             metres.max(0.0)
         } else {
             0.0
         };
     }
 
-    /// Forget the loaded terrain (a scene's teardown, or the next bind).
+    /// Forget every loaded terrain and its maps (a scene's teardown, or the
+    /// next bind).
     pub fn clear(&mut self) {
-        self.chunks.clear();
+        if let Some(tc) = &mut self.textures {
+            for terrain in &self.terrains {
+                for name in terrain.names.all() {
+                    tc.remove_texture(name);
+                }
+            }
+        }
+        self.terrains.clear();
+        self.lod_distance = 0.0;
     }
 
-    /// The chunks the last full load made.
+    /// The chunks the last full loads made, every terrain's.
     pub fn total_chunks(&self) -> u32 {
-        self.chunks.total_chunks
+        self.terrains.iter().map(|t| t.total_chunks).sum()
     }
 
     /// The chunks loaded now, which each frame draws as its items.
     pub fn chunk_count(&self) -> usize {
-        self.chunks.draws.len()
+        self.terrains.iter().map(|t| t.draws.len()).sum()
     }
 
-    /// The entity the loaded terrain belongs to.
+    /// The terrains loaded now.
+    pub fn terrain_count(&self) -> usize {
+        self.terrains.len()
+    }
+
+    /// The entity the first loaded terrain belongs to.
     pub fn entity(&self) -> Option<EntityId> {
-        self.chunks.entity
+        self.terrains.first().and_then(|t| t.entity)
     }
 
-    /// Whether the loaded terrain draws through the layered stages
-    /// (#1823): a layer of it has a normal map, its own roughness or
-    /// triplanar on.
+    /// Whether a loaded terrain draws through the layered stages (#1823):
+    /// a layer of it has a normal map, its own roughness or triplanar on.
     pub fn layered(&self) -> bool {
-        self.chunks.layered
+        self.terrains.iter().any(|t| t.layered)
+    }
+
+    /// The levels a chunk of any terrain has at most: an item's number
+    /// counts by it (chunk `n` of every terrain's, in order, level `l` is
+    /// item `n * stride + l`).
+    fn stride(&self) -> u32 {
+        self.terrains
+            .iter()
+            .map(|t| t.stride)
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// The terrain and its chunk an item's chunk number `n` is.
+    fn locate(&self, mut n: usize) -> Option<(&TerrainRenderer, usize)> {
+        for terrain in &self.terrains {
+            if n < terrain.draws.len() {
+                return Some((terrain, n));
+            }
+            n -= terrain.draws.len();
+        }
+        None
     }
 
     /// The layered lit pipeline over the lit one, keyed as it is.
@@ -420,15 +502,15 @@ impl RenderFeature for TerrainFeature {
     fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {
         // The last scene's terrain goes; the package's scene binder builds
         // this one's after (`scene::bind_terrain`)
-        self.chunks.clear();
+        self.clear();
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_>, _: &FlintWorld, _: &FeatureInputs<'_>) {
-        if self.chunks.draws.is_empty() {
+        if self.terrains.iter().all(|t| t.draws.is_empty()) {
             return;
         }
         // A layered terrain (#1823): its pipeline, the first frame one draws
-        if self.chunks.layered && self.layered.is_none() {
+        if self.layered() && self.layered.is_none() {
             if let Some(lit) = &self.pipeline {
                 let key = (lit.format(), lit.sample_count());
                 self.layered = Some(Self::layered_pipeline(cx.device, lit, key));
@@ -445,48 +527,54 @@ impl RenderFeature for TerrainFeature {
                 }
             }
             if lines {
-                self.chunks.ensure_wires(cx.device);
+                for terrain in &mut self.terrains {
+                    terrain.ensure_wires(cx.device);
+                }
             }
         }
-        let entity = self.chunks.entity;
-        let stride = self.chunks.stride.max(1);
+        let stride = self.stride();
         // An item a chunk level (#1822): with one level, a chunk's item at
         // every distance, as before; with more, each level's band, of which
         // the core keeps the one each camera's distance picks, its switches
-        // held toward the level the chunk drew at last (#1861)
-        let chunks = &mut self.chunks;
-        chunks.held.clone_from(&chunks.drawn);
-        for (n, d) in chunks.draws.iter().enumerate() {
-            let levels = d.levels.len();
-            let held = chunks.held.get(n).copied().flatten();
-            for (l, level) in d.levels.iter().enumerate() {
-                let lod = (levels > 1).then(|| lod_of(chunks.lod_distance, held, d, l, levels));
-                cx.push(
-                    CHUNK,
-                    FeatureItem {
-                        entity,
-                        blend: Blend::Opaque,
-                        casts_shadow: true,
-                        index: n as u32 * stride + l as u32,
-                        mesh: Some(MeshRef {
-                            vertex: d.vertex_buffer.clone(),
-                            index: level.index_buffer.clone(),
-                            index_count: level.index_count,
-                            model: d.model,
-                            transform: d.transform_bind_group.clone(),
-                            material: None,
-                            double_sided: false,
-                            bones: None,
-                            shadow_bones: None,
-                            kept: None,
-                        }),
-                        bounds: Some((d.aabb_min, d.aabb_max)),
-                        triangles: 0,
-                        soft_edge: false,
-                        lod,
-                    },
-                );
+        // held toward the level the chunk drew at last (#1861). Chunks are
+        // numbered on through every terrain (#1888)
+        let mut base = 0u32;
+        for chunks in &mut self.terrains {
+            let entity = chunks.entity;
+            chunks.held.clone_from(&chunks.drawn);
+            for (n, d) in chunks.draws.iter().enumerate() {
+                let levels = d.levels.len();
+                let held = chunks.held.get(n).copied().flatten();
+                for (l, level) in d.levels.iter().enumerate() {
+                    let lod = (levels > 1).then(|| lod_of(chunks.lod_distance, held, d, l, levels));
+                    cx.push(
+                        CHUNK,
+                        FeatureItem {
+                            entity,
+                            blend: Blend::Opaque,
+                            casts_shadow: true,
+                            index: (base + n as u32) * stride + l as u32,
+                            mesh: Some(MeshRef {
+                                vertex: d.vertex_buffer.clone(),
+                                index: level.index_buffer.clone(),
+                                index_count: level.index_count,
+                                model: d.model,
+                                transform: d.transform_bind_group.clone(),
+                                material: None,
+                                double_sided: false,
+                                bones: None,
+                                shadow_bones: None,
+                                kept: None,
+                            }),
+                            bounds: Some((d.aabb_min, d.aabb_max)),
+                            triangles: 0,
+                            soft_edge: false,
+                            lod,
+                        },
+                    );
+                }
             }
+            base += chunks.draws.len() as u32;
         }
     }
 
@@ -506,53 +594,55 @@ impl RenderFeature for TerrainFeature {
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
         self.view = cx.debug;
-        // The level the core keeps of each chunk for this camera (#1861):
-        // the band `prepare` pushed that `drawn_from` takes, the core's own
-        // rule on the same numbers, kept for the next frame's switch margin
-        let chunks = &mut self.chunks;
-        chunks.drawn.resize(chunks.draws.len(), None);
-        for (n, d) in chunks.draws.iter().enumerate() {
-            let levels = d.levels.len();
-            let held = chunks.held.get(n).copied().flatten();
-            chunks.drawn[n] = (levels > 1)
-                .then(|| {
-                    (0..levels).find(|&l| {
-                        lod_of(chunks.lod_distance, held, d, l, levels)
-                            .drawn_from(cx.camera_pos, cx.lod_scale)
+        for chunks in &mut self.terrains {
+            // The level the core keeps of each chunk for this camera
+            // (#1861): the band `prepare` pushed that `drawn_from` takes,
+            // the core's own rule on the same numbers, kept for the next
+            // frame's switch margin
+            chunks.drawn.resize(chunks.draws.len(), None);
+            for (n, d) in chunks.draws.iter().enumerate() {
+                let levels = d.levels.len();
+                let held = chunks.held.get(n).copied().flatten();
+                chunks.drawn[n] = (levels > 1)
+                    .then(|| {
+                        (0..levels).find(|&l| {
+                            lod_of(chunks.lod_distance, held, d, l, levels)
+                                .drawn_from(cx.camera_pos, cx.lod_scale)
+                        })
                     })
-                })
-                .flatten()
-                .map(|l| l as u8);
-        }
-        // Each chunk's transform for this camera
-        for chunk in &self.chunks.draws {
-            let uniforms = TransformUniforms {
-                view_proj: cx.view_proj,
-                model: chunk.model,
-                model_inv_transpose: chunk.model_inv_transpose,
-                camera_pos: cx.camera_pos,
-                _pad: 0.0,
-            };
-            cx.queue.write_buffer_counted(
-                &chunk.transform_buffer,
-                0,
-                bytemuck::cast_slice(&[uniforms]),
-            );
-        }
-        // The material's frame flags: tonemapping, the debug view and the
-        // chunk grid (#1692), after texture_tile, metallic, roughness
-        if let Some(buf) = &self.chunks.material_buffer {
-            let flags = TerrainFrameFlags {
-                enable_tonemapping: cx.tonemapping,
-                debug_mode: cx.debug_mode,
-                _pad: 0,
-                chunks: self.chunks.grid,
-            };
-            cx.queue.write_buffer_counted(
-                buf,
-                TerrainUniforms::FRAME_OFFSET,
-                bytemuck::bytes_of(&flags),
-            );
+                    .flatten()
+                    .map(|l| l as u8);
+            }
+            // Each chunk's transform for this camera
+            for chunk in &chunks.draws {
+                let uniforms = TransformUniforms {
+                    view_proj: cx.view_proj,
+                    model: chunk.model,
+                    model_inv_transpose: chunk.model_inv_transpose,
+                    camera_pos: cx.camera_pos,
+                    _pad: 0.0,
+                };
+                cx.queue.write_buffer_counted(
+                    &chunk.transform_buffer,
+                    0,
+                    bytemuck::cast_slice(&[uniforms]),
+                );
+            }
+            // The material's frame flags: tonemapping, the debug view and
+            // the chunk grid (#1692), after texture_tile, metallic, roughness
+            if let Some(buf) = &chunks.material_buffer {
+                let flags = TerrainFrameFlags {
+                    enable_tonemapping: cx.tonemapping,
+                    debug_mode: cx.debug_mode,
+                    _pad: 0,
+                    chunks: chunks.grid,
+                };
+                cx.queue.write_buffer_counted(
+                    buf,
+                    TerrainUniforms::FRAME_OFFSET,
+                    bytemuck::bytes_of(&flags),
+                );
+            }
         }
     }
 
@@ -583,16 +673,27 @@ impl RenderFeature for TerrainFeature {
     }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
-        let (Some(lit), Some(material)) = (&self.pipeline, &self.chunks.material_bind_group) else {
+        let Some(lit) = &self.pipeline else {
             return;
         };
-        // Each item's chunk and level (#1822: item `n * stride + l`)
-        let stride = self.chunks.stride.max(1);
+        // Each item's terrain, chunk and level (#1822: item `n * stride +
+        // l`, chunks numbered on through every terrain, #1888)
+        let stride = self.stride();
         let chunks = || {
             items.iter().filter_map(move |item| {
-                let draw = self.chunks.draws.get((item.index / stride) as usize)?;
-                Some((draw, draw.levels.get((item.index % stride) as usize)?))
+                let (terrain, n) = self.locate((item.index / stride) as usize)?;
+                let draw = terrain.draws.get(n)?;
+                Some((
+                    terrain,
+                    draw,
+                    draw.levels.get((item.index % stride) as usize)?,
+                ))
             })
+        };
+        // A terrain's material, bound when the run moves to another
+        // terrain (one bind for a scene of one, as before)
+        let same = |a: Option<&TerrainRenderer>, b: &TerrainRenderer| {
+            a.is_some_and(|a| std::ptr::eq(a, b))
         };
         match pass {
             PassKind::Scene => {
@@ -600,8 +701,7 @@ impl RenderFeature for TerrainFeature {
                 // wireframe overlay lit under its lines (#1692), once their
                 // pipelines are made; a layered terrain (#1823) through
                 // each one's layered twin
-                let layered = self.chunks.layered;
-                let pipeline = match (&self.debug, &self.layered) {
+                let pipeline_of = |layered: bool| match (&self.debug, &self.layered) {
                     (Some(d), _) if self.view.as_u32() != 0 => match layered {
                         true => &d.shaded_layered,
                         false => &d.shaded,
@@ -613,10 +713,17 @@ impl RenderFeature for TerrainFeature {
                     (_, Some(l)) if layered => &**l,
                     _ => &lit.pipeline,
                 };
-                cx.pass.set_bind_group(1, material, &[]);
-                cx.pass.set_bind_group(2, cx.lights, &[]);
-                cx.pass.set_pipeline(pipeline);
-                for (draw, level) in chunks() {
+                let mut bound: Option<&TerrainRenderer> = None;
+                for (terrain, draw, level) in chunks() {
+                    if !same(bound, terrain) {
+                        let Some(material) = &terrain.material_bind_group else {
+                            continue;
+                        };
+                        cx.pass.set_bind_group(1, material, &[]);
+                        cx.pass.set_bind_group(2, cx.lights, &[]);
+                        cx.pass.set_pipeline(pipeline_of(terrain.layered));
+                        bound = Some(terrain);
+                    }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                     cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     cx.pass
@@ -631,11 +738,18 @@ impl RenderFeature for TerrainFeature {
                 let Some(debug) = &self.debug else {
                     return;
                 };
-                cx.pass.set_bind_group(1, material, &[]);
                 cx.pass.set_bind_group(2, cx.lights, &[]);
                 if depth_first {
                     cx.pass.set_pipeline(&debug.depth);
-                    for (draw, level) in chunks() {
+                    let mut bound: Option<&TerrainRenderer> = None;
+                    for (terrain, draw, level) in chunks() {
+                        if !same(bound, terrain) {
+                            let Some(material) = &terrain.material_bind_group else {
+                                continue;
+                            };
+                            cx.pass.set_bind_group(1, material, &[]);
+                            bound = Some(terrain);
+                        }
                         cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                         cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                         cx.pass.set_index_buffer(
@@ -646,10 +760,18 @@ impl RenderFeature for TerrainFeature {
                     }
                 }
                 cx.pass.set_pipeline(&debug.wire);
-                for (draw, level) in chunks() {
-                    let Some((wire, count)) = self.chunks.wire_of(level) else {
+                let mut bound: Option<&TerrainRenderer> = None;
+                for (terrain, draw, level) in chunks() {
+                    let Some((wire, count)) = terrain.wire_of(level) else {
                         continue;
                     };
+                    if !same(bound, terrain) {
+                        let Some(material) = &terrain.material_bind_group else {
+                            continue;
+                        };
+                        cx.pass.set_bind_group(1, material, &[]);
+                        bound = Some(terrain);
+                    }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                     cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
                     cx.pass

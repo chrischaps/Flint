@@ -99,3 +99,20 @@ name = "terrain-lod-seams"
 scene = "packages/terrain/goldens/scenes/lod.scene.toml"
 args = ["--no-grid", "--pitch", "5"]
 tolerance = { share = 0.0002 }
+
+# A range in tiles (#1888): one 4 km recipe baked whole and cut 2 x 2, the
+# four tiles meeting at the origin, the middle of the frame. From the air,
+# looking down across the corner: ridges, their shadows and the snow's
+# layers run over both borders with no line along either
+[[case]]
+name = "terrain-range-above"
+scene = "packages/terrain/goldens/scenes/range.scene.toml"
+args = ["--no-grid"]
+
+# The same corner from a skier's height, 1.8 m over the snow just uphill of
+# it, looking down across it: the near ground, where a seam would show
+# first, is drawn by all four tiles, each at its own level of detail
+[[case]]
+name = "terrain-range-skier"
+scene = "packages/terrain/goldens/scenes/range.scene.toml"
+args = ["--no-grid", "--target", "120.0,675.0,120.0", "--distance", "236.5", "--pitch", "33.15", "--yaw", "-135", "--fov", "70"]

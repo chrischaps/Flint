@@ -88,7 +88,8 @@ AREAS = [
     # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages); 11.0 at #1842,
     # with room for Phase 4a's pages and their images (#1734)
     ("book", ("docs/",), 14 * MB),
-    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)  # 45.7 (#984: the 19.2 MB the fixtures borrowed)
+    # 45.7 (#984: the 19.2 MB the fixtures borrowed); 50.7 at #1888
+    ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 56 * MB),  # and packages/<name>/goldens/ (#1745)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
     # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it;
     # 25.2 at #1842. All source: crates, schemas, styles, scripts, tools

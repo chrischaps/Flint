@@ -185,7 +185,7 @@ mod tests {
     }
 
     fn placed(heights: Vec<f32>, n: u32, size: f32, scale: f32, origin: [f32; 3]) -> SceneGround {
-        SceneGround {
+        SceneGround::one(flint_geometry::ground::GroundTile {
             entity: flint_core::EntityId::from_raw(1),
             name: "hills".into(),
             grid: HeightGrid {
@@ -201,7 +201,8 @@ mod tests {
             height_scale: scale,
             chunks: 1,
             splat: None,
-        }
+            range: None,
+        })
     }
 
     fn config(size: f32, scale: f32, chunk_resolution: u32) -> TerrainConfig {
@@ -321,7 +322,7 @@ mod tests {
             origin,
             splat,
         );
-        let g = TerrainGround::of(Some(&made));
+        let g = TerrainGround::of(Some(&SceneGround::one(made.clone())));
         let down = [-(0.5f32.sqrt()), 0.5f32.sqrt(), 0.0];
         // Inside the map: the edge's normals are one-sided, as the mesh's
         for (x, z) in [(0.0, 0.0), (-9.3, 4.1), (11.0, -12.5), (5.5, 5.5)] {
@@ -367,7 +368,7 @@ mod tests {
         // With no splat map, all layer 0
         made.splat = None;
         assert_eq!(
-            TerrainGround::of(Some(&made)).surface(12.0, -3.0),
+            TerrainGround::of(Some(&SceneGround::one(made.clone()))).surface(12.0, -3.0),
             ([1.0, 0.0, 0.0, 0.0], 0)
         );
     }
@@ -388,13 +389,13 @@ mod tests {
         let origin = [100.0, -3.0, -60.0];
         let terrain = Terrain::generate(&hm, &config);
         assert_eq!(terrain.chunks.len(), 9);
-        let g = TerrainGround::of(Some(&terrain.ground(
+        let g = TerrainGround::of(Some(&SceneGround::one(terrain.ground(
             flint_core::EntityId::from_raw(1),
             "bumps",
             &config,
             origin,
             None,
-        )));
+        ))));
 
         let mut checked = 0;
         for i in 0..23 {

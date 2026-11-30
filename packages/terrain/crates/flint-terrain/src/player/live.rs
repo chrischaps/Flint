@@ -40,7 +40,8 @@ pub fn live_fields(others: &TerrainLiveFields) -> Vec<String> {
         .collect()
 }
 
-/// The scene's terrain as the renderer last drew it.
+/// One of the scene's terrains as the renderer last drew it (#1888: each
+/// terrain has its own, a range's every tile).
 pub(super) struct LiveTerrain {
     entity: EntityId,
     material: [f32; 3],
@@ -50,21 +51,34 @@ pub(super) struct LiveTerrain {
 }
 
 impl LiveTerrain {
-    /// The scene's first terrain, the one `bind_terrain` builds (the first
-    /// entity with a `terrain` that names a heightmap or a recipe), as the
-    /// bind drew it: the component over its recipe's settings when it names
-    /// one (#1697; the spec read again, not baked). `None` in a scene
-    /// without one.
-    pub(super) fn of(
+    /// Every terrain of the scene `bind_terrain` builds (each entity with a
+    /// `terrain` that names a heightmap or a recipe), as the bind drew it.
+    pub(super) fn all(
         world: &FlintWorld,
         project: &flint_core::project::Project,
         scene_dir: &Path,
-    ) -> Option<Self> {
-        let entity = world.all_entities().into_iter().find_map(|e| {
-            let view = world.view(e.id, comp::TERRAIN);
-            let names = |key| !view.str(key, "").is_empty();
-            (view.exists() && (names("heightmap") || names("spec"))).then_some(e.id)
-        })?;
+    ) -> Vec<Self> {
+        world
+            .all_entities()
+            .into_iter()
+            .filter(|e| {
+                let view = world.view(e.id, comp::TERRAIN);
+                let names = |key| !view.str(key, "").is_empty();
+                view.exists() && (names("heightmap") || names("spec"))
+            })
+            .map(|e| Self::of(world, e.id, project, scene_dir))
+            .collect()
+    }
+
+    /// The terrain of `entity`, as the bind drew it: the component over its
+    /// recipe's settings when it names one (#1697; the spec read again, not
+    /// baked).
+    pub(super) fn of(
+        world: &FlintWorld,
+        entity: EntityId,
+        project: &flint_core::project::Project,
+        scene_dir: &Path,
+    ) -> Self {
         let recipe =
             crate::source::spec_path(&world.view(entity, comp::TERRAIN), project, scene_dir)
                 .and_then(Result::ok)
@@ -76,7 +90,12 @@ impl LiveTerrain {
             base_material: TerrainConfig::default().material(),
         };
         live.rebase(world, recipe, scene_dir);
-        Some(live)
+        live
+    }
+
+    /// The entity it is.
+    pub(super) fn entity(&self) -> EntityId {
+        self.entity
     }
 
     /// The terrain was built again from `recipe` (its rebake, #1697): what a
@@ -117,7 +136,7 @@ impl LiveTerrain {
         if material != self.material {
             let [tile, metallic, roughness] = material;
             if let Some(terrain) = renderer.feature_mut::<crate::render::TerrainFeature>() {
-                terrain.set_material(queue, tile, metallic, roughness);
+                terrain.set_material(queue, self.entity, tile, metallic, roughness);
             }
             self.material = material;
         }
@@ -154,7 +173,9 @@ mod tests {
         .unwrap();
         world.set_component(id, comp::TERRAIN, terrain).unwrap();
 
-        let mut live = LiveTerrain::of(&world, &project, &dir).expect("found by its spec");
+        let mut live = LiveTerrain::all(&world, &project, &dir)
+            .pop()
+            .expect("found by its spec");
         assert_eq!(live.entity, id);
         assert_eq!(live.material, [7.0, 0.5, 0.6]);
 

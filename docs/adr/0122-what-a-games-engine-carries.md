@@ -46,7 +46,7 @@ carries, with a decision on moving the heavy part out of the subtree.
    | The whole tree, which a game's `engine/` is | 185 MB, 175 since #984, 107 since #1753 | 168.8 MB; 158.0 at #984; 97.0 at #1753 |
    | the examples (gone since #984) | 52 MB | 45.3 MB |
    | the book (`docs/`), its own repository since #1753 | 78 MB, 11 since #1753 (what stays: packages' pages, notes, ADRs), 14 since #1842 | 70.2 MB; 9.5 at #1753; 11.0 at #1842 |
-   | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984 | 23.4 MB; 45.7 at #984 |
+   | tests (`tests/`, the golden PNGs) | 27 MB, 50 since #984, 56 since #1888 (proposed) | 23.4 MB; 45.7 at #984; 50.7 at #1888 |
    | `showcase_game/` | 16 MB, 18 since #984 | 13.8 MB; 16.2 at #984 |
    | the engine proper (crates, schemas, styles, scripts, tools) | 20 MB, 23 since #1303, 25 since #1599, 28 since #1842 | 16.1 MB; 20.5 at #1303; 23.1 at #1599; 25.2 at #1842 |
    | one file | 8 MB | `MetalRoughSpheres.glb` excepted (11 MB of Khronos geometry) |
@@ -289,3 +289,30 @@ stays: with 7 MB left it is now the tighter of the two tripwires, which is
 what the last section asked of it, the one that catches bulk whichever area
 it lands in. An image moved at its full size, not packed, is what would
 reach it first.
+
+### The tests' area full, a raise proposed (#1888, 2026-11-29)
+
+On main b413b7a0 the tests' area (`tests/`, the kernel's goldens and every
+package's `goldens/`) measured 49.93 MB of its 50. #1888's done-when asks
+for a golden of a terrain range from the air and from a skier's height,
+which are two 640 x 360 frames of ridged, sunlit snow: 0.87 MB as `flint
+goldens --bless` writes them, 0.76 MB after a lossless re-encode (zlib level
+9, the pixels checked equal, which is all the comparison reads), and with
+them the area is 50.71 MB.
+
+What was tried first: the layers tiled four times coarser (14 to 4), which
+moved the files by 2 to 7 %, since what costs is the light over the ridges
+and their shadows, not the snow's texels; and smaller frames, which at a
+quarter of the pixels (about 0.2 MB) still pass the budget and would show a
+seam a quarter as well. Nothing else in the area is this PR's to shrink.
+
+| | Measured (this branch) | Budget before | Budget proposed |
+|---|---|---|---|
+| tests | 50.71 MB | 50 MB | **56 MB** |
+| the whole tree | 106.2 MB | 107 MB | 107 MB |
+
+**Proposed, for Chris to decide**: the tests' budget goes by the rule, the
+measurement and about a tenth. The whole tree's stays; it now has 0.8 MB
+left, so it is the tripwire the next golden meets, and the question it asks
+then is the whole tree's, not this area's.
+
