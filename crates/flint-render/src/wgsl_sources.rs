@@ -120,6 +120,16 @@ pub(crate) fn instanced(source: &str) -> String {
         .replace(INSTANCE_SWITCH.trim_end(), "")
 }
 
+/// The main pass's instanced module (#1824): [`SCENE`] with its instanced
+/// lines on, and lod_fade.wgsl after it for the faded copies' entry points
+/// (#1892, `vs_instanced_faded` / `fs_faded`), which no other module has.
+pub(crate) fn instanced_scene() -> String {
+    let mut source = instanced(SCENE);
+    source.push('\n');
+    source.push_str(crate::wgsl::LOD_FADE);
+    source
+}
+
 /// The main pass's woozy vertex stages (#215), `vs_wooze` and
 /// `vs_skinned_wooze`, over [`SCENE`]'s and [`SKINNED`]'s fragment stages.
 pub(crate) fn wooze_vertex() -> String {
@@ -200,7 +210,7 @@ mod tests {
                 "selection_mask.wgsl (woozy)",
                 crate::selection_outline::mask_source(true),
             ),
-            ("shader.wgsl (instanced)", instanced(SCENE)),
+            ("shader.wgsl (instanced)", instanced_scene()),
         ]);
         out
     }

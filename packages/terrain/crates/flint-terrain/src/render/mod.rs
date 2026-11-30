@@ -21,6 +21,7 @@
 //! transform) and 2 (the lights) and its own group 1 (the material).
 
 mod chunks;
+pub mod impostor;
 mod pipeline;
 
 pub use chunks::TerrainSplat;

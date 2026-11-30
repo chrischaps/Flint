@@ -11,7 +11,10 @@ authors.workspace = true
 # linking this crate. The player, the viewer and `flint render` turn it on;
 # physics, scripts and procgen read the heights without it, so they link no
 # renderer through this crate.
-render = ["dep:flint-render", "dep:wgpu", "dep:tracing", "dep:bytemuck", "dep:serde_json"]
+render = [
+    "dep:flint-render", "dep:wgpu", "dep:tracing", "dep:bytemuck", "dep:serde_json",
+    "dep:flint-import", "dep:flint-pixels",
+]
 # The package's player part (#1623, `player::PACKAGE`): the kernel's scene
 # binder (`render`'s `bind_terrain`), the subsystem and the `terrain` script
 # module. flint-player's generated `terrain` feature turns it on.
@@ -39,6 +42,10 @@ rand_chacha = { workspace = true }
 # The disk tier's file times (#1697): std's on native, the browser's on wasm
 web-time = { workspace = true }
 flint-render = { workspace = true, optional = true }
+# Impostors (#1892): a scattered model read on the CPU and baked into its
+# atlas, the bake's texel loops in the crate the dev profile optimizes
+flint-import = { workspace = true, optional = true }
+flint-pixels = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # The render half's uniforms and its feature's capture answers (#1740)

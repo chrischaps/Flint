@@ -76,8 +76,13 @@ pub const ALBEDO: &str = include_str!("albedo.wgsl");
 /// style that leaves the kernel (ADR 0143) still tears where the frame does.
 pub const TEAR_MASK: &str = include_str!("tear_mask.wgsl");
 
+/// The dithered handover at a distance (#1892): `lod_fade_amount` and
+/// `lod_dither`, which the core's faded instanced copies test one way and a
+/// feature's impostors the other, so a pixel is one side's or the other's.
+pub const LOD_FADE: &str = include_str!("lod_fade.wgsl");
+
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 16] = [
+pub const ALL: [(&str, &str); 17] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
@@ -94,6 +99,7 @@ pub const ALL: [(&str, &str); 16] = [
     ("coverage.wgsl", COVERAGE),
     ("albedo.wgsl", ALBEDO),
     ("tear_mask.wgsl", TEAR_MASK),
+    ("lod_fade.wgsl", LOD_FADE),
 ];
 
 /// A feature's module: the prelude pieces it names, then its own WGSL, in

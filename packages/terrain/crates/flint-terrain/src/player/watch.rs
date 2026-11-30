@@ -166,7 +166,21 @@ impl SpecWatch {
             for id in crate::scatter::scattered_children(ctx.world, *entity, name) {
                 gone.extend(ctx.world.despawn(id).unwrap_or_default());
             }
-            crate::scene::scatter(ctx.world, *entity, name, &made, scene_dir);
+            let report = crate::scene::scatter(ctx.world, *entity, name, &made, scene_dir);
+            // Its far trees' cards again (#1892), from the renderer's scope;
+            // another terrain's stay
+            let scope = renderer.asset_scope();
+            crate::scene::impostors(
+                renderer,
+                device,
+                queue,
+                ctx.world,
+                *entity,
+                name,
+                &made,
+                report.as_ref(),
+                &scope,
+            );
             let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
             let tile = loaded.ground();
             grids.push(SurfaceGrid::of_ground(&tile));

@@ -18,6 +18,8 @@
 //! Anything else that walks every texel of a big image on load belongs here
 //! too, for the same reason.
 
+pub mod impostor;
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 

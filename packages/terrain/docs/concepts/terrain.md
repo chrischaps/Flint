@@ -316,6 +316,27 @@ spacing = 6.0
 
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
 
+### Trees past a distance
+
+A forest that reaches the horizon is tens of thousands of trees, and past a few hundred metres each is a few pixels. A rule's `impostor` draws its trees there as **impostors** (Flint#1892): a card that turns to the camera and shows the model as it was baked from that side, every tree of a model in one draw.
+
+```toml
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"     # a model file: its impostor is baked from it
+density = 0.07
+spacing = 4.0
+impostor = { distance = 300.0, fade = 40.0, thin = 700.0 }
+```
+
+- **`distance`** (250 unless said) is where a tree's card starts to take over from its mesh, measured from the camera to the tree; over the next **`fade`** metres (40) the two trade pixels in a fine dither, so a tree never pops as it changes (the mesh keeps a pixel the card doesn't, and the other way about). Both scale with the renderer's draw-distance setting. `fade = 0` is a cut.
+- **`thin`** (0: never) thins the cards out past that many metres, as the grass does: a forest seen from twice as far keeps half its trees, each leaving one shrinking away rather than vanishing, and the ones left widen a little so the hillside stays covered.
+- **`mesh = false`** makes trees that are only ever cards: no entity, no mesh, no collider, for hillsides no one reaches. A terrain places up to 1,000,000 of those, apart from the 100,000 trees it spawns.
+
+The impostor is baked on the CPU the first time a scene loads it: the model from 64 directions over the upper half of the sphere, colour and normal, kept in `.flint/procgen-cache/` by the model's bytes (a pine took 162 ms, then 29 ms from the cache). The cards are lit by the sun from their baked normals and cast into the sun's shadows. A scatter model named by a procgen spec has no file to bake yet: its trees stay meshes, with a warning.
+
+**What it costs.** On an RTX 5070 laptop at 1080p, the Mountain grown to 50,142 pines (`tests/fixtures/scenes/terrain/forest_far.scene.toml`, every tree past 300 m a card, thinned past 700 m) draws a frame in 2.2 ms of GPU from the bowl's lip, against 2.8 ms with every tree a mesh and 1.35 ms for the Mountain's own 2,300 pines. The cards save about half of what the meshes cost, but drawing twenty times the trees still costs more: a forest to the horizon wants fewer trees far off (`thin`), and later the far ring's forest tiles.
+
 **`flint check` holds them as it holds the rest of the recipe.** A key a rule doesn't read is a `bad-terrain-spec` warning naming what was meant (`scatter[0].spacnig`), a model neither a file nor a spec is a `missing-asset` error at the rule, and a rule with no model, two rules of one name, an empty band or `collider = true` (which has no size) are warnings. `flint gen --describe terrain_v1` lists every key.
 
 ## Texture Tiling

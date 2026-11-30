@@ -130,6 +130,12 @@ pub(super) struct DrawCall {
     /// draws alone: blockout boxes lie flush on each other (a kerb on a
     /// road), and a batch would change which wins their depth ties.
     model_mesh: bool,
+    /// The camera distances, in metres before the draw-distance scale, over
+    /// which it dithers away (#1892): the entity's `lod.fade` up to its
+    /// `lod.draw_distance`, measured from its origin. Only a batched copy
+    /// fades (a draw alone is cut at the draw distance, as before); a
+    /// faded copy batches even alone. `None`: no fade.
+    fade: Option<[f32; 2]>,
 }
 
 /// A draw's level of detail in world space: the band of camera distances it
@@ -1160,9 +1166,12 @@ impl SceneRenderer {
         // the first frame a scene has one
         let selected = self.selection_set();
         let styled = &self.style_mask.by_entity;
-        self.instancing.group(&mut self.draws, |id| {
-            styled.contains_key(&id) || selected.contains(&id)
-        });
+        let draw_scale = self.lod_settings().draw_distance_scale;
+        self.instancing.group(
+            &mut self.draws,
+            |id| styled.contains_key(&id) || selected.contains(&id),
+            draw_scale,
+        );
         if self.instancing.any() {
             self.pipelines.ensure_instanced(device, &self.layouts);
             if let Some(sp) = &mut self.shadow_pass {

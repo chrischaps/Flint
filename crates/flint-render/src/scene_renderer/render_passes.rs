@@ -84,9 +84,11 @@ pub(super) enum MainPipe {
         double_sided: bool,
     },
     /// An opaque mesh's batch (#1824): every copy the pass draws of it, in
-    /// one draw where its first is.
+    /// one draw where its first is; `faded`, copies that dither away with
+    /// distance (#1892, `lod.fade`).
     MeshInstanced {
         double_sided: bool,
+        faded: bool,
     },
     /// A blended mesh; alpha draws its back faces first, then its front.
     MeshBlended {
@@ -125,10 +127,22 @@ impl MainPipe {
                 woozy: false,
                 double_sided: false,
             } => "pbr",
-            MainPipe::MeshInstanced { double_sided: true } => "pbr instanced double-sided",
+            MainPipe::MeshInstanced {
+                double_sided: true,
+                faded: false,
+            } => "pbr instanced double-sided",
             MainPipe::MeshInstanced {
                 double_sided: false,
+                faded: false,
             } => "pbr instanced",
+            MainPipe::MeshInstanced {
+                double_sided: true,
+                faded: true,
+            } => "pbr instanced faded double-sided",
+            MainPipe::MeshInstanced {
+                double_sided: false,
+                faded: true,
+            } => "pbr instanced faded",
             MainPipe::MeshBlended { woozy: true, mode } => match mode {
                 M::Alpha => "wooze alpha (back, then front)",
                 M::Additive => "wooze additive",
@@ -185,12 +199,16 @@ impl MainPipe {
             } else {
                 &m.pipeline
             }),
-            MainPipe::MeshInstanced { double_sided } => {
+            MainPipe::MeshInstanced {
+                double_sided,
+                faded,
+            } => {
                 let i = p.instanced.as_deref()?;
-                one(if double_sided {
-                    &i.pipeline_double_sided
-                } else {
-                    &i.pipeline
+                one(match (faded, double_sided) {
+                    (false, false) => &i.pipeline,
+                    (false, true) => &i.pipeline_double_sided,
+                    (true, false) => &i.faded,
+                    (true, true) => &i.faded_double_sided,
                 })
             }
             MainPipe::MeshBlended { woozy: true, mode } => {
@@ -1168,6 +1186,7 @@ impl SceneRenderer {
                 near: camera.near,
                 far: camera.far,
                 lod_scale: self.lod_settings().lod_scale,
+                draw_scale: self.lod_settings().draw_distance_scale,
                 grab: self.features.grab_this_frame,
                 sky: crate::feature::SkyColours {
                     zenith: sky.zenith_color,
@@ -1651,6 +1670,7 @@ impl SceneRenderer {
             Draw::Static(d) if opaque && self.instancing.scene_batched(item) => {
                 MainPipe::MeshInstanced {
                     double_sided: d.double_sided,
+                    faded: d.fade.is_some(),
                 }
             }
             Draw::Static(d) if opaque => MainPipe::Mesh {
@@ -1745,6 +1765,7 @@ impl SceneRenderer {
             self.instancing.scene_binds(),
             MainPipe::MeshInstanced {
                 double_sided: b.double_sided,
+                faded: b.faded,
             }
             .pipelines(&self.pipelines),
         ) else {

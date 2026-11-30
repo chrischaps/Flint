@@ -104,6 +104,67 @@ pub struct ScatterRule {
     /// places at most [`crate::scatter::SCATTER_LIMIT`], warned).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<u32>,
+    /// Past a distance each placement draws as its impostor (#1892): a
+    /// card baked from the model, all of a kind in one draw. `None`: a mesh
+    /// at every distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ScatterImpostor>,
+}
+
+/// A scatter rule's `impostor` (#1892): `{ distance, fade, mesh }`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScatterImpostor {
+    /// Metres from the camera to a tree's origin where its card starts to
+    /// take over from its mesh (times the renderer's draw-distance scale).
+    #[serde(default = "default_impostor_distance")]
+    pub distance: f32,
+    /// Metres over which the two trade pixels (a dither), so neither pops:
+    /// past `distance + fade` the tree is its card alone.
+    #[serde(default = "default_impostor_fade")]
+    pub fade: f32,
+    /// `false`: the trees are only ever cards, with no entity, mesh or
+    /// collider: a forest on far hillsides no one reaches, which a terrain
+    /// places up to [`crate::scatter::IMPOSTOR_LIMIT`] of, past
+    /// [`crate::scatter::SCATTER_LIMIT`]'s count.
+    #[serde(default = "default_true")]
+    pub mesh: bool,
+    /// Past this many metres from the camera the cards thin out (#1892,
+    /// grass's rule): a tree is kept while its rank is under `thin /
+    /// distance`, shrinking away as it goes, and the ones left widen (up to
+    /// 1.5 times) to cover the ground they did. 0, the default: never.
+    #[serde(default)]
+    pub thin: f32,
+}
+
+impl Default for ScatterImpostor {
+    fn default() -> Self {
+        Self {
+            distance: default_impostor_distance(),
+            fade: default_impostor_fade(),
+            mesh: true,
+            thin: 0.0,
+        }
+    }
+}
+
+fn default_impostor_distance() -> f32 {
+    250.0
+}
+
+fn default_impostor_fade() -> f32 {
+    40.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl ScatterRule {
+    /// Whether its placements are spawned as entities: not when they are
+    /// only cards (`impostor.mesh = false`).
+    pub fn spawns(&self) -> bool {
+        self.impostor.is_none_or(|i| i.mesh)
+    }
 }
 
 /// One of a scatter rule's `models`.
@@ -975,6 +1036,49 @@ fn scatter_issues(rules: &[ScatterRule], issues: &mut Vec<SpecIssue>) {
                 "model",
                 "the rule names no model (`model` or `models`); it places nothing".into(),
             );
+        }
+        if let Some(imp) = rule.impostor {
+            if imp.mesh && !over_zero(imp.distance) {
+                push(
+                    i,
+                    "impostor.distance",
+                    format!(
+                        "impostor distance {} is not over 0; give it the metres where its card takes over, or `mesh = false` for cards alone",
+                        imp.distance
+                    ),
+                );
+            }
+            if imp.mesh && (imp.fade < 0.0 || imp.fade.is_nan()) {
+                push(
+                    i,
+                    "impostor.fade",
+                    format!("impostor fade {} is under 0", imp.fade),
+                );
+            }
+            if imp.thin < 0.0 {
+                push(
+                    i,
+                    "impostor.thin",
+                    format!("impostor thin {} is under 0", imp.thin),
+                );
+            } else if imp.mesh && imp.thin > 0.0 && imp.thin < imp.distance + imp.fade.max(0.0) {
+                push(
+                    i,
+                    "impostor.thin",
+                    format!(
+                        "impostor thin {} starts before the cards have taken over (distance + fade = {}): trees near the handover would thin",
+                        imp.thin,
+                        imp.distance + imp.fade.max(0.0)
+                    ),
+                );
+            }
+            if !imp.mesh && rule.collider.capsule().is_some() {
+                push(
+                    i,
+                    "collider",
+                    "a rule whose trees are only cards (`impostor.mesh = false`) spawns no entity, so no collider".into(),
+                );
+            }
         }
         if !over_zero(rule.spacing) {
             push(
