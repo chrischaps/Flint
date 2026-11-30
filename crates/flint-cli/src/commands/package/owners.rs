@@ -609,7 +609,7 @@ fn every_item_of_the_tree_has_exactly_one_package() {
 }
 
 /// The counts ADR 0136 decision 7 surveyed on 2026-11-24, so an inventory
-/// that read nothing can't pass.
+/// that read nothing can't pass; the script modules against the manifests.
 #[test]
 fn the_inventory_sees_the_whole_tree() {
     let inv = Inventory::of_repo();
@@ -625,38 +625,35 @@ fn the_inventory_sees_the_whole_tree() {
     assert!(count(Kind::SceneTable) >= 7);
     assert!(inv.crates.len() >= 34, "{}", inv.crates.len());
     assert!(inv.commands.len() >= 26);
-    // The script API is this build's player's: a package's modules are
-    // there exactly when flint-cli was built with it (#1333).
-    // 30 with no package at all, since particle (#1622), animation's two (#1620),
-    // physics' three (#1617), terrain (#1623), audio and music (#1619), and
-    // panels (#1739) moved out; 28 since two more left the base set (#1872);
-    // 27 since the ocean took `ocean` (#1741)
-    assert!(inv.script_modules.len() >= 27, "{:?}", inv.script_modules);
-    for (module, package) in [
-        ("living", "living"),
-        ("wooze", "living"),
-        ("debug", "living"),
-        ("physics", "physics"),
-        ("physics_2d", "physics"),
-        ("nav", "physics"),
-        ("conducted", "rhythm"),
-        ("audio", "audio"),
-        ("music", "music"),
-        ("panels", "panels"),
-        ("ocean", "ocean"),
-    ] {
-        let built = package == "engine" || crate::commands::absent::built_with(package);
-        assert_eq!(
-            inv.script_modules.iter().any(|m| m == module),
-            built,
-            "{module}"
-        );
+    // The script API is this build's player's (#1333): each module a
+    // manifest lists is there exactly when flint-cli was built with its
+    // package, the kernel's always. Read from the manifests, so a module
+    // that moves into a package moves here with it: a hand-kept count went
+    // stale with every move (#1719, #1872, #1741: 30, 28, 27). With
+    // `every_item_of_the_tree_has_exactly_one_package` (each module has an
+    // owner) the inventory is exactly the built packages' modules.
+    let packages = engine_packages();
+    let kernel = packages.get(KERNEL).expect("the kernel's manifest");
+    assert!(
+        kernel.provides.script_modules.len() >= 20,
+        "{:?}",
+        kernel.provides.script_modules
+    );
+    let mut wrong = Vec::new();
+    for package in &packages.packages {
+        let built = super::is_built(package);
+        for module in &package.provides.script_modules {
+            if inv.script_modules.contains(module) != built {
+                wrong.push(format!(
+                    "`{module}` ({}'s, {}built) is {}in the script API",
+                    package.name,
+                    if built { "" } else { "not " },
+                    if built { "not " } else { "" },
+                ));
+            }
+        }
     }
-    if crate::commands::absent::built_with("living")
-        && crate::commands::absent::built_with("rhythm")
-    {
-        assert!(inv.script_modules.len() >= 44, "{:?}", inv.script_modules);
-    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{:?}", inv.script_modules);
 }
 
 #[test]
