@@ -755,6 +755,7 @@ mod tests {
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             // Its own package since #1739
             "ocean",
             "palette-style",
@@ -795,6 +796,7 @@ mod tests {
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             "ocean",
             "palette-style",
             "panels",
@@ -822,6 +824,7 @@ mod tests {
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             "ocean",
             "palette-style",
             "panels",

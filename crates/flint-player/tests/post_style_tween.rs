@@ -33,7 +33,7 @@ fn a_whole_frame_number_past_its_range_says_so() {
     let mut config = PostProcessConfig::default();
     let applied = flint_player::set_post_style_param(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "kuwahara",
         "radius",
         99.into(),
@@ -48,7 +48,7 @@ fn a_whole_frame_number_past_its_range_says_so() {
     let mut tweens = StyleTweens::default();
     let applied = tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "kuwahara",
         "blend",
         3.0,
@@ -74,7 +74,7 @@ fn a_reveal_tween_opens_from_the_live_frame_to_the_style() {
 
     let applied = tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "pencil",
         "reveal",
         1.0,
@@ -91,7 +91,7 @@ fn a_reveal_tween_opens_from_the_live_frame_to_the_style() {
     for i in 1..=60 {
         let (step, moved) = tweens.step_post(
             &mut config,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             1.0 / 60.0,
         );
         assert!(moved);
@@ -107,7 +107,7 @@ fn a_reveal_tween_opens_from_the_live_frame_to_the_style() {
     assert_eq!(tweens.post_len(), 0);
     let (_, moved) = tweens.step_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         1.0 / 60.0,
     );
     assert!(!moved, "nothing running: the config is left alone");
@@ -119,24 +119,20 @@ fn a_new_tween_replaces_the_old_and_a_set_stops_it() {
     let mut tweens = StyleTweens::default();
     tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "pencil",
         "reveal",
         1.0,
         2.0,
         "smooth",
     );
-    tweens.step_post(
-        &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
-        1.0,
-    );
+    tweens.step_post(&mut config, &flint_player::packages::base_styles(None), 1.0);
     let midway = reveal(&config, "pencil").unwrap();
     assert!(midway > 0.4 && midway < 0.6, "{midway}");
     // Back out from wherever it had got to
     tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "pencil",
         "reveal",
         0.0,
@@ -145,17 +141,13 @@ fn a_new_tween_replaces_the_old_and_a_set_stops_it() {
     );
     assert_eq!(tweens.post_len(), 1);
     assert_eq!(reveal(&config, "pencil"), Some(midway));
-    tweens.step_post(
-        &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
-        0.5,
-    );
+    tweens.step_post(&mut config, &flint_player::packages::base_styles(None), 0.5);
     let back = reveal(&config, "pencil").unwrap();
     assert!((back - midway / 2.0).abs() < 1e-3, "{back}");
     // Blend and reveal ease side by side; stopping one leaves the other
     tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "pencil",
         "blend",
         0.5,
@@ -175,7 +167,7 @@ fn no_time_sets_it_now_and_mistakes_are_refused() {
     let mut tweens = StyleTweens::default();
     let applied = tweens.tween_post(
         &mut config,
-        &flint_render::stylize::StyleRegistry::new(),
+        &flint_player::packages::base_styles(None),
         "pencil",
         "reveal_edge",
         5.0,
@@ -204,7 +196,7 @@ fn no_time_sets_it_now_and_mistakes_are_refused() {
     ] {
         let applied = tweens.tween_post(
             &mut config,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             style,
             param,
             1.0,

@@ -31,10 +31,8 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../styles/ascii_noir.look.toml"),
     ),
     ("matrix", include_str!("../../../styles/matrix.look.toml")),
-    (
-        "ink_wash",
-        include_str!("../../../styles/ink_wash.look.toml"),
-    ),
+    // ink_wash is the kuwahara package's since #1957
+    // (packages/kuwahara/styles/ink_wash.look.toml, `Registry::look`)
     (
         "graphite",
         include_str!("../../../styles/graphite.look.toml"),
@@ -767,8 +765,10 @@ mod tests {
     fn resolving_again_starts_from_the_scene() {
         let scene = authored("look = \"matrix\"\nexposure = 1.2");
         let matrix = resolve(&scene, Some("matrix"), "x.scene.toml").unwrap();
-        let ink = resolve(&matrix, Some("ink_wash"), "x.scene.toml").unwrap();
-        let ink_direct = resolve(&scene, Some("ink_wash"), "x.scene.toml").unwrap();
+        // (watercolor, a built-in look still: ink_wash is the kuwahara
+        // package's since #1957)
+        let ink = resolve(&matrix, Some("watercolor"), "x.scene.toml").unwrap();
+        let ink_direct = resolve(&scene, Some("watercolor"), "x.scene.toml").unwrap();
         assert_eq!(
             toml::Table::try_from(&ink).unwrap(),
             toml::Table::try_from(&ink_direct).unwrap(),
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn a_scenes_unknown_key_doesnt_stop_a_look() {
         let scene = authored("enabled = true\nvignette = 0.18\nexposure = 1.3");
-        for look in [Some("graphite"), Some("ink_wash"), None] {
+        for look in [Some("graphite"), Some("watercolor"), None] {
             let out =
                 resolve(&scene, look, "x.scene.toml").unwrap_or_else(|e| panic!("{look:?}: {e}"));
             assert_eq!(out.exposure, 1.3, "{look:?}: the scene's own key stays");

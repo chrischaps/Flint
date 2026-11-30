@@ -185,10 +185,20 @@ pub(crate) fn fit_edits(doc: &SceneDocument, edits: &mut Vec<SceneEdit>) -> bool
         edits.retain(|edit| edit.table != ["post_process"]);
         skipped = edits.len() != before;
     }
+    // A style's old flat keys are its descriptor's (ADR 0143 decision 4,
+    // the scene reader's list): the boil's is the one whose key is `boil`
+    let flat_boils = flint_scene::legacy_style_keys();
     for edit in edits.iter_mut() {
         let style = match (edit.table.as_slice(), edit.key.as_slice()) {
-            ([post], [key]) if post == "post_process" && key == "kuwahara_boil" => "kuwahara",
-            ([post], [key]) if post == "post_process" && key == "contour_boil" => "contour",
+            ([post], [key]) if post == "post_process" => {
+                match flat_boils
+                    .iter()
+                    .find(|&&(old, _, k)| old == key && k == "boil")
+                {
+                    Some(&(_, style, _)) => style,
+                    None => continue,
+                }
+            }
             _ => continue,
         };
         if doc.has_table(&["post_process", "styles", style]) {

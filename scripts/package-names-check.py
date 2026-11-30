@@ -100,6 +100,9 @@ EXCEPTIONS = {
     "retired `--contour*` flags' table (#1144), each old flag with the `--style contour:..` "
     "words it is now: a retired flag is a message naming its replacement, kept as it is "
     "(ADR 0143 decision 4), for as long as the message is",
+    ("flint-cli", "string", "kuwahara", "crates/flint-cli/src/commands/render_retired.rs"): "the "
+    "retired `--kuwahara-*` flags' table (#1144), each old flag with the `--style "
+    "kuwahara:..` words it is now, kept as contour's are (ADR 0143 decision 4, #1957)",
     ("flint-core", "string", "particles", "crates/flint-core/src/project/assets.rs"): "the "
     "asset search's `particles/` folder and the `particles` kind (`AssetKind::Particles`, "
     "`ParticleTextures`): the folder a project keeps its effects and their textures in, "

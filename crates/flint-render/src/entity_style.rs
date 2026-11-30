@@ -655,7 +655,7 @@ mod tests {
         let barrel = world.spawn("barrel").unwrap();
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             8.0.into(),
@@ -664,15 +664,15 @@ mod tests {
         assert!(e.contains("set_entity_style first"), "{e}");
         let e = set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "kuwahara",
+            "hdr_swatch",
         )
         .unwrap_err();
         assert!(e.contains("whole-frame") && e.contains("ascii"), "{e}");
         let e = set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "watercolour",
         )
@@ -680,14 +680,14 @@ mod tests {
         assert!(e.contains("no style named"), "{e}");
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ascii",
         )
         .unwrap();
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             "big".into(),
@@ -696,7 +696,7 @@ mod tests {
         assert!(e.contains("a number"), "{e}");
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "colour",
             "tint".into(),
@@ -707,7 +707,7 @@ mod tests {
         assert!(e.contains("tint") && !e.contains("tint_r"), "{e}");
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "tint",
             "green".into(),
@@ -838,7 +838,7 @@ mod tests {
     }
 
     fn drawn(world: &FlintWorld, config: &PostProcessConfig, id: EntityId) -> Option<String> {
-        drawn_style(world, &crate::stylize::StyleRegistry::new(), config, id).map(|d| d.style)
+        drawn_style(world, &crate::style_swatch::registry(), config, id).map(|d| d.style)
     }
 
     #[test]
@@ -853,57 +853,51 @@ mod tests {
 
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ascii",
         )
         .unwrap();
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ramp",
             "blocks".into(),
         )
         .unwrap();
-        let own = drawn_style(
-            &world,
-            &crate::stylize::StyleRegistry::new(),
-            &config,
-            barrel,
-        )
-        .unwrap();
+        let own = drawn_style(&world, &crate::style_swatch::registry(), &config, barrel).unwrap();
         assert_eq!(own.variant, "ascii{ramp=blocks}");
         assert_eq!(own.root, Some(barrel));
         // The hoop inherits the barrel's style and its settings
         let inherited =
-            drawn_style(&world, &crate::stylize::StyleRegistry::new(), &config, hoop).unwrap();
+            drawn_style(&world, &crate::style_swatch::registry(), &config, hoop).unwrap();
         assert_eq!(inherited.root, Some(barrel));
         assert_eq!(inherited.variant, own.variant);
         assert_eq!(drawn(&world, &config, bench), None);
 
         // The scene's whole-frame style reaches the rest; an opt-out
         // keeps its entity out of it, and a scope of entities draws nothing
-        config.styles.set_enabled("kuwahara", true);
-        assert_eq!(drawn(&world, &config, bench).as_deref(), Some("kuwahara"));
+        config.styles.set_enabled("hdr_swatch", true);
+        assert_eq!(drawn(&world, &config, bench).as_deref(), Some("hdr_swatch"));
         config.styles.set_enabled("ascii", true);
         assert_eq!(drawn(&world, &config, bench).as_deref(), Some("ascii"));
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "enabled",
             false.into(),
         )
         .unwrap();
-        assert_eq!(drawn(&world, &config, hoop).as_deref(), Some("kuwahara"));
+        assert_eq!(drawn(&world, &config, hoop).as_deref(), Some("hdr_swatch"));
         config.styles.set_option("ascii", "scope", "entities");
-        config.styles.set_enabled("kuwahara", false);
+        config.styles.set_enabled("hdr_swatch", false);
         assert_eq!(drawn(&world, &config, bench), None);
         config.enabled = false;
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ascii",
         )

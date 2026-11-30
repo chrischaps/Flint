@@ -25,7 +25,7 @@ fn run(args: &[&str]) -> String {
 fn text_lists_kuwahara_and_invert_with_stages_and_ranges() {
     let text = run(&["render", "--list-styles"]);
     assert!(
-        text.contains("kuwahara (Kuwahara) [hdr, builtin]"),
+        text.contains("kuwahara (Kuwahara) [hdr, package]"),
         "{text}"
     );
     assert!(text.contains("4  [1 .. 8, integer]"), "{text}");
@@ -105,13 +105,16 @@ fn json_parses_and_has_ranges() {
     assert_eq!(palette["source"], "package");
     assert_eq!(palette["package"], "palette-style");
     assert_eq!(palette["options"][0]["name"], "palette");
-    // Contour is its own package's since #1916
-    let contour = style("contour");
-    assert_eq!(contour["source"], "package");
-    assert_eq!(contour["package"], "contour");
+    // Contour and Kuwahara are their own packages' since #1916
+    for name in ["contour", "kuwahara"] {
+        let s = style(name);
+        assert_eq!(s["source"], "package", "{name}");
+        assert_eq!(s["package"], name);
+    }
     assert!(styles
         .iter()
-        .filter(|s| !["invert", "palette", "contour"].contains(&s["name"].as_str().unwrap_or("")))
+        .filter(|s| !["invert", "palette", "contour", "kuwahara"]
+            .contains(&s["name"].as_str().unwrap_or("")))
         .all(|s| s["source"] == "builtin"));
 }
 

@@ -1985,6 +1985,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-kuwahara"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "naga",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-living"
 version = "0.1.0"
 dependencies = [
@@ -2208,6 +2225,7 @@ dependencies = [
  "flint-grass",
  "flint-import",
  "flint-invert",
+ "flint-kuwahara",
  "flint-living",
  "flint-music",
  "flint-ocean",
@@ -2357,6 +2375,7 @@ dependencies = [
  "flint-grass",
  "flint-import",
  "flint-invert",
+ "flint-kuwahara",
  "flint-particles",
  "flint-pixels",
  "flint-rig",

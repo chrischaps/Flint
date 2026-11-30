@@ -37,6 +37,7 @@
     ["flipbook", "standard"],
     ["grass", "standard"],
     ["invert", "standard"],
+    ["kuwahara", "standard"],
     ["ocean", "standard"],
     ["palette-style", "standard"],
     ["panels", "standard"],

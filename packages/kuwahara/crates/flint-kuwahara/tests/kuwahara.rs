@@ -1,16 +1,25 @@
-//! The shading boil (#214): paint that changes with the drawing, and only
-//! with the drawing. The ink's, contour's, left with its style for the
-//! contour package's `tests/contour.rs` (#1916, ADR 0143).
+//! The Kuwahara style on a real device (#262; its package's since #1957):
+//! the paint's boil (#214) changes with the drawing and only with the
+//! drawing, and the boil's paint is found through the registry. It left
+//! `crates/flint-render/tests/shading_boil.rs` with the style (ADR 0143:
+//! each family's GPU tests go with it); the ink's, contour's, is the
+//! contour package's `tests/contour.rs`. The frame's chain and blend tests
+//! that draw Kuwahara beside invert stay in `tests/stylize.rs`.
 //!
-//! These need a GPU adapter. Without one each test prints a note and passes.
+//! The renderer is handed the kernel's styles and this package's, as every
+//! host that lists the package does. These need a GPU adapter. Without one
+//! each test prints a note and passes.
 
 #![allow(clippy::disallowed_methods)] // the test's own targets and read-backs, not the renderer's, so uncounted (#1091)
 
+// The renderer's own harness: one device for the binary (#598)
+#[path = "../../../../../crates/flint-render/tests/shared_gpu/mod.rs"]
 mod shared_gpu;
 
 use flint_core::field_frame::BoilFrame;
 use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
+use flint_render::stylize::{ShadingBoil, StyleRegistry};
 use flint_render::{Camera, DebugMode, PostProcessConfig, RendererConfig, SceneRenderer, Vertex};
 
 const SIZE: u32 = 128;
@@ -127,7 +136,7 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            with_kuwahara(),
         );
         renderer.set_debug_mode(DebugMode::Unlit);
         for (name, half, color) in [
@@ -163,9 +172,7 @@ impl Gpu {
     /// Render one frame with this config and drawing, and read it all back.
     fn pixels(&self, bench: &mut Bench, config: &PostProcessConfig, boil: BoilFrame) -> Vec<u8> {
         bench.renderer.set_post_process_config(config.clone());
-        bench
-            .renderer
-            .ensure_kuwahara_resources(self.device, self.queue);
+        bench.renderer.ensure_style_resources(self.device);
         bench.renderer.prepare(
             self.device,
             self.queue,
@@ -182,7 +189,7 @@ impl Gpu {
             &bench.camera,
             &self.color_view,
         );
-        let _ = flint_render::wait_for_gpu(&self.device);
+        let _ = flint_render::wait_for_gpu(self.device);
 
         let row = (SIZE * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -213,7 +220,7 @@ impl Gpu {
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        let _ = flint_render::wait_for_gpu(&self.device);
+        let _ = flint_render::wait_for_gpu(self.device);
         let data = buffer
             .slice(..)
             .get_mapped_range()
@@ -225,6 +232,23 @@ impl Gpu {
             })
             .collect()
     }
+}
+
+/// The kernel's styles and this package's, as a host that lists it holds
+/// them.
+fn with_kuwahara() -> RendererConfig {
+    RendererConfig {
+        styles: Some(registry()),
+        ..Default::default()
+    }
+}
+
+fn registry() -> StyleRegistry {
+    let mut styles = StyleRegistry::new();
+    styles
+        .register_from(flint_kuwahara::PACKAGE_NAME, &flint_kuwahara::STYLE)
+        .expect("kuwahara registers");
+    styles
 }
 
 fn drawing(seed: u32, amount: f32) -> BoilFrame {
@@ -289,5 +313,64 @@ fn with_no_amount_the_drawing_means_nothing() {
         let a = gpu.pixels(&mut bench, &config, drawing(1, 1.0));
         let b = gpu.pixels(&mut bench, &config, drawing(2, 1.0));
         assert_eq!(a, b);
+    }
+}
+
+/// The kernel's boil amounts find Kuwahara's `boil` as the paint once the
+/// package's style is registered (ADR 0143 decision 4), and write it
+/// without switching the style on.
+#[test]
+fn the_boils_paint_is_kuwaharas_once_it_registers() {
+    let _ = registry();
+    let found = flint_render::stylize::shading_boil(ShadingBoil::Paint);
+    assert_eq!(found.map(|(d, p)| (d.name, p)), Some(("kuwahara", "boil")));
+    let mut config = bare();
+    config.set_boil_amounts(0.75, 0.0);
+    assert_eq!(config.boil_amounts().0, 0.75);
+    assert_eq!(config.styles.param("kuwahara", "boil"), Some(0.75));
+    assert!(
+        !config.styles.is_enabled("kuwahara"),
+        "a boil switches nothing on"
+    );
+}
+
+/// A scene's old flat keys fold into the style's table once the package's
+/// style is registered: they are its descriptor's `legacy_keys`, and the
+/// package's schema declares the same six (ADR 0143 decision 4).
+#[test]
+fn the_old_flat_keys_are_the_descriptors_and_the_schemas() {
+    let styles = registry();
+    let def: flint_scene::PostProcessDef =
+        toml::from_str("kuwahara_enabled = true\nkuwahara_radius = 4\nkuwahara_boil = 0.5")
+            .unwrap();
+    let config = flint_render::postprocess::post_process_config_from_def(&def, &styles);
+    assert!(config.styles.is_enabled("kuwahara"));
+    assert_eq!(config.styles.param("kuwahara", "radius"), Some(4.0));
+    assert_eq!(config.styles.param("kuwahara", "boil"), Some(0.5));
+    // Radius alone leaves the filter off, as before the table
+    let radius_only: flint_scene::PostProcessDef = toml::from_str("kuwahara_radius = 6").unwrap();
+    let config = flint_render::postprocess::post_process_config_from_def(&radius_only, &styles);
+    assert!(!config.styles.is_enabled("kuwahara"));
+
+    let schema: toml::Table =
+        toml::from_str(include_str!("../../../schemas/scene/post_process.toml")).unwrap();
+    let fields = schema["table"]["post_process"]["fields"]
+        .as_table()
+        .unwrap();
+    let mut declared: Vec<&str> = fields.keys().map(String::as_str).collect();
+    declared.sort();
+    let mut keys: Vec<&str> = flint_kuwahara::LEGACY_KEYS
+        .iter()
+        .map(|(k, _)| *k)
+        .collect();
+    keys.sort();
+    assert_eq!(declared, keys, "the schema declares the descriptor's keys");
+    for (old, key) in flint_kuwahara::LEGACY_KEYS {
+        let known =
+            key == &"enabled" || flint_kuwahara::STYLE.params.iter().any(|p| p.name == *key);
+        assert!(
+            known,
+            "{old} folds into `{key}`, which the style doesn't have"
+        );
     }
 }

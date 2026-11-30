@@ -217,35 +217,38 @@ mod tests {
         assert!(config.param("styles").is_none() && config.param("boil").is_none());
     }
 
+    /// A registered style's old flat keys (its descriptor's `legacy_keys`,
+    /// ADR 0143 decision 4) make the config its table does.
     #[test]
-    fn old_kuwahara_keys_make_the_same_config_as_the_table() {
+    fn old_flat_keys_make_the_same_config_as_the_table() {
+        let styles = crate::style_swatch::registry();
         let old: flint_scene::PostProcessDef =
-            toml::from_str("kuwahara_enabled = true\nkuwahara_radius = 4").unwrap();
+            toml::from_str("hdr_swatch_enabled = true\nhdr_swatch_radius = 4").unwrap();
         let table: flint_scene::PostProcessDef =
-            toml::from_str("[styles.kuwahara]\nradius = 4").unwrap();
-        let old = post_process_config_from_def(&old, &crate::stylize::StyleRegistry::new());
-        assert!(old.styles.is_enabled("kuwahara"));
-        assert_eq!(old.styles.param("kuwahara", "radius"), Some(4.0));
+            toml::from_str("[styles.hdr_swatch]\nradius = 4").unwrap();
+        let old = post_process_config_from_def(&old, &styles);
+        assert!(old.styles.is_enabled("hdr_swatch"));
+        assert_eq!(old.styles.param("hdr_swatch", "radius"), Some(4.0));
         assert_eq!(
             old.styles,
-            post_process_config_from_def(&table, &crate::stylize::StyleRegistry::new()).styles
+            post_process_config_from_def(&table, &styles).styles
         );
     }
 
     /// Boil is opt-in twice over: a scene asks for it, and has a field.
     #[test]
     fn boil_and_contour_default_off() {
-        // The kernel's own: the paint is Kuwahara's (contour's ink is the
-        // contour package's, #1916, whose tests hold it)
-        assert_eq!(
-            crate::stylize::shading_boil(crate::stylize::ShadingBoil::Paint)
-                .map(|(d, p)| (d.name, p)),
-            Some(("kuwahara", "boil"))
-        );
-        let config = PostProcessConfig::default();
-        assert!(!config.styles.is_enabled("contour"));
-        assert_eq!(config.styles.param("kuwahara", "boil"), None);
-        assert_eq!(config.styles.param("contour", "boil"), None);
+        // The kernel's own styles mark no part of the shading boil: the
+        // paint is Kuwahara's and the ink contour's, their packages' (#1955,
+        // #1957), whose tests hold them. Alone, both amounts are 0 and a
+        // write names no style
+        use crate::stylize::{shading_boil, ShadingBoil};
+        assert!(shading_boil(ShadingBoil::Paint).is_none());
+        assert!(shading_boil(ShadingBoil::Ink).is_none());
+        let mut config = PostProcessConfig::default();
+        assert_eq!(config.boil_amounts(), (0.0, 0.0));
+        config.set_boil_amounts(0.5, 1.0);
+        assert!(config.styles.iter().next().is_none(), "no style to write");
         assert_eq!(config.boil, Default::default());
     }
 

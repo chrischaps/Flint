@@ -186,32 +186,14 @@ macro_rules! post_process_def {
 }
 
 flint_schema::post_effects!(post_process_def {
-    /// The old spellings of `[post_process.styles.kuwahara]` (#298), kept
-    /// so scenes written before the style table still load. Read them
-    /// through [`style_tables`](Self::style_tables), which folds them in;
-    /// a key the table also sets is the table's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_radius: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_sharpness: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_hardness: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_anisotropy: Option<f32>,
     /// Stylize passes by name (#262): `[post_process.styles.invert]` with
     /// `enabled` (default true) and the style's numeric parameters. The
     /// renderer checks names and parameters against its registry.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub styles: std::collections::BTreeMap<String, toml::Table>,
-    /// The old spelling of `[post_process.styles.kuwahara] boil` (#214,
-    /// #599), read through [`style_tables`](Self::style_tables) like the
-    /// `kuwahara_*` keys above.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kuwahara_boil: Option<f32>,
     /// Every other key no field reads, as written. A style package's old
-    /// flat keys are among them (contour's `contour_width`..., ADR 0143
+    /// flat keys are among them (contour's `contour_width`..., Kuwahara's
+    /// `kuwahara_radius`..., ADR 0143
     /// decision 4: its descriptor's `legacy_keys`, which a registry hands
     /// to [`add_legacy_style_keys`]); [`style_tables`](Self::style_tables)
     /// folds those in. The rest are what the loader warns of as unknown
@@ -256,21 +238,6 @@ fn default_true() -> bool {
     true
 }
 
-/// The `[post_process]` keys that predate the style table and are still
-/// the kernel's, and the `[post_process.styles.<style>]` key each one is
-/// now (#298, #599): Kuwahara's, until its family leaves (#1916). A style
-/// a package draws gives its own as its descriptor's `legacy_keys`, which
-/// its registry adds here ([`add_legacy_style_keys`]); read them all
-/// through [`legacy_style_keys`].
-pub const LEGACY_STYLE_KEYS: &[(&str, &str, &str)] = &[
-    ("kuwahara_enabled", "kuwahara", "enabled"),
-    ("kuwahara_radius", "kuwahara", "radius"),
-    ("kuwahara_sharpness", "kuwahara", "sharpness"),
-    ("kuwahara_hardness", "kuwahara", "hardness"),
-    ("kuwahara_anisotropy", "kuwahara", "anisotropy"),
-    ("kuwahara_boil", "kuwahara", "boil"),
-];
-
 /// An old flat key: `(flat key, style, its key in the style's table)`.
 pub type LegacyStyleKey = (&'static str, &'static str, &'static str);
 
@@ -282,34 +249,29 @@ static ADDED_LEGACY_KEYS: std::sync::RwLock<Vec<LegacyStyleKey>> =
 /// in the style's table)` (`("contour_width", "width")`), known from now on
 /// to [`fold_legacy_style_keys`], [`PostProcessDef::field_names`] and the
 /// patcher. A style registry calls this as a style with `legacy_keys`
-/// registers (ADR 0143 decision 4), so flint-scene names no style package's
-/// keys. A flat key already known keeps the style it had.
+/// registers (ADR 0143 decision 4), so flint-scene names no style: every
+/// old flat key is a style package's (contour's #1955, Kuwahara's #1957).
+/// A flat key already known keeps the style it had.
 pub fn add_legacy_style_keys(style: &'static str, keys: &'static [(&'static str, &'static str)]) {
     if keys.is_empty() {
         return;
     }
     let mut added = ADDED_LEGACY_KEYS.write().unwrap_or_else(|e| e.into_inner());
     for &(old, key) in keys {
-        let known = LEGACY_STYLE_KEYS
-            .iter()
-            .chain(added.iter())
-            .any(|&(o, _, _)| o == old);
+        let known = added.iter().any(|&(o, _, _)| o == old);
         if !known {
             added.push((old, style, key));
         }
     }
 }
 
-/// Every old flat key this run knows: the kernel's
-/// ([`LEGACY_STYLE_KEYS`]), then those registered styles added
+/// Every old flat key this run knows: those registered styles gave
 /// ([`add_legacy_style_keys`]), in the order they came.
 pub fn legacy_style_keys() -> Vec<LegacyStyleKey> {
-    let added = ADDED_LEGACY_KEYS.read().unwrap_or_else(|e| e.into_inner());
-    LEGACY_STYLE_KEYS
-        .iter()
-        .copied()
-        .chain(added.iter().copied())
-        .collect()
+    ADDED_LEGACY_KEYS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Move a `[post_process]` table's old style keys (`kuwahara_radius = 4`)
@@ -366,18 +328,12 @@ impl PostProcessDef {
     /// Every key a `[post_process]` block can name, sorted: the struct's
     /// own fields, read back from a serialized one (so a new field is
     /// known the moment it exists), with the ones skipped when empty
-    /// (`kuwahara_*`, `styles`) filled in so they serialize too, and every
-    /// registered style's old flat keys ([`legacy_style_keys`]).
+    /// (`styles` and the look lists) filled in so they serialize too, and
+    /// every registered style's old flat keys ([`legacy_style_keys`]).
     pub fn field_names() -> Vec<String> {
         let mut def: PostProcessDef = toml::Value::Table(toml::Table::new())
             .try_into()
             .expect("an empty [post_process] deserializes");
-        def.kuwahara_enabled = Some(false);
-        def.kuwahara_radius = Some(0);
-        def.kuwahara_sharpness = Some(0.0);
-        def.kuwahara_hardness = Some(0.0);
-        def.kuwahara_anisotropy = Some(0.0);
-        def.kuwahara_boil = Some(0.0);
         def.styles.insert("_".into(), toml::Table::new());
         def.look = Some(String::new());
         def.preload_looks = vec![String::new()];
@@ -466,45 +422,20 @@ impl PostProcessDef {
     /// Set style `style`'s shading boil (a wooze preset's `[boil]`, which
     /// wins over the scene's): in its table when the scene has one, so
     /// the table's value can't outrank it, else beside the tables
-    /// ([`boils`](Self::boils); Kuwahara's old flat key until it leaves),
-    /// so no style is switched on.
+    /// ([`boils`](Self::boils)), so no style is switched on.
     pub fn set_boil(&mut self, style: &str, amount: f32) {
         if let Some(table) = self.styles.get_mut(style) {
             table.insert("boil".into(), toml::Value::Float(amount as f64));
             return;
         }
-        if style == "kuwahara" {
-            self.kuwahara_boil = Some(amount);
-            return;
-        }
         self.boils.insert(style.to_string(), amount);
     }
 
-    /// The style tables, with the old `kuwahara_*` keys and every
-    /// registered style's flat keys (`contour_*`) folded in
-    /// ([`fold_legacy_style_keys`]). What the renderer reads.
+    /// The style tables, with every registered style's old flat keys
+    /// (`kuwahara_*`, `contour_*`) folded in ([`fold_legacy_style_keys`]).
+    /// What the renderer reads.
     pub fn style_tables(&self) -> std::collections::BTreeMap<String, toml::Table> {
         let mut table = toml::Table::new();
-        let float = |v: Option<f32>| v.map(|v| toml::Value::Float(v as f64));
-        let legacy = [
-            (
-                "kuwahara_enabled",
-                self.kuwahara_enabled.map(toml::Value::Boolean),
-            ),
-            (
-                "kuwahara_radius",
-                self.kuwahara_radius.map(|r| toml::Value::Integer(r as i64)),
-            ),
-            ("kuwahara_sharpness", float(self.kuwahara_sharpness)),
-            ("kuwahara_hardness", float(self.kuwahara_hardness)),
-            ("kuwahara_anisotropy", float(self.kuwahara_anisotropy)),
-            ("kuwahara_boil", float(self.kuwahara_boil)),
-        ];
-        for (key, value) in legacy {
-            if let Some(value) = value {
-                table.insert(key.into(), value);
-            }
-        }
         for (old, _, _) in legacy_style_keys() {
             if let Some(value) = self.flat.get(old) {
                 table.insert(old.into(), value.clone());
@@ -979,6 +910,13 @@ at = 12.5
         const BODY: &str = "\n[post_process]\nkuwahara_enabled = true\nkuwahara_radius = 4\n\n\
                             [camera]\nfov = 50\n\n[weather]\nrain = 0.5\n\n\
                             [entities.rock.transform]\nposition = [1, 2, 3]\n";
+        add_legacy_style_keys(
+            "kuwahara",
+            &[
+                ("kuwahara_enabled", "enabled"),
+                ("kuwahara_radius", "radius"),
+            ],
+        );
         let read = |version: Option<&str>| {
             let head = match version {
                 Some(v) => format!("[scene]\nname = \"v\"\nversion = \"{v}\"\n"),
@@ -1010,8 +948,16 @@ at = 12.5
 mod legacy_style_key_tests {
     use super::*;
 
+    /// A `[post_process]` block, read with the two style packages' old
+    /// flat keys known, as a host that lists them has them (#1957).
     fn def(text: &str) -> PostProcessDef {
+        register_style_keys();
         toml::from_str(text).unwrap()
+    }
+
+    fn register_style_keys() {
+        add_legacy_style_keys("kuwahara", KUWAHARA_KEYS);
+        add_legacy_style_keys("contour", CONTOUR_KEYS);
     }
 
     #[test]
@@ -1128,6 +1074,17 @@ mod legacy_style_key_tests {
         assert_eq!(t["styles"]["kuwahara"]["enabled"].as_bool(), Some(true));
         assert_eq!(t["exposure"].as_float(), Some(2.0));
     }
+
+    /// The Kuwahara style's `legacy_keys`, as its package's descriptor
+    /// gives them (#1957).
+    const KUWAHARA_KEYS: &[(&str, &str)] = &[
+        ("kuwahara_enabled", "enabled"),
+        ("kuwahara_radius", "radius"),
+        ("kuwahara_sharpness", "sharpness"),
+        ("kuwahara_hardness", "hardness"),
+        ("kuwahara_anisotropy", "anisotropy"),
+        ("kuwahara_boil", "boil"),
+    ];
 
     /// The contour style's `legacy_keys`, as its package's descriptor
     /// gives them (#1916).

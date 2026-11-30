@@ -1855,6 +1855,7 @@ mod tests {
     // A standard package (#1619): in unless a list says `audio = false`
     const AUDIO: &str = "engine/packages/audio/schemas";
     const CONTOUR: &str = "engine/packages/contour/schemas";
+    const KUWAHARA: &str = "engine/packages/kuwahara/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
     // A standard package (#1742): in unless a list says `grass = false`
     const GRASS: &str = "engine/packages/grass/schemas";
@@ -1901,6 +1902,7 @@ mod tests {
                 FIRST_PERSON,
                 FLIPBOOK,
                 GRASS,
+                KUWAHARA,
                 LIVING,
                 OCEAN,
                 PANELS,
@@ -1930,6 +1932,7 @@ mod tests {
                 FIRST_PERSON,
                 FLIPBOOK,
                 GRASS,
+                KUWAHARA,
                 OCEAN,
                 PANELS,
                 PARTICLES,
@@ -1944,6 +1947,7 @@ mod tests {
                 && !k.starts_with(&format!("{ANIMATION}/"))
                 && !k.starts_with(&format!("{AUDIO}/"))
                 && !k.starts_with(&format!("{CONTOUR}/"))
+                && !k.starts_with(&format!("{KUWAHARA}/"))
                 && !k.starts_with(&format!("{FIRST_PERSON}/"))
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
                 && !k.starts_with(&format!("{GRASS}/"))
@@ -1965,6 +1969,7 @@ mod tests {
                 && !k.contains("packages/animation/")
                 && !k.contains("packages/audio/")
                 && !k.contains("packages/contour/")
+                && !k.contains("packages/kuwahara/")
                 && !k.contains("packages/first-person/")
                 && !k.contains("packages/flipbook/")
                 && !k.contains("packages/grass/")
@@ -2047,6 +2052,7 @@ mod tests {
                 FIRST_PERSON,
                 FLIPBOOK,
                 GRASS,
+                KUWAHARA,
                 LIVING,
                 MUSIC,
                 OCEAN,

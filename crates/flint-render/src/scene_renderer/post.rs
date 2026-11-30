@@ -495,12 +495,6 @@ impl SceneRenderer {
         self.style_frame.set.fade_runs()
     }
 
-    /// The old name of [`ensure_style_resources`](Self::ensure_style_resources),
-    /// from when Kuwahara was the only style.
-    pub fn ensure_kuwahara_resources(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue) {
-        self.ensure_style_resources(device);
-    }
-
     /// Validate the configured MSAA sample count (ADR 0058): 1 or 4;
     /// anything else clamps to 1 with a warning.
     pub(super) fn resolve_sample_count(requested: u32) -> u32 {

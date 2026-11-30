@@ -140,7 +140,10 @@ pub(super) static STYLE: StyleDescriptor =
     StyleDescriptor::new("watercolor", "Watercolor", StyleStage::Display, create)
         .params(PARAMS)
         .options(OPTIONS)
-        .component("watercolor_style");
+        .component("watercolor_style")
+        // Its chain place since it was registered, kept as Kuwahara before
+        // it left the kernel (#1957, ADR 0143 decision 4)
+        .default_order(1.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     Box::new(Watercolor::new(d))

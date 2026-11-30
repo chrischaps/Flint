@@ -1,0 +1,19 @@
+# The kuwahara package's part of the kernel's `[post_process]` table (#1957,
+# ADR 0143 decision 4): the flat keys from before the style tables (#298;
+# `kuwahara_boil` #214), which still load, folded into
+# `[post_process.styles.kuwahara]`; a key the style table also sets is the
+# table's. The style's descriptor gives them as its `legacy_keys`
+# (`flint_kuwahara::LEGACY_KEYS`), and its registry hands them to the scene
+# reader (`flint_scene::add_legacy_style_keys`), so a project with
+# `kuwahara = false` reads them as fields no schema declares, and `flint
+# check` names the package (the manifest's `[provides] fields`).
+[table.post_process]
+extend = true
+
+[table.post_process.fields]
+kuwahara_enabled = { type = "bool", description = "Old spelling of [post_process.styles.kuwahara] enabled" }
+kuwahara_radius = { type = "i32", min = 0.0, description = "Old spelling of [post_process.styles.kuwahara] radius" }
+kuwahara_sharpness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] sharpness" }
+kuwahara_hardness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] hardness" }
+kuwahara_anisotropy = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] anisotropy" }
+kuwahara_boil = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] boil" }

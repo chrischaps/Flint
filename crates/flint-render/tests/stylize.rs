@@ -29,6 +29,11 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
     styles
         .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
         .unwrap();
+    // And Kuwahara, the HDR stage the chain and blend tests draw beside it,
+    // its package's since #1957
+    styles
+        .register_from(flint_kuwahara::PACKAGE_NAME, &flint_kuwahara::STYLE)
+        .unwrap();
     styles
 }
 
