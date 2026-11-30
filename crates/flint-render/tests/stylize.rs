@@ -34,6 +34,11 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
     styles
         .register_from(flint_kuwahara::PACKAGE_NAME, &flint_kuwahara::STYLE)
         .unwrap();
+    // And watercolor, a per-entity style the scissor and variant-table
+    // tests paint props with, its package's since #1973
+    styles
+        .register_from(flint_watercolor::PACKAGE_NAME, &flint_watercolor::STYLE)
+        .unwrap();
     styles
 }
 
@@ -3904,7 +3909,8 @@ fn per_entity_watercolor_and_a_user_style_with_a_reach_draw_the_same_bytes_sciss
          return vec4<f32>(1.0 - p.color.rgb, 1.0);\n}\n",
     )
     .unwrap();
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    // Watercolor is its package's since #1973 (`invert_styles` holds it)
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
 

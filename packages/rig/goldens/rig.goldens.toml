@@ -495,23 +495,9 @@ args = ["--no-grid", "--set", "post.tear=0.5"]
 # Palette quantize (#324) is the palette-style package's since #1916:
 # packages/palette-style/goldens/palette-style-with-rig.goldens.toml
 
-# Watercolor (#272): the whole frame painted (on the plain bench, so every
-# prop is paint), over Kuwahara, and per entity. Its paper and glaze edges are fine detail
-# everywhere, so it takes the smooth styles' tolerance with a little more
-# share
-[[case]]
-name = "watercolor"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "watercolor"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
-
-# On the same paper image as pencil-paper-image (#390), a texel every 1.5
-# points, its relief the grain the pigment settles in
-[[case]]
-name = "watercolor-paper-image"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "watercolor:paper_image=./papers/cold_press.png,grain_scale=1.5,grain=0.6"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
+# Watercolor (#272) is the watercolor package's since #1973:
+# packages/watercolor/goldens/watercolor-with-rig.goldens.toml (its look's
+# case too)
 
 # --- looks (#279) -----------------------------------------------------------
 # Each shipped styles/<name>.look.toml over the plain props bench, so only
@@ -531,12 +517,6 @@ args = ["--no-grid", "--look", "matrix"]
 name = "look-graphite"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--look", "graphite"]
-
-[[case]]
-name = "look-watercolor"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--look", "watercolor"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
 
 # The pencil style's other hands (#391)
 [[case]]

@@ -602,13 +602,25 @@ impl StyleRegistry {
         stage: StyleStage,
         config: &PostProcessConfig,
     ) -> Vec<(&StyleDescriptor, f32)> {
-        let mut chain: Vec<(&StyleDescriptor, f32)> = self
+        let mut chain: Vec<(&StyleDescriptor, (f32, f32))> = self
             .iter()
             .enumerate()
             .filter(|(_, d)| d.stage == stage)
-            .map(|(i, d)| (d, super::chain_order(self.rank(i), d, config)))
+            .map(|(i, d)| {
+                let rank = self.rank(i);
+                let key = (
+                    super::chain_order(rank, d, config),
+                    super::unordered_place(rank, d),
+                );
+                (d, key)
+            })
             .collect();
-        chain.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // Ties keep the places they'd have with no order given, the
+        // built-in order before a family left (#1973)
+        chain.sort_by(|a, b| super::by_chain_key(a.1, b.1));
         chain
+            .into_iter()
+            .map(|(d, (order, _))| (d, order))
+            .collect()
     }
 }

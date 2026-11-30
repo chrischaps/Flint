@@ -46,7 +46,7 @@ packages = [
     "animation", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
     "panels", "particles", "physics", "procgen", "reality", "rhythm", "rig", "sprite",
-    "terrain", "vehicle",
+    "terrain", "vehicle", "watercolor",
 ]
 packages-gamepad = ["flint-rhythm-game?/gamepad"]
 packages-sound = ["flint-audio?/device", "flint-music?/device", "flint-rhythm-game?/device"]
@@ -83,6 +83,7 @@ terrain = [
     "flint-procgen?/terrain",
 ]
 vehicle = ["physics", "dep:flint-vehicle", "flint-vehicle?/player"]
+watercolor = ["dep:flint-watercolor", "flint-watercolor?/player"]
 # package-sync:end
 # The always-on frame history (#1076): every frame's phases, clock, present,
 # physics steps and GPU time kept for the last 600 frames, and each judged
@@ -172,6 +173,7 @@ flint-rig = { workspace = true, optional = true }
 flint-sprite = { workspace = true, optional = true }
 flint-terrain = { workspace = true, optional = true }
 flint-vehicle = { path = "../../packages/vehicle/crates/flint-vehicle", optional = true }
+flint-watercolor = { workspace = true, optional = true }
 # package-sync:end
 
 [build-dependencies]

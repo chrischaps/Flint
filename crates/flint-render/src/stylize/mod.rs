@@ -154,8 +154,10 @@ mod blend;
 register_styles!(
     // Kuwahara stood here (index 0) until #1957 made it the `kuwahara`
     // package's: it keeps that place as its `default_order`, and the three
-    // after it carry theirs (1, 2, 3), so no chain moves
-    watercolor, ascii, pencil,
+    // after it carry theirs (1, 2, 3), so no chain moves. Watercolor (1)
+    // stood here until #1973 made it the `watercolor` package's, with its
+    // `watercolor_style` component and its look
+    ascii, pencil,
     // The palette style (index 4) and display bloom (5) stood here until
     // #1916 made them the `palette-style` and `display-bloom` packages'
     // (#1966): each keeps that place as its `default_order`
@@ -432,10 +434,10 @@ mod tests {
             assert!(a.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{a}");
             assert!(!names[i + 1..].contains(a), "{a} registered twice");
         }
-        assert!(names.contains(&"watercolor"));
-        // Invert (#1915), palette, contour and Kuwahara (#1916) are their
-        // packages': the kernel registers none of them
-        for gone in ["invert", "palette", "contour", "kuwahara"] {
+        assert!(names.contains(&"ascii"));
+        // Invert (#1915), palette, contour, Kuwahara and watercolor (#1916)
+        // are their packages': the kernel registers none of them
+        for gone in ["invert", "palette", "contour", "kuwahara", "watercolor"] {
             assert!(!names.contains(&gone), "{gone}");
         }
     }
@@ -721,15 +723,20 @@ mod tests {
 
     #[test]
     fn order_keys_rearrange_a_stage_and_default_to_registration() {
-        // A style a package brings at the place it had as a built-in
-        // (invert's 6, #1915), and the test style as a game's (rank 15)
+        // Styles a package brings at the places they had as built-ins
+        // (watercolor's 1, #1973, and invert's 6, #1915), and the test
+        // style as a game's (rank 15)
+        static WASH: StyleDescriptor =
+            StyleDescriptor::new("utest_wash", "W", StyleStage::Display, never_built)
+                .default_order(1.0);
         static NEGATIVE: StyleDescriptor =
             StyleDescriptor::new("utest_negative", "N", StyleStage::Display, never_built)
                 .default_order(6.0);
         let mut registry = with_swatch();
+        registry.register_from("utest_pkg", &WASH).unwrap();
         registry.register_from("utest_pkg", &NEGATIVE).unwrap();
         let shown = [
-            "watercolor",
+            "utest_wash",
             "ascii",
             "pencil",
             "utest_negative",
@@ -748,7 +755,7 @@ mod tests {
         assert_eq!(
             names(&config),
             [
-                "watercolor",
+                "utest_wash",
                 "ascii",
                 "pencil",
                 "utest_negative",
@@ -767,8 +774,9 @@ mod tests {
             chain,
             [
                 // The reality styles ran first here until #1971 made them the
-                // reality package's (`default_order` 0.5 still)
-                "watercolor",
+                // reality package's (`default_order` 0.5 still), and
+                // watercolor next until #1973 made it the watercolor
+                // package's (`default_order` 1 still)
                 "ascii",
                 "pencil",
                 "mask_view",
@@ -778,24 +786,25 @@ mod tests {
         // Palette (#1916) and display bloom (#1966) are their packages'
         assert!(!is_builtin("palette"), "the palette-style package's");
         assert!(!is_builtin("display_bloom"), "the display-bloom package's");
-        // Watercolor, ASCII and pencil keep the places they had behind
-        // Kuwahara (#1957)
-        for (name, order) in [("watercolor", 1.0), ("ascii", 2.0), ("pencil", 3.0)] {
+        // ASCII and pencil keep the places they had behind Kuwahara (#1957)
+        // and watercolor (#1973)
+        for (name, order) in [("ascii", 2.0), ("pencil", 3.0)] {
             assert_eq!(builtin(name).unwrap().default_order, Some(order), "{name}");
         }
-        // The ranks the registry gives: a built-in its index, a package's
-        // style none of the game's, a game style 15 on
-        assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 1);
+        // The ranks the registry gives: a built-in its index (ASCII is the
+        // first since #1973), a package's style none of the game's, a game
+        // style 15 on
+        assert_eq!(registry.rank(registry.index_of("ascii").unwrap()), 0);
         assert_eq!(
             registry.rank(registry.index_of("style_swatch").unwrap()),
             OPEN_RANK
         );
         assert_eq!(registry.package_of("utest_negative"), Some("utest_pkg"));
 
-        // Watercolor over ASCII, from the scene's syntax
+        // The package's wash over ASCII, from the scene's syntax
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
             r#"
-            [watercolor]
+            [utest_wash]
             order = 10
             [ascii]
             order = 2.5
@@ -807,7 +816,7 @@ mod tests {
         .unwrap();
         let (styles, warnings) = StyleSettings::from_tables(&tables, &registry);
         assert_eq!(warnings, vec!["styles.style_swatch.order must be a number"]);
-        assert_eq!(styles.order("watercolor"), Some(10.0));
+        assert_eq!(styles.order("utest_wash"), Some(10.0));
         config.styles = styles;
         assert_eq!(
             names(&config),
@@ -815,7 +824,7 @@ mod tests {
                 "ascii",
                 "pencil",
                 "utest_negative",
-                "watercolor",
+                "utest_wash",
                 "style_swatch"
             ]
         );
@@ -827,23 +836,32 @@ mod tests {
                 "ascii",
                 "pencil",
                 "utest_negative",
-                "watercolor",
+                "utest_wash",
                 "style_swatch"
             ]
         );
         // Defaults puts it back
-        config.styles.reset("watercolor");
+        config.styles.reset("utest_wash");
         config.styles.set_order("ascii", None);
         assert_eq!(
             names(&config),
             [
-                "watercolor",
+                "utest_wash",
                 "ascii",
                 "pencil",
                 "utest_negative",
                 "style_swatch"
             ]
         );
+        // A tie between a package's style and a built-in keeps the places
+        // they'd have unordered (#1973): the wash (1) before ASCII (2),
+        // though it registered after, as watercolor ran before ASCII as a
+        // built-in
+        config.styles.set_order("utest_wash", Some(2.5));
+        config.styles.set_order("ascii", Some(2.5));
+        assert_eq!(names(&config)[..2], ["utest_wash", "ascii"]);
+        config.styles.reset("utest_wash");
+        config.styles.set_order("ascii", None);
         // Ordering a style it has no table for doesn't switch it on
         config.styles.set_order("pencil", Some(0.0));
         assert!(!config.styles.is_enabled("pencil"));
@@ -852,16 +870,16 @@ mod tests {
 
     #[test]
     fn style_toml_keeps_the_order() {
-        let watercolor = builtin("watercolor").unwrap();
+        let pencil = builtin("pencil").unwrap();
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("watercolor", true);
-        config.styles.set_order("watercolor", Some(5.0));
+        config.styles.set_enabled("pencil", true);
+        config.styles.set_order("pencil", Some(5.0));
         assert_eq!(
-            style_toml(watercolor, &config),
-            "[post_process.styles.watercolor]\norder = 5\n"
+            style_toml(pencil, &config),
+            "[post_process.styles.pencil]\norder = 5\n"
         );
-        config.styles.set_order("watercolor", Some(0.5));
-        assert!(style_toml(watercolor, &config).contains("order = 0.5\n"));
+        config.styles.set_order("pencil", Some(0.5));
+        assert!(style_toml(pencil, &config).contains("order = 0.5\n"));
     }
 
     #[test]
@@ -1012,7 +1030,7 @@ mod tests {
     #[test]
     fn a_whole_frame_style_follows_the_tear_by_its_table() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[watercolor]\nblend_source = \"torn\"\n",
+            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[pencil]\nblend_source = \"torn\"\n",
         )
         .unwrap();
         let (settings, warnings) =
@@ -1021,7 +1039,7 @@ mod tests {
         assert!(!settings.follows_tear("hdr_swatch"));
         assert_eq!(
             warnings,
-            ["styles.watercolor.blend_source must be \"own\" or \"tear\""]
+            ["styles.pencil.blend_source must be \"own\" or \"tear\""]
         );
 
         let mut config = PostProcessConfig {

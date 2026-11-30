@@ -499,6 +499,61 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1973, family 6 of 8): watercolor is the `watercolor`
+package's.** `packages/watercolor/` (standard tier, crate
+`flint-watercolor`) holds the style's descriptor and pass (`style.rs`), its
+two shaders, its component and its look. The first package with a
+per-entity component (decision 3):
+
+- **The component** `watercolor_style` left the engine manifest's
+  `[provides] components` for the package's, and
+  `schemas/components/watercolor_style.toml` moved to the package's
+  `schemas/components/`, which the schema resolver brings after the
+  engine's as it brings every package's. The kernel's
+  `built_in_style_schemas_carry_their_params_ranges` and
+  `the_asset_fields_name_the_built_ins_their_loaders_take` stopped naming
+  it. The crate's `tests/schema.rs` holds its schema to its descriptor
+  (ranges, colours, blend, the paper's `Papers` kind and `none`).
+- **The variant table and paper images** stay the frame's (decision 1).
+  The package reads `variant_table::{VariantTable, storage_entry,
+  report_drop}` and `images::{ImageStack, image_stack_entry,
+  paper_choices, NO_IMAGE}`, all public already.
+- **Shaders**: the paint pass is `CORE`, `STYLE_IMAGE_LAYER`, `NOISE`,
+  `MASK_READ`, `MASK_SLOT`, its own `watercolor.wgsl` and `STYLE_IMAGE`,
+  in the built-in's order; the wash is its own file alone.
+- **Its look** `watercolor` left `look.rs`'s `BUILTIN` for
+  `packages/watercolor/styles/`, registered with `Registry::look`.
+- **Ranks**: it keeps `default_order(1.0)`. A tie needed more than the
+  rank: two styles a scene gives one `order` kept registration order,
+  and a package's style registers after the kernel's, so watercolor at
+  `order = 2` ran after pencil at `order = 2` once it left (and palette,
+  display bloom and Kuwahara had flipped the same way since their moves).
+  The chain now sorts by `(order, unordered_place)`
+  (`stylize::by_chain_key`: the `default_order`, else the rank), so a tie
+  keeps the built-in order. `order_keys_rearrange_a_stage...` holds it
+  with a package style at watercolor's place.
+- **`flint check` reads the project's `[packages]` for its styles**:
+  `check::Memo::styles_for` built its registry from every package's styles,
+  so a left-out package's component got a schema from its descriptor and
+  an entity carrying it passed. It is `base_styles_for(scene_dir)` now, as
+  the player's and `flint render`'s are, so the entity is `unlisted-package`.
+- **The kernel's tests**: the order test's watercolor is a toy package
+  style at its place; the toml-order and tear tests use pencil; the look
+  tests use graphite and charcoal. flint-render's scissor and variant-table
+  GPU tests and flint-widgets' chain-line and blend-slider tests take
+  flint-watercolor as a dev-dependency.
+- **Goldens**: `watercolor`, `watercolor-paper-image` and `look-watercolor`
+  from the rig's list to `watercolor-with-rig`; `watercolor-entities` and
+  `watercolor-papers` from grass's to `watercolor-with-grass` (`with =
+  ["grass", "rig"]`); `watercolor-kuwahara` from Kuwahara's to
+  `watercolor-with-kuwahara` (`with = ["kuwahara", "rig"]`), byte for
+  byte with their `.warp.png`s.
+- **Names**: none. `watercolor` names nothing that stays in flint-render.
+- **2d template**: `watercolor = false` (fifteen lines).
+- **Not done**: a look a left-out package ships is still found (package
+  looks are installed for every run), so `flint check` names its table's
+  style but not the look; the player's line names the look.
+
 **As built (#1971, family 5 of 8): the reality styles are the `reality`
 package's.** `packages/reality/` (standard tier, crate `flint-reality`)
 holds the five styles (`matrix`, `blood`, `drunk`, `tron`, `underwater`),

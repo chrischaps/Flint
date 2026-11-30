@@ -24,6 +24,11 @@ egui = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 
+[dev-dependencies]
+# The chain line's and blend slider's tests draw watercolor, the watercolor
+# package's since #1973
+flint-watercolor = { workspace = true }
+
 # egui frames go through run_headless_frame in tests; the list is the
 # workspace clippy.toml (#944), denied workspace-wide (#979).
 [lints]

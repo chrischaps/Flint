@@ -1468,7 +1468,12 @@ mod tests {
         // Pencil, a display style the kernel keeps (display bloom, which
         // stood here, is its package's since #1966)
         pp.styles.set_enabled("pencil", true);
-        let styles = StyleRegistry::new();
+        // Watercolor is its package's since #1973, registered as every host
+        // registers it
+        let mut styles = StyleRegistry::new();
+        styles
+            .register_from(flint_watercolor::PACKAGE_NAME, &flint_watercolor::STYLE)
+            .unwrap();
         let names = |pp: &PostProcessConfig| -> Vec<&str> {
             chain_of(StyleStage::Display, pp, &styles)
                 .iter()
@@ -1753,8 +1758,9 @@ mod tests {
     fn the_blend_slider_fades_the_style_and_resets_to_1() {
         let ctx = egui::Context::default();
         let mut editor = StylesEditor::default();
-        // Watercolor: a built-in still (Kuwahara is its package's since #1957)
-        let style = stylize::builtin("watercolor").unwrap();
+        // Watercolor, the watercolor package's since #1973 (Kuwahara, which
+        // stood here, is its package's since #1957)
+        let style = &flint_watercolor::STYLE;
         let mut authored = StyleSettings::default();
         authored.set_enabled("watercolor", true);
         let mut pp = PostProcessConfig {

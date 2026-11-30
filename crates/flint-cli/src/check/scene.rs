@@ -133,7 +133,13 @@ impl Memo {
             .entry(scene_dir.to_path_buf())
             .or_insert_with(|| {
                 let scope = flint_core::project::AssetScope::for_dir(scene_dir);
-                let (styles, messages) = crate::base_styles().for_scene(&scope);
+                // The project's `[packages]` decides the base, as the
+                // player's and `flint render`'s (#1973): a style package it
+                // leaves out brings no style, so its component (watercolor's
+                // `watercolor_style`) gets no schema from the descriptor and
+                // an entity carrying it is `unlisted-package`
+                let base = crate::base_styles_for(Some(scene_dir));
+                let (styles, messages) = base.for_scene(&scope);
                 (styles, Some(messages))
             })
             .0

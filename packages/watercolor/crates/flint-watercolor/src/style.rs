@@ -61,17 +61,59 @@
 //! brush pools, watercolor then paints those pools on paper. Neither needs
 //! the other, and they share nothing (Kuwahara's structure tensor is an
 //! HDR-stage intermediate; the wash is the only smoothing watercolor does).
+//!
+//! ## A package of its own
+//!
+//! Since #1973 (ADR 0143) the style is the watercolor package's: its
+//! shaders are the frame's public prelude and its own two files
+//! ([`Wgsl::compose`]), its variant table and paper images are the frame's
+//! (`variant_table`, `images`), and it keeps the chain place it had as a
+//! built-in ([`ORDER`]). Its component, `watercolor_style`, is the
+//! package's too (`packages/watercolor/schemas/components/`).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-use super::images::{ImageStack, ImageUse, LayerInfo, StackedImages, MAX_LAYERS};
-use super::kit;
-use super::variant_table::{report_drop, storage_entry, VariantTable};
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam,
-    StylePass, StyleStage,
-};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::stylize::images::{
+    self, ImageStack, ImageUse, LayerInfo, StackedImages, MAX_LAYERS,
+};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::variant_table::{report_drop, storage_entry, VariantTable};
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam, StylePass,
+    StyleStage,
+};
 use std::sync::{Arc, Mutex};
+
+/// The package's name, as its manifest's `[package] name`: the style's
+/// own.
+pub const PACKAGE_NAME: &str = "watercolor";
+
+/// The component an entity paints itself with (#266), the package's
+/// schema's (`schemas/components/watercolor_style.toml`).
+pub const COMPONENT: &str = "watercolor_style";
+
+/// Where it ran in the display chain as a built-in: registration index 1.
+/// A scene's `order` counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 1.0;
+
+/// Its look (#279), registered with the style (`Registry::look`).
+pub const LOOK: (&str, &str) = (
+    "watercolor",
+    include_str!("../../../styles/watercolor.look.toml"),
+);
+
+/// Its own WGSL: the paint pass and the wash.
+const PAINT: Piece = Piece::own(
+    PACKAGE_NAME,
+    "watercolor.wgsl",
+    include_str!("watercolor.wgsl"),
+);
+const WASH: Piece = Piece::own(
+    PACKAGE_NAME,
+    "watercolor_wash.wgsl",
+    include_str!("watercolor_wash.wgsl"),
+);
 
 /// A row's flag: leave these pixels alone (an opt-out variant).
 const PASS_THROUGH: u32 = 1;
@@ -130,20 +172,21 @@ const OPTIONS: &[StyleOption] = &[
     StyleOption::new("scope", "screen", SCOPES)
         .label("Scope")
         .help("screen: the table paints the whole frame; entities: it is only the preset for watercolor_style entities"),
-    StyleOption::new("paper_image", super::images::NO_IMAGE, &[])
-        .discovered(super::images::paper_choices)
+    StyleOption::new("paper_image", images::NO_IMAGE, &[])
+        .discovered(images::paper_choices)
         .label("Paper image")
         .help("A scanned paper (papers/<name>.png), a texel every grain_scale points: its relief is the grain, its hue tints the paper; none = procedural"),
 ];
 
-pub(super) static STYLE: StyleDescriptor =
-    StyleDescriptor::new("watercolor", "Watercolor", StyleStage::Display, create)
+/// The watercolor style (`--style watercolor`, `[post_process.styles.watercolor]`,
+/// a `watercolor_style` entity).
+pub static STYLE: StyleDescriptor =
+    StyleDescriptor::new(PACKAGE_NAME, "Watercolor", StyleStage::Display, create)
         .params(PARAMS)
         .options(OPTIONS)
-        .component("watercolor_style")
-        // Its chain place since it was registered, kept as Kuwahara before
-        // it left the kernel (#1957, ADR 0143 decision 4)
-        .default_order(1.0);
+        .component(COMPONENT)
+        // Its chain place as a built-in (ADR 0143 decision 4)
+        .default_order(ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     Box::new(Watercolor::new(d))
@@ -220,7 +263,7 @@ struct Watercolor {
 }
 
 impl Watercolor {
-    fn new(d: &super::StyleDevice) -> Self {
+    fn new(d: &StyleDevice) -> Self {
         let device = d.device;
         let uniform_bgl = kit::uniform_layout(device, "Watercolor Uniform BGL");
         let paint_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -265,15 +308,12 @@ impl Watercolor {
                     },
                     count: None,
                 },
-                super::images::image_stack_entry(2),
+                images::image_stack_entry(2),
             ],
         });
-        let module = kit::shader(device, "Watercolor Shader", PAINT_SHADER);
-        let wash_module = kit::shader(
-            device,
-            "Watercolor Wash Shader",
-            kit::wgsl!("watercolor_wash.wgsl"),
-        );
+        let [paint, wash] = shaders();
+        let module = kit::shader(device, "Watercolor Shader", paint);
+        let wash_module = kit::shader(device, "Watercolor Wash Shader", wash);
         // A one-texel mask of id 0, bound while no entity asks
         let no_mask = device.create_texture_counted(&wgpu::TextureDescriptor {
             label: Some("Watercolor No Mask"),
@@ -285,7 +325,7 @@ impl Watercolor {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: crate::style_mask::STYLE_MASK_FORMAT,
+            format: flint_render::style_mask::STYLE_MASK_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -341,39 +381,50 @@ impl Watercolor {
         let mask = frame.mask.filter(|_| with_mask);
         let key = mask.is_some() as u64 | paper.generation << 1;
         frame.depth_bind("Watercolor Entity BG", key, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Watercolor Entity BG"),
-                layout: &self.entity_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(
-                            mask.unwrap_or(&self.no_mask_view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(frame.depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&paper.view),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Watercolor Entity BG"),
+                    layout: &self.entity_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                mask.unwrap_or(&self.no_mask_view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(frame.depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&paper.view),
+                        },
+                    ],
+                })
         })
     }
 }
 
-const PAINT_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "style_image_layer.wgsl",
-    "noise.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "watercolor.wgsl",
-    "style_image.wgsl"
-);
+/// The two shaders, in the built-in's order and bytes: the paint pass
+/// (`prelude_core.wgsl`, `style_image_layer.wgsl`, `noise.wgsl`,
+/// `mask_read.wgsl`, `mask_slot.wgsl`, `watercolor.wgsl`,
+/// `style_image.wgsl`) and the wash.
+pub fn shaders() -> [Wgsl; 2] {
+    [
+        Wgsl::compose(&[
+            prelude::CORE,
+            prelude::STYLE_IMAGE_LAYER,
+            prelude::NOISE,
+            prelude::MASK_READ,
+            prelude::MASK_SLOT,
+            PAINT,
+            prelude::STYLE_IMAGE,
+        ]),
+        Wgsl::compose(&[WASH]),
+    ]
+}
 
 /// A row from a settings source: the scene's (`param` = the frame's) or a
 /// variant's. Its `image` layer is set later, once the frame's papers
@@ -416,18 +467,20 @@ impl Watercolor {
         table.upload(frame.device, frame.queue, rows, slots);
         let [rows, slots] = table.entries(1);
         frame.bind("Watercolor Uniform BG", table.generation(), || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Watercolor Uniform BG"),
-                layout: &self.paint_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniforms.as_entire_binding(),
-                    },
-                    rows,
-                    slots,
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Watercolor Uniform BG"),
+                    layout: &self.paint_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.uniforms.as_entire_binding(),
+                        },
+                        rows,
+                        slots,
+                    ],
+                })
         })
     }
 }
@@ -492,7 +545,9 @@ impl StylePass for Watercolor {
                 radius,
                 _pad: [0.0; 3],
             };
-            frame.queue.write_buffer_counted(buffer, 0, bytemuck::bytes_of(&u));
+            frame
+                .queue
+                .write_buffer_counted(buffer, 0, bytemuck::bytes_of(&u));
         }
         // Per entity (#538), each pass runs only where what follows reads
         // it: the paint inside its entities' rect, the wash inside the
@@ -549,8 +604,7 @@ impl StylePass for Watercolor {
             .queue
             .write_buffer_counted(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let paint_bind = self.paint_bind(frame, &rows, &slots);
-        let input_bind =
-            frame.sampled_input("Watercolor Paint Input BG", &self.sampled_bgl, input);
+        let input_bind = frame.sampled_input("Watercolor Paint Input BG", &self.sampled_bgl, input);
         kit::scissored_pass_around(
             encoder,
             "Watercolor Pass",
@@ -616,8 +670,17 @@ mod tests {
 
     #[test]
     fn the_paint_shader_validates_and_its_uniforms_match_rust() {
-        let module = naga::front::wgsl::parse_str(PAINT_SHADER.text)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(PAINT_SHADER.text)));
+        let [paint, wash] = shaders();
+        let wash = naga::front::wgsl::parse_str(wash.text)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(wash.text)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&wash)
+        .expect("watercolor wash validates");
+        let module = naga::front::wgsl::parse_str(paint.text)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(paint.text)));
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::default(),
@@ -635,9 +698,9 @@ mod tests {
 
     #[test]
     fn rows_read_the_scene_then_the_variant() {
-        let mut config = crate::postprocess::PostProcessConfig::default();
+        let mut config = flint_render::postprocess::PostProcessConfig::default();
         config.styles.set_param("watercolor", "edge", 2.0);
-        let mut v = crate::style_mask::StyleVariant::plain("watercolor");
+        let mut v = flint_render::style_mask::StyleVariant::plain("watercolor");
         v.params.insert("paper_r".into(), 0.5);
         let r = row(|n| v.param(&STYLE, &config, n), false);
         assert_eq!(r.edge, 2.0, "the scene's table");
@@ -652,7 +715,7 @@ mod tests {
     /// radii; each rounded out and grown for the filter.
     #[test]
     fn each_pass_reaches_as_far_as_what_reads_it() {
-        let config = crate::postprocess::PostProcessConfig::default();
+        let config = flint_render::postprocess::PostProcessConfig::default();
         let with = |wobble: f32| {
             let mut r = row(|n| STYLE.param(&config, n), false);
             r.wobble = wobble;
@@ -676,8 +739,8 @@ mod tests {
     #[test]
     fn a_paper_triple_fills_the_paper_channels() {
         let table: toml::Table = toml::from_str("paper = [0.9, 0.8, 0.7]\nwobble = 3").unwrap();
-        let mut v = crate::style_mask::StyleVariant::plain("watercolor");
-        crate::style_mask::read_overrides(&STYLE, &table, &mut v);
+        let mut v = flint_render::style_mask::StyleVariant::plain("watercolor");
+        flint_render::style_mask::read_overrides(&STYLE, &table, &mut v);
         assert_eq!(v.params.get("paper_g"), Some(&0.8));
         assert_eq!(v.params.get("wobble"), Some(&3.0));
     }

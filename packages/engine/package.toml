@@ -37,7 +37,8 @@ components = [
     "interactable", "camera_tuning", "spline", "spline_mesh",
     "motion_hold",
     # stylize
-    "ascii_style", "pencil_style", "watercolor_style", "style_mask",
+    # (watercolor_style is the watercolor package's since #1973)
+    "ascii_style", "pencil_style", "style_mask",
 ]
 archetypes = [
     # kernel

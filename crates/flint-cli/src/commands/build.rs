@@ -1360,7 +1360,8 @@ mod tests {
                 "rig",
                 "sprite",
                 "terrain",
-                "vehicle"
+                "vehicle",
+                "watercolor"
             ]
         );
         let mut cli = plan.cli.packages.clone();
@@ -1392,7 +1393,8 @@ mod tests {
                 "rig",
                 "sprite",
                 "terrain",
-                "vehicle"
+                "vehicle",
+                "watercolor"
             ]
         );
         assert!(plan.split.is_none());

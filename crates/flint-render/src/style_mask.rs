@@ -2484,7 +2484,9 @@ mod tests {
             assert_eq!(range(BLEND_FIELD), Some(blend), "{component}.blend");
             checked.push(component);
         }
-        for c in ["ascii_style", "pencil_style", "watercolor_style"] {
+        // watercolor_style is the watercolor package's since #1973, held to
+        // its descriptor by that crate's `tests/schema.rs`
+        for c in ["ascii_style", "pencil_style"] {
             assert!(checked.contains(&c), "{c} checked: {checked:?}");
         }
     }
@@ -2508,7 +2510,8 @@ mod tests {
             .unwrap();
         let none = [crate::stylize::images::NO_IMAGE];
         let glyphs = [crate::glyph_atlas::BUILTIN_SET];
-        let fields: [(&str, &str, &[AssetKind], &[&str]); 6] = [
+        // watercolor_style's paper is its package's test since #1973
+        let fields: [(&str, &str, &[AssetKind], &[&str]); 5] = [
             (
                 "ascii_style",
                 "palette",
@@ -2518,12 +2521,6 @@ mod tests {
             ("ascii_style", "font", &[AssetKind::GlyphSets], &glyphs),
             ("pencil_style", "paper_image", &[AssetKind::Papers], &none),
             ("pencil_style", "stroke_image", &[AssetKind::Strokes], &none),
-            (
-                "watercolor_style",
-                "paper_image",
-                &[AssetKind::Papers],
-                &none,
-            ),
             (
                 "ui_text",
                 "font",
@@ -2547,14 +2544,14 @@ mod tests {
         }
         // Each image option's no-file name is the one the schema lists
         let mut images = 0;
-        for style in ["pencil", "watercolor"] {
+        for style in ["pencil"] {
             let d = crate::stylize::builtin(style).unwrap();
             for option in d.options.iter().filter(|o| o.name.ends_with("_image")) {
                 assert_eq!(option.default, crate::stylize::images::NO_IMAGE);
                 images += 1;
             }
         }
-        assert_eq!(images, 3, "pencil's paper and strokes, watercolor's paper");
+        assert_eq!(images, 2, "pencil's paper and strokes");
     }
 
     #[test]

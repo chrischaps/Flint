@@ -1,0 +1,49 @@
+# Watercolor (#272; a package since #1973, epic #1909, ADR 0143): the
+# picture as transparent pigment on paper (washes that bleed, wobbling
+# borders, pigment pooled at edges and settled into the paper's grain), its
+# per-entity component `watercolor_style` and its look `watercolor`. A
+# standard package, on unless a game writes `watercolor = false`, and then
+# the game links no watercolor pipeline, its scenes'
+# `[post_process.styles.watercolor]` and `watercolor_style` entities draw
+# unpainted, and the `watercolor` look is gone.
+#
+# Its crate is in this folder: crates/flint-watercolor. Its style
+# (`flint_watercolor::STYLE`) is a value the style frame draws (ADR 0141
+# section 15): no render feature and no subsystem. Its shaders are the
+# frame's public prelude and its own two files, it reads the frame's
+# variant table and paper images (ADR 0143 decision 1), and it keeps the
+# chain place it had as a built-in (`default_order(1.0)`), so a scene's
+# `order` means what it did.
+#
+# Its component is the first a style package gives (ADR 0143 decision 3):
+# `schemas/components/watercolor_style.toml` here, made from the descriptor
+# at run time too (`component_schema`), and held to it by the crate's
+# `tests/schema.rs`. Its look is `styles/watercolor.look.toml` here,
+# registered with `Registry::look`.
+
+[package]
+name = "watercolor"
+version = "0.1.0"
+tier = "standard"
+summary = "The watercolor style: washes on paper, per entity with watercolor_style, and its look"
+engine = "^0.1"
+
+[build]
+features = ["watercolor"]
+
+[rust]
+player = "flint-watercolor"
+
+[provides]
+crates = ["flint-watercolor"]
+components = ["watercolor_style"]
+# A scene's `[post_process.styles.watercolor]` table is a field of the
+# kernel's `post_process` table that this package gives its meaning: `flint
+# package used` names watercolor for it, and `flint check` says
+# `unlisted-package` when [packages] leaves it out
+fields = ["post_process.styles.watercolor"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that paints with it hears once that it draws unpainted.
+[without]
+does = "draws unpainted"
