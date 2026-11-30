@@ -268,6 +268,9 @@ flint-contour = { path = "packages/contour/crates/flint-contour", default-featur
 # The kuwahara package (#1957, ADR 0143): the Kuwahara style and its look
 # ink_wash; `player` registers both
 flint-kuwahara = { path = "packages/kuwahara/crates/flint-kuwahara", default-features = false }
+# The display-bloom package (#1966, ADR 0143): the display bloom style, the
+# first package style with a mip chain of its own; `player` registers it
+flint-display-bloom = { path = "packages/display-bloom/crates/flint-display-bloom", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

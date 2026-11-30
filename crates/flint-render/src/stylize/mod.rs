@@ -156,18 +156,14 @@ register_styles!(
     // Kuwahara stood here (index 0) until #1957 made it the `kuwahara`
     // package's: it keeps that place as its `default_order`, and the three
     // after it carry theirs (1, 2, 3), so no chain moves
-    watercolor,
-    ascii,
-    pencil,
-    // The palette style stood here (index 4) until #1916 made it the
-    // `palette-style` package's: it keeps that place as its
-    // `default_order`, and display bloom after it carries its own (5)
-    display_bloom,
+    watercolor, ascii, pencil,
+    // The palette style (index 4) and display bloom (5) stood here until
+    // #1916 made them the `palette-style` and `display-bloom` packages'
+    // (#1966): each keeps that place as its `default_order`
     // Invert stood here (index 6) until #1915 made it the `invert`
     // package's: it keeps that place as its `default_order`, and the
     // styles after it carry theirs (7, 8, 9), so no chain moves
-    mask_view,
-    edges_view,
+    mask_view, edges_view,
     // Contour stood here (index 9) until #1916 made it the `contour`
     // package's: it keeps that place as its `default_order`, last of the
     // HDR chain, so the ink still goes over Kuwahara's paint (#599).
@@ -177,11 +173,7 @@ register_styles!(
     // counts against) moves, and each placed by `default_order` first of
     // the display chain, where the composite drew them: a prop's ASCII or
     // pencil reads the code, the blood or the wire world they made
-    matrix,
-    blood,
-    drunk,
-    tron,
-    underwater
+    matrix, blood, drunk, tron, underwater
 );
 
 /// The styles compiled into the engine, in their default chain order. A
@@ -785,14 +777,13 @@ mod tests {
                 "watercolor",
                 "ascii",
                 "pencil",
-                "display_bloom",
                 "mask_view",
                 "edges_view",
             ]
         );
-        // Display bloom keeps the place it had behind palette (#1916)
-        assert_eq!(builtin("display_bloom").unwrap().default_order, Some(5.0));
+        // Palette (#1916) and display bloom (#1966) are their packages'
         assert!(!is_builtin("palette"), "the palette-style package's");
+        assert!(!is_builtin("display_bloom"), "the display-bloom package's");
         // Watercolor, ASCII and pencil keep the places they had behind
         // Kuwahara (#1957)
         for (name, order) in [("watercolor", 1.0), ("ascii", 2.0), ("pencil", 3.0)] {

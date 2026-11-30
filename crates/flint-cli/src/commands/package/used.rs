@@ -620,6 +620,7 @@ mod tests {
             [
                 "animation",
                 "audio",
+                "display-bloom",
                 "flipbook",
                 "grass",
                 "invert",
@@ -649,6 +650,7 @@ mod tests {
                 "animation",
                 "audio",
                 "contour",
+                "display-bloom",
                 "first-person",
                 "flipbook",
                 "grass",
@@ -707,6 +709,7 @@ mod tests {
             [
                 "animation",
                 "contour",
+                "display-bloom",
                 "first-person",
                 "flipbook",
                 "grass",

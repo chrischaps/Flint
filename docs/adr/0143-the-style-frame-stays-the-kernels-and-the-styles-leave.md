@@ -499,6 +499,44 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1966, family 4 of 8): display bloom is the `display-bloom`
+package's.** `packages/display-bloom/` (standard tier, crate
+`flint-display-bloom`) holds the style's descriptor, pass and
+`display_bloom.wgsl`. The style is still `display_bloom`; only
+`[packages]` says `display-bloom`. It is the first package style that
+keeps a chain of targets at sizes of its own: its mips are
+`StyleFrame::target_sized` in the frame's `StyleTargets`, which a package
+reaches as a built-in did.
+
+- **The kit**: the pass called `postprocess::fullscreen_pass` (crate
+  private) to draw its up steps and composite over their targets;
+  `kit::fullscreen_pass_over` is that call without the clear, beside
+  `kit::fullscreen_pass`, so the bytes are the same.
+- **Ranks**: display bloom keeps `default_order(5.0)` (it carried it since
+  #1916); nothing after it needed one.
+- **The kernel's tests**: the chain-order test and `style_mask`'s
+  draw-over-entities list drop it; flint-widgets' chain-line test uses
+  pencil. It had no GPU test in `tests/stylize.rs`; the crate's unit tests
+  validate its shader and keep its levels, mip sizes and slots.
+- **Goldens**: `display-bloom` moved from the rig's list to
+  `packages/display-bloom/goldens/display-bloom-with-rig.goldens.toml`
+  (pbr_test draws the YBot), byte for byte.
+- **Names**: none. Rule 4 reads `display-bloom` as `display` then `bloom`,
+  which no name left in flint-render runs together, and the string rule
+  reads the style's `"display_bloom"` as no package's name.
+- **2d template**: `display-bloom = false` (thirteen lines).
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  base commit's binary on the base commit's tree, then this branch's on
+  its own: 147 cases pass on both, **312 of 312 render files
+  SHA-identical**, the same 88 pipelines built; `terrain-forest` and
+  `terrain-lod-seams` drift identically on both sides (main's). A flint
+  with no package runs the kernel's 11 cases with drift none and skips
+  display-bloom's list by name. The player with display-bloom alone is 299
+  crates. In a `flint init` project with `display-bloom = false`, a
+  scene's `[post_process.styles.display_bloom]` is
+  `error[unlisted-package] ... is the display-bloom package's`, and
+  `flint playtest` passes saying it `draws no glow`.
+
 **As built (#1957, family 3 of 8): Kuwahara is the `kuwahara` package's.**
 `packages/kuwahara/` (standard tier, crate `flint-kuwahara`) holds the
 style's descriptor, pass and three shaders, and its look `ink_wash`

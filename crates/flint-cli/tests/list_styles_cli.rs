@@ -105,16 +105,22 @@ fn json_parses_and_has_ranges() {
     assert_eq!(palette["source"], "package");
     assert_eq!(palette["package"], "palette-style");
     assert_eq!(palette["options"][0]["name"], "palette");
-    // Contour and Kuwahara are their own packages' since #1916
-    for name in ["contour", "kuwahara"] {
+    // Contour, Kuwahara and display bloom are their own packages' since #1916
+    for (name, package) in [
+        ("contour", "contour"),
+        ("kuwahara", "kuwahara"),
+        ("display_bloom", "display-bloom"),
+    ] {
         let s = style(name);
         assert_eq!(s["source"], "package", "{name}");
-        assert_eq!(s["package"], name);
+        assert_eq!(s["package"], package);
     }
     assert!(styles
         .iter()
-        .filter(|s| !["invert", "palette", "contour", "kuwahara"]
-            .contains(&s["name"].as_str().unwrap_or("")))
+        .filter(
+            |s| !["invert", "palette", "contour", "kuwahara", "display_bloom"]
+                .contains(&s["name"].as_str().unwrap_or(""))
+        )
         .all(|s| s["source"] == "builtin"));
 }
 

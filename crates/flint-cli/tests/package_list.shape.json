@@ -33,6 +33,7 @@
     ["audio", "standard"],
     ["contour", "standard"],
     ["debug-hud", "standard"],
+    ["display-bloom", "standard"],
     ["first-person", "standard"],
     ["flipbook", "standard"],
     ["grass", "standard"],

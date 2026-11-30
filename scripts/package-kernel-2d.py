@@ -47,7 +47,7 @@ PLAYTEST = REPO / "tests" / "fixtures" / "packages" / "kernel-2d.playtest.txt"
 # What the 2d template writes itself (ADR 0138 decision 7): out, and in
 TEMPLATE_FALSE = [
     "physics", "first-person", "rig", "particles", "terrain", "grass", "panels", "ocean", "invert",
-    "palette-style", "contour", "kuwahara",
+    "palette-style", "contour", "kuwahara", "display-bloom",
 ]
 TEMPLATE_IN = ["sprite"]
 

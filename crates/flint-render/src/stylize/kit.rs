@@ -429,6 +429,19 @@ pub fn fullscreen_pass(
     );
 }
 
+/// [`fullscreen_pass`] over what `target` already holds (no clear), for a
+/// blended pipeline that adds into it: display bloom's upsample chain and
+/// composite (#1966, a package's since).
+pub fn fullscreen_pass_over(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    crate::postprocess::fullscreen_pass(encoder, label, target, None, pipeline, groups);
+}
+
 /// [`fullscreen_pass`] into several targets at once (a pipeline from
 /// [`fullscreen_pipeline_targets`]), each cleared to black first.
 pub fn fullscreen_pass_targets(

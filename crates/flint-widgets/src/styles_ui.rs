@@ -1465,7 +1465,9 @@ mod tests {
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled("watercolor", true);
         pp.styles.set_enabled("ascii", true);
-        pp.styles.set_enabled("display_bloom", true);
+        // Pencil, a display style the kernel keeps (display bloom, which
+        // stood here, is its package's since #1966)
+        pp.styles.set_enabled("pencil", true);
         let styles = StyleRegistry::new();
         let names = |pp: &PostProcessConfig| -> Vec<&str> {
             chain_of(StyleStage::Display, pp, &styles)
@@ -1473,7 +1475,7 @@ mod tests {
                 .map(|(d, _)| d.name)
                 .collect()
         };
-        assert_eq!(names(&pp), ["watercolor", "ascii", "display_bloom"]);
+        assert_eq!(names(&pp), ["watercolor", "ascii", "pencil"]);
         let text = drawn_text(&mut StylesEditor::default(), &mut pp, None);
         assert!(text.contains(&"Display chain:".to_string()), "{text:?}");
         assert!(!text.iter().any(|t| t == "HDR chain:"), "nothing on in HDR");
@@ -1481,15 +1483,15 @@ mod tests {
         // ASCII before watercolor: the two swap orders
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 1);
-        assert_eq!(names(&pp), ["ascii", "watercolor", "display_bloom"]);
+        assert_eq!(names(&pp), ["ascii", "watercolor", "pencil"]);
         assert_eq!(pp.styles.order("ascii"), Some(1.0));
         assert_eq!(pp.styles.order("watercolor"), Some(2.0));
         // A tie still moves
-        pp.styles.set_order("display_bloom", Some(2.0));
-        assert_eq!(names(&pp), ["ascii", "watercolor", "display_bloom"]);
+        pp.styles.set_order("pencil", Some(2.0));
+        assert_eq!(names(&pp), ["ascii", "watercolor", "pencil"]);
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 2);
-        assert_eq!(names(&pp), ["ascii", "display_bloom", "watercolor"]);
+        assert_eq!(names(&pp), ["ascii", "pencil", "watercolor"]);
     }
 
     /// A scene's `[post_process.styles]` as a fresh load reads it.

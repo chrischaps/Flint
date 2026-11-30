@@ -407,6 +407,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
             { "name": "animation", "line": "animation = false" },
             { "name": "audio", "line": "audio = false" },
             { "name": "contour", "line": "contour = false" },
+            { "name": "display-bloom", "line": "display-bloom = false" },
             { "name": "first-person", "line": "first-person = false" },
             { "name": "flipbook", "line": "flipbook = false" },
             { "name": "grass", "line": "grass = false" },
@@ -449,7 +450,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
         &game,
         "procgen = false\nanimation = false\nflipbook = false\nparticles = false\n\
          rig = false\nterrain = false\ngrass = false\nfirst-person = false\naudio = false\n\
-         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\ncontour = false\nkuwahara = false\n",
+         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\n",
     );
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     assert_eq!(doc["leave_out"], serde_json::json!([]), "{doc:#}");
@@ -457,7 +458,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(o.status.success(), "{}", said(&o));
     assert!(
         stdout(&o).contains(
-            "left out  animation, audio, contour, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
+            "left out  animation, audio, contour, display-bloom, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
              particles, procgen, rig, sprite, terrain, ai, living, music, rhythm, vehicle"
         ),
         "{}",
@@ -509,6 +510,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "audio",
             "contour",
             "debug-hud",
+            "display-bloom",
             "first-person",
             "flipbook",
             "grass",
@@ -537,6 +539,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "audio",
             "contour",
             "debug-hud",
+            "display-bloom",
             "first-person",
             "flipbook",
             "grass",
@@ -571,7 +574,7 @@ fn build_dry_run_names_a_launcher_holding_only_the_listed_package() {
         "procgen = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
          particles = false\nphysics = false\nrig = false\nterrain = false\ngrass = false\n\
          first-person = false\naudio = false\npanels = false\nocean = false\nsprite = false\n\
-         invert = false\npalette-style = false\ncontour = false\nkuwahara = false\n",
+         invert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\n",
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));
