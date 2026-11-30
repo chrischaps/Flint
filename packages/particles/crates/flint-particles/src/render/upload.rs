@@ -144,7 +144,15 @@ impl ParticlesFeature {
             (SOFT_DISC_PREMULTIPLIED_TEXTURE, true),
         ] {
             let data = soft_disc_texels(premultiplied);
-            if let Err(e) = tc.upload_rgba(device, queue, name, n, n, &data, false) {
+            if let Err(e) = tc.upload_rgba(
+                device,
+                queue,
+                name,
+                n,
+                n,
+                &data,
+                flint_render::MapKind::Colour,
+            ) {
                 tracing::warn!("soft disc particle texture upload failed: {e}");
             }
         }

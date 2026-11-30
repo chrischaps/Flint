@@ -60,6 +60,9 @@ pub mod game_core;
 pub mod headless_game;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless_hud;
+// A HUD sprite past egui's default texture side, painted headless (#1838)
+#[cfg(test)]
+mod headless_hud_tests;
 mod hitch;
 #[cfg(test)]
 mod hitch_log_tests;

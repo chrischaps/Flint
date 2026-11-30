@@ -167,7 +167,6 @@ impl SceneRenderer {
             style_aabb: None,
             lod: None,
             double_sided: false,
-            model_mesh: false,
             fade: None,
         }
     }
@@ -296,7 +295,6 @@ impl SceneRenderer {
             style_aabb: None,
             lod: None,
             double_sided: false,
-            model_mesh: false,
             fade: None,
         }
     }

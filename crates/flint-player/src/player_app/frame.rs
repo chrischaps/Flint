@@ -1435,9 +1435,9 @@ impl PlayerApp {
     }
 
     /// What the debug HUD's panels draw in the world this frame (#1559):
-    /// the Ocean Debug panel's CPU/GPU parity probe when its box is ticked
-    /// (#749), a cross pinned to the CPU's wave height ahead of the camera,
-    /// on the clock the renderer's waves run on.
+    /// each panel's own `DebugPanel::world_lines` (#1837), such as the
+    /// ocean package's CPU/GPU parity probe (#749), on the clock the
+    /// renderer's waves run on.
     fn add_panel_world_lines(&mut self) {
         let (Some(hud), Some(panels)) = (
             self.hud.debug.as_mut(),
@@ -1624,7 +1624,7 @@ impl super::game_core::FrameHost for PlayerApp {
         self.hud.world_lines = self.core.script.drain_world_lines();
         // The style field (#859), on_update's shapes and on_draw_ui's
         self.hud.style_field = self.core.script.drain_style_field();
-        // The Ocean Debug panel's parity probe draws with them (#749)
+        // The panels' own lines draw with them (a parity probe, #749, #1837)
         self.add_panel_world_lines();
         // And each package's debug view the run shows (#1770)
         self.add_debug_view_lines();

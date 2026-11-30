@@ -20,7 +20,7 @@ use flint_core::vfs;
 use flint_core::Transform;
 use flint_render::feature::{inverse_transpose, TransformUniforms, Vertex};
 use flint_render::gpu_counts::CountedDevice;
-use flint_render::TextureCache;
+use flint_render::{MapKind, TextureCache};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,7 +47,8 @@ pub enum TerrainSplat<'a> {
     Reserved { width: u32, height: u32 },
 }
 
-/// The texture cache's name for the terrain's splat map.
+/// The texture cache's name for the terrain's splat map, loaded as
+/// [`MapKind::Weights`] (#1835): read linear, held at its edges.
 const SPLAT: &str = "terrain_splat";
 /// The texture cache's names for the four layers the splat map blends.
 const LAYERS: [&str; 4] = [
@@ -326,7 +327,8 @@ impl TerrainRenderer {
             TerrainSplat::None | TerrainSplat::File("") => {}
             TerrainSplat::File(name) => {
                 if let Some(path) = find("terrain splat map", name) {
-                    let _ = tc.load_file(device, queue, &self.names.splat, &path);
+                    let _ =
+                        tc.load_file_as(device, queue, &self.names.splat, &path, MapKind::Weights);
                 }
             }
             TerrainSplat::Pixels {
@@ -335,12 +337,16 @@ impl TerrainRenderer {
                 height,
             } => {
                 let splat = &self.names.splat;
-                if let Err(e) = tc.upload_rgba(device, queue, splat, width, height, rgba, false) {
+                if let Err(e) =
+                    tc.upload_rgba(device, queue, splat, width, height, rgba, MapKind::Weights)
+                {
                     tracing::warn!("terrain splat map: {e}");
                 }
             }
             TerrainSplat::Reserved { width, height } => {
-                if let Err(e) = tc.reserve_rgba(device, &self.names.splat, width, height, false) {
+                if let Err(e) =
+                    tc.reserve_rgba(device, &self.names.splat, width, height, MapKind::Weights)
+                {
                     tracing::warn!("terrain splat map: {e}");
                 }
             }
@@ -406,7 +412,13 @@ impl TerrainRenderer {
         let splat = &self.names.splat;
         tc.remove_texture(splat);
         let _ = tc.upload_rgba(
-            device, queue, splat, splat_res, splat_res, splat_data, false,
+            device,
+            queue,
+            splat,
+            splat_res,
+            splat_res,
+            splat_data,
+            MapKind::Weights,
         );
         for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
             if !layer_path.is_empty() {

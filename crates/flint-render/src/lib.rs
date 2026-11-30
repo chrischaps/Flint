@@ -134,7 +134,9 @@ pub use split_view::SplitView;
 
 pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};
-pub use texture_cache::{memoize_mip_chains, open_image, TextureCache, KEPT_TEXTURE_LABEL};
+pub use texture_cache::{
+    memoize_mip_chains, open_image, MapKind, TextureCache, KEPT_TEXTURE_LABEL,
+};
 pub use trusted_shader::TrustedShader;
 pub use wooze_pipeline::{drift_words, ShallowWoozeDraw, WAVELENGTH_MIN};
 /// How far a world line's ends are pulled toward the eye, as a share of
