@@ -214,6 +214,8 @@ impl SceneRenderer {
             kinds,
             instanced_batches,
             instanced_copies,
+            kept_entities: self.kept_draws.reused,
+            read_entities: self.kept_draws.made,
             shadow_draw_calls,
             shadow_triangles,
             gpu_passes: self

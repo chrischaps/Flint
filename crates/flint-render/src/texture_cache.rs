@@ -103,6 +103,9 @@ pub struct TextureCache {
     pub default_normal: GpuTexture,
     /// 1x1 default metallic-roughness (metallic=0, roughness=0.5)
     pub default_metallic_roughness: GpuTexture,
+    /// Moves with every texture loaded, replaced, aliased or removed
+    /// (#1831): see [`Self::stamp`].
+    stamp: u64,
 }
 
 impl TextureCache {
@@ -136,7 +139,17 @@ impl TextureCache {
             default_white,
             default_normal,
             default_metallic_roughness,
+            stamp: crate::cache_stamp::next(),
         }
+    }
+
+    /// A stamp new to the process, taken each time a texture is loaded,
+    /// replaced, aliased or removed. Two equal readings mean every name
+    /// resolves to the texture it did, so extraction keeps a still
+    /// entity's draws (#1831). Writing a texture's texels in place
+    /// ([`Self::update_rgba`]) keeps it: the views are the same.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     fn create_1x1(
@@ -254,6 +267,7 @@ impl TextureCache {
             ..Default::default()
         });
 
+        self.stamp = crate::cache_stamp::next();
         self.textures.insert(
             name.to_string(),
             GpuTexture {
@@ -364,6 +378,7 @@ impl TextureCache {
             ..Default::default()
         });
 
+        self.stamp = crate::cache_stamp::next();
         self.textures.insert(
             name.to_string(),
             GpuTexture {
@@ -443,6 +458,7 @@ impl TextureCache {
             ..Default::default()
         });
 
+        self.stamp = crate::cache_stamp::next();
         self.textures.insert(
             name.to_string(),
             GpuTexture {
@@ -505,6 +521,7 @@ impl TextureCache {
             address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
+        self.stamp = crate::cache_stamp::next();
         self.textures.insert(
             name.to_string(),
             GpuTexture {
@@ -656,6 +673,7 @@ impl TextureCache {
 
     /// Remove a texture from the cache by name.
     pub fn remove_texture(&mut self, name: &str) {
+        self.stamp = crate::cache_stamp::next();
         self.textures.remove(name);
         self.kept.remove(name);
         self.aliases.remove(name);
@@ -671,6 +689,7 @@ impl TextureCache {
         let Some(texture) = self.textures.get(from).cloned() else {
             return false;
         };
+        self.stamp = crate::cache_stamp::next();
         self.textures.insert(name.to_string(), texture);
         self.aliases.insert(name.to_string());
         true
@@ -678,6 +697,7 @@ impl TextureCache {
 
     /// Clear all user-loaded textures (preserves built-in defaults)
     pub fn clear_user_textures(&mut self) {
+        self.stamp = crate::cache_stamp::next();
         self.textures.clear();
         self.kept.clear();
         self.aliases.clear();

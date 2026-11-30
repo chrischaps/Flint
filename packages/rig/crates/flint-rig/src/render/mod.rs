@@ -749,11 +749,13 @@ impl RenderFeature for RigFeature {
         let need_overlay = cx.wireframes();
         let hidden = world.hidden_entities();
         let (mut any_woozy, mut any_echo) = (false, false);
-        for entity in world.all_entities() {
-            if hidden.contains(&entity.id) {
+        // No copy of each entity's names (#1831): a forest of still models
+        // paid 4-5 ms a frame here to find none skinned
+        for id in world.ids_by_name() {
+            if hidden.contains(&id) {
                 continue;
             }
-            let model = world.view(entity.id, comp::MODEL);
+            let model = world.view(id, comp::MODEL);
             let Some(asset) = model.opt_str("asset") else {
                 continue;
             };
@@ -762,14 +764,14 @@ impl RenderFeature for RigFeature {
             }
             let asset = asset.to_string();
             let live = world
-                .get_world_matrix(entity.id)
+                .get_world_matrix(id)
                 .unwrap_or_else(|| Transform::default().to_matrix());
             // Held on twos (#405): where it was drawn when its tick began
-            let model_matrix = cx.held_matrix(entity.id, live);
+            let model_matrix = cx.held_matrix(id, live);
             self.extract_entity(
                 cx,
                 world,
-                entity.id,
+                id,
                 &asset,
                 model_matrix,
                 need_overlay,

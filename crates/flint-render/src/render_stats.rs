@@ -59,6 +59,14 @@ pub struct RenderStats {
     pub instanced_batches: u32,
     /// The copies those draws drew: `entity_draws` holds them one each.
     pub instanced_copies: u32,
+    /// The model entities the last extraction pushed as they were the
+    /// frame before (#1831: still, nothing they read changed), and those
+    /// it read afresh. CPU work, not the picture, so a frame's description
+    /// leaves them out.
+    #[serde(skip)]
+    pub kept_entities: u32,
+    #[serde(skip)]
+    pub read_entities: u32,
     // Shadow pass (estimated)
     pub shadow_draw_calls: u32,
     pub shadow_triangles: u32,

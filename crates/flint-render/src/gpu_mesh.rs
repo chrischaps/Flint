@@ -153,9 +153,24 @@ pub struct MeshCache {
     /// Names whose mesh was made at runtime (procgen, an extension), not
     /// imported from a file: the model loader leaves these alone.
     procedural: std::collections::HashSet<String>,
+    /// Moves with every change to what the cache holds (#1831): see
+    /// [`Self::stamp`].
+    stamp: u64,
 }
 
 impl MeshCache {
+    /// A stamp new to the process, taken each time a mesh is uploaded,
+    /// replaced, lent out to change or removed. Two equal readings mean
+    /// every mesh is the one it was, so extraction keeps a still entity's
+    /// draws (#1831).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    fn changed(&mut self) {
+        self.stamp = crate::cache_stamp::next();
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -252,6 +267,7 @@ impl MeshCache {
             .collect();
 
         self.procedural.remove(name);
+        self.changed();
         self.meshes.insert(name.to_string(), gpu_meshes);
     }
 
@@ -404,6 +420,7 @@ impl MeshCache {
             .collect();
 
         self.procedural.remove(name);
+        self.changed();
         self.meshes.insert(name.to_string(), gpu_meshes);
     }
 
@@ -414,6 +431,7 @@ impl MeshCache {
 
     /// Get mutable reference to cached GPU meshes by asset name
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Vec<GpuMesh>> {
+        self.changed();
         self.meshes.get_mut(name)
     }
 
@@ -563,6 +581,7 @@ impl MeshCache {
             .collect();
 
         if !gpu_skinned.is_empty() {
+            self.changed();
             self.skinned_meshes.insert(name.to_string(), gpu_skinned);
         }
     }
@@ -573,6 +592,7 @@ impl MeshCache {
     }
 
     /// Get mutable reference to skinned GPU meshes (for bone buffer updates)
+    /// No stamp (#1831): bones change here, and no kept draw is skinned.
     pub fn get_skinned_mut(&mut self, name: &str) -> Option<&mut Vec<GpuSkinnedMesh>> {
         self.skinned_meshes.get_mut(name)
     }
@@ -612,6 +632,7 @@ impl MeshCache {
         // Replacing drops the old buffers here; draw lists still holding
         // them let go at the next `update_from_world`.
         self.procedural.insert(name.to_string());
+        self.changed();
         self.meshes.insert(name.to_string(), meshes);
     }
 
@@ -682,6 +703,7 @@ impl MeshCache {
     /// existed. Its GPU buffers are freed once the current frame's draw
     /// lists, which still hold them, are rebuilt.
     pub fn remove(&mut self, name: &str) -> bool {
+        self.changed();
         self.procedural.remove(name);
         let had_static = self.meshes.remove(name).is_some();
         let had_skinned = self.skinned_meshes.remove(name).is_some();
@@ -727,6 +749,7 @@ impl MeshCache {
 
     /// Clear all cached meshes (static and skinned)
     pub fn clear(&mut self) {
+        self.changed();
         self.meshes.clear();
         self.procedural.clear();
         self.skinned_meshes.clear();

@@ -21,6 +21,7 @@ pub(crate) mod billboard_pipeline;
 pub mod bind_cache;
 pub mod bitmap_font;
 mod bounds_shapes;
+mod cache_stamp;
 mod camera;
 mod context;
 mod debug;
