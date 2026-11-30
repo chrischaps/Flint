@@ -262,6 +262,12 @@ flint-invert = { path = "packages/invert/crates/flint-invert", default-features 
 # The palette-style package (#1916, ADR 0143): the palette style, the first
 # style package reading the kernel's palettes; `player` registers it
 flint-palette-style = { path = "packages/palette-style/crates/flint-palette-style", default-features = false }
+# The contour package (#1916, ADR 0143): the contour style, the first style
+# package reading the frame's shared edges; `player` registers it
+flint-contour = { path = "packages/contour/crates/flint-contour", default-features = false }
+# The kuwahara package (#1957, ADR 0143): the Kuwahara style and its look
+# ink_wash; `player` registers both
+flint-kuwahara = { path = "packages/kuwahara/crates/flint-kuwahara", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

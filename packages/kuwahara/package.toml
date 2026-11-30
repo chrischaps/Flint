@@ -1,0 +1,54 @@
+# Kuwahara (#262; the first style on the framework, a package since #1957,
+# epic #1909, ADR 0143): the anisotropic Kuwahara filter, the frame painted
+# in brush pools that follow the picture's edges, and its look `ink_wash`.
+# A standard package, on unless a game writes `kuwahara = false`, and then
+# the game links no Kuwahara pipeline and its scenes'
+# `[post_process.styles.kuwahara]` (and the old flat `kuwahara_*` keys) draw
+# unpainted.
+#
+# Its crate is in this folder: crates/flint-kuwahara. Its style
+# (`flint_kuwahara::STYLE`) is a value the style frame draws (ADR 0141
+# section 15): no render feature and no subsystem. Its shaders are the
+# frame's public prelude and its own three files, and it keeps the chain
+# place it had as a built-in (`default_order(0.0)`), first of the HDR
+# chain, so a scene's `order` means what it did and contour's ink still
+# goes over its paint.
+#
+# It answers what the kernel used to know of it by name (ADR 0143 decision
+# 4): its old flat keys are its descriptor's `legacy_keys`, with their
+# schema in `schemas/scene/post_process.toml` here; its `boil` is the
+# shading boil's paint (`StyleParam::shading_boil`). Its look is
+# `styles/ink_wash.look.toml` here, registered with `Registry::look`, so
+# `--look ink_wash` and `set_look("ink_wash")` find it as a built-in.
+
+[package]
+name = "kuwahara"
+version = "0.1.0"
+tier = "standard"
+summary = "The Kuwahara style: the frame painted in brush pools, and its ink_wash look"
+engine = "^0.1"
+
+[build]
+features = ["kuwahara"]
+
+[rust]
+player = "flint-kuwahara"
+
+[provides]
+crates = ["flint-kuwahara"]
+# A scene's `[post_process.styles.kuwahara]` table, and the old flat keys
+# its schema adds to `[post_process]`, are fields of the kernel's
+# `post_process` table that this package gives their meaning: `flint
+# package used` names kuwahara for them, and `flint check` says
+# `unlisted-package` when [packages] leaves it out
+fields = [
+    "post_process.styles.kuwahara",
+    "post_process.kuwahara_enabled", "post_process.kuwahara_radius",
+    "post_process.kuwahara_sharpness", "post_process.kuwahara_hardness",
+    "post_process.kuwahara_anisotropy", "post_process.kuwahara_boil",
+]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that paints with it hears once that it draws unpainted.
+[without]
+does = "draws unpainted"

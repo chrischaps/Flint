@@ -115,6 +115,7 @@
 
 use crate::gpu_counts::{CountedDevice, CountedQueue};
 pub use super::images::{names_image, NO_IMAGE};
+use super::images::{image_entry, image_stack_entry, paper_choices};
 use super::images::{ImageStack, ImageUse, LayerInfo, Stacked, StackedImages, MAX_LAYERS};
 use super::kit;
 use super::variant_table::{report_drop, storage_entry, VariantTable};
@@ -236,15 +237,6 @@ const PARAMS: &[StyleParam] = &[
         .integer(),
 ];
 
-/// The papers to offer: none, then every paper the scene can see
-/// (`papers/`, by the project's search).
-pub(super) fn paper_choices(scope: &super::ChoiceScope<'_>) -> Vec<String> {
-    super::choices_with(
-        &[NO_IMAGE],
-        scope.files(flint_core::project::AssetKind::Papers),
-    )
-}
-
 /// The stroke strips to offer: none, then every one in a `strokes/`.
 fn stroke_choices(scope: &super::ChoiceScope<'_>) -> Vec<String> {
     super::choices_with(
@@ -287,7 +279,10 @@ pub(super) static STYLE: StyleDescriptor =
         // The contour's depth steps and creases (#743)
         .needs(&[super::StyleNeed::Edges])
         .draws_blend(draws_on)
-        .component("pencil_style");
+        .component("pencil_style")
+        // Its chain place since it was registered, kept as Kuwahara before
+        // it left the kernel (#1957, ADR 0143 decision 4)
+        .default_order(3.0);
 
 /// Whether pencil draws this blend on itself (#879): the whole frame's
 /// (`None`) when its table says `transition = "draw"`, an entity variant's
@@ -506,35 +501,6 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
             stroke: ImageStack::new(ImageUse::Stroke, "pencil stroke"),
         }),
     })
-}
-
-/// A stack of style images' binding (#547, [`StackedImages`]): a
-/// `texture_2d_array` read with `textureLoad`, no sampler.
-pub(super) fn image_stack_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2Array,
-            multisampled: false,
-        },
-        count: None,
-    }
-}
-
-/// A texture read with `textureLoad`, no sampler.
-pub(super) fn image_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
 }
 
 const PREP_SHADER: kit::Wgsl = kit::wgsl!(

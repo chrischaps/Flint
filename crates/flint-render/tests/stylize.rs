@@ -29,6 +29,11 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
     styles
         .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
         .unwrap();
+    // And Kuwahara, the HDR stage the chain and blend tests draw beside it,
+    // its package's since #1957
+    styles
+        .register_from(flint_kuwahara::PACKAGE_NAME, &flint_kuwahara::STYLE)
+        .unwrap();
     styles
 }
 
@@ -2971,14 +2976,20 @@ fn a_crease_in_the_shared_edges_is_two_pixels_wide() {
 
 /// #743: ASCII, pencil and contour read the one shared edge pass, which
 /// is drawn once a frame with all three on; ASCII asks for it only while
-/// its `edges` are on, and contour asks for the depth steps alone.
+/// its `edges` are on, and contour asks for the depth steps alone. The
+/// edges are the frame's, and contour the contour package's since #1916,
+/// so the renderer holds it as a host that lists the package does.
 #[test]
 fn ascii_pencil_and_contour_share_one_edge_pass() {
     let Some(gpu) = gpu() else {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let find = |name| flint_render::stylize::builtin(name).expect("a built-in style");
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_contour::PACKAGE_NAME, &flint_contour::STYLE)
+        .unwrap();
+    let find = |name| styles.find(name).expect("a style the renderer holds");
     for name in ["ascii", "pencil", "contour"] {
         assert!(find(name).needs_edges(), "{name} reads the shared edges");
     }
@@ -2995,7 +3006,10 @@ fn ascii_pencil_and_contour_share_one_edge_pass() {
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            styles: Some(styles.clone()),
+            ..Default::default()
+        },
     );
     let set = |renderer: &mut SceneRenderer, f: &dyn Fn(&mut flint_render::PostProcessConfig)| {
         let mut config = renderer.post_process_config().clone();

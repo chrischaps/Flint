@@ -1751,9 +1751,10 @@ mod tests {
     fn the_blend_slider_fades_the_style_and_resets_to_1() {
         let ctx = egui::Context::default();
         let mut editor = StylesEditor::default();
-        let kuwahara = stylize::builtin("kuwahara").unwrap();
+        // Watercolor: a built-in still (Kuwahara is its package's since #1957)
+        let style = stylize::builtin("watercolor").unwrap();
         let mut authored = StyleSettings::default();
-        authored.set_enabled("kuwahara", true);
+        authored.set_enabled("watercolor", true);
         let mut pp = PostProcessConfig {
             styles: authored.clone(),
             ..Default::default()
@@ -1761,7 +1762,7 @@ mod tests {
         let mut frame = |pp: &mut PostProcessConfig, events| {
             // `ui` zeroes the count each frame; one section alone doesn't
             editor.marked = 0;
-            let (edit, drawn) = blend_frame(&ctx, &mut editor, kuwahara, pp, &authored, events);
+            let (edit, drawn) = blend_frame(&ctx, &mut editor, style, pp, &authored, events);
             (edit, drawn, editor.marked)
         };
         frame(&mut pp, vec![]);
@@ -1787,10 +1788,10 @@ mod tests {
         frame(&mut pp, vec![press(false)]);
         frame(&mut pp, vec![egui::Event::PointerGone]);
         assert!(pressed.changed);
-        let faded = pp.styles.blend("kuwahara");
+        let faded = pp.styles.blend("watercolor");
         assert!(faded > 0.0 && faded < 0.5, "blend {faded}");
-        assert!(pp.styles.is_enabled("kuwahara"), "blend leaves it on");
-        let toml = stylize::style_toml(kuwahara, &pp);
+        assert!(pp.styles.is_enabled("watercolor"), "blend leaves it on");
+        let toml = stylize::style_toml(style, &pp);
         assert!(toml.contains("blend = "), "{toml}");
 
         // Against the scene's 1: the dot, the edited header and a reset
@@ -1810,9 +1811,9 @@ mod tests {
         let (released, _, _) = frame(&mut pp, vec![press(false)]);
         assert!(released.changed);
         // Back at 1 the table says nothing of it, as the scene's
-        assert_eq!(pp.styles.blend("kuwahara"), 1.0);
-        assert!(pp.styles.same_style("kuwahara", &authored));
-        assert!(!stylize::style_toml(kuwahara, &pp).contains("blend"));
+        assert_eq!(pp.styles.blend("watercolor"), 1.0);
+        assert!(pp.styles.same_style("watercolor", &authored));
+        assert!(!stylize::style_toml(style, &pp).contains("blend"));
     }
 
     #[test]

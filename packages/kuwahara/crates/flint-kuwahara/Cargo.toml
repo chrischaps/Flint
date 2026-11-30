@@ -1,0 +1,38 @@
+[package]
+name = "flint-kuwahara"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The kuwahara package (#1957, ADR 0143): the anisotropic Kuwahara style and its ink_wash look"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the style registered on the Package
+# API, which every host puts under its base style registry. flint-player's
+# generated `kuwahara` feature turns it on.
+player = ["dep:flint-package"]
+
+# The kernel only (#1624's rule). A style is the whole crate: its
+# descriptor, its pass and its WGSL, over flint-render's style frame, kit
+# and prelude (ADR 0143 decisions 1 and 5)
+[dependencies]
+flint-render = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+flint-package = { workspace = true, optional = true }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+# The GPU tests (tests/kuwahara.rs) draw on the renderer's shared test
+# device (#598), which they include from flint-render's tests by path
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+flint-scene = { workspace = true }
+flint-import = { workspace = true }
+pollster = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

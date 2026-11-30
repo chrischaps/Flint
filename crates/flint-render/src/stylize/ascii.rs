@@ -396,7 +396,10 @@ pub(super) static STYLE: StyleDescriptor =
         .needs_edges_when(needs_edges)
         .component("ascii_style")
         // Its fade mixes in display space and its dissolve turns whole cells (#278)
-        .blends_itself();
+        .blends_itself()
+        // Its chain place since it was registered, kept as Kuwahara before
+        // it left the kernel (#1957, ADR 0143 decision 4)
+        .default_order(2.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;

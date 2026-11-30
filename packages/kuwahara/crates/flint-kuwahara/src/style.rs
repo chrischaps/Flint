@@ -4,22 +4,82 @@
 //! `postprocess.rs` (#262): same shaders, same targets, same clears, so its
 //! output is byte-identical. Its settings are `[post_process.styles.kuwahara]`
 //! like every other style's (#298); a scene's older `kuwahara_enabled`,
-//! `kuwahara_radius`... keys are folded into that table when it loads
-//! (`flint_scene::fold_legacy_style_keys`). In a scene with a `[wooze]`
+//! `kuwahara_radius`... keys are folded into that table when it loads: they
+//! are this descriptor's `legacy_keys` ([`LEGACY_KEYS`]), which a registry
+//! hands the scene reader (ADR 0143 decision 4). In a scene with a `[wooze]`
 //! field the paint also boils (#214): `boil` moves the kernel and turns the
 //! strokes a little on each drawing of the field (the flat
-//! `[post_process] kuwahara_boil` before #599, folded in the same way).
+//! `[post_process] kuwahara_boil` before #599, folded in the same way); it
+//! is the shading boil's paint (`ShadingBoil::Paint`).
+//!
+//! A style in a package of its own (#1957, ADR 0143): its shaders are the
+//! frame's public prelude and its own three files ([`Wgsl::compose`]), its
+//! chain place the index it had as a built-in ([`ORDER`], first of the HDR
+//! chain, so contour's ink still goes over its paint).
 
-use crate::gpu_counts::CountedQueue;
-use super::kit;
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
+use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::CountedQueue;
+use flint_render::postprocess::HDR_FORMAT;
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{
+    ShadingBoil, StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
     StyleStage,
 };
-use crate::postprocess::HDR_FORMAT;
-use bytemuck::{Pod, Zeroable};
 
-pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
+/// The package's name, as its manifest's `[package] name`: the style's
+/// own.
+pub const PACKAGE_NAME: &str = "kuwahara";
+
+/// Its own WGSL: the structure tensor, its blur and the filter.
+const TENSOR: Piece = Piece::own(
+    PACKAGE_NAME,
+    "kuwahara_tensor.wgsl",
+    include_str!("kuwahara_tensor.wgsl"),
+);
+const TENSOR_BLUR: Piece = Piece::own(
+    PACKAGE_NAME,
+    "kuwahara_tensor_blur.wgsl",
+    include_str!("kuwahara_tensor_blur.wgsl"),
+);
+const FILTER: Piece = Piece::own(PACKAGE_NAME, "kuwahara.wgsl", include_str!("kuwahara.wgsl"));
+
+/// Where it ran in the HDR chain as a built-in: registration index 0, the
+/// first. A scene's `order` counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 0.0;
+
+/// Its old flat `[post_process]` keys (#298; `kuwahara_boil` #214), each
+/// the flat key and its key in `[post_process.styles.kuwahara]`. The
+/// package's schema declares the same six
+/// (`packages/kuwahara/schemas/scene/post_process.toml`).
+pub const LEGACY_KEYS: &[(&str, &str)] = &[
+    ("kuwahara_enabled", "enabled"),
+    ("kuwahara_radius", "radius"),
+    ("kuwahara_sharpness", "sharpness"),
+    ("kuwahara_hardness", "hardness"),
+    ("kuwahara_anisotropy", "anisotropy"),
+    ("kuwahara_boil", "boil"),
+];
+
+/// Its look (#279), registered with the style (`Registry::look`).
+pub const INK_WASH: (&str, &str) = (
+    "ink_wash",
+    include_str!("../../../styles/ink_wash.look.toml"),
+);
+
+/// The three shaders, in the built-in's order and bytes: the tensor
+/// (`prelude_core.wgsl`, `kuwahara_tensor.wgsl`), its blur, and the filter
+/// (`noise.wgsl`, `kuwahara.wgsl`).
+pub fn shaders() -> [Wgsl; 3] {
+    [
+        Wgsl::compose(&[prelude::CORE, TENSOR]),
+        Wgsl::compose(&[TENSOR_BLUR]),
+        Wgsl::compose(&[prelude::NOISE, FILTER]),
+    ]
+}
+
+/// The Kuwahara style.
+pub static STYLE: StyleDescriptor = StyleDescriptor::new(
     "kuwahara",
     "Kuwahara",
     StyleStage::Hdr,
@@ -41,8 +101,13 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
         .help("How far strokes stretch along the image's edges; 0 is round"),
     StyleParam::new("boil", 0.0, 0.0..=1.0)
         .label("Boil")
-        .help("How far each drawing of the wooze field moves the paint, as a share of the radius; needs a [wooze] table"),
-]);
+        .help("How far each drawing of the wooze field moves the paint, as a share of the radius; needs a [wooze] table")
+        // The shading boil's paint (ADR 0143 decision 4)
+        .shading_boil(ShadingBoil::Paint),
+])
+// Its chain place as a built-in, and its old flat keys (ADR 0143 decision 4)
+.default_order(ORDER)
+.legacy_keys(LEGACY_KEYS);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     Box::new(Kuwahara::new(d))
@@ -78,16 +143,6 @@ struct KuwaharaUniforms {
     boil: f32,
 }
 
-#[cfg(test)]
-mod tests {
-    /// The boil's seed and amount (#214) ride the two floats that padded the
-    /// filter's uniforms, so its buffer is the size it always was.
-    #[test]
-    fn boil_rides_the_old_padding() {
-        assert_eq!(std::mem::size_of::<super::KuwaharaUniforms>(), 32);
-    }
-}
-
 struct Kuwahara {
     uniform_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
@@ -112,7 +167,7 @@ impl Kuwahara {
             &kit::shader(
                 device,
                 "Kuwahara Tensor Shader",
-                kit::wgsl!("prelude_core.wgsl", "kuwahara_tensor.wgsl"),
+                Wgsl::compose(&[prelude::CORE, TENSOR]),
             ),
             &layouts,
             HDR_FORMAT,
@@ -123,7 +178,7 @@ impl Kuwahara {
             &kit::shader(
                 device,
                 "Kuwahara Tensor Blur Shader",
-                kit::wgsl!("kuwahara_tensor_blur.wgsl"),
+                Wgsl::compose(&[TENSOR_BLUR]),
             ),
             &layouts,
             HDR_FORMAT,
@@ -131,7 +186,11 @@ impl Kuwahara {
         let pipeline = kit::fullscreen_pipeline(
             device,
             "Kuwahara Pipeline",
-            &kit::shader(device, "Kuwahara Shader", kit::wgsl!("noise.wgsl", "kuwahara.wgsl")),
+            &kit::shader(
+                device,
+                "Kuwahara Shader",
+                Wgsl::compose(&[prelude::NOISE, FILTER]),
+            ),
             &[&uniform_bgl, &sampled_bgl, &sampled_bgl],
             d.format,
         );
@@ -169,8 +228,12 @@ impl StylePass for Kuwahara {
                 _pad: [0.0; 2],
             };
             let bytes = bytemuck::cast_slice(std::slice::from_ref(&texel));
-            frame.queue.write_buffer_counted(&self.tensor_uniforms, 0, bytes);
-            frame.queue.write_buffer_counted(&self.blur_uniforms, 0, bytes);
+            frame
+                .queue
+                .write_buffer_counted(&self.tensor_uniforms, 0, bytes);
+            frame
+                .queue
+                .write_buffer_counted(&self.blur_uniforms, 0, bytes);
         }
         let tensor = frame.target("kuwahara tensor", HDR_FORMAT);
         let tensor_blur = frame.target("kuwahara tensor blur", HDR_FORMAT);
@@ -243,5 +306,51 @@ impl StylePass for Kuwahara {
                 ),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The boil's seed and amount (#214) ride the two floats that padded the
+    /// filter's uniforms, so its buffer is the size it always was.
+    #[test]
+    fn boil_rides_the_old_padding() {
+        assert_eq!(std::mem::size_of::<super::KuwaharaUniforms>(), 32);
+    }
+
+    /// The three shaders with the pieces they are built with, on the
+    /// validator the player's GPU runs (the kernel's
+    /// `shading_boil_shaders_validate` held the filter until #1957).
+    #[test]
+    fn the_shaders_validate() {
+        let [tensor, blur, filter] = shaders();
+        for wgsl in [&tensor, &blur, &filter] {
+            let module = naga::front::wgsl::parse_str(wgsl.text).expect("failed to parse");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::default(),
+            )
+            .validate(&module)
+            .expect("failed to validate");
+        }
+        assert_eq!(
+            tensor.files,
+            ["prelude_core.wgsl", "kuwahara:kuwahara_tensor.wgsl"]
+        );
+        assert_eq!(blur.files, ["kuwahara:kuwahara_tensor_blur.wgsl"]);
+        assert_eq!(filter.files, ["noise.wgsl", "kuwahara:kuwahara.wgsl"]);
+    }
+
+    /// Its boil is the shading boil's paint, its chain place the one it had
+    /// as a built-in, and its look the shipped file (ADR 0143 decision 4).
+    #[test]
+    fn it_answers_what_the_kernel_knew_of_it() {
+        let boil = STYLE.params.iter().find(|p| p.name == "boil").unwrap();
+        assert_eq!(boil.shading_boil, Some(ShadingBoil::Paint));
+        assert_eq!(STYLE.default_order, Some(0.0));
+        assert_eq!(STYLE.legacy_keys.len(), 6);
+        assert!(INK_WASH.1.contains("name = \"ink_wash\""));
     }
 }

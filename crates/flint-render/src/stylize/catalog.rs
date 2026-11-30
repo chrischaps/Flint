@@ -298,15 +298,19 @@ mod tests {
     use crate::stylize::builtins;
 
     #[test]
-    fn lists_kuwahara_and_invert_with_stages_and_ranges() {
+    fn lists_hdr_swatch_and_invert_with_stages_and_ranges() {
         let all = catalog(&crate::style_swatch::registry());
-        let kuwahara = all.iter().find(|s| s.name == "kuwahara").unwrap();
-        assert_eq!(kuwahara.stage, "hdr");
-        let radius = kuwahara.params.iter().find(|p| p.name == "radius").unwrap();
+        let hdr_swatch = all.iter().find(|s| s.name == "hdr_swatch").unwrap();
+        assert_eq!(hdr_swatch.stage, "hdr");
+        let radius = hdr_swatch
+            .params
+            .iter()
+            .find(|p| p.name == "radius")
+            .unwrap();
         assert_eq!((radius.min, radius.max, radius.default), (1.0, 8.0, 4.0));
         // Its table key since #298
         assert_eq!(radius.key, "radius");
-        assert_eq!(kuwahara.table, "[post_process.styles.kuwahara]");
+        assert_eq!(hdr_swatch.table, "[post_process.styles.hdr_swatch]");
         assert!(radius.integer);
         let invert = all.iter().find(|s| s.name == "style_swatch").unwrap();
         assert_eq!(invert.stage, "display");
@@ -323,17 +327,16 @@ mod tests {
     }
 
     #[test]
-    fn kuwahara_lists_the_keys_style_takes() {
-        // Every listed key is one `--style kuwahara:` accepts
-        let kuwahara = catalog(&crate::stylize::StyleRegistry::new())
+    fn hdr_swatch_lists_the_keys_style_takes() {
+        // Every listed key is one `--style hdr_swatch:` accepts
+        let hdr_swatch = catalog(&crate::style_swatch::registry())
             .into_iter()
-            .find(|s| s.name == "kuwahara")
+            .find(|s| s.name == "hdr_swatch")
             .unwrap();
-        for p in &kuwahara.params {
-            let spec = format!("kuwahara:{}={}", p.name, p.default);
+        for p in &hdr_swatch.params {
+            let spec = format!("hdr_swatch:{}={}", p.name, p.default);
             assert!(
-                super::super::StyleSpec::parse(&spec, &crate::stylize::StyleRegistry::new())
-                    .is_ok(),
+                super::super::StyleSpec::parse(&spec, &crate::style_swatch::registry()).is_ok(),
                 "{spec}"
             );
         }

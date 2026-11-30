@@ -521,17 +521,17 @@ mod tests {
     }
 
     #[test]
-    fn kuwahara_writes_its_style_table() {
+    fn hdr_swatch_writes_its_style_table() {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "kuwahara:radius=6,anisotropy=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:radius=6,anisotropy=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("kuwahara"));
-        assert_eq!(config.styles.param("kuwahara", "radius"), Some(6.0));
-        assert_eq!(config.styles.param("kuwahara", "anisotropy"), Some(0.5));
+        assert!(config.styles.is_enabled("hdr_swatch"));
+        assert_eq!(config.styles.param("hdr_swatch", "radius"), Some(6.0));
+        assert_eq!(config.styles.param("hdr_swatch", "anisotropy"), Some(0.5));
     }
 
     #[test]
@@ -547,12 +547,12 @@ mod tests {
         assert_eq!(config.styles.param("style_swatch", "amount"), Some(0.5));
         apply_style_spec(
             &mut config,
-            "kuwahara:order=-1",
+            "hdr_swatch:order=-1",
             &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.order("kuwahara"), Some(-1.0));
-        assert!(config.styles.is_enabled("kuwahara"));
+        assert_eq!(config.styles.order("hdr_swatch"), Some(-1.0));
+        assert!(config.styles.is_enabled("hdr_swatch"));
         assert!(StyleSpec::parse("ascii:order=soon", &crate::style_swatch::registry()).is_err());
         assert!(style_spec_help(&crate::style_swatch::registry()).contains("order=<n>"));
     }
@@ -562,28 +562,25 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "kuwahara:feeds_bloom=1,radius=6",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:feeds_bloom=1,radius=6",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("kuwahara"));
-        assert_eq!(config.styles.feeds_bloom("kuwahara"), Some(true));
-        assert_eq!(config.styles.param("kuwahara", "radius"), Some(6.0));
-        assert!(builtin("kuwahara").unwrap().feeds_bloom_in(&config));
+        assert!(config.styles.is_enabled("hdr_swatch"));
+        assert_eq!(config.styles.feeds_bloom("hdr_swatch"), Some(true));
+        assert_eq!(config.styles.param("hdr_swatch", "radius"), Some(6.0));
+        assert!(&crate::style_swatch::HDR.feeds_bloom_in(&config));
         // Not a parameter: it never lands in the params
-        assert_eq!(config.styles.param("kuwahara", "feeds_bloom"), None);
+        assert_eq!(config.styles.param("hdr_swatch", "feeds_bloom"), None);
         let display =
-            StyleSpec::parse("ascii:feeds_bloom=1", &crate::stylize::StyleRegistry::new())
-                .unwrap_err();
+            StyleSpec::parse("ascii:feeds_bloom=1", &crate::style_swatch::registry()).unwrap_err();
         assert!(display.contains("hdr"), "{display}");
         assert!(StyleSpec::parse(
-            "kuwahara:feeds_bloom=maybe",
-            &crate::stylize::StyleRegistry::new()
+            "hdr_swatch:feeds_bloom=maybe",
+            &crate::style_swatch::registry()
         )
         .is_err());
-        assert!(
-            style_spec_help(&crate::stylize::StyleRegistry::new()).contains("feeds_bloom=false")
-        );
+        assert!(style_spec_help(&crate::style_swatch::registry()).contains("feeds_bloom=false"));
     }
 
     #[test]

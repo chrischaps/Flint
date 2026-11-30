@@ -213,98 +213,98 @@ mod tests {
     fn set_and_clear_a_whole_frame_style() {
         let authored = PostProcessConfig::default();
         let mut config = authored.clone();
-        let kuwahara = stylize::builtin("kuwahara").unwrap();
-        assert!(!kuwahara.is_enabled(&config));
+        let hdr_swatch = &crate::style_swatch::HDR;
+        assert!(!hdr_swatch.is_enabled(&config));
 
         set_post_style(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             true,
         )
         .unwrap();
-        assert!(kuwahara.is_enabled(&config));
+        assert!(hdr_swatch.is_enabled(&config));
         set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "radius",
             6_i64.into(),
         )
         .unwrap();
-        assert_eq!(kuwahara.param(&config, "radius"), 6.0);
+        assert_eq!(hdr_swatch.param(&config, "radius"), 6.0);
         // Clamped to the descriptor's range, as the F4 slider is, and said
         // (#492); in range says nothing
         let note = set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "radius",
             99.0.into(),
         )
         .unwrap();
-        assert_eq!(kuwahara.param(&config, "radius"), 8.0);
+        assert_eq!(hdr_swatch.param(&config, "radius"), 8.0);
         assert_eq!(
             note.as_deref(),
             Some("radius=99 is outside its range 1..8; clamped to 8")
         );
         let note = set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend",
             0.25.into(),
         )
         .unwrap();
-        assert_eq!(config.styles.blend("kuwahara"), 0.25);
+        assert_eq!(config.styles.blend("hdr_swatch"), 0.25);
         assert_eq!(note, None);
         let note = set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend",
             (-3.0).into(),
         )
         .unwrap();
-        assert_eq!(config.styles.blend("kuwahara"), 0.0);
+        assert_eq!(config.styles.blend("hdr_swatch"), 0.0);
         assert!(note
             .unwrap()
             .starts_with("blend=-3 is outside its range 0..1"));
         set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend",
             1.0.into(),
         )
         .unwrap();
-        assert_eq!(config.styles.blend("kuwahara"), 1.0);
-        assert_eq!(config.styles.get("kuwahara").unwrap().blend, None);
+        assert_eq!(config.styles.blend("hdr_swatch"), 1.0);
+        assert_eq!(config.styles.get("hdr_swatch").unwrap().blend, None);
 
         // Off keeps the settings; on again finds them
         set_post_style(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             false,
         )
         .unwrap();
-        assert!(!kuwahara.is_enabled(&config));
+        assert!(!hdr_swatch.is_enabled(&config));
         set_post_style(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "kuwahara",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             true,
         )
         .unwrap();
-        assert_eq!(kuwahara.param(&config, "radius"), 8.0);
+        assert_eq!(hdr_swatch.param(&config, "radius"), 8.0);
 
         // Reset: back to the scene's, which never had it
         reset_post_style(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             &authored,
-            "kuwahara",
+            "hdr_swatch",
         )
         .unwrap();
         assert_eq!(config.styles, authored.styles);
@@ -398,16 +398,16 @@ mod tests {
         set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "kuwahara",
+            "hdr_swatch",
             "feeds_bloom",
             true.into(),
         )
         .unwrap();
-        assert_eq!(config.styles.feeds_bloom("kuwahara"), Some(true));
+        assert_eq!(config.styles.feeds_bloom("hdr_swatch"), Some(true));
         let e = set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "kuwahara",
+            "hdr_swatch",
             "glow",
             1.0.into(),
         )
@@ -428,10 +428,11 @@ mod tests {
     #[test]
     fn a_blend_reads_from_the_scene_and_writes_back_as_toml() {
         let tables: std::collections::BTreeMap<String, toml::Table> =
-            toml::from_str("[kuwahara]\nblend = 0.5\n[style_swatch]\nblend = \"half\"\n").unwrap();
+            toml::from_str("[hdr_swatch]\nblend = 0.5\n[style_swatch]\nblend = \"half\"\n")
+                .unwrap();
         let (styles, warnings) =
             stylize::StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
-        assert_eq!(styles.blend("kuwahara"), 0.5);
+        assert_eq!(styles.blend("hdr_swatch"), 0.5);
         assert_eq!(styles.blend("style_swatch"), 1.0);
         assert!(
             warnings.iter().any(|w| w.contains("style_swatch.blend")),
@@ -441,7 +442,7 @@ mod tests {
             styles,
             ..Default::default()
         };
-        let toml = stylize::style_toml(stylize::builtin("kuwahara").unwrap(), &config);
+        let toml = stylize::style_toml(&crate::style_swatch::HDR, &config);
         assert!(toml.contains("blend = 0.5\n"), "{toml}");
     }
 }

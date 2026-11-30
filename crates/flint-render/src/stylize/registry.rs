@@ -351,6 +351,9 @@ impl StyleRegistry {
             .unwrap_or(self.styles.len());
         self.styles.insert(at, Style::native(descriptor));
         self.game.push(name);
+        // Its old flat keys and its shading boil, for the run (ADR 0143
+        // decision 4)
+        super::note_known(descriptor);
         Ok(())
     }
 

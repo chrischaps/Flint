@@ -493,7 +493,7 @@ impl SceneDocument {
             .get_mut("post_process")
             .and_then(|p| p.as_table_like_mut())
             .ok_or_else(|| "post_process in the scene is not a table".to_string())?;
-        for &(old, style, _) in crate::format::LEGACY_STYLE_KEYS {
+        for (old, style, _) in crate::format::legacy_style_keys() {
             if style == name {
                 post.remove(old);
             }

@@ -1822,6 +1822,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-contour"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "naga",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-core"
 version = "0.1.0"
 dependencies = [
@@ -1964,6 +1981,23 @@ dependencies = [
  "flint-package",
  "flint-render",
  "naga",
+ "wgpu",
+]
+
+[[package]]
+name = "flint-kuwahara"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "naga",
+ "pollster",
+ "toml",
  "wgpu",
 ]
 
@@ -2181,6 +2215,7 @@ dependencies = [
  "flint-asset",
  "flint-audio",
  "flint-audio-worklet",
+ "flint-contour",
  "flint-core",
  "flint-debug-ui",
  "flint-ecs",
@@ -2190,6 +2225,7 @@ dependencies = [
  "flint-grass",
  "flint-import",
  "flint-invert",
+ "flint-kuwahara",
  "flint-living",
  "flint-music",
  "flint-ocean",
@@ -2332,12 +2368,14 @@ dependencies = [
  "epaint_default_fonts",
  "exr",
  "flint-asset",
+ "flint-contour",
  "flint-core",
  "flint-ecs",
  "flint-geometry",
  "flint-grass",
  "flint-import",
  "flint-invert",
+ "flint-kuwahara",
  "flint-particles",
  "flint-pixels",
  "flint-rig",
@@ -2524,7 +2562,9 @@ dependencies = [
  "flint-core",
  "flint-ecs",
  "flint-geometry",
+ "flint-import",
  "flint-package",
+ "flint-pixels",
  "flint-render",
  "flint-schema",
  "flint-script",

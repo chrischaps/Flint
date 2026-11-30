@@ -39,7 +39,7 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-47-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+49-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
@@ -71,7 +71,7 @@ flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-ocean    Sea, lakes
   ├── flint-panels   Comic panels
   ├── flint-sprite   Sprites, 2D text
-  ├── flint-invert, flint-palette-style Styles
+  ├── flint-invert, flint-palette-style, flint-contour, flint-kuwahara Styles
   ├── flint-physics  Rapier, joints
   ├── flint-runtime  Clock, input, events, states, saves, pads
   ├── flint-viewer   Inspector, gizmos, undo
@@ -124,7 +124,7 @@ A bullet below that names a feature in a line or two has its full text in one of
 - **Schemas in `schemas/`** -- directories layer (game over engine): `--schemas` flags (the whole list), else `[project] schemas` in `flint.toml`, else `schemas/` nearby (ADR 0114)
 - **Scripting via Rhai** -- `script` component with `.rhai` files in `scripts/`; `ScriptCommand` for deferred effects; `flint script api` lists every function
 - **All game UI is script-driven** -- no hardcoded HUD: scripts draw it, and a menu is a UI document (`.ui.toml` + `.style.toml`, `load_ui`)
-- **Game project pattern** -- the engine as a git subtree at `engine/`; `schemas = ["engine/schemas", "schemas"]` under `[project]` in the game's `flint.toml`; a game binary embeds `PlayerApp` with `PlayerExtension`s
+- **Game project pattern** -- the engine as a subtree at `engine/`; `schemas = ["engine/schemas", "schemas"]` under `[project]` in `flint.toml`; a game binary embeds `PlayerApp` with `PlayerExtension`s
 - **Every runtime read goes through `flint_core::vfs`** (#97) -- never `std::fs` or `Path::exists` in a runtime crate (tests and the CLI may); `cargo clippy` denies it (`scripts/CLAUDE.md`)
 - **`FLINT_*` environment switches are one table** (#715, `flint_core::env`): read one only through its getter; a new switch is a row there
 - **The engine is packages** (ADR 0136): every crate, component, archetype, scene table, script module and command is in one `packages/<name>/package.toml`'s `[provides]`, which a test holds
@@ -136,7 +136,6 @@ A bullet below that names a feature in a line or two has its full text in one of
 - Read a component through `world.view(id, comp::COLLIDER)` (ADR 0115), other TOML through `flint_core::toml_util`; never `toml::Value::as_float`: it reads `8` as nothing
 - `world.get_components_mut(id)` is a `ComponentsMut` guard (bind it `mut`); `despawn` takes the whole subtree
 - Runtime crates build for wasm (`bash scripts/wasm-check.sh` before pushing): time through `web-time`, never `Instant::now`
-- `AudioManager::new()` / `Gilrs::new()` may fail in headless/CI -- wrap in `Option`
 - `flint-android` is the one crate outside `default-members` (a new crate goes in both lists); `cargo test --workspace` fails on `ndk-sys` on Windows: use plain `cargo test`
 - On Windows `flint` and `flint-player` link an 8 MB stack from `build.rs` (#990): keep a clap `Args` struct to a dozen or so flags
 - Dependency API notes live in their crates' files: wgpu 30, winit 0.30 (render), Rapier 0.22 (physics), Kira 0.11 (audio), Rhai 1.24 (script)

@@ -156,6 +156,22 @@ impl SceneRenderer {
             .filter(|d| *d > 0.0)
     }
 
+    /// The band an entity's model dithers away over (#1892): `lod.fade`
+    /// metres up to its `lod.draw_distance` (its own, or else its parent's,
+    /// as the draw distance is read). `None` without both.
+    pub(super) fn ecs_lod_fade(
+        world: &FlintWorld,
+        entity_id: EntityId,
+        draw_distance: Option<f32>,
+    ) -> Option<[f32; 2]> {
+        let to = draw_distance?;
+        let read = |id: EntityId| world.view(id, "lod").opt_f32("fade");
+        let fade = read(entity_id)
+            .or_else(|| world.get_parent(entity_id).and_then(read))
+            .filter(|f| *f > 0.0)?;
+        Some([(to - fade).max(0.0), to])
+    }
+
     /// A model draw's level of detail: the mesh's band (its reference box,
     /// or else its own bounds, in world space) with the entity's draw
     /// distance folded in. `None` when neither limits it.
@@ -336,6 +352,7 @@ impl SceneRenderer {
 
         let inv_transpose = mat4_inv_transpose(&model_matrix);
         let entity_draw_distance = Self::ecs_draw_distance(world, entity_id);
+        let entity_fade = Self::ecs_lod_fade(world, entity_id, entity_draw_distance);
 
         for (mesh_index, gpu_mesh) in gpu_meshes.iter().enumerate() {
             let transform_uniforms = TransformUniforms {
@@ -474,6 +491,7 @@ impl SceneRenderer {
             );
             let casts_shadow = Self::ecs_casts_shadow(world, entity_id);
             draw.double_sided = gpu_mesh.material.double_sided;
+            draw.fade = entity_fade;
             draw.world_aabb = Some(transform_aabb(
                 &model_matrix,
                 gpu_mesh.aabb_min,

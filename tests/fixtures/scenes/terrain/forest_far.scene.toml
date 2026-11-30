@@ -1,0 +1,52 @@
+# The impostor bench (#1892): the terrain package's Mountain, its scene
+# from the bowl's lip, over forest_far.terrain.toml's 50,000 pines (the
+# Mountain is in packages/terrain/examples/mountain). Every tree past 300 m
+# from this camera is a card.
+
+[scene]
+name = "The Mountain, forested"
+version = "1.0"
+description = "The Mountain with about 50,000 pines, the far ones impostors: the bench of #1892"
+
+# From the bowl's lip, looking down the fall line to the glade
+[camera]
+position = [-40.0, 880.0, 820.0]
+target = [10.0, 140.0, -520.0]
+fov = 45.0
+far = 4000.0
+
+# Snow is bright: an exposure under 1 keeps the sunlit powder from
+# clipping to flat white, so its ripples and the crust's ridges still read.
+# Tuned by eye against the one sun below; there is no auto exposure (the
+# epic defers it)
+[post_process]
+exposure = 0.9
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00008
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.85, 0.42, 0.3]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "forest_far.terrain.toml"
+lod_distance = 160.0

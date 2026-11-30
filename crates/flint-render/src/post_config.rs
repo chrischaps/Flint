@@ -116,24 +116,33 @@ impl PostProcessConfig {
         self.grade_lift != [0.0; 3] || self.grade_gamma != [1.0; 3] || self.grade_gain != [1.0; 3]
     }
 
-    /// The shading boil's two amounts (#214): Kuwahara's paint and the
-    /// contour's ink, each its style's `boil` parameter (#599).
+    /// The shading boil's two amounts (#214), the paint's and the ink's:
+    /// each the param a style marks as that part
+    /// ([`StyleParam::shading_boil`](crate::stylize::StyleParam::shading_boil),
+    /// ADR 0143 decision 4; Kuwahara's and contour's `boil`, #599), 0 when
+    /// no style here has it.
     pub fn boil_amounts(&self) -> (f32, f32) {
-        let boil =
-            |style: &str| crate::stylize::builtin(style).map_or(0.0, |d| d.param(self, "boil"));
-        (boil("kuwahara"), boil("contour"))
+        let amount = |part| {
+            crate::stylize::shading_boil(part).map_or(0.0, |(d, param)| d.param(self, param))
+        };
+        (
+            amount(crate::stylize::ShadingBoil::Paint),
+            amount(crate::stylize::ShadingBoil::Ink),
+        )
     }
 
     /// Set the shading boil's two amounts ([`boil_amounts`](Self::boil_amounts)).
     /// Neither style is switched on or off, and an amount already held
-    /// writes nothing, so a style with no table doesn't get one.
+    /// writes nothing, so a style with no table doesn't get one. A part no
+    /// style here has is dropped.
     pub fn set_boil_amounts(&mut self, paint: f32, ink: f32) {
-        let (was_paint, was_ink) = self.boil_amounts();
-        if paint != was_paint {
-            self.styles.set_param("kuwahara", "boil", paint);
-        }
-        if ink != was_ink {
-            self.styles.set_param("contour", "boil", ink);
+        use crate::stylize::ShadingBoil;
+        for (part, amount) in [(ShadingBoil::Paint, paint), (ShadingBoil::Ink, ink)] {
+            if let Some((d, param)) = crate::stylize::shading_boil(part) {
+                if amount != d.param(self, param) {
+                    self.styles.set_param(d.name, param, amount);
+                }
+            }
         }
     }
 }
@@ -208,28 +217,38 @@ mod tests {
         assert!(config.param("styles").is_none() && config.param("boil").is_none());
     }
 
+    /// A registered style's old flat keys (its descriptor's `legacy_keys`,
+    /// ADR 0143 decision 4) make the config its table does.
     #[test]
-    fn old_kuwahara_keys_make_the_same_config_as_the_table() {
+    fn old_flat_keys_make_the_same_config_as_the_table() {
+        let styles = crate::style_swatch::registry();
         let old: flint_scene::PostProcessDef =
-            toml::from_str("kuwahara_enabled = true\nkuwahara_radius = 4").unwrap();
+            toml::from_str("hdr_swatch_enabled = true\nhdr_swatch_radius = 4").unwrap();
         let table: flint_scene::PostProcessDef =
-            toml::from_str("[styles.kuwahara]\nradius = 4").unwrap();
-        let old = post_process_config_from_def(&old, &crate::stylize::StyleRegistry::new());
-        assert!(old.styles.is_enabled("kuwahara"));
-        assert_eq!(old.styles.param("kuwahara", "radius"), Some(4.0));
+            toml::from_str("[styles.hdr_swatch]\nradius = 4").unwrap();
+        let old = post_process_config_from_def(&old, &styles);
+        assert!(old.styles.is_enabled("hdr_swatch"));
+        assert_eq!(old.styles.param("hdr_swatch", "radius"), Some(4.0));
         assert_eq!(
             old.styles,
-            post_process_config_from_def(&table, &crate::stylize::StyleRegistry::new()).styles
+            post_process_config_from_def(&table, &styles).styles
         );
     }
 
     /// Boil is opt-in twice over: a scene asks for it, and has a field.
     #[test]
     fn boil_and_contour_default_off() {
-        let config = PostProcessConfig::default();
-        assert!(!config.styles.is_enabled("contour"));
-        assert_eq!(config.styles.param("kuwahara", "boil"), None);
-        assert_eq!(config.styles.param("contour", "boil"), None);
+        // The kernel's own styles mark no part of the shading boil: the
+        // paint is Kuwahara's and the ink contour's, their packages' (#1955,
+        // #1957), whose tests hold them. Alone, both amounts are 0 and a
+        // write names no style
+        use crate::stylize::{shading_boil, ShadingBoil};
+        assert!(shading_boil(ShadingBoil::Paint).is_none());
+        assert!(shading_boil(ShadingBoil::Ink).is_none());
+        let mut config = PostProcessConfig::default();
+        assert_eq!(config.boil_amounts(), (0.0, 0.0));
+        config.set_boil_amounts(0.5, 1.0);
+        assert!(config.styles.iter().next().is_none(), "no style to write");
         assert_eq!(config.boil, Default::default());
     }
 

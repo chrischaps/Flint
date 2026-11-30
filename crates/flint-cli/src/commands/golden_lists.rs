@@ -221,6 +221,26 @@ pub fn case_uses(root: &Path, scene: &str, packages: &Packages) -> BTreeMap<Stri
 /// is.
 pub fn arg_uses(args: &[String], packages: &Packages, uses: &mut BTreeMap<String, Vec<String>>) {
     for pair in args.windows(2) {
+        // A look a package ships (`packages/<p>/styles/<name>.look.toml`,
+        // registered with `Registry::look`, #1957) is a use of its package
+        if pair[0] == "--look" {
+            let name = pair[1].trim();
+            let file = format!("{name}.look.toml");
+            let owner = packages.packages.iter().find(|p| {
+                p.tier != Tier::Kernel
+                    && std::path::Path::new(&p.file)
+                        .parent()
+                        .is_some_and(|dir| dir.join("styles").join(&file).is_file())
+            });
+            if let Some(owner) = owner {
+                let line = format!("`--look {name}` in the case's args");
+                let lines = uses.entry(owner.name.clone()).or_default();
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            continue;
+        }
         if pair[0] != "--style" {
             continue;
         }

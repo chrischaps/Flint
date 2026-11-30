@@ -76,6 +76,10 @@ pub(crate) struct InstancedPipelines {
     pub pipeline: wgpu::RenderPipeline,
     /// Culling nothing, for glTF `doubleSided` materials (#623).
     pub pipeline_double_sided: wgpu::RenderPipeline,
+    /// Copies that dither away with distance (#1892, `lod.fade`):
+    /// `vs_instanced_faded` and `fs_faded`, back faces culled and not.
+    pub faded: wgpu::RenderPipeline,
+    pub faded_double_sided: wgpu::RenderPipeline,
 }
 
 impl InstancedPipelines {
@@ -85,7 +89,7 @@ impl InstancedPipelines {
         sample_count: u32,
         layouts: &SceneLayouts,
     ) -> Self {
-        let source = crate::wgsl_sources::instanced(crate::wgsl_sources::SCENE);
+        let source = crate::wgsl_sources::instanced_scene();
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("PBR Shader (instanced)"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -102,19 +106,19 @@ impl InstancedPipelines {
             immediate_size: 0,
         });
         // The PBR pipeline's opaque states, all but the vertex stage
-        let make = |label: &str, cull_mode: Option<wgpu::Face>| {
+        let make = |label: &str, cull_mode: Option<wgpu::Face>, (vs, fs): (&str, &str)| {
             device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_instanced"),
+                    entry_point: Some(vs),
                     buffers: &[Some(Vertex::desc()), Some(SLOT_LAYOUT)],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -146,9 +150,29 @@ impl InstancedPipelines {
                 cache: None,
             })
         };
+        let plain = ("vs_instanced", "fs_main");
+        let faded = ("vs_instanced_faded", "fs_faded");
         Self {
-            pipeline: make("PBR Render Pipeline (instanced)", Some(wgpu::Face::Back)),
-            pipeline_double_sided: make("PBR Render Pipeline (instanced, double-sided)", None),
+            pipeline: make(
+                "PBR Render Pipeline (instanced)",
+                Some(wgpu::Face::Back),
+                plain,
+            ),
+            pipeline_double_sided: make(
+                "PBR Render Pipeline (instanced, double-sided)",
+                None,
+                plain,
+            ),
+            faded: make(
+                "PBR Render Pipeline (instanced, faded)",
+                Some(wgpu::Face::Back),
+                faded,
+            ),
+            faded_double_sided: make(
+                "PBR Render Pipeline (instanced, faded, double-sided)",
+                None,
+                faded,
+            ),
             group_layout,
         }
     }

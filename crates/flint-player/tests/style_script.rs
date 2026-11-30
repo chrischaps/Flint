@@ -25,7 +25,7 @@ impl ScriptHost for Styles<'_> {
     fn set_entity_style(&mut self, entity: EntityId, style: String) {
         let r = self.tweens.set_entity_style(
             self.world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             entity,
             &style,
         );
@@ -34,7 +34,7 @@ impl ScriptHost for Styles<'_> {
     fn set_style_param(&mut self, entity: EntityId, param: String, value: toml::Value) {
         let r = self.tweens.set_style_param(
             self.world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             entity,
             &param,
             value,
@@ -51,7 +51,7 @@ impl ScriptHost for Styles<'_> {
     ) {
         let r = self.tweens.tween(
             self.world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             self.config,
             entity,
             &param,
@@ -64,7 +64,7 @@ impl ScriptHost for Styles<'_> {
     fn clear_entity_style(&mut self, entity: EntityId) {
         let r = self.tweens.clear_entity_style(
             self.world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &flint_player::packages::base_styles(None),
             entity,
         );
         self.out.push(r);
@@ -213,7 +213,7 @@ fn tween_frame(
     config: &PostProcessConfig,
     dt: f64,
 ) -> (Vec<GameEvent>, Vec<String>) {
-    let step = tweens.step(world, &flint_render::stylize::StyleRegistry::new(), dt);
+    let step = tweens.step(world, &flint_player::packages::base_styles(None), dt);
     let (mut events, mut failures) = (step.events, step.failures);
     engine.call_updates(world);
     let commands = engine.drain_commands();
@@ -362,21 +362,13 @@ fn a_tween_starts_from_the_scene_table_and_gives_way_to_the_script() {
     );
     // No cell of its own: the tween starts at the scene's 10
     apply(&mut tweens, &mut world, tween("cell", 20.0, 1.0));
-    tweens.step(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        0.5,
-    );
+    tweens.step(&mut world, &flint_player::packages::base_styles(None), 0.5);
     assert_eq!(number(&world, barrel, "cell"), 15.0);
 
     // A second tween of the same setting takes over from 15
     apply(&mut tweens, &mut world, tween("cell", 5.0, 1.0));
     assert_eq!(tweens.len(), 1);
-    tweens.step(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        0.5,
-    );
+    tweens.step(&mut world, &flint_player::packages::base_styles(None), 0.5);
     assert_eq!(number(&world, barrel, "cell"), 10.0);
 
     // A set_style_param of it stops the tween where the script put it
@@ -390,11 +382,7 @@ fn a_tween_starts_from_the_scene_table_and_gives_way_to_the_script() {
         },
     );
     assert!(!tweens.is_tweening(barrel, "cell"));
-    tweens.step(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        0.5,
-    );
+    tweens.step(&mut world, &flint_player::packages::base_styles(None), 0.5);
     assert_eq!(number(&world, barrel, "cell"), 30.0);
 
     // Zero seconds is there at once, and done at once
@@ -559,7 +547,7 @@ fn a_script_reads_back_its_style_and_an_inherited_one() {
     config.styles.set_param("ascii", "glow", 0.4);
     engine.set_style_reader(Arc::new(SceneStyles::new(
         config,
-        flint_render::stylize::StyleRegistry::new(),
+        flint_player::packages::base_styles(None),
     )));
     director(&mut engine, &mut world, READBACK);
     let director = world.get_id("director").unwrap();
@@ -682,11 +670,7 @@ fn a_value_past_its_range_is_clamped_and_says_so() {
         other => panic!("a clamp expected, got {other:?}"),
     }
     // Its steps stay inside the range: no warning a frame
-    let step = tweens.step(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        1.0,
-    );
+    let step = tweens.step(&mut world, &flint_player::packages::base_styles(None), 1.0);
     assert!(step.failures.is_empty(), "{:?}", step.failures);
     assert_eq!(number(&world, barrel, "glow"), 2.0);
 }

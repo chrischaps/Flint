@@ -35,13 +35,46 @@ pub const PAST: &str = "style_swatch.past";
 
 const MODES: &[&str] = &["mix", "add"];
 
-/// The kernel's styles with the swatch registered after them, as a game's
-/// style: what a frame test reads a whole-frame style's table against.
+/// The kernel's styles with the swatch and its HDR sibling ([`HDR`])
+/// registered after them, as a game's styles: what a frame test reads a
+/// style's table against.
 pub fn registry() -> crate::stylize::StyleRegistry {
     let mut styles = crate::stylize::StyleRegistry::new();
     styles.register(&STYLE).expect("the swatch's name is free");
     styles
+        .register(&HDR)
+        .expect("the HDR swatch's name is free");
+    styles
 }
+
+/// The HDR swatch's name: a whole-frame style of the HDR stage, with no
+/// component and no mask, as Kuwahara was for these tests until it left
+/// for its package (#1957).
+pub const HDR_NAME: &str = "hdr_swatch";
+
+/// The HDR swatch (#1957): whole-frame only, at the HDR stage, so it
+/// yields, can feed bloom and chains before the display stage. Its params
+/// are an integer `radius` and a `sharpness`, as a filter's would be. It
+/// draws with the swatch's pass.
+pub static HDR: StyleDescriptor =
+    StyleDescriptor::new(HDR_NAME, "HDR swatch", StyleStage::Hdr, create)
+        .params(&[
+            StyleParam::new("radius", 4.0, 1.0..=8.0)
+                .label("Radius (px)")
+                .help("A reach in pixels")
+                .integer(),
+            StyleParam::new("sharpness", 8.0, 1.0..=16.0)
+                .label("Sharpness")
+                .help("A strength"),
+            StyleParam::new("anisotropy", 1.0, 0.0..=2.0)
+                .label("Anisotropy")
+                .help("A stretch"),
+        ])
+        // Two old flat keys, as a style package's (ADR 0143 decision 4)
+        .legacy_keys(&[
+            ("hdr_swatch_enabled", "enabled"),
+            ("hdr_swatch_radius", "radius"),
+        ]);
 
 /// The swatch style.
 pub static STYLE: StyleDescriptor =

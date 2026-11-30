@@ -413,11 +413,9 @@ args = ["--style", "ascii:palette=phosphor,color=palette,edges=0", "--style", "d
 # The invert case is the invert package's since #1915:
 # packages/invert/goldens/invert-with-rig.goldens.toml
 
-[[case]]
-name = "kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=5"]
-tolerance = { level = 8, share = 0.003, mean = 0.25 }
+# Kuwahara's cases (kuwahara, its blend at 0, watercolor over it and the
+# ink_wash look) are the kuwahara package's since #1957:
+# packages/kuwahara/goldens/kuwahara-with-rig.goldens.toml
 
 # A whole-frame blend (#369, #399): the table's `blend` mixes a style's
 # output with its input. Half-way, ASCII is a cross-fade of the clearing
@@ -432,12 +430,6 @@ args = ["--no-grid", "--style", "ascii:blend=0.5"]
 name = "ascii-whole-blend-zero"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "ascii:blend=0"]
-matches = ["--no-grid"]
-
-[[case]]
-name = "kuwahara-blend-zero"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=5,blend=0"]
 matches = ["--no-grid"]
 
 # A reveal (#406): the style shows inside a ragged region and the live frame
@@ -522,25 +514,8 @@ name = "pencil-draw-entities-torn"
 scene = "tests/fixtures/scenes/stylize_props_pencil_draw.scene.toml"
 args = ["--no-grid", "--set", "post.tear=0.5"]
 
-# Contour (#214; a registered style since #599): ink from depth's second
-# difference and luminance edges, so the flat ground draws no line. Lines
-# are high contrast, so they take the suite's tolerance, not the smooth one
-[[case]]
-name = "contour"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "contour:width=1.5"]
-
-# Last of the HDR chain: the ink over Kuwahara's paint, never smeared by it
-[[case]]
-name = "contour-over-kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "contour:width=1.5"]
-
-[[case]]
-name = "contour-blend-zero"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "contour:blend=0"]
-matches = ["--no-grid"]
+# Contour (#214) is the contour package's since #1916:
+# packages/contour/goldens/contour-with-rig.goldens.toml
 
 # Palette quantize (#324) is the palette-style package's since #1916:
 # packages/palette-style/goldens/palette-style-with-rig.goldens.toml
@@ -563,13 +538,6 @@ scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "watercolor:paper_image=./papers/cold_press.png,grain_scale=1.5,grain=0.6"]
 tolerance = { level = 8, share = 0.005, mean = 0.3 }
 
-# Over Kuwahara: the two chain (HDR brush pools, then display-stage paint)
-[[case]]
-name = "watercolor-kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "watercolor:layers=3"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
-
 # --- looks (#279) -----------------------------------------------------------
 # Each shipped styles/<name>.look.toml over the plain props bench, so only
 # the look's own styles draw. A new look adds a case here (look.rs checks).
@@ -583,13 +551,6 @@ args = ["--no-grid", "--look", "ascii_noir"]
 name = "look-matrix"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--look", "matrix"]
-
-# Kuwahara under it: the smooth styles' tolerance
-[[case]]
-name = "look-ink-wash"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--look", "ink_wash"]
-tolerance = { level = 8, share = 0.003, mean = 0.25 }
 
 [[case]]
 name = "look-graphite"

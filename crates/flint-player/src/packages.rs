@@ -751,9 +751,11 @@ mod tests {
             "animation",
             // Its own package since #1619
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             // Its own package since #1739
             "ocean",
             "palette-style",
@@ -790,9 +792,11 @@ mod tests {
         let expected: Vec<&str> = [
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             "ocean",
             "palette-style",
             "panels",
@@ -816,9 +820,11 @@ mod tests {
         for name in [
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",
+            "kuwahara",
             "ocean",
             "palette-style",
             "panels",

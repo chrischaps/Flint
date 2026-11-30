@@ -74,6 +74,12 @@ flint-sprite = { workspace = true }
 # it from its package (#1915), as every host does; the frame's own unit tests
 # draw the `style_swatch` test style
 flint-invert = { workspace = true }
+# The frame's test that ASCII, pencil and contour share one edge pass
+# (`tests/stylize.rs`) takes contour from its package (#1916)
+flint-contour = { workspace = true }
+# The chain and blend tests' HDR stage (`tests/stylize.rs`), Kuwahara's
+# package's since #1957
+flint-kuwahara = { workspace = true }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

@@ -578,7 +578,15 @@ mod tests {
         assert_eq!(
             found.keys().map(String::as_str).collect::<Vec<_>>(),
             // Its walker is the first-person package's (#1618)
-            ["first-person", "living", "physics", "procgen"]
+            // and it inks with contour and paints with Kuwahara (#1955, #1957)
+            [
+                "contour",
+                "first-person",
+                "kuwahara",
+                "living",
+                "physics",
+                "procgen"
+            ]
         );
         let living = &found["living"];
         assert!(living
@@ -593,7 +601,9 @@ mod tests {
         assert_eq!(
             lines(&engine_packages(), &found),
             [
+                "contour = \"*\"",
                 "first-person = \"*\"",
+                "kuwahara = \"*\"",
                 "physics = \"*\"",
                 "procgen = \"*\"",
                 "living = \"*\""
@@ -603,7 +613,8 @@ mod tests {
         // animates (#1620), emits (#1622) or poses (#1621), so animation,
         // flipbook, particles and rig are, the grove has no terrain (#1623),
         // makes no sound (#1619), has no comic page (#1739) and no sprite
-        // (#1665)
+        // (#1665); it inks with contour and paints with Kuwahara, so those
+        // stay (#1955, #1957)
         assert_eq!(
             left_out_lines(&engine_packages(), &found, None),
             [
@@ -637,10 +648,12 @@ mod tests {
             [
                 "animation",
                 "audio",
+                "contour",
                 "first-person",
                 "flipbook",
                 "grass",
                 "invert",
+                "kuwahara",
                 "ocean",
                 "palette-style",
                 "panels",
@@ -693,10 +706,12 @@ mod tests {
             left_out_lines(&packages, &found, Some(&list(&[("music", any())]))),
             [
                 "animation",
+                "contour",
                 "first-person",
                 "flipbook",
                 "grass",
                 "invert",
+                "kuwahara",
                 "ocean",
                 "palette-style",
                 "panels",

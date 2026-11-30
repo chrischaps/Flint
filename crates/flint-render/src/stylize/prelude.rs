@@ -71,6 +71,12 @@ pub const CORE: Piece = piece!("prelude_core.wgsl");
 /// `flint_hash3`, `flint_vnoise`, `flint_hash` (#1256).
 pub const NOISE: Piece = piece!("noise.wgsl");
 
+/// The shared edges' readers (#743): `flint_edge_texel`, `flint_edge_step`
+/// (a depth step as a share of the distance) and `flint_edge_turn`, over
+/// the texture [`StyleNeed::Edges`](super::StyleNeed) gives (ASCII, pencil
+/// and the contour package read it, #1916). It names no binding.
+pub const EDGES_READ: Piece = piece!("edges_read.wgsl");
+
 /// The style mask's reader: `flint_mask_load`, `flint_mask_texel`,
 /// `flint_mask_texel_of`, `flint_mask_id`, `flint_mask_blend` (#1256). It
 /// names no binding: declare `flint_mask_texture` at your own.
@@ -116,6 +122,7 @@ pub const PALETTE: Piece = Piece {
 pub const ALL: &[Piece] = &[
     CORE,
     NOISE,
+    EDGES_READ,
     MASK_READ,
     MASK_SLOT,
     STYLE_IMAGE,

@@ -183,6 +183,46 @@ pub const MAX_LAYERS: usize = 4;
 /// The value of an image option that names no image.
 pub const NO_IMAGE: &str = "none";
 
+/// The papers to offer: none, then every paper the scene can see
+/// (`papers/`, by the project's search). Pencil's and watercolor's
+/// `paper_image` offer them (the frame's since #1916, ADR 0143 decision 1).
+pub fn paper_choices(scope: &super::ChoiceScope<'_>) -> Vec<String> {
+    super::choices_with(
+        &[NO_IMAGE],
+        scope.files(flint_core::project::AssetKind::Papers),
+    )
+}
+
+/// A stack of style images' binding (#547, [`StackedImages`]): a
+/// `texture_2d_array` read with `textureLoad`, no sampler.
+pub fn image_stack_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// A texture read with `textureLoad`, no sampler (a style image, or
+/// contour's shared edges).
+pub fn image_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 /// Whether an image option's value names an image.
 pub fn names_image(value: &str) -> bool {
     !value.is_empty() && value != NO_IMAGE
