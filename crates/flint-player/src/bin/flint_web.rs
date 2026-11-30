@@ -295,9 +295,9 @@ mod web {
         app.set_event_proxy(event_loop.create_proxy());
         // Returns at once: the browser drives the loop from here on.
         event_loop.spawn_app(app);
-        // Begin waits for the first frames: Firefox builds their pipelines
-        // on the thread that composites the page, and the page stops for
-        // seconds meanwhile (#1349). Behind the gate that costs nothing.
+        // Begin waits for the first frames: the browser builds their
+        // pipelines, and the page gets no frame for seconds meanwhile, in
+        // Firefox and Chrome alike (#1349). Behind the gate that costs nothing.
         let line = line.unwrap_or_default();
         let auto = args.begin_auto;
         let gate_title = title.clone();

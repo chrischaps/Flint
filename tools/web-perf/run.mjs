@@ -34,7 +34,7 @@ import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { parsePerfLine, range } from './perfline.mjs';
-import { TRACE_JS, summarizeTrace, traceLine } from './trace.mjs';
+import { TRACE_JS, TRACE_PRELOAD_JS, summarizeTrace, traceLine } from './trace.mjs';
 import { scopesLine, summarizeScopes } from './scopes.mjs';
 
 // ---- arguments -------------------------------------------------------------
@@ -233,6 +233,8 @@ async function openChrome(dpr, css) {
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Page.bringToFront');
+  // --trace starts in the page at the gate's lift, not when the driver sees it
+  if (trace) await send('Page.addScriptToEvaluateOnNewDocument', { source: TRACE_PRELOAD_JS });
   // --save-trace: the page's downloads land in a folder of the run's own
   const downloads = mkdtempSync(join(tmpdir(), 'flint-web-perf-dl-'));
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
@@ -368,6 +370,8 @@ async function openFirefox(dpr, css) {
   const tree = await send('browsingContext.getTree', {});
   const context = tree.result?.contexts?.[0]?.context;
   await send('browsingContext.activate', { context });
+  // --trace starts in the page at the gate's lift, not when the driver sees it
+  if (trace) await send('script.addPreloadScript', { functionDeclaration: `() => ${TRACE_PRELOAD_JS}` });
   // BiDi hands back typed values; the driver only asks for primitives
   const evaluate = async (expression, userActivation = false) => {
     const m = await send('script.evaluate', {
@@ -540,6 +544,9 @@ async function playPage(browserHandle, scene, dpr, css, round = 0) {
     const t = JSON.parse((await evaluate(`JSON.stringify(window.__flintTrace ?? null)`)) ?? 'null');
     if (t) {
       result.trace = summarizeTrace(t);
+      // when Begin came, in ms from the page's start: known when the page
+      // started the trace at the lift itself (TRACE_PRELOAD_JS, #1349)
+      result.trace.gateLiftedMs = t.atLift ? Math.round(t.start) : null;
       log(`${label} trace: ${traceLine(result.trace)}`);
     }
   }

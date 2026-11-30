@@ -98,14 +98,13 @@ impl PlayerApp {
 // ---- the first frames on screen (#1349) -------------------------------------
 //
 // The player makes its pipelines as its first frame draws, and the browser
-// compiles them then. Firefox does it in its GPU process, on the thread that
-// composites the page, so from the first frame's submit until the last
-// pipeline is built the page gets no new frame and runs no
-// `requestAnimationFrame`: 2.7 to 2.8 s for Sun Prints on an RTX 4070
-// laptop, every run. Chrome compiles off its compositor and shows none of it.
-// The page waits for these frames before it offers Begin, so the wait falls
-// behind the gate, where nothing is moving yet, and not on the first seconds
-// of play.
+// compiles them then, in its GPU process. Until the last is built the page
+// gets no new frame and runs no `requestAnimationFrame`: for Sun Prints on an
+// RTX 4070 laptop, 2.3 to 2.8 s in Firefox (whose compositor waits on the
+// WebGPU work: no `DidComposite` comes back) and 1.1 to 2.6 s in Chrome,
+// every run. The page waits for these frames before it offers Begin, so the
+// wait falls behind the gate, where nothing is moving yet, and not on the
+// first seconds of play.
 
 /// The frames the page waits for: their work done on the GPU means the
 /// pipelines the first frames made are built. Firefox draws the third only
