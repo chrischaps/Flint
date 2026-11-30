@@ -88,6 +88,78 @@ pub fn is_data_map_name(name: &str) -> bool {
     name.contains("normal") || name.contains("roughness")
 }
 
+/// What a texture's texels hold, which decides how they are read: the
+/// texture's format and what its sampler does at the edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    /// A colour (base colour, a sprite, a terrain layer): stored sRGB and
+    /// read back in linear light; it repeats, as a tiled surface does.
+    Colour,
+    /// Numbers read as stored (a normal map, roughness); it repeats.
+    Data,
+    /// Weights laid once over their ground (a terrain's splat map, #1835):
+    /// read as stored, so 0.25 is a quarter and not the sRGB curve's 0.05,
+    /// and held at the edge texels rather than reaching across the map to
+    /// the opposite edge's.
+    Weights,
+}
+
+impl MapKind {
+    /// A loose file's kind by its name ([`is_data_map_name`]): data or colour.
+    pub fn of_name(name: &str) -> Self {
+        if is_data_map_name(name) {
+            Self::Data
+        } else {
+            Self::Colour
+        }
+    }
+
+    /// `Data` when `linear`, else `Colour`: the older boolean form.
+    pub fn linear_if(linear: bool) -> Self {
+        if linear {
+            Self::Data
+        } else {
+            Self::Colour
+        }
+    }
+
+    /// Whether the texels are sRGB colour (their mips are averaged in linear
+    /// light).
+    pub fn is_colour(self) -> bool {
+        self == Self::Colour
+    }
+
+    /// The RGBA8 format the texels are stored in.
+    pub fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Colour => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::Data | Self::Weights => wgpu::TextureFormat::Rgba8Unorm,
+        }
+    }
+
+    /// What a sample past the texture's edge reads.
+    pub fn address_mode(self) -> wgpu::AddressMode {
+        match self {
+            Self::Colour | Self::Data => wgpu::AddressMode::Repeat,
+            Self::Weights => wgpu::AddressMode::ClampToEdge,
+        }
+    }
+
+    /// The linear, mipmapped sampler a texture of this kind is read with.
+    fn sampler(self, device: &wgpu::Device, name: &str) -> wgpu::Sampler {
+        let edge = self.address_mode();
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(&format!("{} Sampler", name)),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: edge,
+            address_mode_v: edge,
+            ..Default::default()
+        })
+    }
+}
+
 /// Cache of GPU textures, keyed by name, with built-in defaults
 pub struct TextureCache {
     textures: HashMap<String, GpuTexture>,
@@ -211,14 +283,15 @@ impl TextureCache {
             imported.height,
         );
 
-        let format = if linear {
-            wgpu::TextureFormat::Rgba8Unorm
-        } else {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        };
+        let kind = MapKind::linear_if(linear);
+        let format = kind.format();
 
-        let (data, mip_level_count) =
-            mip_chain(&rgba_data, imported.width, imported.height, !linear);
+        let (data, mip_level_count) = mip_chain(
+            &rgba_data,
+            imported.width,
+            imported.height,
+            kind.is_colour(),
+        );
 
         let (texture, kept) = texture_with_data(
             device,
@@ -244,15 +317,7 @@ impl TextureCache {
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(&format!("{} Sampler", name)),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
+        let sampler = kind.sampler(device, name);
 
         self.textures.insert(
             name.to_string(),
@@ -266,7 +331,8 @@ impl TextureCache {
         );
     }
 
-    /// Load a texture from an image file on disk.
+    /// Load a texture from an image file on disk, its kind by its name
+    /// ([`MapKind::of_name`]).
     /// Returns Ok(true) if newly loaded, Ok(false) if already cached.
     pub fn load_file(
         &mut self,
@@ -275,7 +341,20 @@ impl TextureCache {
         name: &str,
         path: &Path,
     ) -> Result<bool, String> {
-        self.load_file_with(device, queue, name, path, false)
+        self.load_file_with(device, queue, name, path, false, MapKind::of_name(name))
+    }
+
+    /// [`load_file`](Self::load_file) read as `kind`, whatever the name
+    /// says: a terrain's splat map is [`MapKind::Weights`] (#1835).
+    pub fn load_file_as(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        name: &str,
+        path: &Path,
+        kind: MapKind,
+    ) -> Result<bool, String> {
+        self.load_file_with(device, queue, name, path, false, kind)
     }
 
     /// [`load_file`](Self::load_file) with a full mip chain, for surfaces
@@ -289,7 +368,7 @@ impl TextureCache {
         name: &str,
         path: &Path,
     ) -> Result<bool, String> {
-        self.load_file_with(device, queue, name, path, true)
+        self.load_file_with(device, queue, name, path, true, MapKind::of_name(name))
     }
 
     fn load_file_with(
@@ -299,6 +378,7 @@ impl TextureCache {
         name: &str,
         path: &Path,
         mipmaps: bool,
+        kind: MapKind,
     ) -> Result<bool, String> {
         if self.textures.contains_key(name) {
             return Ok(false);
@@ -315,16 +395,11 @@ impl TextureCache {
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();
 
-        let is_data = is_data_map_name(name);
-        let format = if is_data {
-            wgpu::TextureFormat::Rgba8Unorm
-        } else {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        };
+        let format = kind.format();
 
         let (data, mip_level_count) = if mipmaps {
             flint_core::scope!("mip_chain");
-            mip_chain(&rgba, width, height, !is_data)
+            mip_chain(&rgba, width, height, kind.is_colour())
         } else {
             (rgba.into_raw(), 1)
         };
@@ -354,15 +429,7 @@ impl TextureCache {
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(&format!("{} Sampler", name)),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
+        let sampler = kind.sampler(device, name);
 
         self.textures.insert(
             name.to_string(),
@@ -378,7 +445,8 @@ impl TextureCache {
         Ok(true)
     }
 
-    /// Upload raw RGBA8 pixel data to the GPU as a named texture.
+    /// Upload raw RGBA8 pixel data to the GPU as a named texture, read as
+    /// `kind` says (its format and its edges).
     ///
     /// Returns `Ok(true)` if newly uploaded, `Ok(false)` if already cached.
     pub fn upload_rgba(
@@ -389,7 +457,7 @@ impl TextureCache {
         width: u32,
         height: u32,
         data: &[u8],
-        is_normal_map: bool,
+        kind: MapKind,
     ) -> Result<bool, String> {
         if self.textures.contains_key(name) {
             return Ok(false);
@@ -406,11 +474,7 @@ impl TextureCache {
             ));
         }
 
-        let format = if is_normal_map {
-            wgpu::TextureFormat::Rgba8Unorm
-        } else {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        };
+        let format = kind.format();
 
         let texture = device.create_texture_with_data_counted(
             queue,
@@ -433,15 +497,7 @@ impl TextureCache {
         );
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(&format!("{} Sampler", name)),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
+        let sampler = kind.sampler(device, name);
 
         self.textures.insert(
             name.to_string(),
@@ -468,7 +524,7 @@ impl TextureCache {
         name: &str,
         width: u32,
         height: u32,
-        is_normal_map: bool,
+        kind: MapKind,
     ) -> Result<bool, String> {
         if self.textures.contains_key(name) {
             return Ok(false);
@@ -476,11 +532,7 @@ impl TextureCache {
         if width == 0 || height == 0 {
             return Err(format!("a {width}x{height} texture holds nothing"));
         }
-        let format = if is_normal_map {
-            wgpu::TextureFormat::Rgba8Unorm
-        } else {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        };
+        let format = kind.format();
         let texture = device.create_texture_counted(&wgpu::TextureDescriptor {
             label: Some(name),
             size: wgpu::Extent3d {
@@ -496,15 +548,7 @@ impl TextureCache {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some(&format!("{} Sampler", name)),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
+        let sampler = kind.sampler(device, name);
         self.textures.insert(
             name.to_string(),
             GpuTexture {

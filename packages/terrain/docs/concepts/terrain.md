@@ -95,6 +95,8 @@ The splat map is an RGBA PNG that controls how four texture layers blend across 
 
 At each pixel, the RGBA weights are normalized so they always sum to 1.0. A pixel with `(255, 0, 0, 0)` shows pure grass; `(128, 128, 0, 0)` shows a 50/50 grass-dirt blend.
 
+The values are weights, not colours: `(64, 191, 0, 0)` is a quarter grass and three quarters dirt, as written, with no sRGB curve between the file and the blend. Between pixels the weights blend smoothly, and past the outermost pixels they hold the edge's value rather than wrapping round to the far side, so a map whose left and right edges differ draws no seam along its border (Flint#1835). This is the blend a script reads back with `terrain_surface`.
+
 If no splat map is provided, the terrain uses the default white texture uniformly.
 
 ### Creating Splat Maps
