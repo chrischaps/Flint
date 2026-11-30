@@ -282,7 +282,7 @@ Nobody should write two thousand tree entities by hand. A recipe's `[[scatter]]`
 # land/pine_slope.terrain.toml
 [[scatter]]
 name = "pines"                   # seeds the rule, and names its trees
-model = "pine"                   # a model.asset: models/pine.glb, or a spec's name
+model = "pine"                   # models/pine.glb or a spec's name; a file path is from this recipe
 density = 0.05                   # placements a square metre where every test passes in full
 spacing = 3.0                    # no two closer, in metres
 height_max = 0.8                 # the treeline, in normalized height
@@ -311,6 +311,8 @@ spacing = 6.0
 **The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
 
 **Trunks a skier hits.** `collider = { radius, height }` gives each placement a static body and a `capsule` standing on the ground, in the model's metres and scaled with it; `collider = false` (the default) gives none, for distant or decorative rules. A playtest stands on them as the window does: `crates/flint-cli/tests/terrain_scatter_cli.rs` throws a ball at a trunk and it stops short of the trunk's axis by the two radii. **Colliders cost a step.** Measured in a release build of `flint playtest` on a 160 m slope with 20 falling balls (RTX 5070 laptop, a busy machine): the scene loads in 2 ms bare, 23 ms with 5,000 placements and no colliders, 45 ms with them; a frame of one physics step is 0.2 ms bare, 0.3 ms with 5,000 placements and no colliders, and 1.7 to 2.9 ms with 5,000 trunk colliders, about the same with nothing moving. Give colliders to the trees a player can reach, and `collider = false` to a second rule for the rest.
+
+**A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
 
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
 

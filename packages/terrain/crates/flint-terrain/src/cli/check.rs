@@ -19,6 +19,7 @@
 //! (`terrain.spec` is one of its fields), so it isn't said again here.
 //! Registered on the kernel's `SceneChecks` point ([`super::extensions`]).
 
+use crate::scatter::{beside_recipe, model_asset, MODEL_LOOKUP};
 use crate::source::{spec_path, SpecSource};
 use crate::terrain::SPEC_KEYS;
 use crate::TerrainConfig;
@@ -135,10 +136,11 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     out
 }
 
-/// Each model a `[[scatter]]` rule names that the scene's search finds
-/// neither as a model file nor as a procgen spec's name (#1825): a
-/// `missing-asset` error on the recipe, at the rule, with the paths tried.
-/// Each name once, however many rules name it.
+/// Each model a `[[scatter]]` rule names that is found neither as a model
+/// file nor as a procgen spec's name, looked for where the spawn looks
+/// (#1825, #1880: [`MODEL_LOOKUP`]): a `missing-asset` error on the recipe,
+/// at the rule, with the paths tried. Each name once, however many rules
+/// name it.
 fn missing_models(
     source: &SpecSource,
     recipe: &Path,
@@ -153,7 +155,8 @@ fn missing_models(
             if !seen.insert(name.to_string()) {
                 continue;
             }
-            let model = at.project.explain(AssetKind::Models, name, scene_dir);
+            let asset = model_asset(name, recipe, scene_dir);
+            let model = at.project.explain(AssetKind::Models, &asset, scene_dir);
             if model.found.is_some()
                 || at
                     .project
@@ -163,6 +166,9 @@ fn missing_models(
             {
                 continue;
             }
+            // Beside the recipe first, for a model written as a file
+            let mut tried: Vec<_> = beside_recipe(name, recipe).into_iter().collect();
+            tried.extend(model.tried);
             out.push(
                 Diagnostic::error(
                     codes::MISSING_ASSET,
@@ -171,10 +177,10 @@ fn missing_models(
                 .file(recipe)
                 .field(format!("scatter[{i}].model"))
                 .hint(format!(
-                    "the recipe of entity '{terrain}' in {}: neither a model file nor a procgen spec's name; its placements draw nothing",
+                    "the recipe of entity '{terrain}' in {}: neither a model file nor a procgen spec's name; its placements draw nothing. Where: {MODEL_LOOKUP}",
                     flint_core::project::shown(at.scene),
                 ))
-                .tried(model.tried),
+                .tried(tried),
             );
         }
     }

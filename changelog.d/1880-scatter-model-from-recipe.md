@@ -1,0 +1,4 @@
+### A `[[scatter]]` rule's `model` written as a file is found from the recipe's folder (#1880)
+**Package.** terrain
+**What changed.** A scatter rule's `model` (or a `models` entry) written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, then by the scene's search. Before, it was looked for only from the scene, so a recipe named from a scene in another folder (the Mountain example's, from a game's `scenes/`) placed its trunks' colliders but drew no tree. A bare name (`pine`: a `models/` file or a procgen spec's name) is found as before. `flint check` looks in the same places and lists the recipe's path among those tried; `flint gen --describe terrain_v1` says where a scatter model is looked for.
+**What to do.** Nothing. A recipe that wrote a scatter model as a path from the scene's folder, not its own, should write it from the recipe's folder.

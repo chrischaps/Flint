@@ -430,7 +430,7 @@ fn scatter_rule() -> Json {
     let model = json!({ "anyOf": [
         { "type": "string" },
         table("weighted model", "A model and how often it is picked against the rule's others", json!({
-            "asset": { "type": "string", "description": "The model's name, as a `model.asset`" },
+            "asset": { "type": "string", "description": "The model, found as the rule's `model` is" },
             "weight": { "type": "number", "exclusiveMinimum": 0.0, "default": 1.0, "description": "Its share of the picks" }
         }))
     ]});
@@ -439,8 +439,8 @@ fn scatter_rule() -> Json {
         "A model placed over the ground by height, slope and layer",
         json!({
             "name": { "type": "string", "description": "The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`)" },
-            "model": { "type": "string", "description": "The model each placement draws, as a `model.asset` (a model file, or a spec's name)" },
-            "models": { "type": "array", "items": model, "description": "Several models, each a name or `{ asset, weight }`, picked by weight (with `model` at weight 1)" },
+            "model": { "type": "string", "description": format!("The model each placement draws: {}", flint_terrain::scatter::MODEL_LOOKUP) },
+            "models": { "type": "array", "items": model, "description": "Several models, each a name or `{ asset, weight }` (each found as `model` is), picked by weight (with `model` at weight 1)" },
             "density": { "type": "number", "exclusiveMinimum": 0.0, "default": 0.01, "description": "Placements a square metre where every test passes in full; a fading test thins it, and `spacing` caps it" },
             "spacing": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.0, "description": "No two of the rule's placements closer than this, in metres" },
             "height_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0, "description": "Lowest normalized height the rule places at" },
