@@ -540,4 +540,4 @@ frames is `StyleMaskState::hold_local_frames`.
 - **Not done.** A capture of a panelled frame exports the history of the
   frame's own view, which panels never draw, so it exports none and a
   replay draws its panels fresh (before, it exported the last panel's
-  turn of the shared history). Per-view export is a follow-up.
+  turn of the shared history). Per-view export is #1938.
