@@ -105,9 +105,13 @@ fn json_parses_and_has_ranges() {
     assert_eq!(palette["source"], "package");
     assert_eq!(palette["package"], "palette-style");
     assert_eq!(palette["options"][0]["name"], "palette");
+    // Contour is its own package's since #1916
+    let contour = style("contour");
+    assert_eq!(contour["source"], "package");
+    assert_eq!(contour["package"], "contour");
     assert!(styles
         .iter()
-        .filter(|s| s["name"] != "invert" && s["name"] != "palette")
+        .filter(|s| !["invert", "palette", "contour"].contains(&s["name"].as_str().unwrap_or("")))
         .all(|s| s["source"] == "builtin"));
 }
 

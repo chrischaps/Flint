@@ -41,7 +41,9 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
         .help("How far strokes stretch along the image's edges; 0 is round"),
     StyleParam::new("boil", 0.0, 0.0..=1.0)
         .label("Boil")
-        .help("How far each drawing of the wooze field moves the paint, as a share of the radius; needs a [wooze] table"),
+        .help("How far each drawing of the wooze field moves the paint, as a share of the radius; needs a [wooze] table")
+        // The shading boil's paint (ADR 0143 decision 4)
+        .shading_boil(super::ShadingBoil::Paint),
 ]);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {

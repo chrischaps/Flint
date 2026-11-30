@@ -1,5 +1,6 @@
-//! The shading boil (#214): paint and ink that change with the drawing, and only
-//! with the drawing.
+//! The shading boil (#214): paint that changes with the drawing, and only
+//! with the drawing. The ink's, contour's, left with its style for the
+//! contour package's `tests/contour.rs` (#1916, ADR 0143).
 //!
 //! These need a GPU adapter. Without one each test prints a note and passes.
 
@@ -249,61 +250,12 @@ fn boiling(mut config: PostProcessConfig, style: &str, amount: f32) -> PostProce
     config
 }
 
-/// `config` with the contour style on or off.
-fn contour(mut config: PostProcessConfig, on: bool) -> PostProcessConfig {
-    config.styles.set_enabled("contour", on);
-    config
-}
-
-/// The contour, a registered style since #599, boiling.
-fn inked() -> PostProcessConfig {
-    boiling(contour(bare(), true), "contour", 1.0)
-}
-
 fn painted() -> PostProcessConfig {
     let mut config = bare();
     // Kuwahara is a style since #298, and its boil one of its params (#599)
     config.styles.set_enabled("kuwahara", true);
     config.styles.set_param("kuwahara", "radius", 3.0);
     boiling(config, "kuwahara", 0.5)
-}
-
-/// Pixels darker by more than a little than the same pixel of `plain`.
-fn darkened(with: &[u8], plain: &[u8]) -> usize {
-    with.chunks(4)
-        .zip(plain.chunks(4))
-        .filter(|(a, b)| (0..3).any(|i| i32::from(b[i]) - i32::from(a[i]) > 40))
-        .count()
-}
-
-#[test]
-fn the_contour_inks_a_silhouette_and_leaves_flat_ground_alone() {
-    let gpu = gpu_or_skip!();
-    let mut bench = gpu.bench();
-    let plain = contour(inked(), false);
-    let without = gpu.pixels(&mut bench, &plain, BoilFrame::default());
-    let still = boiling(inked(), "contour", 0.0);
-    let with = gpu.pixels(&mut bench, &still, BoilFrame::default());
-
-    let lines = darkened(&with, &without);
-    let frame = (SIZE * SIZE) as usize;
-    assert!(lines > 50, "expected a line round the card, got {lines} px");
-    // The ground runs to the frame's edges at a steep angle, and draws no line.
-    assert!(lines < frame / 4, "ink went everywhere: {lines} px");
-    let corner = 0;
-    assert_eq!(with[corner..corner + 4], without[corner..corner + 4]);
-}
-
-#[test]
-fn ink_changes_with_the_drawing_and_with_nothing_else() {
-    let gpu = gpu_or_skip!();
-    let mut bench = gpu.bench();
-    let config = inked();
-    let first = gpu.pixels(&mut bench, &config, drawing(1, 1.0));
-    let held = gpu.pixels(&mut bench, &config, drawing(1, 1.0));
-    let next = gpu.pixels(&mut bench, &config, drawing(2, 1.0));
-    assert_eq!(first, held, "a held drawing must repeat byte for byte");
-    assert_ne!(first, next, "a new drawing must move the line");
 }
 
 #[test]
@@ -322,7 +274,8 @@ fn paint_changes_with_the_drawing_and_with_nothing_else() {
 fn with_no_amount_the_drawing_means_nothing() {
     let gpu = gpu_or_skip!();
     let mut bench = gpu.bench();
-    for config in [inked(), painted()] {
+    {
+        let config = painted();
         // A field whose jitter is 0, and a scene with no field at all.
         let a = gpu.pixels(&mut bench, &config, drawing(1, 0.0));
         let b = gpu.pixels(&mut bench, &config, drawing(2, 0.0));
@@ -330,37 +283,11 @@ fn with_no_amount_the_drawing_means_nothing() {
         assert_eq!(a, b);
         assert_eq!(a, none);
     }
-    // Likewise a scene with a field that hasn't asked its passes to boil.
-    for config in [
-        boiling(inked(), "contour", 0.0),
-        boiling(painted(), "kuwahara", 0.0),
-    ] {
+    // Likewise a scene with a field that hasn't asked its pass to boil.
+    {
+        let config = boiling(painted(), "kuwahara", 0.0);
         let a = gpu.pixels(&mut bench, &config, drawing(1, 1.0));
         let b = gpu.pixels(&mut bench, &config, drawing(2, 1.0));
         assert_eq!(a, b);
     }
-}
-
-#[test]
-fn the_contour_survives_a_resize() {
-    let gpu = gpu_or_skip!();
-    let mut bench = gpu.bench();
-    let config = inked();
-    let before = gpu.pixels(&mut bench, &config, drawing(3, 1.0));
-    bench.renderer.resize_postprocess(gpu.device, SIZE, SIZE);
-    // Nothing calls ensure here: the resize must have made its texture again.
-    let after = gpu.pixels(&mut bench, &config, drawing(3, 1.0));
-    assert_eq!(before, after);
-}
-
-#[test]
-fn turning_the_contour_off_goes_back_to_the_same_pixels() {
-    let gpu = gpu_or_skip!();
-    let mut bench = gpu.bench();
-    let off = contour(inked(), false);
-    let never_on = gpu.pixels(&mut bench, &off, drawing(4, 1.0));
-    let on = gpu.pixels(&mut bench, &inked(), drawing(4, 1.0));
-    let off_again = gpu.pixels(&mut bench, &off, drawing(4, 1.0));
-    assert_ne!(never_on, on);
-    assert_eq!(never_on, off_again);
 }

@@ -499,6 +499,79 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1955, family 2 of 8): contour is the `contour` package's.**
+`packages/contour/` (standard tier, crate `flint-contour`) holds the
+style's descriptor, pass and `contour.wgsl`, the first package that reads
+the frame's shared edges, and the first family to give the kernel two of
+decision 4's answers. The family's sub-issue is #1955, under #1916.
+
+- **The reach ended first** (decision 1): pencil's `paper_choices`,
+  `image_entry` and `image_stack_entry` are the frame's `images` module's
+  (`NO_IMAGE` already was), and watercolor and contour read them there.
+  No `super::<family>::` path is left in `stylize/`.
+- **`legacy_keys`**: `StyleDescriptor::legacy_keys(&[(flat, key)])`.
+  `StyleRegistry::register`, and the Package API's `Registry::style` (so
+  every host knows them at start, before any scene is read), call
+  `stylize::note_known`, which hands them to
+  `flint_scene::add_legacy_style_keys`, a run-wide list beside the
+  kernel's `LEGACY_STYLE_KEYS` (Kuwahara's six, until family 3).
+  `PostProcessDef` lost its eight typed `contour_*` fields for `flat`
+  (`#[serde(flatten)]`, every key no field reads, as written);
+  `style_tables`, `fold_legacy_style_keys`, `field_names` and the patcher
+  read `legacy_style_keys()`. The keys' schema is the package's
+  `schemas/scene/post_process.toml` (`extend = true` of the kernel's
+  table), claimed by its manifest's `fields`; the completeness test
+  learned that a file which only extends kernel items may sit in a
+  package's own folder, and that a scene table's fields are fields.
+- **`shading_boil()`**: `StyleParam::shading_boil(ShadingBoil::Paint |
+  Ink)`, one of the boil's two amounts, as the kernel's model has two
+  (living's paint and ink knobs, a preset's `[boil]`). `stylize::shading_boil(part)`
+  finds the marked param among the built-ins and every descriptor noted
+  this run, so `PostProcessConfig::boil_amounts` / `set_boil_amounts` name
+  no style; Kuwahara's `boil` carries `Paint` already, so family 3 only
+  moves it. `PostProcessDef::set_boil` on a style with no table keeps the
+  boil by name (`boils`), laid over the folded tables in a table that
+  leaves the style off, so a wooze preset needs no registration either.
+- **Not done here**: living's tuning and procgen's `[wooze]` commit still
+  name `"kuwahara"` and `"contour"` (they are packages, which the string
+  rule doesn't read, and a preset's `[boil] kuwahara / contour` keys are
+  procgen's format). Moving them to the generic API is family 3's, with
+  `LEGACY_STYLE_KEYS` and the typed `kuwahara_*` fields.
+- **Ranks**: contour keeps `default_order(9.0)` (`flint_contour::ORDER`).
+- **The kernel's tests**: `style_mask`'s two ownership tests use a toy
+  whole-frame HDR style, `INK`, registered as a game style (Kuwahara was
+  the only such style left). `tests/stylize.rs`'s shared-edges test takes
+  `flint-contour` as a dev-dependency. `tests/shading_boil.rs` keeps the
+  paint's tests; the ink's left for the package's `tests/contour.rs`, with
+  the boil's ink found through the registry and the old flat keys held to
+  the schema.
+- **Goldens**: `contour`, `contour-over-kuwahara` and `contour-blend-zero`
+  moved from the rig's list to `packages/contour/goldens/contour-with-rig.goldens.toml`,
+  byte for byte.
+- **Names**: rule 4 excuses pencil's own outlines (`contour_width` in
+  `pencil.rs`, `contour` and `contour_front` in `pencil.wgsl`), which
+  leave with pencil; the string rule excuses pencil's `contour` param and
+  `render_retired.rs`'s table of the retired `--contour*` flags (decision
+  4 keeps them; the section above thought their names sat inside longer
+  strings, but `StyleOn("contour")` is the name alone).
+- **2d template**: `contour = false` (eleven lines).
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  base commit's binary on the base commit's tree, then this branch's on
+  its own: 147 cases pass on both, **312 of 312 render files
+  SHA-identical** (the three contour cases among them), the same 86
+  pipelines built. `terrain-forest` and `terrain-lod-seams` drift from
+  their goldens identically on both sides (main's). A flint with no
+  package runs the kernel's 11 cases with drift none and skips contour's
+  list by name. The package matrix's trees hold in every configuration
+  (the CLI with contour alone is 318 crates, as with any one style
+  package). In a `flint init` project with `contour = false`, a scene's
+  `[post_process.styles.contour]`, or its old `contour_enabled` /
+  `contour_width`, is `error[unlisted-package] ... is the contour
+  package's ... hint: remove contour = false`, and `flint playtest`
+  passes saying `[contour] [packages] in flint.toml leaves out contour:
+  the scene's [post_process] contour_enabled draws no ink lines`; with the
+  package in, `flint check` finds nothing.
+
 **As built (#1916, family 1 of 8): palette is the `palette-style`
 package's.** `packages/palette-style/` (standard tier, crate
 `flint-palette-style`) holds the style's descriptor, pass and its own

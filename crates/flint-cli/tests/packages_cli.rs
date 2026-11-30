@@ -269,15 +269,16 @@ fn package_used_on_the_woozy_grove_reports_living_and_procgen() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     // Its bodies are the physics package's (#1617), its walker
-    // first-person's (#1618)
+    // first-person's (#1618), its ink contour's (#1955)
     assert_eq!(
         names,
-        ["first-person", "physics", "procgen", "living"],
+        ["contour", "first-person", "physics", "procgen", "living"],
         "{doc:#}"
     );
     assert_eq!(
         doc["lines"],
         serde_json::json!([
+            "contour = \"*\"",
             "first-person = \"*\"",
             "physics = \"*\"",
             "procgen = \"*\"",
@@ -304,7 +305,7 @@ fn package_used_on_the_woozy_grove_reports_living_and_procgen() {
     let manifest = std::fs::read_to_string(game.join("flint.toml")).unwrap();
     assert!(
         manifest.contains(
-            "[packages]\nfirst-person = \"*\"\nphysics = \"*\"\nprocgen = \"*\"\nliving = \"*\"\n"
+            "[packages]\ncontour = \"*\"\nfirst-person = \"*\"\nphysics = \"*\"\nprocgen = \"*\"\nliving = \"*\"\n"
         ),
         "{manifest}"
     );
@@ -396,6 +397,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
         serde_json::json!([
             { "name": "animation", "line": "animation = false" },
             { "name": "audio", "line": "audio = false" },
+            { "name": "contour", "line": "contour = false" },
             { "name": "first-person", "line": "first-person = false" },
             { "name": "flipbook", "line": "flipbook = false" },
             { "name": "grass", "line": "grass = false" },
@@ -437,7 +439,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
         &game,
         "procgen = false\nanimation = false\nflipbook = false\nparticles = false\n\
          rig = false\nterrain = false\ngrass = false\nfirst-person = false\naudio = false\n\
-         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\n",
+         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\ncontour = false\n",
     );
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     assert_eq!(doc["leave_out"], serde_json::json!([]), "{doc:#}");
@@ -445,7 +447,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(o.status.success(), "{}", said(&o));
     assert!(
         stdout(&o).contains(
-            "left out  animation, audio, first-person, flipbook, grass, invert, ocean, palette-style, panels, \
+            "left out  animation, audio, contour, first-person, flipbook, grass, invert, ocean, palette-style, panels, \
              particles, procgen, rig, sprite, terrain, ai, living, music, rhythm, vehicle"
         ),
         "{}",
@@ -495,6 +497,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
         [
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "first-person",
             "flipbook",
@@ -521,6 +524,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "engine",
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "first-person",
             "flipbook",
@@ -555,7 +559,7 @@ fn build_dry_run_names_a_launcher_holding_only_the_listed_package() {
         "procgen = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
          particles = false\nphysics = false\nrig = false\nterrain = false\ngrass = false\n\
          first-person = false\naudio = false\npanels = false\nocean = false\nsprite = false\n\
-         invert = false\npalette-style = false\n",
+         invert = false\npalette-style = false\ncontour = false\n",
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));

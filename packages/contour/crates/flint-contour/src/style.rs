@@ -1,5 +1,5 @@
-//! The contour style (#214, a registered style since #599): ink lines,
-//! found in screen space, that can boil.
+//! The contour style (#214, a registered style since #599, the contour
+//! package's since #1916): ink lines, found in screen space, that can boil.
 //!
 //! One full-screen draw at the HDR stage, reading depth and whatever the
 //! scene colour is by then, so it inks over the Kuwahara paint and never
@@ -9,24 +9,64 @@
 //! on. Settings are `[post_process.styles.contour]` (`width`, `threshold`,
 //! `strength`, `luma`, `color`, `fade`, `boil`); a scene's older
 //! `contour_enabled`, `contour_width`... keys fold into that table when it
-//! loads (`flint_scene::fold_legacy_style_keys`).
+//! loads: they are this descriptor's `legacy_keys`, which a registry hands
+//! the scene reader (`flint_scene::fold_legacy_style_keys`, ADR 0143
+//! decision 4).
 //!
 //! Lines come from breaks in depth (the shared edges' steps since #743,
-//! [`super::edges`], which leave out a plane seen edge-on, so flat ground
+//! the frame's [`edges`], which leave out a plane seen edge-on, so flat ground
 //! draws none) and in luminance. In a scene with a `[wooze]`
 //! field, `boil` re-decides on each drawing of the field where a line runs,
 //! how wide it is and how hard the pen pressed; at 0 none of that runs.
+//! Its `boil` is the shading boil's ink (`ShadingBoil::Ink`), which the
+//! kernel's boil amounts, a wooze preset's `[boil]` and living's tuning
+//! read and write through the registry.
+//!
+//! A style in a package of its own (#1916, ADR 0143): its shader is the
+//! frame's public prelude (the colour helpers, the noise and the shared
+//! edges' readers) and its own `contour.wgsl` ([`Wgsl::compose`]), the
+//! edges it reads are the frame's, bound through the frame's image entry,
+//! and its chain place is the index it had as a built-in ([`ORDER`]).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-use super::kit;
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleNeed, StyleParam,
-    StylePass, StyleStage,
-};
-use crate::postprocess::{PostProcessConfig, HDR_FORMAT};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::postprocess::{PostProcessConfig, HDR_FORMAT};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{
+    edges, images, ShadingBoil, StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleNeed,
+    StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
+/// The package's name, as its manifest's `[package] name`: the style's
+/// own.
+pub const PACKAGE_NAME: &str = "contour";
+
+/// Its own WGSL: the ink pass, after the prelude's pieces.
+const OWN: Piece = Piece::own(PACKAGE_NAME, "contour.wgsl", include_str!("contour.wgsl"));
+
+/// Where it ran in the HDR chain as a built-in: registration index 9, last
+/// of the built-ins, so the ink goes over Kuwahara's paint (#599). A
+/// scene's `order` counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 9.0;
+
+/// Its old flat `[post_process]` keys (#214, folded into its table since
+/// #599): each the flat key and its key in `[post_process.styles.contour]`.
+/// The package's schema declares the same eight
+/// (`packages/contour/schemas/scene/post_process.toml`).
+pub const LEGACY_KEYS: &[(&str, &str)] = &[
+    ("contour_enabled", "enabled"),
+    ("contour_width", "width"),
+    ("contour_threshold", "threshold"),
+    ("contour_strength", "strength"),
+    ("contour_luma", "luma"),
+    ("contour_color", "color"),
+    ("contour_fade", "fade"),
+    ("contour_boil", "boil"),
+];
+
+/// The contour style.
+pub static STYLE: StyleDescriptor = StyleDescriptor::new(
     "contour",
     "Contour",
     StyleStage::Hdr,
@@ -39,7 +79,9 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
     StyleParam::new("threshold", 0.08, 0.01..=0.5)
         .label("Threshold")
         .help("How strong an edge must be before it inks; lower draws more"),
-    StyleParam::new("strength", 0.9, 0.0..=1.0).label("Strength").help("How dark the ink goes"),
+    StyleParam::new("strength", 0.9, 0.0..=1.0)
+        .label("Strength")
+        .help("How dark the ink goes"),
     StyleParam::new("luma", 0.5, 0.0..=2.0)
         .label("Luma")
         .help("How much edges in luminance count against edges in depth; 0 is silhouettes only"),
@@ -50,25 +92,38 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
     StyleParam::new("color_b", 0.02, 0.0..=1.0),
     StyleParam::new("fade", 30.0, 0.0..=200.0)
         .label("Fade (m)")
-        .help("Metres at which a line has faded by half, so distance doesn't go solid; 0 never fades"),
+        .help(
+            "Metres at which a line has faded by half, so distance doesn't go solid; 0 never fades",
+        ),
     StyleParam::new("boil", 0.0, 0.0..=2.0)
         .label("Boil")
-        .help("How far each drawing of the wooze field moves the lines; needs a [wooze] table"),
+        .help("How far each drawing of the wooze field moves the lines; needs a [wooze] table")
+        // The shading boil's ink (ADR 0143 decision 4)
+        .shading_boil(ShadingBoil::Ink),
 ])
 // Its silhouettes (#743): the depth steps, no creases
 .needs(&[StyleNeed::EdgeSteps])
-// Its chain place since #599, kept as invert left the kernel (#1915); it
-// carries it when it leaves too (ADR 0143 decision 4)
-.default_order(9.0);
+// Its chain place since #599, kept as invert (#1915) and then contour
+// itself left the kernel (ADR 0143 decision 4)
+.default_order(ORDER)
+.legacy_keys(LEGACY_KEYS);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     Box::new(Contour::new(d))
 }
 
+/// The style's shader: the prelude's colour helpers, the noise, the shared
+/// edges' readers, then its own pass, in the built-in's order
+/// (`wgsl!("prelude_core.wgsl", "noise.wgsl", "edges_read.wgsl",
+/// "contour.wgsl")`): the same bytes.
+pub fn shader() -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, prelude::NOISE, prelude::EDGES_READ, OWN])
+}
+
 /// Uniform data for the contour pass. Matches `contour.wgsl`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct ContourUniforms {
+pub struct ContourUniforms {
     pub texel_size: [f32; 2],
     pub width: f32,
     pub threshold: f32,
@@ -105,7 +160,7 @@ impl ContourUniforms {
             boil: param("boil").max(0.0) * config.boil.amount,
             seed: config.boil.seed,
             fade: param("fade").max(0.0),
-            edge_depth: config.edge_depth.max(super::edges::MIN_THRESHOLD),
+            edge_depth: config.edge_depth.max(edges::MIN_THRESHOLD),
             _pad: 0,
         }
     }
@@ -151,13 +206,13 @@ impl Contour {
                     count: None,
                 },
                 // The shared edges (#743), or the blank stand-in
-                super::pencil::image_entry(2),
+                images::image_entry(2),
             ],
         });
         let pipeline = kit::fullscreen_pipeline(
             device,
             "Contour Pipeline",
-            &kit::shader(device, "Contour Shader", kit::wgsl!("prelude_core.wgsl", "noise.wgsl", "edges_read.wgsl", "contour.wgsl")),
+            &kit::shader(device, "Contour Shader", shader()),
             &[&uniform_bgl, &scene_bgl, &depth_bgl],
             HDR_FORMAT,
         );
@@ -179,7 +234,7 @@ impl Contour {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: super::edges::EDGE_FORMAT,
+            format: edges::EDGE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -218,29 +273,31 @@ impl StylePass for Contour {
         // Kept over the edges themselves (#960)
         let over = [frame.edges_or(&self.no_edges_view)];
         let depth = frame.depth_bind_over("Contour Depth BG", 0, &over, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Contour Depth BG"),
-                layout: &self.depth_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(frame.depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(
-                            frame
-                                .edges
-                                .as_ref()
-                                .map_or(&self.no_edges_view, |e| &e.view),
-                        ),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Contour Depth BG"),
+                    layout: &self.depth_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(frame.depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.depth_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                frame
+                                    .edges
+                                    .as_ref()
+                                    .map_or(&self.no_edges_view, |e| &e.view),
+                            ),
+                        },
+                    ],
+                })
         });
         kit::fullscreen_pass(
             encoder,
@@ -270,10 +327,24 @@ mod tests {
     #[test]
     fn uniforms_scale_with_the_frame_and_the_field() {
         let mut config = PostProcessConfig::default();
-        crate::post_style::set_post_style_param(&mut config, &crate::stylize::StyleRegistry::new(), "contour", "width", 2.0.into())
-            .unwrap();
-        crate::post_style::set_post_style_param(&mut config, &crate::stylize::StyleRegistry::new(), "contour", "boil", 0.5.into())
-            .unwrap();
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.register_from(PACKAGE_NAME, &STYLE).unwrap();
+        flint_render::post_style::set_post_style_param(
+            &mut config,
+            &styles,
+            "contour",
+            "width",
+            2.0.into(),
+        )
+        .unwrap();
+        flint_render::post_style::set_post_style_param(
+            &mut config,
+            &styles,
+            "contour",
+            "boil",
+            0.5.into(),
+        )
+        .unwrap();
         config.boil.amount = 1.5;
         config.boil.seed = 9;
         let u = ContourUniforms::new(&config, 1920, 540, 0.1, 100.0);
@@ -284,6 +355,40 @@ mod tests {
         config.boil.amount = 0.0;
         let still = ContourUniforms::new(&config, 1920, 540, 0.1, 100.0);
         assert_eq!(still.boil, 0.0);
+    }
+
+    /// The pass with the pieces it is built with (#743), on the validator
+    /// the player's GPU runs: the kernel's `shading_boil_shaders_validate`
+    /// held it until #1916.
+    #[test]
+    fn the_shader_validates() {
+        let wgsl = shader();
+        let module = naga::front::wgsl::parse_str(wgsl.text).expect("failed to parse");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect("failed to validate");
+        assert_eq!(
+            wgsl.files,
+            [
+                "prelude_core.wgsl",
+                "noise.wgsl",
+                "edges_read.wgsl",
+                "contour:contour.wgsl"
+            ]
+        );
+    }
+
+    /// Its boil is the shading boil's ink, and its chain place the one it
+    /// had as a built-in (ADR 0143 decision 4).
+    #[test]
+    fn it_answers_what_the_kernel_knew_of_it() {
+        let boil = STYLE.params.iter().find(|p| p.name == "boil").unwrap();
+        assert_eq!(boil.shading_boil, Some(ShadingBoil::Ink));
+        assert_eq!(STYLE.default_order, Some(9.0));
+        assert_eq!(STYLE.legacy_keys.len(), 8);
     }
 
     /// Off unless a table turns it on, as `contour_enabled` was.

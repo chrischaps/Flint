@@ -47,7 +47,7 @@ pub(crate) const EDGE_TARGET: &str = "style edges";
 pub const EDGE_LABEL: &str = "Style edges";
 
 /// The thresholds' floor, so a slider at 0 can't divide by it.
-pub(crate) const MIN_THRESHOLD: f32 = 1e-3;
+pub const MIN_THRESHOLD: f32 = 1e-3;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]

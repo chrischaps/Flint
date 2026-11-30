@@ -130,8 +130,8 @@ const OPTIONS: &[StyleOption] = &[
     StyleOption::new("scope", "screen", SCOPES)
         .label("Scope")
         .help("screen: the table paints the whole frame; entities: it is only the preset for watercolor_style entities"),
-    StyleOption::new("paper_image", super::pencil::NO_IMAGE, &[])
-        .discovered(super::pencil::paper_choices)
+    StyleOption::new("paper_image", super::images::NO_IMAGE, &[])
+        .discovered(super::images::paper_choices)
         .label("Paper image")
         .help("A scanned paper (papers/<name>.png), a texel every grain_scale points: its relief is the grain, its hue tints the paper; none = procedural"),
 ];
@@ -262,7 +262,7 @@ impl Watercolor {
                     },
                     count: None,
                 },
-                super::pencil::image_stack_entry(2),
+                super::images::image_stack_entry(2),
             ],
         });
         let module = kit::shader(device, "Watercolor Shader", PAINT_SHADER);

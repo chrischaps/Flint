@@ -1339,6 +1339,7 @@ mod tests {
             [
                 "animation",
                 "audio",
+                "contour",
                 "debug-hud",
                 "first-person",
                 "flipbook",
@@ -1367,6 +1368,7 @@ mod tests {
                 "ai",
                 "animation",
                 "audio",
+                "contour",
                 "debug-hud",
                 "first-person",
                 "flipbook",

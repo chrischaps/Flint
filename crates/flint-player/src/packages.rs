@@ -751,6 +751,7 @@ mod tests {
             "animation",
             // Its own package since #1619
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",
@@ -790,6 +791,7 @@ mod tests {
         let expected: Vec<&str> = [
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",
@@ -816,6 +818,7 @@ mod tests {
         for name in [
             "animation",
             "audio",
+            "contour",
             "debug-hud",
             "grass",
             "invert",

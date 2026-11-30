@@ -32,19 +32,12 @@ preload_styles = { type = "array", element = "string", description = "Styles a s
 styles = { type = "table", description = "Stylize passes by name: [post_process.styles.<style>] with enabled (default true) and the style's parameters, which the renderer checks against its registry" }
 
 # The spellings from before the style tables (#298, #599). They still load,
-# folded into [post_process.styles.kuwahara] and [post_process.styles.contour];
-# a key the style table also sets is the table's.
+# folded into [post_process.styles.kuwahara]; a key the style table also sets is
+# the table's. The contour's (contour_width, ...) are the contour package's
+# (packages/contour/schemas/scene/post_process.toml, #1916).
 kuwahara_enabled = { type = "bool", description = "Old spelling of [post_process.styles.kuwahara] enabled" }
 kuwahara_radius = { type = "i32", min = 0.0, description = "Old spelling of [post_process.styles.kuwahara] radius" }
 kuwahara_sharpness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] sharpness" }
 kuwahara_hardness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] hardness" }
 kuwahara_anisotropy = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] anisotropy" }
 kuwahara_boil = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] boil" }
-contour_enabled = { type = "bool", description = "Old spelling of [post_process.styles.contour] enabled" }
-contour_width = { type = "f32", description = "Old spelling of [post_process.styles.contour] width" }
-contour_threshold = { type = "f32", description = "Old spelling of [post_process.styles.contour] threshold" }
-contour_strength = { type = "f32", description = "Old spelling of [post_process.styles.contour] strength" }
-contour_luma = { type = "f32", description = "Old spelling of [post_process.styles.contour] luma" }
-contour_color = { type = "vec3", description = "Old spelling of [post_process.styles.contour] color" }
-contour_fade = { type = "f32", description = "Old spelling of [post_process.styles.contour] fade" }
-contour_boil = { type = "f32", description = "Old spelling of [post_process.styles.contour] boil" }

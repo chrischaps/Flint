@@ -236,22 +236,15 @@ mod tests {
         }
     }
 
-    /// Both of the shading boil's passes, on the validator the player's GPU runs.
+    /// The shading boil's paint pass, on the validator the player's GPU
+    /// runs (the ink's, contour's, is the contour package's to check, #1916).
     #[test]
     fn shading_boil_shaders_validate() {
-        // With the helpers they're built with (#743)
-        for source in [
-            concat!(
-                include_str!("stylize/prelude_core.wgsl"),
-                include_str!("stylize/noise.wgsl"),
-                include_str!("stylize/edges_read.wgsl"),
-                include_str!("stylize/contour.wgsl")
-            ),
-            concat!(
-                include_str!("stylize/noise.wgsl"),
-                include_str!("stylize/kuwahara.wgsl")
-            ),
-        ] {
+        // With the helpers it's built with (#743)
+        for source in [concat!(
+            include_str!("stylize/noise.wgsl"),
+            include_str!("stylize/kuwahara.wgsl")
+        )] {
             let module = naga::front::wgsl::parse_str(source).expect("failed to parse");
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),

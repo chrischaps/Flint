@@ -2740,19 +2740,42 @@ mod tests {
             .unwrap();
     }
 
+    /// A whole-frame HDR style that reads no mask and yields, as a game
+    /// would register: what these tests used the palette style for until
+    /// #1916 moved it to a package, and then contour, which followed.
+    static INK: crate::stylize::StyleDescriptor = crate::stylize::StyleDescriptor::new(
+        "ink",
+        "Ink",
+        crate::stylize::StyleStage::Hdr,
+        never_built,
+    );
+
+    fn never_built(_: &crate::stylize::StyleDevice) -> Box<dyn crate::stylize::StylePass> {
+        unreachable!("never built")
+    }
+
+    /// The kernel's styles and [`INK`].
+    fn with_ink() -> crate::stylize::StyleRegistry {
+        let mut styles = crate::stylize::StyleRegistry::new();
+        styles.register(&INK).unwrap();
+        styles
+    }
+
     fn resolved(
         world: &FlintWorld,
         config: &PostProcessConfig,
     ) -> (StyleIds, HashMap<EntityId, u16>) {
+        resolved_in(world, config, &crate::stylize::StyleRegistry::new())
+    }
+
+    fn resolved_in(
+        world: &FlintWorld,
+        config: &PostProcessConfig,
+        styles: &crate::stylize::StyleRegistry,
+    ) -> (StyleIds, HashMap<EntityId, u16>) {
         let mut ids = StyleIds::default();
         let mut out = HashMap::new();
-        resolve(
-            world,
-            &crate::stylize::StyleRegistry::new(),
-            config,
-            &mut ids,
-            &mut out,
-        );
+        resolve(world, styles, config, &mut ids, &mut out);
         (ids, out)
     }
 
@@ -3089,22 +3112,23 @@ mod tests {
     #[test]
     fn entities_switch_a_per_entity_style_on_without_a_table() {
         let ascii = crate::stylize::builtin("ascii").unwrap();
-        // A whole-frame-only style of the kernel's (the palette style was
-        // it until #1916 made it a package's)
-        let whole = crate::stylize::builtin("contour").unwrap();
+        // A whole-frame-only style (the palette style and then contour were
+        // it until #1916 made them packages')
+        let whole = &INK;
+        let styles = with_ink();
         let config = PostProcessConfig::default();
         let mut world = FlintWorld::new();
         with_component(&mut world, "bench", "style_mask", "style = \"ascii\"");
-        with_component(&mut world, "crate", "style_mask", "style = \"contour\"");
-        let (ids, _) = resolved(&world, &config);
+        with_component(&mut world, "crate", "style_mask", "style = \"ink\"");
+        let (ids, _) = resolved_in(&world, &config, &styles);
         assert!(ascii.is_on(&config, &ids));
         assert!(ascii.reads_mask(&config, &ids));
-        assert!(!whole.is_on(&config, &ids), "contour isn't per-entity");
-        assert!(crate::stylize::StyleRegistry::new().any_uses_mask(&config, &ids));
+        assert!(!whole.is_on(&config, &ids), "ink isn't per-entity");
+        assert!(styles.any_uses_mask(&config, &ids));
         // Nobody asking: off, and the mask isn't drawn
         let (none, _) = resolved(&FlintWorld::new(), &config);
         assert!(!ascii.is_on(&config, &none));
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_mask(&config, &none));
+        assert!(!styles.any_uses_mask(&config, &none));
     }
 
     /// #350: whole-frame ASCII asks for the mask only while it has edges
@@ -3154,6 +3178,7 @@ mod tests {
     fn a_whole_frame_style_leaves_another_styles_entities() {
         let ascii = crate::stylize::builtin("ascii").unwrap();
         let pencil = crate::stylize::builtin("pencil").unwrap();
+        let styles = with_ink();
         let mut config = PostProcessConfig::default();
         config.styles.set_enabled("ascii", true);
         config.styles.set_param("ascii", "edges", 0.0);
@@ -3162,47 +3187,47 @@ mod tests {
         with_component(&mut world, "cask", "style_mask", "style = \"pencil\"");
         with_component(&mut world, "crate", "pencil_style", "spacing = 6.0");
         with_component(&mut world, "tag", "pencil_style", "enabled = false");
-        with_component(&mut world, "box", "style_mask", "style = \"contour\"");
-        let (ids, out) = resolved(&world, &config);
+        with_component(&mut world, "box", "style_mask", "style = \"ink\"");
+        let (ids, out) = resolved_in(&world, &config, &styles);
         let id = |name: &str| out[&world.get_id(name).unwrap()];
 
-        let foreign = crate::stylize::StyleRegistry::new().foreign_ids(ascii, &config, &ids);
+        let foreign = styles.foreign_ids(ascii, &config, &ids);
         assert!(foreign.contains(&id("cask")), "a style_mask naming pencil");
         assert!(foreign.contains(&id("crate")), "a pencil_style");
         assert!(!foreign.contains(&id("barrel")), "its own");
         assert!(!foreign.contains(&id("tag")), "an opt-out is nobody's");
-        assert!(!foreign.contains(&id("box")), "contour isn't on");
+        assert!(!foreign.contains(&id("box")), "ink isn't on");
         // And the other way round, pencil leaves ASCII's barrel
         assert_eq!(
-            crate::stylize::StyleRegistry::new().foreign_ids(pencil, &config, &ids),
+            styles.foreign_ids(pencil, &config, &ids),
             vec![id("barrel")]
         );
 
-        let table = crate::stylize::StyleRegistry::new().owner_table(&config, &ids);
+        let table = styles.owner_table(&config, &ids);
         assert_eq!(table[0], crate::stylize::ownership::NONE, "unstyled");
         assert_eq!(table[id("tag") as usize], crate::stylize::ownership::NONE);
         assert_eq!(table[id("cask") as usize], table[id("crate") as usize]);
         assert_ne!(table[id("cask") as usize], table[id("barrel") as usize]);
 
-        // A whole-frame contour now owns the box: ASCII leaves it too
-        config.styles.set_enabled("contour", true);
-        assert!(crate::stylize::StyleRegistry::new()
+        // A whole-frame ink now owns the box: ASCII leaves it too
+        config.styles.set_enabled("ink", true);
+        assert!(styles
             .foreign_ids(ascii, &config, &ids)
             .contains(&id("box")));
 
-        // Neither Kuwahara nor contour reads the mask, but Kuwahara yields
-        // to contour's box, so the mask is drawn for it
+        // Neither Kuwahara nor ink reads the mask, but Kuwahara yields
+        // to ink's box, so the mask is drawn for it
         let mut config = PostProcessConfig::default();
         config.styles.set_enabled("kuwahara", true);
-        config.styles.set_enabled("contour", true);
+        config.styles.set_enabled("ink", true);
         let mut world = FlintWorld::new();
-        with_component(&mut world, "box", "style_mask", "style = \"contour\"");
-        let (only_box, _) = resolved(&world, &config);
-        assert!(crate::stylize::StyleRegistry::new().any_uses_mask(&config, &only_box));
+        with_component(&mut world, "box", "style_mask", "style = \"ink\"");
+        let (only_box, _) = resolved_in(&world, &config, &styles);
+        assert!(styles.any_uses_mask(&config, &only_box));
         config.styles.set_enabled("kuwahara", false);
         assert!(
-            !crate::stylize::StyleRegistry::new().any_uses_mask(&config, &only_box),
-            "contour alone has nobody to yield to"
+            !styles.any_uses_mask(&config, &only_box),
+            "ink alone has nobody to yield to"
         );
     }
 
