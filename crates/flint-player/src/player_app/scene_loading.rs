@@ -32,7 +32,7 @@ pub fn load_user_styles(scene_path: &str) -> flint_render::stylize::StyleRegistr
 pub fn load_user_styles_in(
     scope: &flint_core::project::AssetScope,
 ) -> flint_render::stylize::StyleRegistry {
-    let (styles, messages) = flint_render::stylize::StyleRegistry::new().for_scene(scope);
+    let (styles, messages) = crate::packages::base_styles(None).for_scene(scope);
     for message in messages {
         tracing::warn!("{message}");
     }

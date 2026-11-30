@@ -410,11 +410,8 @@ name = "display-bloom"
 scene = "tests/fixtures/scenes/pbr_test.scene.toml"
 args = ["--style", "ascii:palette=phosphor,color=palette,edges=0", "--style", "display_bloom"]
 
-[[case]]
-name = "invert"
-scene = "tests/fixtures/scenes/pbr_test.scene.toml"
-args = ["--style", "invert:strength=1"]
-tolerance = { level = 8, share = 0.003, mean = 0.25 }
+# The invert case is the invert package's since #1915:
+# packages/invert/goldens/invert-with-rig.goldens.toml
 
 [[case]]
 name = "kuwahara"

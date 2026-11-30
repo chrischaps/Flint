@@ -223,6 +223,9 @@ impl Stage {
                     crate::points(),
                     "render",
                 ),
+                // The scene's binding hands it its styles (`bind_scene`),
+                // the run's style packages' among them (#1915)
+                styles: None,
             },
         );
         drop(made);

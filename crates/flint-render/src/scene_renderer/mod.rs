@@ -427,6 +427,11 @@ pub struct RendererConfig {
     /// (`flint_package::render::RenderFeatures::composer`). None: the
     /// frame is one view.
     pub composer: Option<Box<dyn crate::view_composer::ViewComposer>>,
+    /// The styles it draws with until a scene's binding brings its own
+    /// (`bind_scene`, `set_styles`): a host's base registry, the kernel's
+    /// styles and the style packages' it lists (ADR 0143 decision 5,
+    /// #1915). None: the kernel's styles alone.
+    pub styles: Option<crate::stylize::StyleRegistry>,
 }
 
 impl Default for RendererConfig {
@@ -436,6 +441,7 @@ impl Default for RendererConfig {
             sample_count: 1,
             features: Vec::new(),
             composer: None,
+            styles: None,
         }
     }
 }
@@ -806,7 +812,7 @@ impl SceneRenderer {
             bitmap_font_scope: None,
             scene_dir: None,
             asset_scope: std::sync::Mutex::new(None),
-            styles: crate::stylize::StyleRegistry::new(),
+            styles: config.styles.unwrap_or_default(),
             pixels_per_point: 1.0,
             sway_time: 0.0,
             device_lost: false,

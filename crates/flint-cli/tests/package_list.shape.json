@@ -35,6 +35,7 @@
     ["first-person", "standard"],
     ["flipbook", "standard"],
     ["grass", "standard"],
+    ["invert", "standard"],
     ["ocean", "standard"],
     ["panels", "standard"],
     ["particles", "standard"],

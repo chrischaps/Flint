@@ -166,3 +166,76 @@ fn the_user_prelude_includes_the_shared_chunks() {
         assert!(compose.contains(chunk), "custom/compose.rs should {chunk}");
     }
 }
+
+/// Every `.wgsl` under a package crate's `src/` (`packages/*/crates/*/src`),
+/// by its path from the repository's root: where a style that left the
+/// kernel keeps its shaders (#1915), and a render feature its own.
+#[allow(clippy::disallowed_methods)] // a test reading the tree's own source
+fn package_wgsl_files() -> Vec<(String, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    let Ok(packages) = std::fs::read_dir(repo.join("packages")) else {
+        return out;
+    };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for package in packages.flatten() {
+        if let Ok(crates) = std::fs::read_dir(package.path().join("crates")) {
+            dirs.extend(crates.flatten().map(|c| c.path().join("src")));
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "wgsl") {
+                let name = path
+                    .strip_prefix(&repo)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+/// #1939's "written once", over the packages too: every `flint_*` function
+/// of the frame's public prelude (`stylize::prelude`) is declared in its
+/// piece alone, never pasted into a built-in style or a package's shader,
+/// which composes the piece instead (`kit::Wgsl::compose`).
+#[test]
+fn the_frame_prelude_is_written_once_in_the_kernel_and_every_package() {
+    let mut files = wgsl_files();
+    files.extend(package_wgsl_files());
+    assert!(
+        files
+            .iter()
+            .any(|(name, _)| name.starts_with("packages/invert/")),
+        "the invert package's shader is read"
+    );
+    for piece in super::prelude::ALL {
+        let own = piece.file.trim_start_matches("../");
+        for (name, _) in functions(piece.text) {
+            if !name.starts_with("flint_") {
+                continue;
+            }
+            for (file, text) in &files {
+                if file.ends_with(own) {
+                    continue;
+                }
+                let pasted = functions(text).iter().any(|(n, _)| *n == name);
+                assert!(
+                    !pasted,
+                    "{file}: `fn {name}` is the frame's ({}); compose `stylize::prelude` \
+                     rather than copy it",
+                    piece.file
+                );
+            }
+        }
+    }
+}

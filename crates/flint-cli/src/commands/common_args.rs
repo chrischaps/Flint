@@ -57,7 +57,7 @@ impl StyleArgs {
 }
 
 fn parse_style_spec(s: &str) -> Result<String, String> {
-    match flint_render::stylize::StyleSpec::parse(s, &flint_render::stylize::StyleRegistry::new()) {
+    match flint_render::stylize::StyleSpec::parse(s, &crate::base_styles()) {
         Ok(_) => Ok(s.to_string()),
         // Maybe a user style the scene's styles/ folder registers (#274):
         // StyleArgs::check decides once it is loaded

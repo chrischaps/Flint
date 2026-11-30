@@ -36,7 +36,10 @@ pub(super) static STYLE: StyleDescriptor =
         ])
         .uses_mask(super::MaskUse::Always)
         // It shows every id; nothing is passed through (#384)
-        .draws_over_entities();
+        .draws_over_entities()
+        // Its chain place since #262: the index it had before invert, ahead of
+        // it, left the kernel (#1915, ADR 0143 decision 4)
+        .default_order(7.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;

@@ -248,7 +248,7 @@ fn list_text(registry: &SchemaRegistry, dirs: &[String]) -> String {
 /// `flint check`'s to report.
 fn with_user_styles(registry: SchemaRegistry) -> SchemaRegistry {
     let scope = flint_core::project::AssetScope::for_dir(std::path::Path::new("."));
-    let (styles, _messages) = flint_render::stylize::StyleRegistry::new().for_scene(&scope);
+    let (styles, _messages) = crate::base_styles().for_scene(&scope);
     crate::check::scene::with_style_schemas(&registry, &styles).unwrap_or(registry)
 }
 

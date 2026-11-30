@@ -1,0 +1,44 @@
+# Invert (#262; a package since #1915, epic #1909, ADR 0143): the
+# negative of the finished picture, `strength` of the way, the smallest
+# style and the template for a new one. The first style family to leave
+# the kernel: a standard package, on unless a game writes
+# `invert = false`, and then the game links no invert pipeline and its
+# scenes' `[post_process.styles.invert]` draw unstyled.
+#
+# Its crate is in this folder: crates/flint-invert. Its style
+# (`flint_invert::STYLE`) is a value the style frame draws (ADR 0141
+# section 15): no render feature and no subsystem. Its shader is the
+# frame's public prelude and its own `invert.wgsl`
+# (`stylize::kit::Wgsl::compose`), and it keeps the chain place it had as
+# a built-in (`default_order(6.0)`), so a scene's `order` means what it
+# did. Its `player` part registers the style on the Package API
+# (`Registry::style`), which every host puts under its base style
+# registry before a scene binds; its F4 rows are the kernel's
+# descriptor-driven Styles section.
+
+[package]
+name = "invert"
+version = "0.1.0"
+tier = "standard"
+summary = "The invert style: the finished picture's negative, strength of the way"
+engine = "^0.1"
+
+[build]
+features = ["invert"]
+
+[rust]
+player = "flint-invert"
+
+[provides]
+crates = ["flint-invert"]
+# A scene's `[post_process.styles.invert]` table is a field of the
+# kernel's `post_process` table that this package gives its meaning (the
+# form #1896 gave `terrain.grass.*`): `flint package used` names invert
+# for it, and `flint check` says `unlisted-package` when [packages] leaves
+# it out
+fields = ["post_process.styles.invert"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that styles with it hears once that it draws unstyled.
+[without]
+does = "draws unstyled"

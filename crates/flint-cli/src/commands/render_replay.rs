@@ -341,7 +341,10 @@ impl ReplayHost {
         // Every pipeline's description kept from here, so the overdraw
         // view can make its twins (#1203); a replay builds a bounded set
         flint_render::pipeline_twins::keep(true);
-        let binding = flint_render::SceneBinding::for_scene(&scene_path);
+        let binding = flint_render::SceneBinding::over(
+            flint_core::project::AssetScope::for_scene(&scene_path),
+            &crate::base_styles_for(Some(&scene_path)),
+        );
         for message in binding.style_messages() {
             notes.push(format!("style: {message}"));
         }

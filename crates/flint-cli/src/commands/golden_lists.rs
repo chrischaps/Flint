@@ -213,6 +213,33 @@ pub fn case_uses(root: &Path, scene: &str, packages: &Packages) -> BTreeMap<Stri
         .collect()
 }
 
+/// What a case's own words use (#1915): each `--style <name>` whose style a
+/// package brings (its `[provides] fields` naming
+/// `post_process.styles.<name>`), added to `uses` as a line
+/// `` `--style invert` in the case's args ``. A case that draws invert by
+/// its flag alone is the invert package's, as one whose scene has the table
+/// is.
+pub fn arg_uses(args: &[String], packages: &Packages, uses: &mut BTreeMap<String, Vec<String>>) {
+    for pair in args.windows(2) {
+        if pair[0] != "--style" {
+            continue;
+        }
+        let name = pair[1].split(':').next().unwrap_or_default().trim();
+        let entry = format!("post_process.styles.{name}");
+        let Some(owner) = packages.owner(flint_core::package::Kind::Field, &entry) else {
+            continue;
+        };
+        if owner.tier == Tier::Kernel {
+            continue;
+        }
+        let line = format!("`--style {name}` in the case's args");
+        let lines = uses.entry(owner.name.clone()).or_default();
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+}
+
 /// `package` and every package it requires, at any depth, the kernel left
 /// out: what a build with `package` has.
 pub fn with_requires(package: &str, packages: &Packages) -> BTreeSet<String> {
@@ -534,7 +561,17 @@ mod tests {
             for case in doc["case"].as_array().unwrap() {
                 let name = case["name"].as_str().unwrap();
                 let scene = case["scene"].as_str().unwrap();
-                let uses = case_uses(&root, scene, &packages);
+                let mut uses = case_uses(&root, scene, &packages);
+                let args: Vec<String> = case
+                    .get("args")
+                    .and_then(|a| a.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|w| w.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                arg_uses(&args, &packages, &mut uses);
                 problems.extend(misplaced(name, package, &with, &uses, &packages));
             }
         }

@@ -3089,15 +3089,15 @@ mod tests {
     #[test]
     fn entities_switch_a_per_entity_style_on_without_a_table() {
         let ascii = crate::stylize::builtin("ascii").unwrap();
-        let invert = crate::stylize::builtin("invert").unwrap();
+        let invert = crate::stylize::builtin("palette").unwrap();
         let config = PostProcessConfig::default();
         let mut world = FlintWorld::new();
         with_component(&mut world, "bench", "style_mask", "style = \"ascii\"");
-        with_component(&mut world, "crate", "style_mask", "style = \"invert\"");
+        with_component(&mut world, "crate", "style_mask", "style = \"palette\"");
         let (ids, _) = resolved(&world, &config);
         assert!(ascii.is_on(&config, &ids));
         assert!(ascii.reads_mask(&config, &ids));
-        assert!(!invert.is_on(&config, &ids), "invert isn't per-entity");
+        assert!(!invert.is_on(&config, &ids), "palette isn't per-entity");
         assert!(crate::stylize::StyleRegistry::new().any_uses_mask(&config, &ids));
         // Nobody asking: off, and the mask isn't drawn
         let (none, _) = resolved(&FlintWorld::new(), &config);
@@ -3120,7 +3120,7 @@ mod tests {
         );
 
         let mut world = FlintWorld::new();
-        with_component(&mut world, "crate", "style_mask", "style = \"invert\"");
+        with_component(&mut world, "crate", "style_mask", "style = \"palette\"");
         let (other, _) = resolved(&world, &config);
         assert!(
             crate::stylize::StyleRegistry::new().any_uses_mask(&config, &other),
@@ -3160,7 +3160,7 @@ mod tests {
         with_component(&mut world, "cask", "style_mask", "style = \"pencil\"");
         with_component(&mut world, "crate", "pencil_style", "spacing = 6.0");
         with_component(&mut world, "tag", "pencil_style", "enabled = false");
-        with_component(&mut world, "box", "style_mask", "style = \"invert\"");
+        with_component(&mut world, "box", "style_mask", "style = \"palette\"");
         let (ids, out) = resolved(&world, &config);
         let id = |name: &str| out[&world.get_id(name).unwrap()];
 
@@ -3169,7 +3169,7 @@ mod tests {
         assert!(foreign.contains(&id("crate")), "a pencil_style");
         assert!(!foreign.contains(&id("barrel")), "its own");
         assert!(!foreign.contains(&id("tag")), "an opt-out is nobody's");
-        assert!(!foreign.contains(&id("box")), "invert isn't on");
+        assert!(!foreign.contains(&id("box")), "the palette isn't on");
         // And the other way round, pencil leaves ASCII's barrel
         assert_eq!(
             crate::stylize::StyleRegistry::new().foreign_ids(pencil, &config, &ids),
@@ -3182,25 +3182,25 @@ mod tests {
         assert_eq!(table[id("cask") as usize], table[id("crate") as usize]);
         assert_ne!(table[id("cask") as usize], table[id("barrel") as usize]);
 
-        // A whole-frame invert now owns the box: ASCII leaves it too
-        config.styles.set_enabled("invert", true);
+        // A whole-frame palette now owns the box: ASCII leaves it too
+        config.styles.set_enabled("palette", true);
         assert!(crate::stylize::StyleRegistry::new()
             .foreign_ids(ascii, &config, &ids)
             .contains(&id("box")));
 
-        // Neither Kuwahara nor invert reads the mask, but Kuwahara yields
-        // to invert's box, so the mask is drawn for it
+        // Neither Kuwahara nor the palette reads the mask, but Kuwahara yields
+        // to the palette's box, so the mask is drawn for it
         let mut config = PostProcessConfig::default();
         config.styles.set_enabled("kuwahara", true);
-        config.styles.set_enabled("invert", true);
+        config.styles.set_enabled("palette", true);
         let mut world = FlintWorld::new();
-        with_component(&mut world, "box", "style_mask", "style = \"invert\"");
+        with_component(&mut world, "box", "style_mask", "style = \"palette\"");
         let (only_box, _) = resolved(&world, &config);
         assert!(crate::stylize::StyleRegistry::new().any_uses_mask(&config, &only_box));
         config.styles.set_enabled("kuwahara", false);
         assert!(
             !crate::stylize::StyleRegistry::new().any_uses_mask(&config, &only_box),
-            "invert alone has nobody to yield to"
+            "the palette alone has nobody to yield to"
         );
     }
 

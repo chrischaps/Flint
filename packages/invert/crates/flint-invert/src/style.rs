@@ -6,22 +6,45 @@
 //! strength = 1.0
 //! ```
 //!
-//! Everything it needed from outside this file was its name in
-//! `register_styles!`.
+//! A style in a package of its own (#1915): its shader is the frame's
+//! public prelude and its own file ([`Wgsl::compose`]), its chain place the
+//! index it had as a built-in ([`STYLE`]'s `default_order`), and it is
+//! registered on the Package API (`player::PACKAGE`), so the kernel names
+//! it nowhere.
 
-use crate::gpu_counts::CountedQueue;
-use super::kit;
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
-    StyleStage,
-};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::CountedQueue;
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// The package's name, as its manifest's `[package] name`.
+pub const PACKAGE_NAME: &str = "invert";
+
+/// Its own WGSL: the fragment over the frame's prelude.
+const OWN: Piece = Piece::own(PACKAGE_NAME, "invert.wgsl", include_str!("invert.wgsl"));
+
+/// Where it ran in the display chain as a built-in: registration index 6,
+/// after display bloom (5) and before the mask view (7). A scene's `order`
+/// counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 6.0;
+
+/// The invert style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("invert", "Invert", StyleStage::Display, create)
         .params(&[StyleParam::new("strength", 1.0, 0.0..=1.0)
             .label("Strength")
-            .help("How far toward the negative: 0 = none, 1 = full")]);
+            .help("How far toward the negative: 0 = none, 1 = full")])
+        .default_order(ORDER);
+
+/// The shader: the prelude's colour helpers, then the invert pass. The
+/// same bytes the built-in's `wgsl!("prelude_core.wgsl", "invert.wgsl")`
+/// made, so the same pipeline.
+pub fn shader() -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, OWN])
+}
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;
@@ -31,7 +54,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         pipeline: kit::fullscreen_pipeline(
             device,
             "Invert Pipeline",
-            &kit::shader(device, "Invert Shader", kit::wgsl!("prelude_core.wgsl", "invert.wgsl")),
+            &kit::shader(device, "Invert Shader", shader()),
             &[&uniform_bgl, &input_bgl],
             d.format,
         ),

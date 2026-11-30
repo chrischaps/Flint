@@ -269,6 +269,23 @@ RENDERER_WORDS = {
         {"OceanTintState", "ocean_tint"}, _LEGACY,
     ),
     ("crates/flint-render/src/frame_replay.rs", "particles"): ({"particles"}, _LEGACY),
+    # The invert package (#1915, ADR 0143 decision 2): the word is the
+    # frame's too, for two things that are not the style
+    ("crates/flint-render/src/glyph_atlas/mod.rs", "invert"): (
+        {"invert"},
+        "a grid image's coverage read inverted (`invert: bool`, dark glyphs on a light "
+        "sheet), the glyph atlas's, which ASCII and the sprite package's text share",
+    ),
+    ("crates/flint-render/src/glyph_atlas/set.rs", "invert"): (
+        {"invert"},
+        "a glyph set's `invert` key for a grid image (dark glyphs on a light sheet), "
+        "the glyph atlas's, not the style",
+    ),
+    ("crates/flint-render/src/stylize/reveal.rs", "invert"): (
+        {"invert"},
+        "a reveal's `reveal_invert` (#1180: the style kept outside the region), every "
+        "style's reveal, the frame's, not the invert style",
+    ),
 }
 
 
