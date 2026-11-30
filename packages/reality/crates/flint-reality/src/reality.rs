@@ -18,21 +18,37 @@
 //! the look where the composite put it. They tear like any style: a table's
 //! `blend_source = "tear"` shows one only inside `[post_process] tear`.
 
-use super::kit;
-use super::{StyleDevice, StyleFrame, StyleInput, StylePass};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{StyleDevice, StyleFrame, StyleInput, StylePass};
+
+/// The package's name, as its manifest's `[package] name`. Its styles keep
+/// their own names (`matrix`, `blood`, `drunk`, `tron`, `underwater`).
+pub const PACKAGE_NAME: &str = "reality";
+
+/// The styles' shared prelude (`reality.wgsl`), after the tear's noise.
+const REALITY: Piece = Piece::own(PACKAGE_NAME, "reality.wgsl", include_str!("reality.wgsl"));
+
+/// A reality style's shader: the colour helpers, the tear's noise, the
+/// shared prelude and the style's own file, in the built-in's order
+/// (`wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl",
+/// "<style>.wgsl")`).
+pub fn shader(own: Piece) -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, prelude::TEAR_MASK, REALITY, own])
+}
 
 /// Where the reality styles stand in the display chain (their
 /// `default_order`): before watercolor, the first display style registered
 /// (index 1), as the composite drew them before every display style. Ties
 /// keep registration order (matrix, blood, drunk, tron, underwater).
-pub(super) const ORDER: f32 = 0.5;
+pub const ORDER: f32 = 0.5;
 
 /// A reality style's uniform, laid out as `Reality` in reality.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(super) struct RealityUniforms {
+pub(crate) struct RealityUniforms {
     pub inv_view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     /// The post time.
@@ -51,9 +67,9 @@ pub(super) struct RealityUniforms {
 }
 
 /// The style's numbers for this frame, from its params and the frame.
-pub(super) type Fill = fn(&StyleFrame<'_>) -> [[f32; 4]; 4];
+pub(crate) type Fill = fn(&StyleFrame<'_>) -> [[f32; 4]; 4];
 
-pub(super) struct RealityPass {
+pub(crate) struct RealityPass {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
@@ -66,10 +82,10 @@ pub(super) struct RealityPass {
 
 /// Build a reality style's pass from its WGSL file (`kit::wgsl!` names it,
 /// after the shared noise and prelude).
-pub(super) fn create(
+pub(crate) fn create(
     d: &StyleDevice,
     label: &'static str,
-    source: kit::Wgsl,
+    source: Wgsl,
     fill: Fill,
 ) -> Box<dyn StylePass> {
     let device = d.device;
@@ -124,7 +140,7 @@ pub(super) fn create(
 }
 
 /// The frame's part of the uniform, with the style's numbers.
-pub(super) fn uniforms(frame: &StyleFrame<'_>, p: [[f32; 4]; 4]) -> RealityUniforms {
+pub(crate) fn uniforms(frame: &StyleFrame<'_>, p: [[f32; 4]; 4]) -> RealityUniforms {
     let config = frame.config;
     RealityUniforms {
         inv_view_proj: frame.camera.inv_view_proj,
@@ -191,21 +207,21 @@ impl StylePass for RealityPass {
 }
 
 /// A colour param's three channels and a fourth number, as one vec4.
-pub(super) fn row(rgb: [f32; 3], w: f32) -> [f32; 4] {
+pub(crate) fn row(rgb: [f32; 3], w: f32) -> [f32; 4] {
     [rgb[0], rgb[1], rgb[2], w]
 }
 
 /// The style's whole-frame blend, for the two that draw it themselves
 /// (`drunk`, `underwater`: their sway grows with it, which a mix of the
 /// input back can't do).
-pub(super) fn own_blend(frame: &StyleFrame<'_>) -> f32 {
+pub(crate) fn own_blend(frame: &StyleFrame<'_>) -> f32 {
     frame.config.styles.blend(frame.descriptor.name)
 }
 
 /// `draws_blend` for the styles that draw their own: always.
-pub(super) fn always(
-    _: &crate::postprocess::PostProcessConfig,
-    _: Option<&crate::style_mask::StyleVariant>,
+pub(crate) fn always(
+    _: &flint_render::postprocess::PostProcessConfig,
+    _: Option<&flint_render::style_mask::StyleVariant>,
 ) -> bool {
     true
 }
@@ -220,9 +236,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<RealityUniforms>(), 176);
         let source = format!(
             "{}{}{}fn _unused() {{}}",
-            include_str!("prelude_core.wgsl"),
-            include_str!("../tear_mask.wgsl"),
-            include_str!("reality.wgsl")
+            prelude::CORE.text,
+            prelude::TEAR_MASK.text,
+            REALITY.text
         );
         let module = naga::front::wgsl::parse_str(&source).unwrap();
         let span = module
@@ -241,20 +257,15 @@ mod tests {
     /// Every reality style's shader parses and validates with the prelude.
     #[test]
     fn every_reality_shader_validates() {
-        for (name, body) in [
-            ("matrix", include_str!("matrix.wgsl")),
-            ("blood", include_str!("blood.wgsl")),
-            ("drunk", include_str!("drunk.wgsl")),
-            ("tron", include_str!("tron.wgsl")),
-            ("underwater", include_str!("underwater.wgsl")),
+        for (name, own) in [
+            ("matrix", crate::matrix::OWN),
+            ("blood", crate::blood::OWN),
+            ("drunk", crate::drunk::OWN),
+            ("tron", crate::tron::OWN),
+            ("underwater", crate::underwater::OWN),
         ] {
-            let source = format!(
-                "{}{}{}{}",
-                include_str!("prelude_core.wgsl"),
-                include_str!("../tear_mask.wgsl"),
-                include_str!("reality.wgsl"),
-                body
-            );
+            let wgsl = shader(own);
+            let source = wgsl.text.to_string();
             let module = naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
             naga::valid::Validator::new(

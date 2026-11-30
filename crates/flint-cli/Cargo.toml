@@ -75,8 +75,8 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 packages = [
     "ai", "animation", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
-    "panels", "particles", "physics", "procgen", "rhythm", "rig", "sprite", "terrain",
-    "vehicle",
+    "panels", "particles", "physics", "procgen", "reality", "rhythm", "rig", "sprite",
+    "terrain", "vehicle",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -100,6 +100,7 @@ panels = ["flint-player/panels"]
 particles = ["flint-player/particles", "dep:flint-particles", "flint-particles?/cli"]
 physics = ["flint-player/physics"]
 procgen = ["flint-player/procgen", "dep:flint-procgen-cli", "flint-procgen-cli?/cli"]
+reality = ["flint-player/reality"]
 rhythm = [
     "audio", "music", "flint-player/rhythm", "dep:flint-rhythm-game",
     "flint-rhythm-game?/cli",

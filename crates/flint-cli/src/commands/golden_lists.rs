@@ -220,6 +220,35 @@ pub fn case_uses(root: &Path, scene: &str, packages: &Packages) -> BTreeMap<Stri
 /// its flag alone is the invert package's, as one whose scene has the table
 /// is.
 pub fn arg_uses(args: &[String], packages: &Packages, uses: &mut BTreeMap<String, Vec<String>>) {
+    // A `render` flag a package's manifest lists as its own (`[provides]
+    // flags`, #1971: the deprecated `--render-mode`, which draws the reality
+    // package's styles) is a use of that package, its value too when the
+    // line names one
+    for (i, arg) in args.iter().enumerate() {
+        if !arg.starts_with("--") {
+            continue;
+        }
+        let next = args.get(i + 1).map(String::as_str).unwrap_or_default();
+        for p in &packages.packages {
+            if p.tier == Tier::Kernel {
+                continue;
+            }
+            let named = p.provides.flags.iter().any(|line| {
+                flint_core::package::FlagLine::parse(line).is_some_and(|l| {
+                    l.command == ["render"]
+                        && l.flag == arg
+                        && (l.value.is_none() || l.names_value(next))
+                })
+            });
+            if named {
+                let line = format!("`{arg}` in the case's args");
+                let lines = uses.entry(p.name.clone()).or_default();
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+        }
+    }
     for pair in args.windows(2) {
         // A look a package ships (`packages/<p>/styles/<name>.look.toml`,
         // registered with `Registry::look`, #1957) is a use of its package

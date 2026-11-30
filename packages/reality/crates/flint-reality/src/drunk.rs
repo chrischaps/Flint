@@ -2,20 +2,33 @@
 //! `blend` is how drunk: the sway and the ghost grow with it (the style
 //! draws its own blend). Float's tear also leaned the camera's FOV, blurred
 //! and fringed the frame and muffled the sound from its script; those are
-//! the game's, and stay there. A reality style ([`super::reality`]).
+//! the game's, and stay there. A reality style ([`crate::reality`]).
 //!
 //! ```toml
 //! [post_process.styles.drunk]
 //! blend = 0.6
 //! ```
 
-use super::reality::{self, own_blend};
-use super::{StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage};
+use crate::reality::{self, own_blend};
+use flint_render::stylize::prelude::Piece;
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// Its own WGSL, after the shared prelude ([`reality::shader`]).
+pub(crate) const OWN: Piece = Piece::own(
+    reality::PACKAGE_NAME,
+    "drunk.wgsl",
+    include_str!("drunk.wgsl"),
+);
+
+/// The drunk style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("drunk", "Drunk", StyleStage::Display, create)
         .params(&[
-            StyleParam::new("sway", 1.0, 0.0..=4.0).label("Sway").help("How far the frame wanders"),
+            StyleParam::new("sway", 1.0, 0.0..=4.0)
+                .label("Sway")
+                .help("How far the frame wanders"),
             StyleParam::new("ghost", 1.0, 0.0..=2.5)
                 .label("Ghost")
                 .help("How far the double drifts and how strongly it shows"),
@@ -28,12 +41,7 @@ pub(super) static STYLE: StyleDescriptor =
         .draws_blend(reality::always);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(
-        d,
-        "Drunk Pass",
-        super::kit::wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl", "drunk.wgsl"),
-        fill,
-    )
+    reality::create(d, "Drunk Pass", reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {

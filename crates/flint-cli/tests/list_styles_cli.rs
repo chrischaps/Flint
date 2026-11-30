@@ -105,11 +105,17 @@ fn json_parses_and_has_ranges() {
     assert_eq!(palette["source"], "package");
     assert_eq!(palette["package"], "palette-style");
     assert_eq!(palette["options"][0]["name"], "palette");
-    // Contour, Kuwahara and display bloom are their own packages' since #1916
+    // Contour, Kuwahara, display bloom and the reality five are their
+    // packages' since #1916
     for (name, package) in [
         ("contour", "contour"),
         ("kuwahara", "kuwahara"),
         ("display_bloom", "display-bloom"),
+        ("matrix", "reality"),
+        ("blood", "reality"),
+        ("drunk", "reality"),
+        ("tron", "reality"),
+        ("underwater", "reality"),
     ] {
         let s = style(name);
         assert_eq!(s["source"], "package", "{name}");
@@ -117,10 +123,8 @@ fn json_parses_and_has_ranges() {
     }
     assert!(styles
         .iter()
-        .filter(
-            |s| !["invert", "palette", "contour", "kuwahara", "display_bloom"]
-                .contains(&s["name"].as_str().unwrap_or(""))
-        )
+        // Every style no package brings is the kernel's
+        .filter(|s| s["package"].is_null())
         .all(|s| s["source"] == "builtin"));
 }
 

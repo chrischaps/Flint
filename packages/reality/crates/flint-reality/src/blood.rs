@@ -1,7 +1,7 @@
 //! Blood (#746; it was render mode 2's grade): the world sinks into a
 //! crimson key that keeps its luminance and spares what is already red. The
 //! sea's half of the old mode is the `ocean` component's `tint`, which a
-//! game drives beside it. A reality style ([`super::reality`]).
+//! game drives beside it. A reality style ([`crate::reality`]).
 //!
 //! ```toml
 //! [post_process.styles.blood]
@@ -9,10 +9,21 @@
 //! blend_source = "tear"
 //! ```
 
-use super::reality::{self, row};
-use super::{StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage};
+use crate::reality::{self, row};
+use flint_render::stylize::prelude::Piece;
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// Its own WGSL, after the shared prelude ([`reality::shader`]).
+pub(crate) const OWN: Piece = Piece::own(
+    reality::PACKAGE_NAME,
+    "blood.wgsl",
+    include_str!("blood.wgsl"),
+);
+
+/// The blood style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("blood", "Blood", StyleStage::Display, create)
         .params(&[
             StyleParam::new("strength", 0.85, 0.0..=1.0)
@@ -37,12 +48,7 @@ pub(super) static STYLE: StyleDescriptor =
         .default_order(reality::ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(
-        d,
-        "Blood Pass",
-        super::kit::wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl", "blood.wgsl"),
-        fill,
-    )
+    reality::create(d, "Blood Pass", reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {

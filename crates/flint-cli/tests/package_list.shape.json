@@ -45,6 +45,7 @@
     ["particles", "standard"],
     ["physics", "standard"],
     ["procgen", "standard"],
+    ["reality", "standard"],
     ["rig", "standard"],
     ["sprite", "standard"],
     ["terrain", "standard"],

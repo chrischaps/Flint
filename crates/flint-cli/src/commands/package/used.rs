@@ -628,6 +628,7 @@ mod tests {
                 "palette-style",
                 "panels",
                 "particles",
+                "reality",
                 "rig",
                 "sprite",
                 "terrain"
@@ -662,6 +663,7 @@ mod tests {
                 "particles",
                 "physics",
                 "procgen",
+                "reality",
                 "rig",
                 "sprite",
                 "terrain"
@@ -721,6 +723,7 @@ mod tests {
                 "particles",
                 "physics",
                 "procgen",
+                "reality",
                 "rig",
                 "sprite",
                 "terrain"

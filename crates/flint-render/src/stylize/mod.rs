@@ -150,7 +150,6 @@ macro_rules! register_styles {
 }
 
 mod blend;
-mod reality;
 
 register_styles!(
     // Kuwahara stood here (index 0) until #1957 made it the `kuwahara`
@@ -163,17 +162,15 @@ register_styles!(
     // Invert stood here (index 6) until #1915 made it the `invert`
     // package's: it keeps that place as its `default_order`, and the
     // styles after it carry theirs (7, 8, 9), so no chain moves
-    mask_view, edges_view,
+    mask_view,
+    edges_view,
     // Contour stood here (index 9) until #1916 made it the `contour`
     // package's: it keeps that place as its `default_order`, last of the
     // HDR chain, so the ink still goes over Kuwahara's paint (#599).
     //
-    // The reality styles (#746, render modes 1-5 until then). Registered
-    // after the rest so no older style's index (which a scene's `order`
-    // counts against) moves, and each placed by `default_order` first of
-    // the display chain, where the composite drew them: a prop's ASCII or
-    // pencil reads the code, the blood or the wire world they made
-    matrix, blood, drunk, tron, underwater
+    // The reality styles (#746; matrix, blood, drunk, tron, underwater)
+    // stood here until #1971 made them the `reality` package's: each keeps
+    // `default_order` 0.5, first of the display chain
 );
 
 /// The styles compiled into the engine, in their default chain order. A
@@ -769,11 +766,8 @@ mod tests {
         assert_eq!(
             chain,
             [
-                "matrix",
-                "blood",
-                "drunk",
-                "tron",
-                "underwater",
+                // The reality styles ran first here until #1971 made them the
+                // reality package's (`default_order` 0.5 still)
                 "watercolor",
                 "ascii",
                 "pencil",
@@ -1018,93 +1012,68 @@ mod tests {
     #[test]
     fn a_whole_frame_style_follows_the_tear_by_its_table() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[matrix]\nblend_source = \"tear\"\n[tron]\nblend_source = \"own\"\n[blood]\nblend_source = \"torn\"\n",
+            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[watercolor]\nblend_source = \"torn\"\n",
         )
         .unwrap();
         let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(settings.follows_tear("matrix"));
-        assert!(!settings.follows_tear("tron"));
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
+        assert!(settings.follows_tear("style_swatch"));
+        assert!(!settings.follows_tear("hdr_swatch"));
         assert_eq!(
             warnings,
-            ["styles.blood.blend_source must be \"own\" or \"tear\""]
+            ["styles.watercolor.blend_source must be \"own\" or \"tear\""]
         );
 
         let mut config = PostProcessConfig {
             styles: settings,
             ..Default::default()
         };
-        assert!(config.styles.shows("matrix"));
+        assert!(config.styles.shows("style_swatch"));
         assert!(
-            !config.styles.shows_in("matrix", &config),
+            !config.styles.shows_in("style_swatch", &config),
             "no tear: out of the chain"
         );
         assert!(
-            config.styles.shows_in("tron", &config),
+            config.styles.shows_in("hdr_swatch", &config),
             "its own blend needs no tear"
         );
         config.tear = 0.4;
-        assert!(config.styles.shows_in("matrix", &config));
-        let matrix = builtin("matrix").unwrap();
-        assert!(style_toml(matrix, &config).contains("blend_source = \"tear\""));
-        config.styles.reset("matrix");
-        assert!(!config.styles.follows_tear("matrix"));
+        assert!(config.styles.shows_in("style_swatch", &config));
+        let swatch = &crate::style_swatch::STYLE;
+        assert!(style_toml(swatch, &config).contains("blend_source = \"tear\""));
+        config.styles.reset("style_swatch");
+        assert!(!config.styles.follows_tear("style_swatch"));
 
         apply_style_spec(
             &mut config,
-            "tron:blend_source=tear",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:blend_source=tear",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.follows_tear("tron") && config.styles.is_enabled("tron"));
+        assert!(config.styles.follows_tear("hdr_swatch") && config.styles.is_enabled("hdr_swatch"));
         assert!(apply_style_spec(
             &mut config,
-            "tron:blend_source=half",
-            &crate::stylize::StyleRegistry::new()
+            "hdr_swatch:blend_source=half",
+            &crate::style_swatch::registry()
         )
         .is_err());
         crate::post_style::set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "tron",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend_source",
             "own".into(),
         )
         .unwrap();
-        assert!(!config.styles.follows_tear("tron"));
+        assert!(!config.styles.follows_tear("hdr_swatch"));
         assert!(crate::post_style::set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "tron",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend_source",
             1.0.into()
         )
         .is_err());
-    }
-
-    /// #746: the five reality styles are registered, display styles, and
-    /// run first of the display chain, where the composite drew them.
-    #[test]
-    fn the_reality_styles_run_first_of_the_display_chain() {
-        let config = PostProcessConfig::default();
-        let chain: Vec<&str> = StyleRegistry::new()
-            .stage_chain(StyleStage::Display, &config)
-            .iter()
-            .map(|(d, _)| d.name)
-            .collect();
-        assert_eq!(
-            chain[..5],
-            ["matrix", "blood", "drunk", "tron", "underwater"]
-        );
-        for name in crate::render_mode::STYLES {
-            let d = builtin(name).unwrap();
-            assert_eq!(d.stage, StyleStage::Display, "{name}");
-            assert!(
-                !d.yields,
-                "{name} draws over every pixel, as the composite did"
-            );
-            assert!(!d.is_enabled(&config), "{name} is off until asked for");
-        }
     }
 
     #[test]

@@ -499,6 +499,45 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1971, family 5 of 8): the reality styles are the `reality`
+package's.** `packages/reality/` (standard tier, crate `flint-reality`)
+holds the five styles (`matrix`, `blood`, `drunk`, `tron`, `underwater`),
+their shared pass (`reality.rs`, `reality.wgsl`) and the deprecated render
+modes' style half (`mode.rs`). The first package with several styles: one
+`STYLES` list, registered one by one on the Package API.
+
+- **The render-mode shim splits** as the table above said. The kernel's
+  `render_mode` keeps `RenderMode` (mode, mix, params, which the ocean's
+  tint reads), the tear writes and `RenderModeShim`'s save and put back.
+  Which styles a mode switches on, and how, is a `ModeStyles { styles,
+  apply }` the package registers with `render_mode::set_mode_styles` as
+  it registers (a run-wide value, as the legacy keys are). `STYLES` is
+  gone from the kernel; without the package a mode draws its tear alone.
+- **The deprecated flags** `render --render-mode`, `--mode-mix` and
+  `--mode-params` are the package's `[provides] flags`, and
+  `golden_lists::arg_uses` now counts any `render` flag a manifest lists
+  as a use of its package, so `render-mode-shim-matrix` (which names no
+  style) is the package's case.
+- **Shaders**: each style's is `reality::shader(OWN)`, the prelude's
+  `CORE` and `TEAR_MASK`, the shared `reality.wgsl` and its own file, in
+  the built-in's order.
+- **Ranks**: each keeps `default_order(0.5)` (`flint_reality::ORDER`),
+  first of the display chain.
+- **The kernel's tests**: the chain-order and draw-over lists drop the
+  five (the kernel's draw-over styles are its two views now). The
+  tear-following test uses the two swatches and watercolor. The shim's
+  test uses a toy `ModeStyles`; the old one, with the five, is the
+  package's. `tests/pipeline_cache.rs`'s preload test takes flint-reality
+  as a dev-dependency.
+- **Goldens**: nine cases from the rig's list (the five's, `ascii-tear-matrix`,
+  `render-mode-shim-matrix`, `ascii-tear-calm`, `tear-default-params`) to
+  `packages/reality/goldens/reality-with-rig.goldens.toml`, and the
+  kernel list's `reality-tron-ground` to `reality.goldens.toml`, byte for
+  byte.
+- **Names**: none. No kernel name runs `reality` as a word but its
+  registration line, and the five styles' names are no package's.
+- **2d template**: `reality = false` (fourteen lines).
+
 **As built (#1966, family 4 of 8): display bloom is the `display-bloom`
 package's.** `packages/display-bloom/` (standard tier, crate
 `flint-display-bloom`) holds the style's descriptor, pass and
