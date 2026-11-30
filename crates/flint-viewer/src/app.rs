@@ -637,6 +637,18 @@ fn scene_binders() -> SceneBinders {
         .unwrap_or_default()
 }
 
+/// The styles the viewer draws with before a scene's user styles go over
+/// them (ADR 0143 decision 5, #1915): the kernel's and the style packages'
+/// the run registered, which the CLI's points carry from the player's
+/// registry, with their looks handed to the look search. The viewer names
+/// no style package.
+pub(crate) fn base_styles() -> flint_render::stylize::StyleRegistry {
+    let styles = flint_package::styles::PackageStyles::of_points(flint_package::cli::points());
+    static LOOKS: std::sync::Once = std::sync::Once::new();
+    LOOKS.call_once(|| styles.install_looks());
+    styles.base(None)
+}
+
 /// The viewer's renderer: the grid as the window asks, and the render
 /// features the run's packages registered (ADR 0141, #1736), which `points`
 /// carry from the player's registry. The viewer names none of them.
@@ -653,7 +665,10 @@ pub(crate) fn renderer_config(points: &flint_package::cli::Points, grid: bool) -
 /// see, before its `[post_process]` is read, so its tables for them aren't
 /// dropped as unknown (#275).
 fn scene_binding(scene_path: &str) -> SceneBinding {
-    let binding = SceneBinding::for_scene(Path::new(scene_path));
+    let binding = SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(Path::new(scene_path)),
+        &base_styles(),
+    );
     for message in binding.style_messages() {
         tracing::warn!(target: "viewer", "{message}");
     }
@@ -1215,10 +1230,13 @@ impl ViewerApp {
     /// models' project and folder.
     fn bound_scene(&self, config: &ModelLoadConfig) -> SceneBinding {
         self.scene_binding.clone().unwrap_or_else(|| {
-            SceneBinding::new(flint_core::project::AssetScope::new(
-                config.project.clone(),
-                config.scene_dir.clone(),
-            ))
+            SceneBinding::over(
+                flint_core::project::AssetScope::new(
+                    config.project.clone(),
+                    config.scene_dir.clone(),
+                ),
+                &base_styles(),
+            )
         })
     }
 

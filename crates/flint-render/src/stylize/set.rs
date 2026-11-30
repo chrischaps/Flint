@@ -904,7 +904,10 @@ impl StyleSet {
                     return None;
                 }
                 let pass = slot.built.as_deref()?;
-                Some((chain_order(i, s, config), (s.descriptor(), pass)))
+                Some((
+                    chain_order(styles.rank(i), s, config),
+                    (s.descriptor(), pass),
+                ))
             })
             .collect();
         // Stable: equal orders keep registration order
@@ -927,16 +930,24 @@ pub fn solo<'d, T: Copy>(
     }
 }
 
-/// Where the style at registry index `index` stands in its stage's chain
-/// (#299): its table's `order`, else the index itself, so a scene that
-/// orders nothing runs in registration order. Lower runs first.
-pub fn chain_order(index: usize, descriptor: &StyleDescriptor, config: &PostProcessConfig) -> f32 {
+/// Where a style of rank `rank` ([`StyleRegistry::rank`]: its registry
+/// index for a built-in) stands in its stage's chain (#299): its table's
+/// `order`, else its descriptor's `default_order`, else the rank itself,
+/// so a scene that orders nothing runs in registration order. Lower runs
+/// first.
+pub fn chain_order(rank: usize, descriptor: &StyleDescriptor, config: &PostProcessConfig) -> f32 {
     config
         .styles
         .order(descriptor.name)
         .or(descriptor.default_order)
-        .unwrap_or(index as f32)
+        .unwrap_or(rank as f32)
 }
+
+/// Where game and user styles' ranks start ([`StyleRegistry::rank`]): the
+/// fifteen styles the kernel registered before Phase 4b (ADR 0143
+/// decision 4), whichever of them a game's packages still bring, so a
+/// game style's `order` means one thing in every build.
+pub const OPEN_RANK: usize = 15;
 
 /// Which view each style of a stage reads and writes: `Input` is what the
 /// stage starts from, `Ping(n)` the framework's two targets, `Final` the

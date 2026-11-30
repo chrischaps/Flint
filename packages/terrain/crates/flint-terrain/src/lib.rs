@@ -25,6 +25,7 @@ pub mod brush;
 pub mod chunk;
 #[cfg(feature = "cli")]
 pub mod cli;
+pub mod far;
 pub mod heightmap;
 #[cfg(feature = "player")]
 pub mod player;
@@ -117,6 +118,9 @@ mod tests {
                 "lod_distance" => float(config.lod_distance),
                 // Read by `stream::Radii`, not the config (#1889)
                 "load_radius" => float(0.0),
+                // A far ring's (#1890), read by `far::FarRing::of`
+                "far" => Some(toml::Value::Boolean(false)),
+                "far_blend" => float(far::DEFAULT_BLEND),
                 _ => None,
             }
         };

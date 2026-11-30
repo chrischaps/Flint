@@ -39,8 +39,14 @@ see all the way down it, as a skier dropping in does.
 - `playtests/roll.input`: the playtest's checks; `playtests/roll_check.py`
   plays it twice, as CI does, and fails unless both pass with byte-identical
   reports.
+- `peaks.terrain.toml`: the far ring (#1890), 32 km of mountains round
+  the slope at 15.6 m texels, which the scene marks `far = true`: drawn as
+  one mesh with a hole where the Mountain is, stitched to its border, and
+  no one's ground (no collider, no forest, no shadow). A valley runs on
+  down the fall line and a high range closes it 9 to 17 km from the top.
 - `textures/`: the crust's colour and sastrugi normal map and the granite,
-  which `make_crust.py` makes. Powder, its ripples and the ice are #1823's
+  which `make_crust.py` makes; the far ring's forest from afar, which
+  `make_far.py` makes. Powder, its ripples and the ice are #1823's
   (`tests/fixtures/scenes/terrain/snow/`), the pine is #1825's
   (`tests/fixtures/scenes/models/pine.glb`), named by path.
 
@@ -67,6 +73,21 @@ thin enough to miss. Its size is the margin: a 1.2 m ball had a lane 2.4 m
 wide through the trees and threaded the whole forest on a debug build.
 Its authored height is 4 m over the snow: a dynamic body is made where the
 scene puts it, so a ball authored inside the slope falls through it.
+
+## The far ring
+
+![The Mountain from its headwall: the forest below, and a valley running on to a snowy range on the horizon](../../goldens/terrain-far-ring.png)
+
+From the headwall the range runs to the horizon (golden `terrain-far-ring`).
+The ring is one draw of 628,536 triangles: its chunks take every sample
+within 2 km of the Mountain (`lod_distance = 2000`), every second to 4 km,
+every fourth to 8 and every eighth past, so a cell covers about the same
+share of the screen near and far. It adds 0.25 ms of GPU time a frame at
+1080p on the RTX laptop (`flint render --gpu-time 300` from the headwall,
+three runs alternated with the scene less the ring: 0.745 to 0.99 ms). That
+holds because the scene stops SSAO at 2 km (`ssao_max_distance = 2000`):
+without it SSAO ran its full kernel on every pixel of snow where the sky
+had been, 0.8 ms for nothing it could find (the ring then added 1.06 ms).
 
 ## The frame time
 

@@ -197,7 +197,9 @@ impl PlayerApp {
         let binding = self
             .scene_binding
             .take()
-            .unwrap_or_else(|| flint_render::SceneBinding::new(self.kept_asset_scope()))
+            .unwrap_or_else(|| {
+                flint_render::SceneBinding::over(self.kept_asset_scope(), &self.core.styles)
+            })
             .with_archetypes(&schemas);
         let mut bound = renderer.bind_scene(device, queue, &self.core.world, &binding);
         // The packages' share of the bind (#1623): the terrain's chunks, and

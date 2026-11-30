@@ -541,7 +541,7 @@ fn upload(
     if !arrival.staged {
         let beside = bake.terrain.range.as_ref().map_or(0, |r| r.neighbours());
         // A window cut from the range's map goes up a slice of rows a frame
-        let splat = match crate::scene::splat_of(&bake.made.splat) {
+        let splat = match crate::scene::splat_arg(&bake.made.splat) {
             TerrainSplat::Pixels { width, height, .. } => TerrainSplat::Reserved { width, height },
             other => other,
         };
@@ -569,7 +569,7 @@ fn upload(
     }
     let spent = |start: &web_time::Instant| budget_ms.is_some_and(|b| elapsed_ms(start) >= b);
     let left = |start: &web_time::Instant| budget_ms.map(|b| (b - elapsed_ms(start)).max(0.0));
-    if let TerrainSplat::Pixels { rgba, height, .. } = crate::scene::splat_of(&bake.made.splat) {
+    if let TerrainSplat::Pixels { rgba, height, .. } = crate::scene::splat_arg(&bake.made.splat) {
         if arrival.next_row < height {
             if spent(&start) {
                 return false;

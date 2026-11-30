@@ -46,6 +46,11 @@ pub struct SchemaFile {
     /// Each component's fields it declares, as `<component>.<field>`: what
     /// a `[provides] fields` entry is held to (#1581).
     pub fields: Vec<String>,
+    /// Each scene table's fields that are open tables (`type = "table"`
+    /// with no `fields`), as `<table>.<field>`: a key under one is a field a
+    /// package may give its meaning (#1915: invert's
+    /// `post_process.styles.invert`).
+    pub open_tables: Vec<String>,
 }
 
 /// A workspace member: its folder (from the root) and its name.
@@ -117,10 +122,26 @@ pub fn schema_files(schemas: &Path, prefix: &str) -> Vec<SchemaFile> {
                         }
                     }
                 }
+                let mut open_tables = Vec::new();
+                if let Some(toml::Value::Table(tables)) = table.get("table") {
+                    for (name, schema) in tables {
+                        let Some(declared) = schema.get("fields").and_then(|f| f.as_table()) else {
+                            continue;
+                        };
+                        for (field, def) in declared {
+                            let open = def.get("type").and_then(|t| t.as_str()) == Some("table")
+                                && def.get("fields").is_none();
+                            if open {
+                                open_tables.push(format!("{name}.{field}"));
+                            }
+                        }
+                    }
+                }
                 out.push(SchemaFile {
                     path: spelled,
                     items,
                     fields,
+                    open_tables,
                 });
             }
         }
@@ -474,11 +495,24 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
         .flat_map(|s| s.fields.iter().map(String::as_str))
         .collect();
     // ... or, for a family (`terrain.grass.*`, #1896), at least one
+    // ... or a key of a scene table's open table (`post_process.styles.x`,
+    // a style package's table, #1915)
+    let open_tables: BTreeSet<&str> = inv
+        .schemas
+        .iter()
+        .flat_map(|s| s.open_tables.iter().map(String::as_str))
+        .collect();
     let has_field = |entry: &str| {
         fields.contains(entry)
             || fields
                 .iter()
                 .any(|f| flint_core::package::field_names(entry, f))
+            || open_tables.iter().any(|t| {
+                entry
+                    .strip_prefix(t)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|key| !key.is_empty() && !key.contains('.'))
+            })
     };
     for p in &packages.packages {
         let file = flint_core::project::shown(&p.file);
@@ -713,11 +747,13 @@ fn a_schema_file_outside_its_packages_folder_fails_naming_where_it_goes() {
         path: "schemas/components/living_prop.toml".into(),
         items: living.items.clone(),
         fields: living.fields.clone(),
+        open_tables: Vec::new(),
     });
     inv.schemas.push(SchemaFile {
         path: "packages/music/schemas/components/transform.toml".into(),
         items: vec![(Kind::Component, "transform".into())],
         fields: Vec::new(),
+        open_tables: Vec::new(),
     });
     let found = problems(&engine_packages(), &inv);
     assert_eq!(

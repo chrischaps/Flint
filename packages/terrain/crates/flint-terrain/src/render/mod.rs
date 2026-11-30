@@ -100,6 +100,8 @@ pub struct TerrainFeature {
     named: u32,
     /// Distance LOD for the next terrain put or loaded (#1822).
     lod_distance: f32,
+    /// Whether the next terrain put is a far ring (#1890, `set_far`).
+    far: bool,
     /// The debug view this camera draws in, from `camera`.
     view: DebugMode,
 }
@@ -162,6 +164,7 @@ impl TerrainFeature {
         let terrain = &mut self.terrains[at];
         terrain.lod_distance = self.lod_distance;
         terrain.beside = beside;
+        terrain.far = std::mem::take(&mut self.far);
         terrain.load_terrain(
             device,
             queue,
@@ -538,6 +541,15 @@ impl TerrainFeature {
         };
     }
 
+    /// Whether the next terrain put is a far ring (#1890): its layers'
+    /// colours load with their mips, since it is seen from kilometres off,
+    /// and it casts no shadow, since it lies past the last cascade. The put
+    /// takes it and puts it back to false, so every other terrain draws as
+    /// it did.
+    pub fn set_far(&mut self, far: bool) {
+        self.far = far;
+    }
+
     /// Forget every loaded terrain and its maps (a scene's teardown, or the
     /// next bind).
     pub fn clear(&mut self) {
@@ -779,7 +791,7 @@ impl RenderFeature for TerrainFeature {
                         FeatureItem {
                             entity,
                             blend: Blend::Opaque,
-                            casts_shadow: true,
+                            casts_shadow: !chunks.far,
                             index: (base + n as u32) * stride + l as u32,
                             mesh: Some(MeshRef {
                                 vertex: d.vertex_buffer.clone(),

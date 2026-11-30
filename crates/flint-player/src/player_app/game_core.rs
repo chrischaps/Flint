@@ -130,7 +130,8 @@ impl GameCore {
             script: crate::script_system(),
             state_machine: super::subsystem::state_machine(),
             store: PersistentStore::new(),
-            styles: Default::default(),
+            // The kernel's styles and the run's style packages' (#1915)
+            styles: crate::packages::base_styles(None),
             style_tweens: Default::default(),
             style_reader_generation: None,
             resources,

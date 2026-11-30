@@ -1166,6 +1166,38 @@ pub fn writes_field<'v>(entry: &str, component: impl Fn(&str) -> Option<&'v toml
         .is_some_and(|t| t.keys().any(|k| field_names(entry, &format!("{name}.{k}"))))
 }
 
+/// Whether a scene's top-level tables (`tables`, as written) write what a
+/// `[provides] fields` entry on a scene table names (#1915): the invert
+/// package's `post_process.styles.invert`, the table of a style it brings
+/// under the kernel's `[post_process.styles]`. The entry's parts are
+/// followed as nested tables (a dotted key written whole counts too, as a
+/// component's field is), and a last `*` is any key there.
+pub fn table_writes_field(entry: &str, tables: &toml::Table) -> bool {
+    let Some((table, field)) = field_of(entry) else {
+        return false;
+    };
+    let Some(mut at) = tables.get(table) else {
+        return false;
+    };
+    let parts: Vec<&str> = field.split('.').collect();
+    for (i, part) in parts.iter().enumerate() {
+        let Some(t) = at.as_table() else {
+            return false;
+        };
+        if *part == "*" {
+            return !t.is_empty();
+        }
+        if i + 1 < parts.len() && t.contains_key(&parts[i..].join(".")) {
+            return true;
+        }
+        match t.get(*part) {
+            Some(v) => at = v,
+            None => return false,
+        }
+    }
+    true
+}
+
 /// A `[provides] specs` pattern's ending: `.procgen.toml` of
 /// `*.procgen.toml`. `None` for anything else: the one `*` comes first, then
 /// a `.`, and no folder.

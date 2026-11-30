@@ -605,7 +605,7 @@ impl PlayerArgs {
         let styles = if !args.styles.is_empty() || args.look.is_some() {
             crate::load_user_styles(&scene)
         } else {
-            flint_render::stylize::StyleRegistry::new()
+            crate::packages::base_styles(None)
         };
         flint_render::stylize::check_style_specs(&args.styles, &styles)
             .map_err(anyhow::Error::msg)?;

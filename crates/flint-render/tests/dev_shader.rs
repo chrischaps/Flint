@@ -1,9 +1,11 @@
-//! Hot reload of the built-in styles' WGSL (#418) on a real device: with
-//! the shader folder pointed at a copy of `src/stylize`, every built-in
-//! style builds from the copy, an edit to `invert.wgsl` changes the next
-//! frames, a typo keeps the last good picture and names its line, a
-//! shader naga accepts but wgpu refuses keeps it too, and putting the
-//! file back brings the style back.
+//! Hot reload of the styles' WGSL (#418) on a real device: with the shader
+//! folder pointed at a copy of `src/stylize`, every built-in style builds
+//! from the copy, and a style package's own file is read from its folder
+//! beneath it (#1915: invert's `invert/invert.wgsl`, beside the frame's
+//! prelude it composes). An edit to it changes the next frames, a typo
+//! keeps the last good picture and names its line, a shader naga accepts
+//! but wgpu refuses keeps it too, and putting the file back brings the
+//! style back.
 //!
 //! A binary of its own, since the folder is the process's. Needs a GPU
 //! adapter; without one it prints a note and passes.
@@ -16,6 +18,25 @@ use flint_ecs::FlintWorld;
 use flint_render::stylize::{builtins, dev_shader};
 use flint_render::{Camera, RendererConfig, SceneRenderer};
 use std::path::{Path, PathBuf};
+
+/// The kernel's styles and the invert package's (#1915): invert is a
+/// package's now, and these tests draw it as their whole-frame display
+/// style, as every host that lists the package does.
+fn invert_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
+        .unwrap();
+    styles
+}
+
+/// A renderer's config whose styles hold invert ([`invert_styles`]).
+fn with_invert() -> RendererConfig {
+    RendererConfig {
+        styles: Some(invert_styles()),
+        ..Default::default()
+    }
+}
 
 const SIZE: u32 = 32;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -151,6 +172,15 @@ fn copy_shaders(root: &Path) -> PathBuf {
     for shared in ["palette.wgsl", "tear_mask.wgsl"] {
         std::fs::copy(src.join(shared), root.join(shared)).unwrap();
     }
+    // The invert package's own file, in its folder beneath (#1915)
+    let package = dir.join(flint_invert::PACKAGE_NAME);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/invert/crates/flint-invert/src/invert.wgsl"),
+        package.join("invert.wgsl"),
+    )
+    .unwrap();
     dir
 }
 
@@ -181,8 +211,7 @@ fn a_built_in_styles_shader_reloads_from_the_folder() {
 
     // Every built-in style builds from the copy, with nothing to say
     let world = FlintWorld::new();
-    let mut all =
-        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
+    let mut all = SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = all.post_process_config().clone();
     for d in builtins() {
         config.styles.set_enabled(d.name, true);
@@ -202,7 +231,7 @@ fn a_built_in_styles_shader_reloads_from_the_folder() {
     drop(all);
 
     let mut renderer =
-        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
+        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = frame.draw(&mut renderer, &world);
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("invert", true);
@@ -212,7 +241,7 @@ fn a_built_in_styles_shader_reloads_from_the_folder() {
     assert!(!close(&inverted, &plain), "invert drew nothing");
 
     // An edit: invert by nothing. The next poll builds it again
-    let file = dir.join("invert.wgsl");
+    let file = dir.join(flint_invert::PACKAGE_NAME).join("invert.wgsl");
     let original = std::fs::read_to_string(&file).unwrap();
     let strength = "vec3<f32>(1.0) - shown, params.strength)";
     assert!(original.contains(strength));
@@ -294,8 +323,7 @@ fn a_built_in_styles_shader_reloads_from_the_folder() {
     // Off: the compiled-in shader, and no file is looked at
     dev_shader::set_dir(None);
     write(&file, &typo);
-    let mut off =
-        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
+    let mut off = SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = off.post_process_config().clone();
     config.styles.set_enabled("invert", true);
     off.set_post_process_config(config);

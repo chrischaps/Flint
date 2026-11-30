@@ -25,7 +25,7 @@
 //! Also here: the binaries `flint build` set aside on Windows
 //! ([`sweep_set_aside`]).
 
-use flint_core::package::{Package as Manifest, Packages};
+use flint_core::package::{InUse, Package as Manifest, Packages};
 use flint_core::project::{shown, SchemaDirs};
 pub use flint_package::{Package, Registry};
 use std::path::{Path, PathBuf};
@@ -180,6 +180,48 @@ pub fn launch(packages: &[&dyn Package]) -> bool {
 pub fn registry() -> &'static Registry {
     RUN.get_or_init(|| compose(&stock()))
 }
+
+/// The run's base style registry (ADR 0143 decision 5, #1915): the
+/// kernel's styles, then each style package's the run registered
+/// (`Registry::style`), with their looks handed to the look search. What
+/// the player draws with before a scene's user styles go over it, and what
+/// a `--style` word is read against. `packages` leaves out a package a
+/// project's `[packages]` leaves out (`None`: every one).
+pub fn base_styles(packages: Option<&InUse>) -> flint_render::stylize::StyleRegistry {
+    let styles = registry().styles();
+    static LOOKS: std::sync::Once = std::sync::Once::new();
+    LOOKS.call_once(|| styles.install_looks());
+    let mut base = styles.base(packages);
+    note_unbuilt_styles(&mut base);
+    base
+}
+
+/// Note in `styles` each style a package this run lacks brings (its
+/// manifest's `[provides] fields` under `post_process.styles`, #1915), so
+/// a scene's table or a `--style` naming one is told which package it is
+/// and to build one with it, rather than that the style is unknown.
+pub fn note_unbuilt_styles(styles: &mut flint_render::stylize::StyleRegistry) {
+    for without in WITHOUT {
+        if registry().has(without.package) {
+            continue;
+        }
+        for field in without.fields {
+            if let Some(style) = field.strip_prefix(STYLE_FIELDS) {
+                if !style.contains('*') {
+                    styles.note_missing(
+                        style,
+                        without.package,
+                        "this build has none of it (`flint build` makes one that does)",
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Where a style package's `[provides] fields` name its styles' tables:
+/// `post_process.styles.<style>` (#1915).
+const STYLE_FIELDS: &str = "post_process.styles.";
 
 /// `command` with the run's packages' own flags (living's `--compare` and
 /// `--split`, `Registry::player_args`, #1585): what `flint-player` and
@@ -711,6 +753,7 @@ mod tests {
             "audio",
             "debug-hud",
             "grass",
+            "invert",
             // Its own package since #1739
             "ocean",
             "panels",
@@ -748,6 +791,7 @@ mod tests {
             "audio",
             "debug-hud",
             "grass",
+            "invert",
             "ocean",
             "panels",
             "particles",
@@ -772,6 +816,7 @@ mod tests {
             "audio",
             "debug-hud",
             "grass",
+            "invert",
             "ocean",
             "panels",
             "particles",

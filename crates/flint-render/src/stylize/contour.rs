@@ -56,7 +56,10 @@ pub(super) static STYLE: StyleDescriptor = StyleDescriptor::new(
         .help("How far each drawing of the wooze field moves the lines; needs a [wooze] table"),
 ])
 // Its silhouettes (#743): the depth steps, no creases
-.needs(&[StyleNeed::EdgeSteps]);
+.needs(&[StyleNeed::EdgeSteps])
+// Its chain place since #599, kept as invert left the kernel (#1915); it
+// carries it when it leaves too (ADR 0143 decision 4)
+.default_order(9.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     Box::new(Contour::new(d))

@@ -21,6 +21,25 @@ use flint_ecs::FlintWorld;
 use flint_render::TrustedShader;
 use flint_render::{Camera, RendererConfig, SceneRenderer};
 
+/// The kernel's styles and the invert package's (#1915): invert is a
+/// package's now, and these tests draw it as their whole-frame display
+/// style, as every host that lists the package does.
+fn invert_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
+        .unwrap();
+    styles
+}
+
+/// A renderer's config whose styles hold invert ([`invert_styles`]).
+fn with_invert() -> RendererConfig {
+    RendererConfig {
+        styles: Some(invert_styles()),
+        ..Default::default()
+    }
+}
+
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -175,14 +194,8 @@ fn a_display_style_inverts_the_frame_and_lets_it_go() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let world = FlintWorld::new();
     let plain = gpu.frame(&mut renderer, &world);
 
@@ -216,14 +229,8 @@ fn a_display_style_inverts_the_frame_and_lets_it_go() {
 
     // A host that only sets the config (no ensure call) still gets the
     // style: the frame builds it.
-    let mut fresh = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut fresh =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = fresh.post_process_config().clone();
     config.styles.set_enabled("invert", true);
     fresh.set_post_process_config(config);
@@ -472,14 +479,8 @@ fn hdr_and_display_styles_chain_in_one_frame() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let world = FlintWorld::new();
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("kuwahara", true);
@@ -519,14 +520,8 @@ fn display_styles_with_fxaa_hold_two_full_size_textures() {
         &["ascii", "invert"],
         &["ascii", "pencil", "invert"],
     ] {
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let plain = gpu.frame(&mut renderer, &world);
         let mut config = renderer.post_process_config().clone();
         for style in styles {
@@ -564,14 +559,8 @@ fn the_post_chain_draws_with_no_style_registered_and_makes_no_style_target() {
     };
     let world = box_world();
     let renderer = |styles: Option<flint_render::stylize::StyleRegistry>| {
-        let mut r = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut r =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         if let Some(styles) = styles {
             r.set_styles(styles);
         }
@@ -686,14 +675,8 @@ fn an_authored_order_rearranges_a_stage() {
     };
     // A fresh renderer per frame, so ASCII's cell history starts clean
     let draw = |orders: Option<(f32, f32)>| {
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let mut config = renderer.post_process_config().clone();
         config.styles.set_enabled("ascii", true);
         config.styles.set_enabled("invert", true);
@@ -2734,7 +2717,7 @@ fn two_styles_share_one_edge_pass_a_frame() {
          return vec4<f32>(vec3<f32>(select(0.0, 1.0, flint_edge(p.uv) >= 1.0)), 1.0);\n}\n",
     )
     .unwrap();
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
     let ink = registry
@@ -2743,14 +2726,8 @@ fn two_styles_share_one_edge_pass_a_frame() {
     assert!(ink.needs_edges());
 
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let set = |renderer: &mut SceneRenderer, f: &dyn Fn(&mut flint_render::PostProcessConfig)| {
         let mut config = renderer.post_process_config().clone();
@@ -4523,7 +4500,7 @@ fn three_hundred_props_each_keep_their_variant_and_their_owner() {
     let hologram = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/scenes/styles/hologram.shader.toml");
     let mut messages = Vec::new();
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     registry.load_file(&hologram, &mut messages).unwrap();
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());
     let (cols, rows) = (20, 15);
@@ -4563,14 +4540,8 @@ fn three_hundred_props_each_keep_their_variant_and_their_owner() {
             world.set_component(e, "bounds", bounds.into()).unwrap();
             props.push(e);
         }
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         renderer.set_styles(registry.clone());
         let empty = gpu.frame(&mut renderer, &FlintWorld::new());
         let plain = gpu.frame(&mut renderer, &world);
@@ -4923,14 +4894,8 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
     bounds.insert("max".into(), vec3([1.0, 1.0, 1.0]));
     world.set_component(cube, "bounds", bounds.into()).unwrap();
 
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let authored = renderer.post_process_config().clone();
     let plain = gpu.frame(&mut renderer, &world);
     let edit = |renderer: &mut SceneRenderer, f: &dyn Fn(&mut flint_render::PostProcessConfig)| {
@@ -4942,21 +4907,8 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
     // Invert on at blend 0 shows none of it (#399: it leaves the chain, so
     // the frame is the plain one byte for byte), at 1 all of it
     edit(&mut renderer, &|c| {
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "invert",
-            true,
-        )
-        .unwrap();
-        set_post_style_param(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "invert",
-            "blend",
-            0.0.into(),
-        )
-        .unwrap();
+        set_post_style(c, &invert_styles(), "invert", true).unwrap();
+        set_post_style_param(c, &invert_styles(), "invert", "blend", 0.0.into()).unwrap();
     });
     let none = gpu.frame(&mut renderer, &world);
     assert!(
@@ -4965,21 +4917,8 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
     );
     // and so is Kuwahara (the HDR stage) at blend 0 beside it
     edit(&mut renderer, &|c| {
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "kuwahara",
-            true,
-        )
-        .unwrap();
-        set_post_style_param(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "kuwahara",
-            "blend",
-            0.0.into(),
-        )
-        .unwrap();
+        set_post_style(c, &invert_styles(), "kuwahara", true).unwrap();
+        set_post_style_param(c, &invert_styles(), "kuwahara", "blend", 0.0.into()).unwrap();
     });
     let none = gpu.frame(&mut renderer, &world);
     assert!(
@@ -4987,23 +4926,10 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
         "two styles at blend 0 should draw the plain frame"
     );
     edit(&mut renderer, &|c| {
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "kuwahara",
-            false,
-        )
-        .unwrap()
+        set_post_style(c, &invert_styles(), "kuwahara", false).unwrap()
     });
     edit(&mut renderer, &|c| {
-        set_post_style_param(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "invert",
-            "blend",
-            1.0.into(),
-        )
-        .unwrap();
+        set_post_style_param(c, &invert_styles(), "invert", "blend", 1.0.into()).unwrap();
     });
     let full = gpu.frame(&mut renderer, &world);
     for (i, (a, b)) in plain.iter().zip(&full).enumerate() {
@@ -5021,37 +4947,17 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
     let fade = |renderer: &mut SceneRenderer, i: usize| {
         let t = i as f64 / 24.0;
         edit(renderer, &|c| {
-            set_post_style(
-                c,
-                &flint_render::stylize::StyleRegistry::new(),
-                "kuwahara",
-                true,
-            )
-            .unwrap();
+            set_post_style(c, &invert_styles(), "kuwahara", true).unwrap();
+            set_post_style_param(c, &invert_styles(), "kuwahara", "blend", t.into()).unwrap();
             set_post_style_param(
                 c,
-                &flint_render::stylize::StyleRegistry::new(),
-                "kuwahara",
-                "blend",
-                t.into(),
-            )
-            .unwrap();
-            set_post_style_param(
-                c,
-                &flint_render::stylize::StyleRegistry::new(),
+                &invert_styles(),
                 "kuwahara",
                 "radius",
                 (2.0 + 4.0 * t).into(),
             )
             .unwrap();
-            set_post_style_param(
-                c,
-                &flint_render::stylize::StyleRegistry::new(),
-                "invert",
-                "blend",
-                (0.5 * t).into(),
-            )
-            .unwrap();
+            set_post_style_param(c, &invert_styles(), "invert", "blend", (0.5 * t).into()).unwrap();
         });
         gpu.frame(renderer, &world)
     };
@@ -5080,44 +4986,14 @@ fn a_script_cross_fades_whole_frame_styles_without_allocating_and_clears_exactly
     // Clear: both off gives back the plain frame byte for byte, and so
     // does putting the scene's own settings back
     edit(&mut renderer, &|c| {
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "kuwahara",
-            false,
-        )
-        .unwrap();
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "invert",
-            false,
-        )
-        .unwrap();
+        set_post_style(c, &invert_styles(), "kuwahara", false).unwrap();
+        set_post_style(c, &invert_styles(), "invert", false).unwrap();
     });
     assert_eq!(gpu.frame(&mut renderer, &world), plain);
     edit(&mut renderer, &|c| {
-        set_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            "kuwahara",
-            true,
-        )
-        .unwrap();
-        reset_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            &authored,
-            "kuwahara",
-        )
-        .unwrap();
-        reset_post_style(
-            c,
-            &flint_render::stylize::StyleRegistry::new(),
-            &authored,
-            "invert",
-        )
-        .unwrap();
+        set_post_style(c, &invert_styles(), "kuwahara", true).unwrap();
+        reset_post_style(c, &invert_styles(), &authored, "kuwahara").unwrap();
+        reset_post_style(c, &invert_styles(), &authored, "invert").unwrap();
     });
     assert_eq!(gpu.frame(&mut renderer, &world), plain);
 }

@@ -1,0 +1,195 @@
+# The Mountain's far ring (#1890): the range a skier sees from the top, out
+# to the horizon, which no one ever reaches. The scene marks the terrain
+# made from it `far = true`, so it is drawn as one mesh with a hole where the
+# Mountain is, stitched to the Mountain's border, and is no one's ground: no
+# collider, no forest, no shadow.
+#
+# 32 km a side, centred on the Mountain (the scene puts its corner at
+# (-16000, -150, -16000)), at 15.6 m texels. From the Mountain outward:
+#
+#   - its own walls run on for a kilometre or so, then sink into the valley
+#     it stands in, which runs on down the fall line (-Z) and back up behind
+#     the headwall (+Z);
+#   - ridges on both sides of that valley, rising with distance;
+#   - across its far end, 8 to 15 km down the line, the high range: what
+#     stands on the horizon from the headwall, white above the treeline.
+#
+# Map coordinates: u along +X, v along +Z, 0 to 1 over the 32 km; the
+# Mountain is the square from 0.468 to 0.532 in both.
+
+[meta]
+name = "peaks"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1890
+
+[geometry]
+width = 32000.0
+depth = 32000.0
+height_scale = 3400.0
+resolution = 2049
+chunk_resolution = 32
+
+[textures]
+# About 40 m a repeat: the snow's ripples are long since below a pixel out
+# here, so what reads is each layer's colour
+texture_tile = 800.0
+roughness = 0.9
+metallic = 0.0
+
+# Snow, above the treeline and anywhere gentle enough to hold it
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+roughness = 0.95
+
+# Forest seen from kilometres off: dark crowns with snow between them
+[textures.layers.layer1]
+path = "textures/far_forest.png"
+roughness = 1.0
+
+# Crust on the high ridges, as on the Mountain's shoulders
+[textures.layers.layer2]
+path = "textures/crust.png"
+roughness = 0.75
+
+# Rock: every face too steep for snow
+[textures.layers.layer3]
+path = "textures/granite.png"
+
+# --- the shape --------------------------------------------------------------
+#
+# Mountains everywhere first, then a valley pressed out of them down the
+# fall line, then the high ground laid back on: the range across the
+# valley's far end and the land behind the headwall.
+
+# The mountains themselves: ridged noise, crests 2 to 3 km apart
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 7
+frequency = 9.0
+lacunarity = 2.05
+persistence = 0.5
+amplitude = 0.5
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 4
+frequency = 3.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.2
+blend = "add"
+
+# The valley the Mountain stands in, running 7 km down the fall line (-Z):
+# three discs pressed flat, each easing back up into the ridges
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 0.475]
+radius = 0.035
+width = 0.05
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.505, 0.39]
+radius = 0.04
+width = 0.07
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.49, 0.31]
+radius = 0.035
+width = 0.06
+invert = true
+blend = "multiply"
+
+# The valley's floor: low rolls, so it isn't a plate
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 5
+frequency = 14.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.025
+blend = "add"
+
+# The high range across the valley's far end, 8 to 15 km down the line
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.27]
+direction = [0.0, -1.0]
+width = 0.12
+curve = 0.6
+blend = "add"
+amplitude = 0.55
+
+# The land behind the headwall, climbing toward the range at its back
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.55]
+direction = [0.0, 1.0]
+width = 0.2
+curve = 0.7
+blend = "add"
+amplitude = 0.35
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 6
+talus_angle = 0.75
+strength = 0.3
+
+# --- the snow ---------------------------------------------------------------
+#
+# The scene puts height 0 at y -150 and 1 at 3250, so the valley's floor is
+# about 0 m, as the Mountain's foot is, and its treeline (y 170) about
+# 0.1 here.
+
+# Forest on the valley's floor and lower slopes, thinning to the treeline
+[[splat_rules]]
+layer = 1
+height_min = 0.0
+height_max = 0.13
+slope_max = 0.9
+noise_amount = 0.35
+noise_scale = 5.0
+
+# Snow over everything above it and gentle enough to hold it
+[[splat_rules]]
+layer = 0
+height_min = 0.09
+height_max = 1.0
+slope_max = 0.95
+noise_amount = 0.2
+noise_scale = 6.0
+
+# Crust on the high ridges, in patches
+[[splat_rules]]
+layer = 2
+height_min = 0.45
+height_max = 1.0
+slope_max = 0.8
+noise_amount = 0.5
+noise_scale = 3.0
+
+# Rock on every steep face
+[[splat_rules]]
+layer = 3
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.9
