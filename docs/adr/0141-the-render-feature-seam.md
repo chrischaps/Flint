@@ -903,12 +903,16 @@ flint-rig, flint-particles, flint-asset-gen, flint-scene and flint-core.
 - **The core holds its state.** `style_frame_serial`, `style_history_epoch`
   and `hold_local_frames` are on `SceneRenderer`. `StyleRegistry` comes
   from `SceneBinding`, and the debug config changes with it.
+  (Since #1913 the serial and the epoch are `StyleSet`'s and the hold is
+  `StyleMaskState`'s; ADR 0143, "As built (#1913)".)
 - **Its fragment stages are in core shaders**: `fs_veil` and `fs_albedo` in
   `pbr_surface.wgsl`, `fs_veil` and `fs_veil_additive` in
   `particle_shader.wgsl`.
 - **Panels split it.** `ViewSlot` swaps `PostProcessResources` and the
   `StylePasses`, but `StyleSet` stays in `PostProcessPipeline` and its
   serial is shared across panels.
+  (Since #1913 each view also trades a `ViewStyles`: its own serial and
+  each style's state, through `StylePass::swap_view`.)
 
 **What the walk-through shows:** the part of stylize every draw has to
 answer is a frame-wide service, not a feature. That part is the mask, the

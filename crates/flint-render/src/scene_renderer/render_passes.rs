@@ -1913,6 +1913,8 @@ impl SceneRenderer {
         };
         let style_assets = self.asset_scope();
         let mut style_frame = (!hdr_styles.is_empty() || !display_styles.is_empty()).then(|| {
+            // This view's frame number, and the chain's run (#1913)
+            let (frame, run) = pp.styles.next_frame();
             crate::stylize::StyleFrame {
                 device,
                 queue,
@@ -1943,10 +1945,9 @@ impl SceneRenderer {
                 // held on twos under a whole-frame motion_hold (#405)
                 time: self.post_time(),
                 dt: self.style_dt,
-                frame: self
-                    .style_frame_serial
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                history_epoch: self.style_history_epoch,
+                frame,
+                run,
+                history_epoch: pp.styles.history_epoch(),
                 pixels_per_point: self.pixels_per_point,
                 scene_dir: self.scene_dir.as_deref(),
                 assets: &style_assets,

@@ -530,7 +530,9 @@ impl SceneRenderer {
     /// drawn as if it were the first, auto exposure included: it meters
     /// that frame and settles at once instead of adapting (#1891).
     pub fn reset_style_history(&mut self) {
-        self.style_history_epoch = self.style_history_epoch.wrapping_add(1);
+        if let Some(pp) = &mut self.postprocess_pipeline {
+            pp.styles.reset_history();
+        }
         if let Some(resources) = &self.postprocess_resources {
             resources.exposure_settle.ask();
         }

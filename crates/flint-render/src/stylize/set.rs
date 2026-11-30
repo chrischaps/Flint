@@ -215,9 +215,86 @@ pub struct StyleSet {
     pub(super) pending_history: Vec<history::ImportedHistory>,
     /// What the styles said of the history handed to them.
     pub(super) history_notes: history::Notes,
+    /// The view drawing now's frames through the post chain (#277), handed
+    /// to styles as [`StyleFrame::frame`]. Each view of the frame counts
+    /// its own ([`swap_view`](Self::swap_view), #1913), so a style's history
+    /// follows on from the frame that view drew last.
+    pub(super) frame_serial: std::sync::atomic::AtomicU64,
+    /// Every run of the post chain, whichever view's:
+    /// [`StyleFrame::run`], what a slot ring reset each run keys on.
+    pub(super) runs: std::sync::atomic::AtomicU64,
+    /// Bumped by [`reset_history`](Self::reset_history), for every view at
+    /// once: [`StyleFrame::history_epoch`].
+    pub(super) history_epoch: u64,
+}
+
+/// What one style keeps for one view ([`StylePass::swap_view`]).
+type ViewState = Option<Box<dyn std::any::Any + Send>>;
+
+/// What the styles keep for one view of the frame (#1913, ADR 0120's
+/// panels): its frame count and each built style's own state from frame to
+/// frame ([`StylePass::swap_view`]). A view's `ViewSlot` holds one and
+/// trades it with the [`StyleSet`] around its draw, as it trades its
+/// targets; the default is a view that hasn't drawn yet.
+#[derive(Default)]
+pub struct ViewStyles {
+    frame_serial: u64,
+    /// By style: what the view holds of it, with the install it was
+    /// taken from, so a pass built again starts the view over.
+    passes: std::collections::HashMap<&'static str, (Style, ViewState)>,
 }
 
 impl StyleSet {
+    /// The number of the frame the view drawing now draws, counted on:
+    /// [`StyleFrame::frame`] and [`StyleFrame::run`].
+    pub(crate) fn next_frame(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.frame_serial.fetch_add(1, Relaxed),
+            self.runs.fetch_add(1, Relaxed),
+        )
+    }
+
+    /// The number of the last frame the view drawing now drew.
+    pub(crate) fn last_frame(&self) -> u64 {
+        self.frame_serial
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_sub(1)
+    }
+
+    /// [`StyleFrame::history_epoch`].
+    pub(crate) fn history_epoch(&self) -> u64 {
+        self.history_epoch
+    }
+
+    /// Forget what every style remembers of earlier frames, in every view
+    /// (`SceneRenderer::reset_style_history`).
+    pub(crate) fn reset_history(&mut self) {
+        self.history_epoch = self.history_epoch.wrapping_add(1);
+    }
+
+    /// Trade what the styles keep for the view drawing now with `view`'s
+    /// (#1913): the frame count, and each built style's state from frame to
+    /// frame. Called around a view's draw, twice, so the frame's own view
+    /// gets its own back.
+    pub(crate) fn swap_view(&mut self, view: &mut ViewStyles) {
+        std::mem::swap(self.frame_serial.get_mut(), &mut view.frame_serial);
+        for (name, slot) in &mut self.slots {
+            let Some(pass) = slot.built.as_deref_mut() else {
+                continue;
+            };
+            let held = view
+                .passes
+                .entry(*name)
+                .or_insert_with(|| (slot.from.clone(), None));
+            if !held.0.same(&slot.from) {
+                *held = (slot.from.clone(), None);
+            }
+            pass.swap_view(&mut held.1);
+        }
+    }
+
+    /// The glyph atlases the built styles hold, bytes (#1091).
     /// The glyph atlases the built styles hold, bytes (#1091).
     pub fn glyph_atlas_bytes(&self) -> u64 {
         self.slots
