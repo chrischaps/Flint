@@ -996,6 +996,17 @@ impl StylePass for CustomPass {
         self.loaded.source.has_history()
     }
 
+    /// Each view keeps its own history targets' parity and last frame
+    /// (#1913); the targets themselves are the view's already
+    fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
+        crate::stylize::swap_view_state(view, |theirs: &mut History| {
+            std::mem::swap(
+                theirs,
+                self.history.get_mut().unwrap_or_else(|e| e.into_inner()),
+            )
+        });
+    }
+
     fn encode(
         &self,
         frame: &StyleFrame<'_>,

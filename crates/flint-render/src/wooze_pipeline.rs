@@ -25,7 +25,6 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::pipeline::{BlendMode, RenderPipeline, ADDITIVE_BLEND, MULTIPLY_BLEND};
 use crate::primitives::{SkinnedVertex, Vertex};
-use crate::skinned_pipeline::SkinnedPipeline;
 
 /// The shallow wooze vertex stages, with the noise they share and the
 /// meshes' vertex products, drift on (`wgsl_sources::wooze_vertex`, #1244).
@@ -71,6 +70,15 @@ impl DriftUniforms for ShallowWoozeDraw {
     }
 }
 
+/// A drift as the shaders' noise takes it, its three words (`leaving`,
+/// `arriving`, `params`): what a render feature that moves its own vertices
+/// on the field writes (#1742: the grass package's comb, in its uniforms),
+/// so the noise's domain stays the core's one rule.
+pub fn drift_words(draw: &ShallowWoozeDraw) -> [[f32; 4]; 3] {
+    let u = draw.uniforms();
+    [u.leaving, u.arriving, u.params]
+}
+
 /// `ShallowWooze` in the wooze shaders.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
@@ -98,7 +106,7 @@ pub(crate) fn grow_bounds(bounds: &mut ([f32; 3], [f32; 3]), uniforms: &ShallowW
 }
 
 /// The woozy twin of each solid and blended pipeline of one kind of mesh.
-pub(crate) struct WoozePipelineSet {
+pub struct WoozePipelineSet {
     pub opaque: wgpu::RenderPipeline,
     /// `opaque` culling nothing, for glTF `doubleSided` materials (#623).
     pub opaque_double_sided: wgpu::RenderPipeline,
@@ -217,21 +225,26 @@ impl WoozePipelineSet {
         .set(device)
     }
 
-    /// The set for skinned meshes, over `skinned`'s fragment stage and layout.
+    /// The set for skinned meshes (#1744: a render feature's, rig's), over
+    /// `fragment`'s `fragment_entry` and `layout`: the core's woozy vertex
+    /// stage, `vs_skinned_wooze`, which every pass's woozy skinned twin
+    /// shares (ADR 0141 section 4).
     pub fn skinned(
         device: &wgpu::Device,
-        skinned: &SkinnedPipeline,
+        layout: &wgpu::PipelineLayout,
+        fragment: &wgpu::ShaderModule,
+        fragment_entry: &'static str,
         format: wgpu::TextureFormat,
         sample_count: u32,
     ) -> Self {
         Stages {
             label: "Shallow Wooze Skinned Pipeline",
-            layout: &skinned.pipeline_layout,
+            layout,
             vertex_module: &vertex_module(device),
             vertex_entry: "vs_skinned_wooze",
             vertex_layout: SkinnedVertex::desc(),
-            fragment_module: &skinned.shader,
-            fragment_entry: "fs_skinned",
+            fragment_module: fragment,
+            fragment_entry,
             format,
             sample_count,
         }

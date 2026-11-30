@@ -83,8 +83,36 @@ args = ["--no-grid", "--debug-mode", "metalrough"]
 # with chunks at all three levels, where a slit between two levels would
 # show the sky. The tolerance is tight on purpose: the same frame drawn with
 # no skirts puts 153 pixels past 48 levels (0.066%), and this fails past 46.
+# The Mountain from the top (#1826): the package's example slope, all of
+# the epic's terrain at once. The bowl and its apron below, the glade, the
+# forest's 2,000-odd pines placed by the recipe and drawn as one instanced
+# batch, the snow's four layers, the chunks at three levels. Its scene names
+# the example's recipe itself (not a copy), so an edit to the slope moves
+# this golden
+[[case]]
+name = "terrain-mountain"
+scene = "packages/terrain/goldens/scenes/mountain.scene.toml"
+args = ["--no-grid"]
+
 [[case]]
 name = "terrain-lod-seams"
 scene = "packages/terrain/goldens/scenes/lod.scene.toml"
 args = ["--no-grid", "--pitch", "5"]
 tolerance = { share = 0.0002 }
+
+# A range in tiles (#1888): one 4 km recipe baked whole and cut 2 x 2, the
+# four tiles meeting at the origin, the middle of the frame. From the air,
+# looking down across the corner: ridges, their shadows and the snow's
+# layers run over both borders with no line along either
+[[case]]
+name = "terrain-range-above"
+scene = "packages/terrain/goldens/scenes/range.scene.toml"
+args = ["--no-grid"]
+
+# The same corner from a skier's height, 1.8 m over the snow just uphill of
+# it, looking down across it: the near ground, where a seam would show
+# first, is drawn by all four tiles, each at its own level of detail
+[[case]]
+name = "terrain-range-skier"
+scene = "packages/terrain/goldens/scenes/range.scene.toml"
+args = ["--no-grid", "--target", "120.0,675.0,120.0", "--distance", "236.5", "--pitch", "33.15", "--yaw", "-135", "--fov", "70"]

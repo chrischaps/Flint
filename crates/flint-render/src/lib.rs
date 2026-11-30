@@ -16,6 +16,7 @@ extern crate self as flint_render;
 mod shared_gpu;
 
 pub mod atlas;
+pub mod auto_exposure;
 pub(crate) mod billboard_pipeline;
 pub mod bind_cache;
 pub mod bitmap_font;
@@ -23,6 +24,7 @@ mod bounds_shapes;
 mod camera;
 mod context;
 mod debug;
+pub mod dxil_cache;
 pub mod entity_style;
 pub mod feature;
 #[cfg(feature = "test-support")]
@@ -41,15 +43,14 @@ mod gpu_mesh;
 pub mod gpu_select;
 pub mod gpu_timer;
 mod gpu_wait;
-pub(crate) mod grass_pipeline;
 pub mod ground_fog;
+pub mod hdr_output;
 mod headless;
 mod instanced_pipeline;
 pub mod look;
 pub mod look_fade;
 pub mod model_loader;
 pub mod motion_hold;
-pub(crate) mod ocean_pipeline;
 pub mod orbit_controller;
 pub mod palette;
 pub mod pass_knobs;
@@ -66,7 +67,6 @@ pub mod render_stats;
 mod scene_renderer;
 pub(crate) mod selection_outline;
 pub(crate) mod shadow;
-pub(crate) mod skinned_pipeline;
 pub(crate) mod sky_pipeline;
 pub(crate) mod skybox_pipeline;
 pub mod split_view;
@@ -77,7 +77,6 @@ mod surface_frame;
 mod texture_cache;
 mod trusted_shader;
 pub mod view_composer;
-pub mod water_body;
 pub mod wgsl;
 mod wgsl_sources;
 mod wooze_pipeline;
@@ -89,9 +88,6 @@ pub use bitmap_font::{BitmapFont, Glyph, TEXT_ALIGNS};
 pub use camera::{Camera, CameraMode};
 pub use context::{resolve_present_mode, PresentOptions, RenderContext, RenderError, Vsync};
 pub use debug::{DebugMode, DebugState};
-/// A terrain's chunks and its grass, as the renderer draws them: plain data
-/// in flint-geometry, so the renderer links no terrain crate (#1615).
-pub use flint_geometry::{grass::GrassConfig, terrain_chunk::TerrainChunk};
 pub use frustum::Frustum;
 pub use glyph_atlas::{
     EdgeGlyphs, GlyphAtlas, GlyphError, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphAtlas, RampMap,
@@ -103,13 +99,14 @@ pub use gpu_timer::{
     TimestampHealth, TracedGpuFrame, TracedPass, TIMESTAMPS_UNAVAILABLE,
 };
 pub use gpu_wait::{gpu_wait_timeout, wait_for_gpu};
-pub use grass_pipeline::{GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu};
 pub use ground_fog::GroundFog;
+pub use hdr_output::{HdrTone, HdrWish, OutputChoice};
 pub use headless::HeadlessContext;
-pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
+/// The most bones one skinned mesh's buffer holds.
+pub use pipeline::MAX_BONES;
 pub use postprocess::{post_process_config_from_def, PostProcessConfig, HDR_FORMAT};
 pub use primitives::{
     create_box_mesh, create_plane_mesh, generate_normal_arrows, generate_skeleton_lines,
@@ -120,13 +117,11 @@ pub use quality::{gpu_info, GpuInfo, QualitySettings, QualityValue};
 pub use render_scale::{clamp_render_scale, scaled_size, MIN_RENDER_SCALE};
 pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
-    load_grass_ground_in, load_scene_grass_ground, load_scene_splines, BoundGrass, BoundScene,
-    DrawControls, DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture,
-    LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings, RendererConfig, SceneBinding,
-    SceneRenderer, SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    load_scene_splines, load_scene_splines_holding, sweep_held_spline, BoundScene, DrawControls,
+    DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers,
+    LoadedSplines, LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider,
+    SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
 };
-/// The most bones one skinned mesh's buffer holds.
-pub use skinned_pipeline::MAX_BONES;
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
 
@@ -134,8 +129,7 @@ pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};
 pub use texture_cache::{memoize_mip_chains, open_image, TextureCache, KEPT_TEXTURE_LABEL};
 pub use trusted_shader::TrustedShader;
-pub use water_body::{river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex};
-pub use wooze_pipeline::{ShallowWoozeDraw, WAVELENGTH_MIN};
+pub use wooze_pipeline::{drift_words, ShallowWoozeDraw, WAVELENGTH_MIN};
 /// How far a world line's ends are pulled toward the eye, as a share of
 /// their distance (ADR 0083), so a line or text lying on a surface
 /// doesn't fight it for depth. The player's world text uses it too.
@@ -281,31 +275,9 @@ mod tests {
     }
 
     #[test]
-    fn ocean_shader_wgsl_parses_and_validates() {
-        // Validated too: a failure here would otherwise only show as the
-        // pipeline's catch_unwind quietly turning the ocean (and every water
-        // body) off.
-        let source = crate::wgsl_sources::OCEAN;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("ocean_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("ocean_shader.wgsl failed validation");
-    }
-
-    #[test]
     fn sky_shader_wgsl_parses() {
         let source = include_str!("sky_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("sky_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn skinned_wire_shader_wgsl_parses() {
-        let source = crate::wgsl_sources::WIRE;
-        naga::front::wgsl::parse_str(source).expect("skinned_wire_shader.wgsl failed to parse");
     }
 
     #[test]
@@ -320,6 +292,8 @@ mod tests {
         for source in [
             crate::postprocess::COMPOSITE_WGSL,
             crate::postprocess::COMPOSITE_VEILED_WGSL,
+            crate::postprocess::COMPOSITE_HDR_WGSL,
+            crate::postprocess::COMPOSITE_HDR_VEILED_WGSL,
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .expect("composite_shader.wgsl failed to parse");
@@ -579,63 +553,5 @@ mod tests {
     fn ssao_blur_shader_wgsl_parses() {
         let source = include_str!("ssao_blur_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("ssao_blur_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn grass_compute_shader_wgsl_parses() {
-        let source = include_str!("grass_compute.wgsl");
-        let module =
-            naga::front::wgsl::parse_str(source).expect("grass_compute.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("grass_compute.wgsl failed validation");
-
-        // The uniforms the Rust side writes must match the shader's struct
-        let span = module
-            .types
-            .iter()
-            .find(|(_, ty)| ty.name.as_deref() == Some("GrassComputeUniforms"))
-            .map(|(_, ty)| match &ty.inner {
-                naga::TypeInner::Struct { span, .. } => *span,
-                _ => panic!("GrassComputeUniforms is not a struct"),
-            })
-            .expect("GrassComputeUniforms in grass_compute.wgsl");
-        assert_eq!(
-            span as usize,
-            std::mem::size_of::<crate::grass_pipeline::GrassComputeUniforms>()
-        );
-    }
-
-    #[test]
-    fn grass_render_shader_wgsl_parses() {
-        // As grass_pipeline.rs builds it: shallow wooze's noise first, for the
-        // comb of woozy grass (#252).
-        let source = crate::wgsl_sources::GRASS;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("grass_render.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("grass_render.wgsl failed validation");
-
-        // The uniforms the Rust side writes must match the shader's struct
-        let span = module
-            .types
-            .iter()
-            .find(|(_, ty)| ty.name.as_deref() == Some("GrassRenderUniforms"))
-            .map(|(_, ty)| match &ty.inner {
-                naga::TypeInner::Struct { span, .. } => *span,
-                _ => panic!("GrassRenderUniforms is not a struct"),
-            })
-            .expect("GrassRenderUniforms in grass_render.wgsl");
-        assert_eq!(
-            span as usize,
-            std::mem::size_of::<crate::grass_pipeline::GrassRenderUniforms>()
-        );
     }
 }

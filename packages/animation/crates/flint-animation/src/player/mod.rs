@@ -61,6 +61,19 @@ pub type MakeKind = fn(&KindCtx, &mut Say) -> Box<dyn ClipKind>;
 /// ([`AnimationSystem::kind_of_mut`]).
 pub type LateModels = fn(&mut AnimationSystem, &ModelLoadResult, &mut Say);
 
+/// Puts one skinned entity's bones (its asset's, as a kind's `skins` gives
+/// them) on the GPU, through the render half of the package that draws
+/// skinned meshes (#1744: rig's `render::upload_skin`). Animation names no
+/// such package, so the kind that has bones brings the writer.
+pub type WriteSkin = fn(
+    &mut flint_render::SceneRenderer,
+    &wgpu::Device,
+    &wgpu::Queue,
+    flint_core::EntityId,
+    &str,
+    &[[[f32; 4]; 4]],
+);
+
 /// A kind a package registered on [`ClipKinds`].
 #[derive(Clone, Copy)]
 pub struct KindEntry {
@@ -72,6 +85,9 @@ pub struct KindEntry {
     pub make: MakeKind,
     /// What it does with a model spawned later, if it plays models' clips.
     pub late: Option<LateModels>,
+    /// Where its skins go, if it has bones (`ClipKind::skins`): each frame
+    /// at `Stage::Pose`, and a capture's upload.
+    pub skins: Option<WriteSkin>,
 }
 
 /// The point a package that plays its own kind of clip fills (ADR 0139
@@ -91,6 +107,11 @@ impl ClipKinds {
     /// Every kind, made for the scene `ctx` names.
     pub fn make(&self, ctx: &KindCtx, say: &mut Say) -> Vec<Box<dyn ClipKind>> {
         self.0.iter().map(|k| (k.make)(ctx, say)).collect()
+    }
+
+    /// The kinds' skin writers.
+    pub fn writers(&self) -> Vec<WriteSkin> {
+        self.0.iter().filter_map(|k| k.skins).collect()
     }
 
     /// A late model, to every kind that takes one.
@@ -151,6 +172,7 @@ mod tests {
             name,
             make: no_kind,
             late: None,
+            skins: None,
         }
     }
 

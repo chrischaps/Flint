@@ -7,7 +7,8 @@
 //! - an entity's component and archetype, in a scene, a chunk or a prefab;
 //! - a field it writes that a package other than the component's gives
 //!   its meaning (`[provides] fields`: `music_session.chart` is rhythm's,
-//!   #1581);
+//!   #1581), a family of keys named once by its entry (a terrain's
+//!   `grass.*` is grass's `terrain.grass.*`, #1896);
 //! - a scene's top-level table (`[living]`, `[wooze]`);
 //! - a script's call of a function in a package's script module (the
 //!   script checker's walk, so a comment or a string is no call);
@@ -15,6 +16,9 @@
 //!   project's spec files, or a path one of them is spelled by): the
 //!   package whose `[provides] specs` names the file (`*.procgen.toml`,
 //!   #1595).
+//! - a part of a glTF model only a package draws, read off the `.glb` or
+//!   `.gltf` itself: one with skins is the package's whose `[provides]
+//!   model_parts` lists `skin` (the rig's, #1811).
 //!
 //! Then what those packages require comes along, said as `required by`. The
 //! kernel is every game's and is never listed.
@@ -157,9 +161,16 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                         (_, toml::Value::Table(fields)) => {
                             add(Kind::Component, key, file, &mut found);
                             // A field another package gives its meaning:
-                            // `music_session.chart` is rhythm's (#1581)
+                            // `music_session.chart` is rhythm's (#1581),
+                            // and a terrain's `grass.*` keys the grass's
+                            // (#1896), a family named once by its entry
                             for field in fields.keys() {
-                                add(Kind::Field, &format!("{key}.{field}"), file, &mut found);
+                                let item = format!("{key}.{field}");
+                                let entry = packages
+                                    .packages
+                                    .iter()
+                                    .find_map(|p| p.provides.entry_for(Kind::Field, &item));
+                                add(Kind::Field, entry.unwrap_or(&item), file, &mut found);
                             }
                         }
                         _ => {}
@@ -183,6 +194,13 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                 kind: Kind::Spec.noun(),
                 item: spec,
             });
+        }
+    }
+
+    // Models: the parts of each a package draws (`skin`, #1811)
+    for file in files {
+        for part in model_parts(&root.join(file)) {
+            add(Kind::ModelPart, part, file, &mut found);
         }
     }
 
@@ -224,6 +242,44 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
     found
 }
 
+/// The parts of [`flint_core::package::MODEL_PARTS`] the glTF model at
+/// `path` has, read from its JSON (a `.glb`'s first chunk, or the whole
+/// `.gltf`): `skin` when it has skins. Nothing for any other file, or one
+/// that isn't a model.
+pub(crate) fn model_parts(path: &Path) -> Vec<&'static str> {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    let json: Option<Value> = if name.ends_with(".glb") {
+        std::fs::read(path).ok().and_then(|bytes| {
+            // The header (magic, version, length), then the JSON chunk's
+            // length and type
+            let word = |at: usize| -> Option<u32> {
+                Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+            };
+            (bytes.get(..4)? == b"glTF" && word(16)? == 0x4E4F_534A).then_some(())?;
+            let len = word(12)? as usize;
+            serde_json::from_slice(bytes.get(20..20 + len)?).ok()
+        })
+    } else if name.ends_with(".gltf") {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+    } else {
+        None
+    };
+    let Some(json) = json else {
+        return Vec::new();
+    };
+    let skinned = json
+        .get("skins")
+        .and_then(Value::as_array)
+        .is_some_and(|s| !s.is_empty());
+    flint_core::package::MODEL_PARTS
+        .iter()
+        .copied()
+        .filter(|part| *part == "skin" && skinned)
+        .collect()
+}
+
 /// The comment a line that leaves a package out ends with.
 const NOTHING_USES_IT: &str = "# nothing scanned uses it";
 
@@ -239,6 +295,7 @@ fn seen_by_scan(p: &Package) -> bool {
         Kind::ScriptModule,
         Kind::Spec,
         Kind::Field,
+        Kind::ModelPart,
     ]
     .into_iter()
     .any(|k| !p.provides.of(k).is_empty())
@@ -544,6 +601,8 @@ mod tests {
                 "animation",
                 "audio",
                 "flipbook",
+                "grass",
+                "ocean",
                 "panels",
                 "particles",
                 "rig",
@@ -569,6 +628,8 @@ mod tests {
                 "audio",
                 "first-person",
                 "flipbook",
+                "grass",
+                "ocean",
                 "panels",
                 "particles",
                 "physics",
@@ -621,6 +682,8 @@ mod tests {
                 "animation",
                 "first-person",
                 "flipbook",
+                "grass",
+                "ocean",
                 "panels",
                 "particles",
                 "physics",

@@ -65,19 +65,38 @@ pub(crate) fn build_hint(package: &str, left_out: Option<&InUse>) -> String {
 
 /// What of `without`'s package a scene uses, in the order the line names
 /// them: each of its components some entity carries, then each of its
-/// scene tables the scene writes (`[wooze]`).
+/// fields of another's component some entity writes (`terrain.grass.*`,
+/// a family once, #1896), then each of its scene tables the scene writes
+/// (`[wooze]`).
 pub(crate) fn uses(without: &Without, world: &FlintWorld, tables: &toml::Table) -> Vec<String> {
     let components = without
         .components
         .iter()
         .filter(|c| !world.entities_with_component(c).is_empty())
         .map(|c| c.to_string());
+    let fields = without
+        .fields
+        .iter()
+        .filter(|entry| fields_written(entry, world))
+        .map(|entry| entry.to_string());
     let scene_tables = without
         .scene_tables
         .iter()
         .filter(|t| tables.contains_key(**t))
         .map(|t| format!("[{t}]"));
-    components.chain(scene_tables).collect()
+    components.chain(fields).chain(scene_tables).collect()
+}
+
+/// Whether some entity of `world` writes a field the `[provides] fields`
+/// entry names: only those carrying its component are asked.
+fn fields_written(entry: &str, world: &FlintWorld) -> bool {
+    let Some((component, _)) = flint_core::package::field_of(entry) else {
+        return false;
+    };
+    world
+        .entities_with_component(component)
+        .iter()
+        .any(|&id| flint_core::package::writes_field(entry, |c| world.get_component(id, c)))
 }
 
 /// The line for a scene that uses `without`'s package, in a run without it:
@@ -239,6 +258,7 @@ mod tests {
         components: &["grove_tree", "grove_moss"],
         scene_tables: &["grove", "breeze"],
         archetypes: &[],
+        fields: &["model.grove.*"],
         does: Some("stand still"),
         policies: &["grove"],
     };
@@ -283,6 +303,27 @@ mod tests {
             .contains(&format!("[breeze] {DOES}; ")));
     }
 
+    /// A field of another's component the package reads is a use when an
+    /// entity writes it (#1896: a terrain's `grass.*` in a build without
+    /// grass), a family named once however many of its keys are written;
+    /// the component alone, or a key outside the family, is none.
+    #[test]
+    fn a_field_the_package_reads_is_a_use_when_written() {
+        let plain = world_with(&[("model", "asset = \"crate\"\n\"groves\" = 1")]);
+        assert!(uses(&GROVE, &plain, &toml::Table::new()).is_empty());
+        let grove = world_with(&[
+            ("model", "asset = \"crate\""),
+            (
+                "model",
+                "asset = \"oak\"\n\"grove.enabled\" = true\n\"grove.density\" = 4.0",
+            ),
+        ]);
+        assert_eq!(uses(&GROVE, &grove, &toml::Table::new()), ["model.grove.*"]);
+        assert!(unbuilt_line(&GROVE, &grove, &toml::Table::new(), None)
+            .unwrap()
+            .contains("the scene's model.grove.* stand still; "));
+    }
+
     /// A list that leaves the package out is told the line to add before
     /// `flint build`, which alone would build without it again.
     #[test]
@@ -318,6 +359,7 @@ mod tests {
             assert_eq!(without.components, m.provides.components);
             assert_eq!(without.scene_tables, m.provides.scene_tables);
             assert_eq!(without.archetypes, m.provides.archetypes);
+            assert_eq!(without.fields, m.provides.fields);
             assert_eq!(without.does, m.without.does.as_deref());
             assert_eq!(without.policies, m.without.policies);
         }

@@ -270,6 +270,8 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
 | `set_sound_volume(handle, volume)` | Set a playing sound's volume (0.0--1.0) |
 | `set_sound_volume(handle, volume, fade)` | Fade it there over `fade` seconds |
+| `set_sound_pitch(handle, pitch)` | Set a playing sound's pitch, a playback-rate multiplier as `play_sound`'s is (2 is an octave up, 0.5 one down), held to 1/16..16 |
+| `set_sound_pitch(handle, pitch, fade)` | Glide it there over `fade` seconds |
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
@@ -328,7 +330,17 @@ fn on_update() {
 - `is_sound_playing` reads what the mixer said as the frame began. It is `true` from the frame after `play_sound`, until the sound plays out or the frame after `stop_sound`; the frame a sound is started or stopped it still gives the answer from before the call. A loop is playing until it is stopped, even while faded to 0.
 - It is `false` for a sound that never started: a name that finds no file, no sound device, a one-shot placed out of earshot, the web before Begin. It is `false` for a handle that was never given (`0`, `-1`, any other number) and always `false` in a headless capture (`flint render --scripts`), which has no sound. On the web a one-shot's end is reckoned from its length, since the worklet reports only the voices it watches.
 - `stop_sound(handle)` stops one sound. `stop_sound(name)` stops every sound a script started under that name, found the same way `play_sound` finds it (see [Sound names](#sound-names)). Neither touches `audio_source`s or trigger sounds.
-- A stop or volume change with no fade still takes 10 ms, so a cut doesn't click.
+- A stop, volume change or pitch change with no fade still takes 10 ms, so a cut doesn't click.
+- `set_sound_pitch` changes the playback rate, so pitch and speed move together: a one-shot set to 2 plays out in half the time it had left, and `is_sound_playing` goes `false` when it does, on the web too. A glide moves the rate linearly. Speed heard as pitch is the use: a wind loop that rises with the player's speed.
+
+```rust
+fn on_update() {
+    let v = get_velocity(self_entity());
+    let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    let rise = clamp((speed - 5.0) / 20.0, 0.0, 1.0);    // 5 to 25 m/s
+    set_sound_pitch(wind, 1.0 + 0.4 * rise, 0.1);        // up to about six semitones
+}
+```
 - A handle for a sound that has ended, was stopped, or never started (an unknown name, a one-shot placed out of earshot) does nothing and gives no warning.
 - The options map's loop key is `looping`. `loop` is a Rhai keyword, so `#{ loop: true }` doesn't parse. An unknown key or a value of the wrong type is ignored, and the script gets one warning per function and key; a `bus` that names no bus plays on `sfx`, with one warning from the engine.
 - A placed loop starts even when the listener is out of earshot, so it is heard when the listener comes back. A placed one-shot out of earshot isn't started at all.

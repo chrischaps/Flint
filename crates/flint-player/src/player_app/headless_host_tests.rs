@@ -99,6 +99,11 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             volume: 0.5,
             fade: 0.0,
         },
+        C::SetSoundPitch {
+            handle: 1,
+            pitch: 1.5,
+            fade: 0.0,
+        },
         C::SetBusVolume {
             bus: s("voice"),
             volume: 0.5,
@@ -159,7 +164,8 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::SetCameraCutDetection { enabled: false },
         C::Rumble {
             pad: -1,
-            strength: 0.5,
+            low: 0.5,
+            high: 0.2,
             seconds: 0.2,
         },
         C::SetLook {

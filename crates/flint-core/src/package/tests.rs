@@ -193,7 +193,7 @@ fn every_mistake_is_reported_at_once() {
         "[package]\nname = \"Living\"\nversion = \"1\"\ntier = \"feture\"\nsummary = \"a\\nb\"\n\
         engine = \"not a range\"\n[requires]\nmusic = 3\n[provides]\ncrates = [\"a\", \"a\", 4]\n\
         commands = [\"music --chart\"]\nflags = [\"--ai-refine\", \"render --ai-refine a b\"]\n\
-        fields = [\"chart\", \"music_session.lean.mode\", \"music_session.chart\"]\n";
+        fields = [\"chart\", \"music_session.*\", \"music_session.chart\"]\n";
     let found = mistakes(text);
     for want in [
         "package.name: `Living` is no package name",
@@ -208,7 +208,7 @@ fn every_mistake_is_reported_at_once() {
         "provides.flags[0]: `--ai-refine` is no flag line",
         "provides.flags[1]: `render --ai-refine a b` is no flag line",
         "provides.fields[0]: `chart` is no field",
-        "provides.fields[1]: `music_session.lean.mode` is no field",
+        "provides.fields[1]: `music_session.*` is no field",
     ] {
         assert!(
             found.iter().any(|f| f.starts_with(want)),
@@ -228,15 +228,60 @@ fn a_field_entry_is_a_component_and_one_of_its_fields() {
         field_of("music_session.chart"),
         Some(("music_session", "chart"))
     );
+    // A dotted key, as a schema declares `"grass.enabled"`, and a family
+    // of them (#1896)
+    assert_eq!(
+        field_of("terrain.grass.enabled"),
+        Some(("terrain", "grass.enabled"))
+    );
+    assert_eq!(field_of("terrain.grass.*"), Some(("terrain", "grass.*")));
     for bad in [
         "chart",
         ".chart",
         "music_session.",
-        "a.b.c",
         "music session.chart",
+        "terrain.*",
+        "terrain.grass..x",
+        "terrain.grass*",
+        "terrain.*.density",
+        "terrain.grass.",
     ] {
         assert_eq!(field_of(bad), None, "{bad}");
     }
+}
+
+/// #1896: an entry names its own field, and a family each field under it,
+/// never the family's own name or a longer word that starts the same.
+#[test]
+fn a_field_family_names_each_field_under_it() {
+    assert!(field_names("music_session.chart", "music_session.chart"));
+    assert!(!field_names("music_session.chart", "music_session.charts"));
+    assert!(field_names("terrain.grass.*", "terrain.grass.enabled"));
+    assert!(field_names("terrain.grass.*", "terrain.grass.color_tip"));
+    assert!(!field_names("terrain.grass.*", "terrain.grass"));
+    assert!(!field_names("terrain.grass.*", "terrain.grassy"));
+    assert!(!field_names("terrain.grass.*", "terrain.height_scale"));
+
+    let terrain: toml::Value = toml::toml! {
+        heightmap = "h.png"
+        "grass.density" = 8.0
+    }
+    .into();
+    let bare: toml::Value = toml::toml! { heightmap = "h.png" }.into();
+    assert!(writes_field("terrain.grass.*", |c| (c == "terrain").then_some(&terrain)));
+    assert!(!writes_field("terrain.grass.*", |c| (c == "terrain").then_some(&bare)));
+    assert!(!writes_field("terrain.grass.*", |_| None));
+
+    let provides = Provides {
+        fields: vec!["terrain.grass.*".into()],
+        ..Provides::default()
+    };
+    assert!(provides.lists(Kind::Field, "terrain.grass.enabled"));
+    assert_eq!(
+        provides.entry_for(Kind::Field, "terrain.grass.blades"),
+        Some("terrain.grass.*")
+    );
+    assert!(!provides.lists(Kind::Component, "terrain.grass.enabled"));
 }
 
 #[test]
@@ -399,7 +444,7 @@ fn the_engines_manifests_read() {
     let read = Packages::read(&dir);
     let lines: Vec<String> = read.problems.iter().map(Diagnostic::one_line).collect();
     assert!(lines.is_empty(), "{lines:#?}");
-    assert_eq!(read.packages.len(), 18);
+    assert_eq!(read.packages.len(), 20);
     assert_eq!(read.packages[0].name, "engine");
     assert_eq!(read.packages[0].tier, Tier::Kernel);
 }

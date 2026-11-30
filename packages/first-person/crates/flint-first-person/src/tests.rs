@@ -277,3 +277,93 @@ fn a_scene_with_no_controller_has_no_player() {
     cc.place_eye(&world, &mut view);
     assert_eq!(view, PlayerView::default());
 }
+
+/// What a script's `set_position` does: the transform's position, written.
+fn set_position(world: &mut FlintWorld, id: EntityId, at: [f64; 3]) {
+    let mut comps = world.get_components_mut(id).unwrap();
+    let value = toml::Value::Array(at.iter().map(|v| toml::Value::Float(*v)).collect());
+    comps.set_field(comp::TRANSFORM, "position", value);
+}
+
+/// #1733: `set_position` on a character holds. The step after it starts
+/// from there, the character falls onto the floor below and stands there a
+/// second later, and walking moves it on from the new place. Before, the
+/// next step swept from the body's old pose and wrote it back.
+#[test]
+fn a_character_moved_by_set_position_stays_there() {
+    let (mut world, mut w, id) = standing("");
+    let stand_y = world.get_transform(id).unwrap().position.y;
+    let input = InputState::new();
+
+    set_position(&mut world, id, [20.0, 4.0, -5.0]);
+    w.frame(&input, &mut world, 1.0 / 60.0);
+    let next = world.get_transform(id).unwrap().position;
+    assert_eq!((next.x, next.z), (20.0, -5.0), "the step began there");
+    assert!((next.y - 4.0).abs() < 0.01, "and fell from 4 m: {next:?}");
+
+    for _ in 0..60 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    let later = world.get_transform(id).unwrap().position;
+    assert!(
+        (later.x - 20.0).abs() < 1e-4 && (later.z + 5.0).abs() < 1e-4,
+        "a second later: {later:?}"
+    );
+    assert!((later.y - stand_y).abs() < 0.01, "on the floor: {later:?}");
+    assert!(w.cc.grounded());
+
+    // Walking goes on from the new place: half a second forward (yaw 0
+    // faces +Z) at 5 m/s
+    let mut walk = InputState::new();
+    walk.process_key_down(flint_runtime::parse_key_code("KeyW").unwrap());
+    for _ in 0..30 {
+        w.frame(&walk, &mut world, 1.0 / 60.0);
+    }
+    let walked = world.get_transform(id).unwrap().position;
+    assert!((walked.x - 20.0).abs() < 1e-3, "{walked:?}");
+    assert!(
+        (walked.z - (-5.0 + 2.5)).abs() < 0.15,
+        "walked on from -5: {walked:?}"
+    );
+}
+
+/// A teleport stops a fall: a character falling at 20 m/s put back 30 m
+/// up starts that fall again from rest, as from a checkpoint.
+#[test]
+fn a_teleport_stops_a_fall() {
+    let mut world = FlintWorld::new();
+    let id = spawn_from_toml(
+        &mut world,
+        "player",
+        "[transform]\nposition = [0, 100, 0]\n[rigidbody]\nbody_type = \"kinematic\"\n\
+         [collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+         [character_controller]\n",
+    );
+    let mut w = Walker::new(&mut world);
+    let input = InputState::new();
+    for _ in 0..120 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    let fallen = world.get_transform(id).unwrap().position.y;
+    assert!(fallen < 85.0, "two seconds of falling: {fallen}");
+
+    set_position(&mut world, id, [0.0, 30.0, 0.0]);
+    for _ in 0..7 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    // From rest, 0.1 s falls 5 cm; at 20 m/s it would have been 2 m
+    let y = world.get_transform(id).unwrap().position.y;
+    assert!(y > 29.9 && y < 30.0, "fell from rest: {y}");
+}
+
+/// The controller's own write is no teleport, and nor is a script writing
+/// back the position the character already has: it stays standing.
+#[test]
+fn writing_the_same_position_back_is_not_a_teleport() {
+    let (mut world, mut w, id) = standing("");
+    let input = InputState::new();
+    let at = world.get_transform(id).unwrap().position;
+    set_position(&mut world, id, [at.x as f64, at.y as f64, at.z as f64]);
+    w.frame(&input, &mut world, 1.0 / 60.0);
+    assert!(w.cc.grounded(), "still standing, not knocked into a fall");
+}

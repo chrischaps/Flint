@@ -106,7 +106,7 @@ impl ScriptHost for PlayerApp {
         self.style.camera_cut.enabled = enabled;
     }
 
-    fn rumble(&mut self, pad: i64, strength: f64, seconds: f64) {
+    fn rumble(&mut self, pad: i64, low: f64, high: f64, seconds: f64) {
         // No backend (headless build, a failed `Gilrs::new()`), or a
         // subsystem holds the pads (the rhythm session's capture): nothing
         // to rumble, as with no pad (#748).
@@ -114,7 +114,7 @@ impl ScriptHost for PlayerApp {
             return;
         };
         let target = flint_runtime::PadTarget::from_script(pad);
-        let request = flint_runtime::RumbleRequest::new(target, strength, seconds);
+        let request = flint_runtime::RumbleRequest::motors(target, low, high, seconds);
         if let Err(e) = self
             .pad_rumble
             .rumble(gilrs, request, web_time::Instant::now())
@@ -237,7 +237,8 @@ mod rumble_tests {
     fn buzz() -> ScriptCommand {
         ScriptCommand::Rumble {
             pad: -1,
-            strength: 0.7,
+            low: 0.7,
+            high: 0.4,
             seconds: 0.3,
         }
     }

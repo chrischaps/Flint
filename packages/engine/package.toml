@@ -1,12 +1,16 @@
-# The kernel, and with it what can't be left out yet (ADR 0136 decision 8).
+# The kernel (ADR 0136 decision 8).
 #
-# Every game links this package. It holds the kernel and the standard
-# packages that had no Cargo feature until Phase 3 (all of them have left:
-# animation with #1620, particles with #1622, physics with #1617, rig with
-# #1621, terrain with #1623, first-person with #1618, audio with #1619), and
-# the render features that live inside flint-render until Phase 4 (ocean,
-# grass, stylize; panels left with #1739, sprites with #1665). Each list is grouped by the
-# package it will become, so the split is a move of lines.
+# Every game links this package, and since Phase 4a it holds the kernel
+# alone. Phase 3 moved out the standard packages that had no Cargo feature
+# (animation #1620, particles #1622, physics #1617, rig #1621, terrain #1623,
+# first-person #1618, audio #1619). Phase 4a (epic #1734) moved out the
+# render features that lived inside flint-render: particles' GPU half #1738,
+# panels #1739, terrain's #1740, the ocean #1741, grass #1742, GPU skinning
+# #1744 and sprites #1665. Wooze's vertex stage is the core's for good
+# (#1743). scripts/package-names-check.py holds flint-render to naming no
+# feature (#1746). Stylize is still the kernel's: Phase 4b (ADR 0143, epic
+# #1909) keeps the style frame here and moves each built-in style family to
+# a package of its own, so its lines stay grouped for that move.
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
 
@@ -14,7 +18,7 @@
 name = "engine"
 version = "0.1.0"
 tier = "kernel"
-summary = "The kernel, and the render features that have no switch yet"
+summary = "The kernel: what every game links"
 api = "0.1.0"
 
 [provides]
@@ -32,10 +36,6 @@ components = [
     "material_overrides", "light", "sky", "lod", "asset_def", "script",
     "interactable", "camera_tuning", "spline", "spline_mesh",
     "motion_hold",
-    # ocean
-    "ocean", "ocean_contact", "water_body",
-    # grass
-    "grass_ground",
     # stylize
     "ascii_style", "pencil_style", "watercolor_style", "style_mask",
 ]
@@ -54,8 +54,6 @@ script_modules = [
     "draw_world", "ui", "touch", "view",
     "post_process", "quality", "test", "expression", "chunk", "spline",
     "field",
-    # ocean
-    "ocean",
     # stylize
     "style", "style_field",
 ]

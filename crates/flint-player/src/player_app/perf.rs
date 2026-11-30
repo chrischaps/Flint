@@ -476,6 +476,9 @@ pub(crate) struct PerfContext {
     /// The swapchain's present mode, as wgpu resolved it (#380); `None`
     /// where the player has no surface to ask.
     pub present: Option<wgpu::PresentMode>,
+    /// The swapchain's color space and why (#1356:
+    /// `OutputChoice::summary`); `None` where there is no surface.
+    pub output: Option<String>,
     /// The frame-rate pacing (#140), when the web player paces.
     pub pacing: Option<String>,
     /// The WebGPU calls a frame made, on the web (#139).
@@ -625,24 +628,11 @@ pub(crate) fn gpu_memory_part(
     m: &flint_render::gpu_counts::GpuMemory,
     device: Option<(u64, u64)>,
 ) -> String {
-    let mut part = format!(
-        "gpu mem textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB",
-        mb(m.textures()),
-        mb(m.scene_targets),
-        mb(m.style_targets),
-        mb(m.shadow_maps),
-        mb(m.model_textures),
-        mb(m.glyph_atlases),
-        mb(m.mesh_buffers)
-    );
-    if let Some((buffers, textures)) = device {
-        part.push_str(&format!(
-            " device {:.1}/{:.1} MB",
-            mb(buffers),
-            mb(textures)
-        ));
-    }
-    part
+    // The exit line's and the report's words too (#1429)
+    format!(
+        "gpu mem {}",
+        super::perf_report::GpuMemory::of(m, device).words()
+    )
 }
 
 /// Where the GPU's own times come from, said on the readout.
@@ -882,6 +872,9 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
     if let Some(mode) = c.present {
         line(format!("present {}", present_line(mode)));
     }
+    if let Some(output) = &c.output {
+        line(format!("output {output}"));
+    }
     line(format!(
         "worst  {:.1} ms, {:.1} of it the player's",
         s.worst_frame, s.worst_frame_cpu
@@ -1091,6 +1084,10 @@ pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
     if let Some(mode) = c.present {
         parts.push(format!("present {}", present_name(mode)));
     }
+    // Which color space the window presents in, and why (#1356)
+    if let Some(output) = &c.output {
+        parts.push(format!("output {output}"));
+    }
     if !s.scripts.is_empty() {
         parts.push(format!(
             "worst scripts: {}",
@@ -1265,6 +1262,7 @@ impl super::PlayerApp {
                 mix: meter.mix,
                 gpu,
                 present: Some(context.present_mode_in_use()),
+                output: Some(context.output.summary()),
                 pacing: self.frame_rate_line(),
                 webgpu: None,
                 // The window's calls are the caller's, which keeps the
@@ -1531,6 +1529,7 @@ mod tests {
                 frame_ms: 3.9,
             },
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             pacing: Some("30 fps, 1 in 4 of 120 Hz (auto)".into()),
             webgpu: Some(WebGpuCalls {
                 submits: 1.0,
@@ -1593,6 +1592,7 @@ mod tests {
     fn phone() -> PerfContext {
         PerfContext {
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             refresh_ms: Some(1000.0 / 120.0),
             ..PerfContext::default()
         }
@@ -1632,6 +1632,7 @@ mod tests {
         let s = window_of(12.0, 1.0, 9.0);
         let c = PerfContext {
             present: Some(wgpu::PresentMode::Immediate),
+            output: None,
             ..PerfContext::default()
         };
         let line = summary_line(&s, &c);

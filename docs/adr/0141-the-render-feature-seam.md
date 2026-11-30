@@ -315,6 +315,38 @@ count the feature returns (`record` reports `listed: n`). That replaces
 `grass_cut` and the "also" special cases. 2D sprites are #1665's
 (section 16).
 
+**As built (#1911, Phase 4b's 4b-B): the style passes read the answers.**
+After Phase 4a the payloads the context names (`self.terrain.draws`,
+`pipelines.particle`, `particle_buffers`) had left with their features,
+but the style passes still matched on `Draw` for the core's own kinds, and
+reached `main_pipe(item).woozy()`, `pipelines.wooze_standard` and
+`pipelines.billboard`'s layouts. Now one file asks and the passes read
+what it answers: `scene_renderer/answers.rs`, where
+`SceneRenderer::answers(item)` gives `styled`, `geometry`
+(`Geometry::Mesh(MeshView)` or a billboard's `Geometry::Quad`), `bounds`,
+`albedo` and `coverage` (`Covers::None`, `Covers::Mesh { mesh, soft_edge }`,
+`Covers::Own`). A feature's item answers from its `KindAnswers` and
+`MeshRef` alone, and `Static` and `Billboard` answer the same questions from
+their draws, so the table above is now one code path for every row.
+`MeshView` is the handles borrowed, plus `woozy`: the vertex stage the
+scene drew it with, which replaced `MainPipe::woozy` and `masks_woozy`.
+`Asking` (`asking()`, `Asking::of`) is the same without a borrow of the
+renderer, for a selector inside `DrawList::cut_pass`. `mask_draw`,
+`albedo_mesh`, the style veil's selector and the style bounds (moved from
+render_passes.rs to style_mask.rs beside them) and the fog veil's `veils`
+read nothing else. No `KindAnswers` field was added: the four answers were
+there, and the core kinds needed answers, not new questions.
+`scripts/package-names-check.py`'s rule 5 holds the two files
+(`scene_renderer/style_mask.rs`, `fog_veil.rs`) to it: a `Draw::` variant,
+a payload type, `.draw`, `.answers`, `self.pipelines` or `main_pipe` fails,
+and main's two files failed it 46 times. Two answers changed to what they
+always meant, with no pixel moved: the mask no longer culls an `AsMesh` item
+by its bounds itself (every walk is over drawn items, which the kind's
+`cull` answer culled with the same frustum), and the style bounds hold an
+item only when the mask draws it. All 144 goldens' 308 outputs were
+byte-identical before and after (every package on), and the kernel's with
+no package.
+
 ### 4. Vertex stages are the core's; pipelines and draws are the features'
 
 A depth-matched pass has to put every vertex where the scene put it, so it
@@ -339,6 +371,75 @@ geometry pass. So:
   pipelines). The skinned PBR pipelines, `SkinningState` (bone buffers,
   shadow and echo palettes, part tints, `asset_bone_owner`), the skinned
   extraction and the host's bone writers go to rig (#1744).
+
+**As built (#1744): GPU skinning, rig's three kinds.**
+`flint_rig::render::RigFeature` (the crate's `render` feature, which
+`player` and `cli` turn on) is three kinds at the ranks the core's skinned
+layers had: `Opaque skinned` at `Opaque(10)`, `Blended skinned` at
+`Blended(10)` and `Echoes` at `Blended(20)`, all three now free in
+`RESERVED_RANKS`. The core keeps `skinned_vertex.wgsl` (`vs_skinned`, the
+bone binding, `wgsl::SKINNED_VERTEX`), `skinning.wgsl`, the bone layout
+(`SceneLayouts::bone_bind_group_layout`, `FeatureLayouts::bones`),
+`MAX_BONES`, every pass's skinned variant and `GpuSkinnedMesh` in its mesh
+cache. Rig composes the core's pieces in the order `wgsl_sources::SKINNED`
+had them, with its `fs_skinned` / `fs_skinned_lighten` after, so its
+pipelines are the ones the core built. What the seam gained, each the least
+the move needed:
+
+1. **`Redraw::AsSkinned`** (shadow, geometry, the albedo when `albedo`):
+   the pass draws the item's `MeshRef` through its own skinned pipeline,
+   binding `MeshRef::bones` at group 3 (`shadow_bones` in the shadow pass
+   when set). A skinned caster is never culled per cascade, as before.
+2. **`Coverage::AsSkinned`**: the core veils the item as a skinned mesh,
+   both faces, woozy when it drifts. A blended item that is translucent only
+   for its soft edge says so (`FeatureItem::soft_edge`): the fog veil leaves
+   it out unless it drifts. Echoes answer `Own` and draw both veils
+   themselves, front faces only, through the core's veil states.
+3. **`Sort::ByOrigin`**: back to front by `MeshRef::model`'s translation,
+   which is what the core's blended skinned and echo layers sorted by
+   (bounds' centres would have reordered them).
+4. **`KindAnswers::wooze`** and **`FeatureDraw::woozy`**: a kind whose items
+   take the core's vertex stage may drift; the core marks an item at its
+   push (`PrepareCx::push` returns it) from the frame's shallow wooze, writes
+   the drift into its kept transform slot, and redraws it woozy in every
+   pass. `WoozePipelineSet::skinned` is public so rig builds its woozy set
+   over the core's `vs_skinned_wooze`.
+5. **`Lines::Meshes`**, a third answer to #1740's `KindAnswers::wireframe`:
+   the wireframe views (overlay and wireframe-only) hand such a kind's items
+   to its feature for their posed edges through `PassKind::Wireframe`
+   (`depth_first` false), every item, drawn or not, where the core drew its
+   skinned edges: right after the meshes' lines in both views, so before an
+   `Own` kind's in the overlay and last in the wireframe-only view. `Own`
+   (terrain's) draws first there, so rig answering it would have reordered
+   the lines.
+6. **The model material and bind cache, lent** (`feature::mesh`,
+   `PrepareCx::model_material`, `mesh_binds`, `shared_material`,
+   `MeshRef::kept`): a feature that draws a model's meshes reads a
+   sub-mesh's material as the core's model draws do and shares their
+   transform arena and materials. The core writes a kept transform for
+   each camera and the material's flags, and keeps the entries while an
+   item carries them. Rig's tints and soft edges are its own, laid over.
+7. **The renderer state's files and a legacy restore**: `capture` takes a
+   `CaptureCx` (entity names, and `copy(file, buffer)` for GPU state read
+   back with the frame into `replay/<feature>/<file>`, listed in
+   `ReplayRenderer::feature_files`); `restore` takes a `RestoreCx` (device,
+   queue, world, the core's meshes), `RestoreSection::Written` or `Legacy(&ReplayRenderer)`,
+   and its files. Rig's section holds `skinning`, `asset_bones`,
+   `part_tints`, `part_softness` and `echo_lighten` under the names the
+   core's `ReplayRenderer` gave them, its palettes `replay/rig/skinning.bin`;
+   a capture from before restores from those fields and `replay/skinning.bin`.
+   A frame only described carries no rig section.
+8. **Bones reach rig by host calls, not a frame input**: `upload_skin`
+   (gated by `SceneRenderer::bones_due`, the motion hold's) and the writers
+   on the feature (`feature_mut::<RigFeature>()`). Animation names no
+   package: its `KindEntry::skins` is the writer rig's skeletal kind brings.
+   Living and procgen reach it through `[with.rig]` parts; without rig a
+   skinned model loads and draws nothing.
+
+`GpuSkinnedMesh` stayed in the core's mesh cache, against the ticket's
+scope: the skinned vertex format is the core's vertex stage, and the model
+loader, the frame description's mesh names and the memory count read the
+cache. Moving it is #1843.
 
 So **wooze's vertex stage stays as plain data**, and `wooze_pipeline.rs`
 stays in the core with it. Its `WoozePipelineSet`s are the core's own
@@ -455,6 +556,49 @@ and hot reload work as they do.
 - **Every loop in a feature's WGSL must end on every input**, as #945 asks
   of the core's. Its modules are trusted code, and loop bounding is off.
 
+**As built (#1914, Phase 4b's 4b-E): one fragment contract for the veils
+and the albedo.** The veils' and the style albedo's fragment stages are the
+style frame's, written once. A module answers what they ask of a fragment,
+and the core's meshes and a feature answer in the same words:
+
+- `wgsl::COVERAGE` (`coverage.wgsl`) holds the four veil stages, `fs_veil`,
+  `fs_veil_light`, `fs_fog_veil` and `fs_fog_veil_light`, with the style
+  veil's texel. The module that composes it names its fragment input
+  `VertexOutput` (with `@builtin(position) clip_position`), composes
+  `FOG_VEIL`'s texels, and answers `coverage_of(in) -> f32` (how much of
+  what's behind it the fragment hides) and `light_coverage_of(in) -> f32`
+  (the same, drawn so it only adds light), each in [0, 1].
+- `wgsl::ALBEDO` (`albedo.wgsl`, new) holds `fs_albedo` over
+  `albedo_of(in) -> vec3<f32>`.
+- `pbr_surface.wgsl` keeps no stage. It answers all three questions:
+  `coverage_of` is the old `veil_alpha`, `light_coverage_of` is the same (a
+  mesh that adds light covers as its alpha says, which is what its fog veil
+  and style veil drew), and `albedo_of` is the old `fs_albedo`'s body
+  before the clamp. The core's two mesh modules (`wgsl_sources::SCENE`,
+  `SKINNED`) and the rig's take `COVERAGE` and `ALBEDO` right after it.
+- The particles' shader has no veil stage either. It answers
+  `coverage_of` (its alpha) and `light_coverage_of` (alpha times its
+  brightest channel), and its module is `FOG_VEIL`, `COVERAGE`, then its
+  own. The additive style veil's entry is `fs_veil_light`, the old
+  `fs_veil_additive`, named as the fog veil's light stage is.
+- The fog veil's stages moved too, which the ticket didn't name. Section 7
+  calls `COVERAGE` the fragment stages of both veils, and `Coverage::Own`
+  is one answer for both, so one contract has to cover both. A feature that
+  kept its own fog stages would still speak a second one.
+- **The names check holds it** (`scripts/package-names-check.py` rule 6): a
+  render feature's WGSL (every `.wgsl` under a package crate's
+  `src/render/`) that declares or calls any `fn` that `coverage.wgsl`,
+  `albedo.wgsl` or `fog_veil.wgsl` declare, or has `style` as a word of a
+  name, fails. A listed piece that is gone fails too. The Rust side is
+  `wgsl_sources::the_vertex_side_is_written_once`, which now finds each
+  stage and the texel declared once, in its piece, across this crate, its
+  tests' raw strings and every package crate.
+- **Byte identity**: each answer is the expression the old stage held, and
+  the only new operation is a clamp of a value already clamped (the style
+  veil's texel over `coverage_of`), which is exact. Against main's binary
+  built before the edit (RTX 4070), every golden output was byte-identical
+  all-on and with no package, on Vulkan and DX12 (counts in the PR).
+
 ### 8. What a feature reads from a scene
 
 - **Its own components**, through `world.view(id, comp::X)` (ADR 0115),
@@ -546,7 +690,8 @@ golden is byte-identical. Four amendments, each the least the move needed:
    so does the style veil's `fs_veil`, rather than moving into `COVERAGE`
    (section 7). `COVERAGE`'s `style_veil_texel` is the same clamp, but a
    changed module risks a driver's codegen moving golden pixels (#879), and
-   the move's done-when is byte identity.
+   the move's done-when is byte identity. #1914 moved them, still
+   byte-identical (section 7's "As built (#1914)").
 
 What it doesn't do yet, filed for this epic: a feature kind's scene draws
 are untimed by `--draw-times` and left out of the overdraw view
@@ -569,6 +714,109 @@ against main's binary. Two amendments:
    `CameraCx::debug`): terrain builds its debug views at `prepare` the
    first frame one meets it and picks them at its draw. (`debug_mode`'s
    `as_u32` is 0 for the wireframe views, so the enum is lent.)
+
+**As built (#1741): the ocean, the first feature of places alone, and the
+grab.** `flint_ocean::render::OceanFeature` (the new standard `ocean`
+package, `packages/ocean/crates/flint-ocean`, its `render` feature, which
+`player` turns on) has no kinds and two places: `Scene(Water(10))`
+("Water", the sea then the bodies, which left `RESERVED_RANKS` and the
+core's `Slot::Water`) and a new encoder place, `Place::Grab` ("Ocean Grab
+Blit"). The split stays the core's, as section 14 planned; the feature
+only asks. Its `prepare` calls `PrepareCx::ask_grab()` while any water
+draws, and `encode_to` splits the scene pass when one asked, the HDR
+chain draws and the view is shaded: pass A, MSAA's depth resolved, then
+each feature's new `RenderFeature::grab(&self, &mut EncodeCx)` with the
+scene's HDR colour and single-sample depth (`EncodeCx::size` is new),
+then pass B. `grab` borrows shared because the scene pass's closure holds
+the frame's targets while it records; what the grab needs at the view's
+size it makes at `camera`, which runs first, so `CameraCx` gained
+`device`, `size`, `grab` (whether it runs), `time` (the look clock, which
+`PrepareCx::time` carries too, for the hulls' differenced motion), `near`
+/ `far` and the sky's colours (`SkyColours`, `sky_active`): the
+`WaterFrame` section 8 said `RecordCx` would carry. Its `OceanGrab` is its
+`new_view`, so a comic panel has its own. Three amendments:
+
+1. **`draws_at(place) -> bool`** (required): whether an in-pass place
+   draws this frame. The core opens its debug group only then, and the
+   description lists the place's label in its pass's `also` only then, as
+   it listed "Water" only while water drew.
+2. **`targets() -> Vec<(&'static str, wgpu::Texture)>`** (required): the
+   textures a feature writes, by target id. `frame_targets` lists them,
+   `tap_texture` finds them after the core's own, and `gpu_memory` counts
+   them with the scene targets (the grab copies, `ocean_grab_color` /
+   `ocean_grab_depth`, keep their ids).
+3. **Its input is two types.** `flint_ocean::OceanInput { tint,
+   contact_velocities }` (what `FrameInputs::ocean_tint` and
+   `contact_velocities` were) is lent by the package's subsystem, which
+   fills the velocities from physics in its `[with.physics]` part (physics
+   gathered them before, by the ocean's component name). The deprecated
+   render mode's tint (`set_render_mode` 2 and 5) is the kernel's own
+   type lent beside it: a host lends `RenderModeShim::shown()`'s
+   `RenderMode` and the feature maps it (`OceanTint::of_render_mode`), so
+   no kernel crate names `OceanTint`. The `ocean` section of a capture
+   holds the tint drawn and the velocities by name; a capture from before
+   is read from `FrameInputsState::ocean_tint` / `contact_velocities`,
+   which stay as read-only legacy fields, written empty.
+
+The WGSL is `compose(&[LIGHTS, LIGHT_BINDINGS, BRDF, SHADOWS,
+LOCAL_LIGHTS, TONEMAP, MESH_VERTEX, own])`, the bytes the core's `wgsl!`
+made, and the uniforms are filled field for field as `WaterRenderer` did,
+so every frame with water is byte-identical (Float's stills and playtest
+and the examples' four water scenes against a main binary). What it
+doesn't do: the overdraw view no longer draws the water's depth (a
+feature's places aren't in it, as #1817 says of its kinds), and the Ocean
+Debug panel stays debug-hud's, over flint-geometry's wave model, since a
+`ScenePanels` maker isn't handed the scene's path its Save writes to.
+The waves (`flint_geometry::ocean`) and a water body's mesh
+(`flint_geometry::water_body`, re-exported by flint-player for a release)
+stay plain data in flint-geometry.
+**As built (#1742): grass, the first feature of places and no kind.**
+`flint_grass::render::GrassFeature` (the new standard package `grass`,
+`packages/grass`) records at `BeforeShadows` (the compute), `InShadows`
+and `Scene(Ground(20))` (the core's old rank, freed), all labelled
+`Grass`, and reads its `grass_ground` at `bind_scene`. Every golden is
+byte-identical (135 cases, the one drift `terrain-forest`'s on main's
+binary too), and 35 of 35 A/B images against main's binary (terrain
+grass, its shadows near and none, MSAA 4, every debug view, ASCII and
+pencil, a grass ground, woozy grass at five `--time` moments, the grove).
+The kernel's eleven stylize cases whose scenes have a `grass_ground` moved
+to `packages/grass/goldens/`. What the move needed:
+
+1. **A place says whether it records** (`records(place) -> Records`:
+   `Yes`, `Once(why)`, `Idle(why)`): an idle encoder place is the
+   description's skip with its reason and opens no timer scope, an idle
+   in-pass place no debug group; `Once` is a pass knob's refusal
+   (`ADDS_INTO_ITS_TARGET`). The ocean's `draws_at` (#1741) is this
+   question for in-pass places.
+2. **Which shadow layers an `InShadows` draw reaches**
+   (`casts_into(layer, from)`, `from` where a sun cascade begins), asked
+   once a layer, so the layer's `also` is what drew; `PassCx::queue` there
+   for the view the feature writes.
+3. **A scene place's listed draw**, through the sprites' `listed(place,
+   list)` (#1665, which landed first; this branch had built a one-draw
+   `Option<Listed>` and merged onto it): one `Grass` draw of its tufts,
+   none while it draws none, its scene draw skipped at a
+   `PassCx::listed_limit` of 0 and wrapped in `PassCx::timed`. The stats'
+   row gained `KindStats::instances`, where `grass_instances` was.
+4. **The camera at encoder places** (`EncodeCx::camera`, `size`,
+   `sun_shadows`): the compute scatters for the view before the shadows,
+   culled past the sun's reach.
+5. **The hosts' clock hold stays the core's**, renamed `sway_time`
+   (`PrepareCx::sway_time`): a still's rest and a sequence's clock are
+   kernel hosts', which can't lend a package's type. `GrassInput { time,
+   comb, benders }` holds woozy grass's clock and the comb (from living's
+   `ViewerBeat`, read by the `[with.living]` part, so living names no
+   grass) and the player's camera as the bender.
+6. **What grows on the ground** (`Registry::ground_grower`, run after
+   every scene binder with the ground they made): the `[with.terrain]`
+   part grows a terrain's grass on the `SceneGround` (heights, size, splat
+   weights) rather than in terrain's binder, so neither package's binder
+   runs before the other's. `BoundScene` is empty.
+
+`GrassConfig` stays flint-geometry's plain data: a terrain's recipe and
+component carry the `grass.*` keys and terrain must read them without
+requiring grass. The grass panel is the package's, at `ScenePanels`, and
+`PanelCtx::scene_path` is its commit's file.
 
 ### 10. Quality keys, F4 rows and GPU timer scopes
 
@@ -687,7 +935,7 @@ answer.
 |---|---|---|---|---|---|---|
 | particles | `Scene(Blended(30))` | particles: coverage `Own`, cull `Never`, sort `Upload` | `ParticleFrame` (today `FrameInputs::particles`) | `FOG_VEIL`, `COVERAGE` + its own | `particles`: the draws (`ParticlesState`) and `particles.bin` | Its loose `SceneRenderer` fields and the unconditional flint-render dependency (#1738). It rebinds group 2 (section 5) |
 | terrain | `Scene(Ground(10))` | chunk: shadow, geometry `AsMesh`; `Bounds` | none | `LIGHTS`..`MESH_VERTEX` (today's `TERRAIN`) | none (the scene binds it) | `set_terrain_entity` becomes the chunk items' `entity`; its debug views read the core's `debug_mode` from `PrepareCx` (#1740) |
-| ocean, water bodies | `Scene(Water(10))` with `grab` | none | `OceanInput { tint, contact_velocities }` | today's `OCEAN` (with `LOCAL_LIGHTS`) | `ocean`: tint, contact velocities by name | The grab splits the core's pass, so the split stays the core's and the feature only asks. `OceanGrab` per view (section 13). The sky's colours come in `RecordCx` (#1741) |
+| ocean, water bodies | `Scene(Water(10))` and `Grab` (as built, #1741: section 9) | none | `OceanInput { tint, contact_velocities }`, and the render mode's `RenderMode` | today's `OCEAN` (with `LOCAL_LIGHTS`) | `ocean`: tint, contact velocities by name | The grab splits the core's pass, so the split stays the core's and the feature only asks (`PrepareCx::ask_grab`). `OceanGrab` per view (section 13). The sky's colours come in `CameraCx` (#1741) |
 | grass | `BeforeShadows`, `InShadows`, `Scene(Ground(20))`, and `submitted` | none; `listed: 1` | `GrassInput { time, comb, benders }` | today's `GRASS` (with `WOOZE_NOISE`) | `grass`: time, comb, benders | It reads the cascades' binds from `ShadowPass` (in `RecordCx`), takes terrain's heights through `[with.terrain]`, and refuses repeats (#1742) |
 | panels | view composer, `OverFrame` (the page) | none | none (`pixels_per_point` is the core's) | its compositor's own | none: each view is logged (`FrameLog::panels`) as today | Per-panel submissions stay (ADR 0120). The style passes' per-view state is in `ViewSlot` already (#1739) |
 | wooze | none: the core's vertex stage | none | `shallow_wooze` stays a core field | the core's | `shallow_wooze` stays the core's | None: section 4 keeps it plain data (#1743, rescoped) |
@@ -731,12 +979,17 @@ flint-rig, flint-particles, flint-asset-gen, flint-scene and flint-core.
 - **The core holds its state.** `style_frame_serial`, `style_history_epoch`
   and `hold_local_frames` are on `SceneRenderer`. `StyleRegistry` comes
   from `SceneBinding`, and the debug config changes with it.
+  (Since #1913 the serial and the epoch are `StyleSet`'s and the hold is
+  `StyleMaskState`'s; ADR 0143, "As built (#1913)".)
 - **Its fragment stages are in core shaders**: `fs_veil` and `fs_albedo` in
   `pbr_surface.wgsl`, `fs_veil` and `fs_veil_additive` in
-  `particle_shader.wgsl`.
+  `particle_shader.wgsl`. (#1914 made them `wgsl::COVERAGE`'s and
+  `wgsl::ALBEDO`'s, over each module's answers: section 7.)
 - **Panels split it.** `ViewSlot` swaps `PostProcessResources` and the
   `StylePasses`, but `StyleSet` stays in `PostProcessPipeline` and its
   serial is shared across panels.
+  (Since #1913 each view also trades a `ViewStyles`: its own serial and
+  each style's state, through `StylePass::swap_view`.)
 
 **What the walk-through shows:** the part of stylize every draw has to
 answer is a frame-wide service, not a feature. That part is the mask, the

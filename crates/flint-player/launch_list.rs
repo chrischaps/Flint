@@ -35,6 +35,9 @@ pub struct Manifest {
     pub components: Vec<String>,
     pub scene_tables: Vec<String>,
     pub archetypes: Vec<String>,
+    /// `[provides] fields`: another package's component's fields it reads
+    /// (#1896: grass's `terrain.grass.*`).
+    pub fields: Vec<String>,
     /// `[without] does` and `policies`: what a build without it still says
     /// and takes (#1585).
     pub does: Option<String>,
@@ -106,6 +109,7 @@ pub fn read(engine: &Path) -> Vec<Manifest> {
             components: strings(table.get("provides"), "components"),
             scene_tables: strings(table.get("provides"), "scene_tables"),
             archetypes: strings(table.get("provides"), "archetypes"),
+            fields: strings(table.get("provides"), "fields"),
             does: table
                 .get("without")
                 .and_then(|w| w.get("does"))

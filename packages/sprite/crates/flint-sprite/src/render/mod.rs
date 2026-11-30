@@ -360,6 +360,25 @@ impl RenderFeature for SpriteFeature {
         }
     }
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    /// Its place lists its draws, so what it draws this frame is `listed`'s
+    fn draws_at(&self, _: Place) -> bool {
+        true
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
     fn listed(&self, _: Place, list: &mut dyn FnMut(Listed)) -> bool {
         for step in &self.steps {
             list(match *step {
@@ -392,11 +411,22 @@ impl RenderFeature for SpriteFeature {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
 
     fn capture_input(
         &self,

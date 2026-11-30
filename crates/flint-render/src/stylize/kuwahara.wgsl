@@ -97,58 +97,61 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let cos_phi = cos(phi);
     let sin_phi = sin(phi);
 
-    // Per-sector accumulators
-    var total_weight = 0.0;
-    var total_color = vec3<f32>(0.0);
+    // One walk over the window (#1354): each sample inside the ellipse adds into
+    // its own sector's slot, so a pixel samples the window once, not once a
+    // sector. Each sector still sums the same products in the same order, so the
+    // frame is the eight-walk one's byte for byte. The loops end on every input:
+    // `radius` is capped at 32 on the CPU (#945), and the arrays and the sector
+    // loop are a constant 8.
+    var mean: array<vec3<f32>, NUM_SECTORS>;
+    var mean_sq: array<vec3<f32>, NUM_SECTORS>;
+    var w_sum: array<f32, NUM_SECTORS>;
 
     let sector_angle = 2.0 * PI / f32(NUM_SECTORS);
 
-    for (var s: u32 = 0u; s < NUM_SECTORS; s = s + 1u) {
-        var mean = vec3<f32>(0.0);
-        var mean_sq = vec3<f32>(0.0);
-        var w_sum = 0.0;
+    for (var y: i32 = -radius; y <= radius; y = y + 1) {
+        for (var x: i32 = -radius; x <= radius; x = x + 1) {
+            // Rotate sample position by -phi to align with edge
+            let fx = f32(x);
+            let fy = f32(y);
+            let rx = fx * cos_phi + fy * sin_phi;
+            let ry = -fx * sin_phi + fy * cos_phi;
 
-        for (var y: i32 = -radius; y <= radius; y = y + 1) {
-            for (var x: i32 = -radius; x <= radius; x = x + 1) {
-                // Rotate sample position by -phi to align with edge
-                let fx = f32(x);
-                let fy = f32(y);
-                let rx = fx * cos_phi + fy * sin_phi;
-                let ry = -fx * sin_phi + fy * cos_phi;
+            // Apply anisotropic scaling (stretch along edge direction)
+            let sx = rx;
+            let sy = ry * aniso;
 
-                // Apply anisotropic scaling (stretch along edge direction)
-                let sx = rx;
-                let sy = ry * aniso;
+            // Inside the elliptical radius, the sample goes to its sector
+            let dist = sqrt(sx * sx + sy * sy);
+            if (dist <= f32(radius)) {
+                let sample_angle = atan2(sy, sx) + PI;
+                let s = u32(floor(sample_angle / sector_angle)) % NUM_SECTORS;
 
-                // Check if sample is within the elliptical radius and correct sector
-                let dist = sqrt(sx * sx + sy * sy);
-                if (dist <= f32(radius)) {
-                    let sample_angle = atan2(sy, sx) + PI;
-                    let sector_idx = u32(floor(sample_angle / sector_angle)) % NUM_SECTORS;
+                // Polynomial weight (Gaussian-like falloff from center)
+                let norm_dist = dist / f32(radius);
+                let w = pow(1.0 - norm_dist, params.hardness);
 
-                    if (sector_idx == s) {
-                        // Polynomial weight (Gaussian-like falloff from center)
-                        let norm_dist = dist / f32(radius);
-                        let w = pow(1.0 - norm_dist, params.hardness);
+                let offset = vec2<f32>(f32(x) * tx.x, f32(y) * tx.y);
+                let color = textureSampleLevel(hdr_texture, hdr_sampler, uv + offset, 0.0).rgb;
 
-                        let offset = vec2<f32>(f32(x) * tx.x, f32(y) * tx.y);
-                        let color = textureSampleLevel(hdr_texture, hdr_sampler, uv + offset, 0.0).rgb;
-
-                        mean += color * w;
-                        mean_sq += color * color * w;
-                        w_sum += w;
-                    }
-                }
+                mean[s] += color * w;
+                mean_sq[s] += color * color * w;
+                w_sum[s] += w;
             }
         }
+    }
 
-        // Compute sector mean and variance
-        if (w_sum > 0.0) {
-            mean /= w_sum;
-            mean_sq /= w_sum;
-            let variance = dot(mean_sq - mean * mean, vec3<f32>(1.0 / 3.0));
+    // Each sector's mean and variance, low-variance sectors dominating
+    var total_weight = 0.0;
+    var total_color = vec3<f32>(0.0);
+
+    for (var s: u32 = 0u; s < NUM_SECTORS; s = s + 1u) {
+        if (w_sum[s] > 0.0) {
+            let m = mean[s] / w_sum[s];
+            let m2 = mean_sq[s] / w_sum[s];
+            let variance = dot(m2 - m * m, vec3<f32>(1.0 / 3.0));
             let sector_weight = exp(-params.sharpness * max(variance, 0.0));
-            total_color += mean * sector_weight;
+            total_color += m * sector_weight;
             total_weight += sector_weight;
         }
     }

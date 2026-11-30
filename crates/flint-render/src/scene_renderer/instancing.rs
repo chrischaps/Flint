@@ -95,11 +95,7 @@ fn key_of(item: &DrawItem) -> Option<Key> {
             material: Arc::as_ptr(&d.material_bind_group) as usize,
             double_sided: d.double_sided,
         }),
-        Draw::Static(_)
-        | Draw::Skinned(_)
-        | Draw::Echo(_)
-        | Draw::Billboard(_)
-        | Draw::Feature(_) => None,
+        Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => None,
     }
 }
 

@@ -830,6 +830,8 @@ impl PlayerApp {
         }
         // `--debug-mode` (#1770)
         self.lay_debug_mode(&mut scene_renderer);
+        // A window presenting HDR tonemaps to the display's headroom (#1356)
+        scene_renderer.set_hdr_tone(render_context.hdr_tone());
 
         // Gamepad backend and the egui overlay
         load_report::timed(Stage::Hud, String::new, || {

@@ -1,9 +1,10 @@
 //! A terrain made from its recipe at load (#1697).
 //!
 //! A `terrain` component may name its `.terrain.toml` (`spec`). The recipe
-//! is then the terrain's source: its `[geometry]`, `[textures]` and
-//! `[grass]` are the terrain's settings (a key written on the component
-//! wins: [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), and its
+//! is then the terrain's source: its `[geometry]` and `[textures]` are the
+//! terrain's settings (a key written on the component wins:
+//! [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), its `[grass]`
+//! the grass package's to read (#1863), and its
 //! height layers and splat rules are baked through [`bake`](crate::bake)
 //! into the two maps the scene used to name as PNGs.
 //!
@@ -24,7 +25,7 @@
 
 use crate::bake::{height_samples, TerrainMaps};
 use crate::spec::{SpecIssue, TerrainSpec};
-use crate::{GrassConfig, Heightmap, HeightmapFiles, TerrainConfig};
+use crate::{Heightmap, HeightmapFiles, TerrainConfig};
 use flint_core::project::Project;
 use flint_core::ContentHash;
 use std::path::{Path, PathBuf};
@@ -369,6 +370,8 @@ pub enum SplatMap {
     File(String),
     /// Its recipe's bake.
     Baked(Arc<TerrainMaps>),
+    /// A tile's window of its range's bake (#1888).
+    Cut(Arc<flint_geometry::ground::SplatWeights>),
 }
 
 impl SplatMap {
@@ -390,6 +393,7 @@ impl SplatMap {
                 maps.resolution,
                 maps.splat.clone(),
             )),
+            SplatMap::Cut(window) => Ok(Some((**window).clone())),
             SplatMap::File(name) => {
                 let path = project
                     .resolve(flint_core::project::AssetKind::Files, name, scene_dir)
@@ -421,11 +425,27 @@ impl SplatMap {
 #[derive(Debug, Clone)]
 pub struct MadeTerrain {
     pub config: TerrainConfig,
-    pub grass: GrassConfig,
     pub heightmap: Heightmap,
     pub splat: SplatMap,
     /// The recipe it was made from, when it names one.
     pub recipe: Option<Recipe>,
+    /// Its place in its range, when it is a tile of one (#1888).
+    pub tile: Option<crate::tile::MadeTile>,
+}
+
+impl MadeTerrain {
+    /// Where it stands: the entity's transform's position, plus a tile's
+    /// offset from its range's corner (#1888).
+    pub fn position(&self, transform: [f32; 3]) -> [f32; 3] {
+        match &self.tile {
+            Some(tile) => [
+                transform[0] + tile.offset[0],
+                transform[1],
+                transform[2] + tile.offset[1],
+            ],
+            None => transform,
+        }
+    }
 }
 
 /// The recipe a `terrain` component names (`spec`), found by the project's
@@ -476,15 +496,41 @@ pub fn made_from(
     project: &Project,
     scene_dir: &Path,
 ) -> Result<MadeTerrain, String> {
-    let (base, grass_base) = match &recipe {
-        Some(recipe) => (
-            TerrainConfig::from_spec(&recipe.source, scene_dir),
-            recipe.source.spec.grass.clone().unwrap_or_default(),
-        ),
-        None => (TerrainConfig::default(), GrassConfig::default()),
+    let base = match &recipe {
+        Some(recipe) => TerrainConfig::from_spec(&recipe.source, scene_dir),
+        None => TerrainConfig::default(),
     };
-    let config = TerrainConfig::over(view, base);
-    let grass = GrassConfig::over(view, &grass_base);
+    let mut config = TerrainConfig::over(view, base);
+
+    // A tile of a range (#1888): its share of the range's bake
+    if let Some(tile) = crate::tile::tile_key(view) {
+        let tile = tile?;
+        let Some(made) = &recipe else {
+            return Err(
+                "names a `tile` but no `spec`: a tile is cut from its recipe's range".into(),
+            );
+        };
+        if !config.heightmap_path.is_empty() || !config.splat_map_path.is_empty() {
+            return Err(
+                "a tile is cut from its recipe's bake: it takes no `heightmap` or `splat_map`"
+                    .into(),
+            );
+        }
+        let tiles = made.source.spec.geometry.tiles();
+        let maps = &made.maps;
+        let (heightmap, splat, range) = crate::tile::cut(maps, &maps.png_heights(), tiles, tile)
+            .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
+        config.width /= tiles as f32;
+        config.depth /= tiles as f32;
+        let offset = [tile[0] as f32 * config.width, tile[1] as f32 * config.depth];
+        return Ok(MadeTerrain {
+            config,
+            heightmap,
+            splat: SplatMap::Cut(Arc::new(splat)),
+            recipe,
+            tile: Some(crate::tile::MadeTile { range, offset }),
+        });
+    }
 
     let heightmap = if !config.heightmap_path.is_empty() {
         let path = project.file_or_beside("terrain heightmap", &config.heightmap_path, scene_dir);
@@ -504,10 +550,10 @@ pub fn made_from(
     };
     Ok(MadeTerrain {
         config,
-        grass,
         heightmap,
         splat,
         recipe,
+        tile: None,
     })
 }
 

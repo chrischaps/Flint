@@ -303,3 +303,204 @@ fn a_ball_thrown_at_a_scattered_trunk_stops_at_its_capsule() {
         "with no collider the ball stopped at {flew}: {g:#}"
     );
 }
+
+/// A game laid out as SkiMountain is (#1880): its scenes in `scenes/`, the
+/// recipe in a folder of its own (`lib/forest/`) whose pine is written as a
+/// file from the recipe's folder (`../trees/pine.glb`), which from the
+/// scene's folder is nowhere. A second recipe names the pine bare (`pine`),
+/// which the `models/pine.glb` beside the scenes answers.
+fn apart() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("terrain_scatter_cli")
+        .join("apart");
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["scenes/models", "lib/forest", "lib/trees"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let pine = repo().join("tests/fixtures/scenes/models/pine.glb");
+    std::fs::copy(&pine, dir.join("lib/trees/pine.glb")).unwrap();
+    std::fs::copy(&pine, dir.join("scenes/models/pine.glb")).unwrap();
+    let fixtures = repo()
+        .join("tests/fixtures/")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let recipe =
+        std::fs::read_to_string(repo().join("packages/terrain/goldens/scenes/forest.terrain.toml"))
+            .unwrap()
+            .replace(
+                "../../../../tests/fixtures/scenes/models/pine.glb",
+                "../trees/pine.glb",
+            )
+            .replace("../../../../tests/fixtures/", &fixtures)
+            .replace(
+                "collider = { radius = 0.25, height = 5.0 }",
+                "collider = false",
+            );
+    std::fs::write(dir.join("lib/forest/forest.terrain.toml"), &recipe).unwrap();
+    let bare = recipe.replace("\"../trees/pine.glb\"", "\"pine\"");
+    std::fs::write(dir.join("lib/forest/bare.terrain.toml"), bare).unwrap();
+    for (scene, spec) in [("run", "forest"), ("bare", "bare")] {
+        std::fs::write(
+            dir.join(format!("scenes/{scene}.scene.toml")),
+            format!(
+                "[scene]\nname = \"Apart\"\n\n\
+                 [camera]\nposition = [0.0, 46.0, -104.0]\ntarget = [0.0, 18.0, 0.0]\n\n\
+                 [entities.sun.light]\ntype = \"directional\"\ndirection = [0.35, 0.55, -0.75]\n\n\
+                 [entities.mountain]\narchetype = \"terrain\"\n\
+                 [entities.mountain.transform]\nposition = [-80, 0, -80]\n\
+                 [entities.mountain.terrain]\nspec = \"lib/forest/{spec}.terrain.toml\"\n"
+            ),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+/// The trees [`apart`]'s recipe `spec` spawns from its scenes' folder, by
+/// the bind's own path, each with its `model.asset` and the file the model
+/// loader's search finds for it from that folder.
+fn spawned_models(dir: &Path, spec: &str) -> Vec<(String, Option<PathBuf>)> {
+    let scene_dir = dir.join("scenes");
+    let mut world = flint_ecs::FlintWorld::new();
+    let id = world.spawn("mountain").unwrap();
+    world
+        .set_component(
+            id,
+            comp::TERRAIN,
+            toml::from_str(&format!("spec = \"lib/forest/{spec}.terrain.toml\"")).unwrap(),
+        )
+        .unwrap();
+    let project = flint_core::project::Project::for_scene(&scene_dir.join("run.scene.toml"));
+    let made =
+        flint_terrain::source::make_terrain(&world.view(id, comp::TERRAIN), &project, &scene_dir)
+            .expect("the recipe is found from the scene");
+    let report =
+        flint_terrain::scatter::scatter_made(&mut world, id, "mountain", &made, &scene_dir)
+            .expect("the recipe has a rule");
+    report
+        .spawned
+        .ids
+        .iter()
+        .map(|&tree| {
+            let asset = world.view(tree, comp::MODEL).str("asset", "").to_string();
+            let found = project
+                .resolve(flint_core::project::AssetKind::Models, &asset, &scene_dir)
+                .ok();
+            (asset, found)
+        })
+        .collect()
+}
+
+/// #1880's done-when: a recipe named from a scene in another folder draws
+/// the pine it writes as a file from its own folder, as its layer textures
+/// are found; a rule naming a bare model (`pine`) finds the scene's
+/// `models/pine.glb` as before; `flint check` looks where the spawn looks
+/// and names the recipe's folder when the file is gone; `--describe` says
+/// so; and `flint render` of the scene from the game's root, as the issue
+/// ran it, loads the pines and finds every model (skipped with no GPU).
+#[test]
+fn a_recipe_in_another_folder_draws_the_trees_its_own_paths_name() {
+    let dir = apart();
+    let trees = spawned_models(&dir, "forest");
+    assert!(trees.len() > 300, "{} pines", trees.len());
+    let beside = std::fs::canonicalize(dir.join("lib/trees/pine.glb")).unwrap();
+    for (asset, found) in &trees {
+        let found = found
+            .as_deref()
+            .unwrap_or_else(|| panic!("the loader finds no '{asset}'"));
+        assert_eq!(
+            std::fs::canonicalize(found).unwrap(),
+            beside,
+            "'{asset}' is not the recipe's pine"
+        );
+    }
+    let bare = spawned_models(&dir, "bare");
+    assert!(!bare.is_empty());
+    for (asset, found) in &bare {
+        assert_eq!(asset, "pine");
+        let found = found.as_deref().expect("the scene's models/pine.glb");
+        assert!(
+            found.ends_with("scenes/models/pine.glb"),
+            "{}",
+            found.display()
+        );
+    }
+
+    let check = || -> Value {
+        let out = Command::new(FLINT)
+            .current_dir(&dir)
+            .args(["--json", "check", "scenes/run.scene.toml", "--schemas"])
+            .arg(repo().join("schemas"))
+            .output()
+            .expect("run flint");
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+    };
+    let missing = |d: &Value| -> Vec<String> {
+        d["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["code"] == "missing-asset")
+            .map(|x| x.to_string().replace("\\\\", "/"))
+            .collect()
+    };
+    let d = check();
+    assert!(missing(&d).is_empty(), "{d:#}");
+    let gone = dir.join("lib/trees/gone.glb");
+    std::fs::rename(dir.join("lib/trees/pine.glb"), &gone).unwrap();
+    let d = check();
+    std::fs::rename(&gone, dir.join("lib/trees/pine.glb")).unwrap();
+    let said = missing(&d);
+    assert_eq!(said.len(), 1, "{d:#}");
+    assert!(said[0].contains("scatter[0].model"), "{}", said[0]);
+    assert!(
+        said[0].contains("lib/forest/../trees/pine.glb"),
+        "{}",
+        said[0]
+    );
+    assert!(said[0].contains("the recipe's folder"), "{}", said[0]);
+
+    let out = Command::new(FLINT)
+        .args(["gen", "--describe", "terrain_v1"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("looked for from the recipe's folder"),
+        "--describe doesn't say where a scatter model is looked for:\n{text}"
+    );
+
+    let out = Command::new(FLINT)
+        .current_dir(&dir)
+        .args(["render", "scenes/run.scene.toml", "--schemas"])
+        .arg(repo().join("schemas"))
+        .args([
+            "--width",
+            "160",
+            "--height",
+            "90",
+            "--no-grid",
+            "-o",
+            "run.png",
+        ])
+        .args(["--load-report", "--report", "json"])
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && stderr.contains("headless render context") {
+        eprintln!("no GPU adapter: the render is skipped");
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("not found"), "{stderr}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let models = report["load"]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == "models")
+        .and_then(|s| s["count"].as_u64())
+        .unwrap_or(0);
+    assert!(models > 0, "no model loaded: {:#}", report["load"]);
+}

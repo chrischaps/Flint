@@ -1,6 +1,7 @@
 //! Living props and the wooze field as one of the player's subsystems (ADR
 //! 0117, #724 step 3c): the props' clock and the field it reads, the shading
-//! boil's beats, shallow wooze and woozy grass, the hand tuning and the A/B
+//! boil's beats, shallow wooze and the field's beat at the viewer (which woozy
+//! grass sways on: the grass package's `[with.living]` part), the hand tuning and the A/B
 //! comparison, in one place a scene without them never runs.
 //!
 //! The props themselves are a run resource (`crate::LivingProps` in
@@ -17,7 +18,7 @@ use flint_package::{
 };
 use flint_render::FrameInputs;
 use flint_script::context::ScriptCommand;
-use flint_wooze::shallow::{self as shallow_wooze, GrassWooze, ShallowWooze};
+use flint_wooze::shallow::{self as shallow_wooze, ShallowWooze, ViewerBeat};
 
 /// The scene's living props, in the run's resources (#1550).
 pub fn props(resources: &Resources) -> &crate::LivingProps {
@@ -99,8 +100,10 @@ pub struct LivingSubsystem {
     pub boil_clock: flint_wooze::BoilClock,
     /// Shallow wooze (#215): the clocks of the meshes on the field with no poses.
     pub shallow_wooze: ShallowWooze,
-    /// Woozy grass (#252): the grass's sway and comb on the same clock.
-    pub grass_wooze: GrassWooze,
+    /// The field's beat where the viewer stands (#252), lent each frame:
+    /// what woozy grass sways and is combed by (the grass package reads it,
+    /// #1742).
+    pub viewer_beat: ViewerBeat,
     /// What's been done to a running grove by hand (#218).
     pub tune: super::tuning::LivingTune,
     /// The knobs a script's `tune_living(map, seconds)` is easing (#514).
@@ -183,9 +186,10 @@ impl LivingSubsystem {
     }
 
     /// The subsystem for the scene being entered, if it has living props, a
-    /// `[living]` or `[wooze]` table, an entity with `shallow_wooze`, or grass
-    /// that asks to wooze. A scene that asks for shallow wooze or woozy grass
-    /// with no field to drive it is told so, once, here.
+    /// `[living]` or `[wooze]` table or an entity with `shallow_wooze`. A
+    /// scene that asks for shallow wooze with no field to drive it is told
+    /// so, once, here (woozy grass with none hears it from the grass
+    /// package, #1742).
     pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         if let Some(capture) = ctx.capture {
             let wooze = ctx
@@ -198,22 +202,12 @@ impl LivingSubsystem {
         let tables = tables_of(ctx.tables);
         let wooze = props::field_of(tables.wooze.as_ref());
         let has_living = tables.living.is_some();
-        let grass = ctx.renderer.as_deref().and_then(|r| r.grass_config());
         shallow_wooze::warn_without_a_field(ctx.world, wooze.as_ref());
-        shallow_wooze::warn_grass_without_a_field(
-            grass.and_then(|c| c.wooze_comb()).is_some(),
-            wooze.as_ref(),
-        );
-        let woozy_grass = grass.is_some_and(|c| c.enabled && c.wooze);
         let shallow = !ctx
             .world
             .entities_with_component(flint_wooze::components::SHALLOW_WOOZE)
             .is_empty();
-        let used = !props(ctx.resources).is_empty()
-            || has_living
-            || wooze.is_some()
-            || shallow
-            || woozy_grass;
+        let used = !props(ctx.resources).is_empty() || has_living || wooze.is_some() || shallow;
         if !used {
             return None;
         }
@@ -313,14 +307,14 @@ impl LivingSubsystem {
         let shallow = self.capture.is_none_or(|c| c.shallow);
         // Hand-made meshes read the same field on the same dt (#215); the
         // renderer takes their draws with the frame's inputs
-        if let (Some(field), Some(renderer)) = (&self.wooze, ctx.renderer.as_deref_mut()) {
+        if let (Some(field), Some(_)) = (&self.wooze, ctx.renderer.as_deref_mut()) {
             if shallow {
                 self.shallow_wooze
                     .advance(ctx.world, field, self.wooze_time, living_dt);
             }
-            // And so does grass that asks to (#252), where the viewer stands.
-            self.grass_wooze.advance(
-                renderer.grass_config().and_then(|c| c.wooze_comb()),
+            // And so does the beat where the viewer stands (#252), which
+            // woozy grass sways on
+            self.viewer_beat.advance(
                 field,
                 ctx.camera.position_array(),
                 self.wooze_time,
@@ -624,9 +618,11 @@ impl Subsystem for LivingSubsystem {
                 inputs.shallow_wooze = self.shallow_wooze.draws();
             }
         }
-        // The grass's clock: the field's, or the frame's when it isn't woozy
-        inputs.grass_time = self.grass_wooze.sway_time();
-        inputs.grass_wooze = self.grass_wooze.comb();
+        // The field's beat at the viewer, for what sways on it (woozy
+        // grass, the grass package's `[with.living]` part, #1742)
+        if self.wooze.is_some() {
+            inputs.features.give(&self.viewer_beat);
+        }
     }
 
     fn post_encode(&mut self, ctx: &mut EncodeCtx) {

@@ -44,7 +44,6 @@ impl SceneRenderer {
     pub fn clear_model_data(&mut self) {
         self.mesh_cache.clear();
         self.draw_bind_cache.clear();
-        self.skinning.bone_binds.clear();
         self.box_mesh_cache.clear();
         if let Some(tc) = &mut self.texture_cache {
             tc.clear_user_textures();
@@ -90,15 +89,13 @@ impl SceneRenderer {
         import_result: &ImportResult,
     ) {
         flint_core::scope!("upload_model", name);
-        if let Some(sp) = &self.pipelines.skinned {
-            self.mesh_cache.upload_skinned(
-                device,
-                name,
-                import_result,
-                super::SKINNED_MODEL_FALLBACK_COLOR,
-                &sp.bone_bind_group_layout,
-            );
-        }
+        self.mesh_cache.upload_skinned(
+            device,
+            name,
+            import_result,
+            super::SKINNED_MODEL_FALLBACK_COLOR,
+            &self.layouts.bone_bind_group_layout,
+        );
 
         // Also upload textures, namespaced by asset name
         let both = self.upload_model_textures(device, queue, name, import_result);

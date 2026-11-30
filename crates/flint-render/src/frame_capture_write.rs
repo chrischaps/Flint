@@ -71,12 +71,14 @@ impl ReplayFiles<'_> {
             .collect()
     }
 
-    /// Each feature's file: the feature, the file's name, its bytes.
+    /// Each feature's file: the feature, the file's name, its bytes. Its
+    /// input's (#1738), then its renderer state's (#1744).
     fn feature_files(&self) -> impl Iterator<Item = (&str, &str, &[u8])> {
         self.inputs
             .frame
             .feature_files
             .iter()
+            .chain(self.inputs.renderer.feature_files.iter())
             .flat_map(|(feature, files)| files.iter().map(move |(n, b)| (feature.as_str(), n, b)))
     }
 }

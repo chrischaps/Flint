@@ -184,7 +184,26 @@ pub fn run(args: RenderArgs) -> Result<()> {
     if args.out.watch {
         return super::render_watch::run(fold_script_time(args));
     }
-    run_in(args, &mut RenderHost::default())
+    let done = run_in(args, &mut RenderHost::default());
+    say_build_time();
+    // The DXIL the render compiled, on disk before the process ends (#1355)
+    if !flint_render::dxil_cache::flush(std::time::Duration::from_secs(10)) {
+        eprintln!("warning: the DXIL cache was still writing after 10 s; the next render compiles the rest");
+    }
+    done
+}
+
+/// What building pipelines cost this render, the number #1355 measures:
+/// this thread's build time (`pipeline_cache::thread_build_time`), and on
+/// DX12 what the DXIL cache answered.
+fn say_build_time() {
+    let ms = flint_render::pipeline_cache::thread_build_time().as_secs_f64() * 1000.0;
+    say!("Pipeline builds: {ms:.1} ms");
+    if let Some(cache) = flint_render::dxil_cache::report() {
+        if cache.hits + cache.misses > 0 {
+            say!("{cache}");
+        }
+    }
 }
 
 /// `flint render` on `host`'s GPU (made on first use).
@@ -731,8 +750,9 @@ fn bind_capture_scene(
         .clone()
         .with_environment(scene_file.environment.as_ref());
     let mut bound = renderer.bind_scene(&ctx.device, &ctx.queue, world, &binding);
-    // The packages' share of the bind (#1615, #1623): the terrain's chunks
-    // and grass, from the scene binders the run's packages registered
+    // The packages' share of the bind (#1615, #1623): the terrain's chunks,
+    // and what grows on its ground (the grass package's, #1742), from the
+    // scene binders and ground growers the run's packages registered
     let terrain = flint_player::packages::registry().bind_scene(
         packages,
         &mut flint_package::bind::BindCtx {
@@ -745,31 +765,22 @@ fn bind_capture_scene(
             bound: &mut bound,
         },
     );
-    if let Some(grass) = bound
-        .grass
-        .as_ref()
-        .filter(|g| g.component == comp::TERRAIN)
-    {
-        say!(
-            "[grass] Enabled: density={}, max_dist={}",
-            grass.config.density,
-            grass.config.max_distance
-        );
-    }
     if let Some(terrain) = &terrain {
-        say!(
-            "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
-            terrain.heightmap.width,
-            terrain.heightmap.depth,
-            terrain.chunks
-        );
-    }
-    if bound
-        .grass
-        .as_ref()
-        .is_some_and(|g| g.component == comp::GRASS_GROUND)
-    {
-        say!("[grass] Enabled on grass_ground");
+        let first = terrain.first();
+        match terrain.tiles.len() {
+            1 => say!(
+                "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                first.chunks
+            ),
+            n => say!(
+                "[terrain] Loaded {n} terrains: {}x{} heightmaps, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                terrain.chunks()
+            ),
+        }
     }
 
     // CLI overrides win over scene-authored values
@@ -973,14 +984,24 @@ impl DebugViewRun {
 }
 
 /// A still's frame inputs at post time `time` (#739): its grass at rest
-/// whatever the post time, `--pixels-per-point`, and the capture's 2D view.
-fn still_inputs(args: &RenderArgs, camera: &Camera, time: f64) -> FrameInputs<'static> {
-    FrameInputs {
+/// whatever the post time, `--pixels-per-point`, and the capture's 2D view;
+/// and the deprecated `--render-mode` (`legacy_render_mode`), lent to the
+/// render features (the ocean package's sea takes its tint, #1741).
+fn still_inputs<'a>(
+    args: &RenderArgs,
+    camera: &Camera,
+    time: f64,
+    mode: Option<&'a flint_render::render_mode::RenderMode>,
+) -> FrameInputs<'a> {
+    let mut inputs = FrameInputs {
         time,
-        grass_time: Some(0.0),
+        sway_time: Some(0.0),
         pixels_per_point: args.out.pixels_per_point.unwrap_or(1.0),
         view_2d: capture_view_2d(camera),
-        ocean_tint: legacy_render_mode(args).and_then(|m| m.ocean_tint()),
         ..Default::default()
+    };
+    if let Some(mode) = mode {
+        inputs.features.give(mode);
     }
+    inputs
 }

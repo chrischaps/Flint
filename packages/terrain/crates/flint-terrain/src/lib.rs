@@ -2,9 +2,10 @@
 //!
 //! Provides heightmap loading, chunked mesh generation, and trimesh export
 //! for physics collision. Outputs raw vertex data (positions, normals, UVs,
-//! indices) as flint-geometry's [`TerrainChunk`], and the grass settings as
-//! its [`GrassConfig`]: plain data the renderer draws without linking this
-//! crate (#1615).
+//! indices) as flint-geometry's [`TerrainChunk`]: plain data the renderer
+//! draws without linking this crate (#1615). The grass on it is the grass
+//! package's (#1863): a recipe's `[grass]` is carried here unread, and the
+//! component's `grass.*` fields are that package's schema part.
 //!
 //! The terrain package's crate (#1623, `packages/terrain/`). The `render`
 //! feature adds [`render`], the terrain's GPU half (its pipeline, shader and
@@ -22,8 +23,6 @@ pub const PACKAGE_NAME: &str = "terrain";
 pub mod bake;
 pub mod brush;
 pub mod chunk;
-/// The grass settings, flint-geometry's since #1615.
-pub use flint_geometry::grass as grass_config;
 #[cfg(feature = "cli")]
 pub mod cli;
 pub mod heightmap;
@@ -39,6 +38,7 @@ pub mod source;
 pub mod spec;
 pub mod splatgen;
 pub mod terrain;
+pub mod tile;
 
 pub use bake::{bake, encode_heightmap_png, encode_splat_png, height_samples, TerrainMaps};
 pub use brush::{
@@ -48,13 +48,34 @@ pub use brush::{
 pub use chunk::TerrainChunk;
 /// The kernel's ground, flint-geometry's since #1623.
 pub use flint_geometry::ground::{GroundField, SceneGround};
-pub use grass_config::GrassConfig;
 pub use heightmap::{Heightmap, HeightmapFiles};
 pub use procgen::generate_heightmap;
 pub use source::{baked, Baked, SpecSource};
 pub use spec::{SpecIssue, TerrainSpec};
 pub use splatgen::generate_splat_map;
 pub use terrain::{HeightGrid, Terrain, TerrainConfig};
+
+/// The `terrain` fields another package's part reads again each frame
+/// (#1863): the grass package's `[with.terrain]` part puts its `grass.*`
+/// keys in each run's resources (`Registry::run_resources`), and the
+/// terrain's subsystem hands them to `terrain_live_fields()` at the
+/// scene's build, after the terrain's own three
+/// (`player::live_fields`). The terrain names no grass key itself, so
+/// with `grass = false` none is listed. Here, with no feature, so that
+/// part names it without the terrain's player half.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TerrainLiveFields(pub Vec<String>);
+
+impl TerrainLiveFields {
+    /// Add `fields`, each once, after those already in.
+    pub fn add(&mut self, fields: impl IntoIterator<Item = String>) {
+        for field in fields {
+            if !self.0.contains(&field) {
+                self.0.push(field);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -81,7 +102,6 @@ mod tests {
             toml::from_str(include_str!("../../../schemas/components/terrain.toml")).unwrap();
         let fields = schema["component"]["terrain"]["fields"].as_table().unwrap();
         let config = TerrainConfig::default();
-        let grass = toml::Value::try_from(GrassConfig::default()).unwrap();
         let reader = |key: &str| -> Option<toml::Value> {
             let float = |v: f32| Some(toml::Value::Float(v as f64));
             match key {
@@ -94,7 +114,7 @@ mod tests {
                 "roughness" => float(config.roughness),
                 k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
                 "lod_distance" => float(config.lod_distance),
-                _ => grass.get(key.strip_prefix("grass.")?).cloned(),
+                _ => None,
             }
         };
         let mut held = 0;
@@ -126,16 +146,12 @@ mod tests {
             );
             held += 1;
         }
-        assert!(held >= 28, "only {held} described defaults found");
-        // Every grass key a reader takes is a field here (#1788), so
-        // `flint render --set`, `flint schema` and `flint check` know it
-        for field in GrassConfig::fields() {
-            let described = fields
-                .get(&field)
-                .and_then(|f| f["description"].as_str())
-                .unwrap_or_else(|| panic!("the schema has no `{field}`"));
-            assert!(described.contains("(default "), "{field}: {described}");
-        }
+        assert!(held >= 10, "only {held} described defaults found");
+        // The grass's fields are the grass package's part (#1863)
+        assert!(
+            fields.keys().all(|k| !k.starts_with("grass.")),
+            "a grass.* field is in the terrain's own schema again"
+        );
     }
 
     #[test]
@@ -147,14 +163,13 @@ mod tests {
             "[meta]\nname = \"hill\"\n[seed]\nvalue = 3\n\
              [geometry]\nwidth = 90.0\ndepth = 70.0\nheight_scale = 12.0\nresolution = 9\n\
              [textures]\ntexture_tile = 4.0\n[textures.layers.layer1]\npath = \"dirt.png\"\n\
-             [grass]\nenabled = true\ndensity = 3.0\n\
              [[height_layers]]\nop = \"noise\"\noctaves = 2\n",
         )
         .unwrap();
         let project = flint_core::project::Project::for_scene(&dir.join("hill.scene.toml"));
         let (world, id) = world_with(
             comp::TERRAIN,
-            "spec = \"land/hill.terrain.toml\"\nwidth = 50.0\n\"grass.blade_height\" = 0.9",
+            "spec = \"land/hill.terrain.toml\"\nwidth = 50.0",
         );
         let made = source::make_terrain(&world.view(id, comp::TERRAIN), &project, &dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -164,8 +179,6 @@ mod tests {
         assert_eq!(made.config.height_scale, 12.0);
         assert_eq!(made.config.texture_tile, 4.0);
         assert_eq!(made.config.layer_textures[1], "./land/dirt.png");
-        assert!(made.grass.enabled);
-        assert_eq!((made.grass.density, made.grass.blade_height), (3.0, 0.9));
         // The bake's maps, at the recipe's resolution and seed
         assert_eq!((made.heightmap.width, made.heightmap.depth), (9, 9));
         let recipe = made.recipe.unwrap();
@@ -221,18 +234,13 @@ mod tests {
     fn a_wrong_type_in_a_terrain_is_the_default_and_reported_once() {
         let (world, id) = world_with(
             comp::TERRAIN,
-            "heightmap = \"h.png\"\nwidth = \"wide\"\nchunk_resolution = 32\n\
-             \"grass.enabled\" = true\n\"grass.density\" = [4]\n\"grass.color_tip\" = \"green\"",
+            "heightmap = \"h.png\"\nwidth = \"wide\"\nchunk_resolution = 32",
         );
         for _ in 0..3 {
             let terrain = TerrainConfig::from_component(&world.view(id, comp::TERRAIN));
             assert_eq!(terrain.width, 256.0);
             assert_eq!(terrain.chunk_resolution, 32);
             assert_eq!(terrain.heightmap_path, "h.png");
-            let grass = GrassConfig::from_component(&world.view(id, comp::TERRAIN), false);
-            assert!(grass.enabled);
-            assert_eq!(grass.density, 16.0);
-            assert_eq!(grass.color_tip, GrassConfig::default().color_tip);
         }
         let said: Vec<String> = world
             .read_reports()
@@ -242,12 +250,7 @@ mod tests {
             .collect();
         assert_eq!(
             said,
-            [
-                "error[bad-type] entity 'hills' terrain.width: expected a number, got string \"wide\"",
-                "error[bad-type] entity 'hills' terrain.grass.density: expected a number, got array [4]",
-                "error[bad-type] entity 'hills' terrain.grass.color_tip: expected 3 numbers, \
-                 [x, y, z], got string \"green\"",
-            ]
+            ["error[bad-type] entity 'hills' terrain.width: expected a number, got string \"wide\""]
         );
     }
 
@@ -268,7 +271,6 @@ mod tests {
             layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
-            grass: None,
             lod_distance: 0.0,
         };
 
@@ -313,7 +315,6 @@ mod tests {
             layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
-            grass: None,
             lod_distance: 0.0,
         };
 
@@ -339,7 +340,6 @@ mod tests {
             layer_surfaces: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
-            grass: None,
             lod_distance: 0.0,
         };
 

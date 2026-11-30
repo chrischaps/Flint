@@ -285,9 +285,10 @@ pub(super) fn render_still(
     // The frame's inputs, and the world read into the draw lists (#739);
     // the particles lent to their package's render feature (#1738)
     {
+        let mode = legacy_render_mode(args);
         let mut inputs = FrameInputs {
             world_lines: view_lines,
-            ..still_inputs(args, &camera, time)
+            ..still_inputs(args, &camera, time, mode.as_ref())
         };
         if let Some(p) = particle_sim.as_deref() {
             p.lend(&mut inputs.features);
@@ -374,10 +375,11 @@ pub(super) fn render_still(
             if let Some((wanted, armed)) = dump {
                 // What the still was prepared with: the core's fields and
                 // each render feature's section (#1737)
+                let mode = legacy_render_mode(args);
                 let inputs = {
                     let mut inputs = FrameInputs {
                         world_lines: view_lines,
-                        ..still_inputs(args, &camera, time)
+                        ..still_inputs(args, &camera, time, mode.as_ref())
                     };
                     if let Some(p) = particle_sim.as_deref() {
                         p.lend(&mut inputs.features);
@@ -658,7 +660,12 @@ pub(super) fn time_gpu(
         say!("{line}");
     }
     if let Some(path) = json {
-        let doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        let mut doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        // What `--skip-pass` / `--repeat-pass` did to the frame, so the
+        // compare won't read a knobbed run as the scene's (#1429)
+        if let (Some(knobs), Some(doc)) = (renderer.pass_knobs(), doc.as_object_mut()) {
+            doc.insert("pass_knobs".into(), knobs.describe().into());
+        }
         std::fs::write(path, serde_json::to_string_pretty(&doc)?)
             .context(format!("Failed to write {path}"))?;
         say!("Wrote GPU timing to {path}");

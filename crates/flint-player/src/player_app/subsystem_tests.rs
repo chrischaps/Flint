@@ -155,6 +155,25 @@ fn a_scene_with_no_subsystem_has_none() {
     });
 }
 
+/// #1864: a scene with no `grass_ground` and no terrain still has the
+/// grass package's subsystem, so grass a game grows from its extension's
+/// update, after the build, bends round the camera (what it lends, and
+/// that a frame with no grass lends nothing: flint-grass's
+/// `grass_grown_after_the_build_bends_round_the_camera`).
+#[test]
+fn a_scene_with_no_grass_still_has_the_grass_subsystem() {
+    // The grass package's: a launcher without it has none to run
+    if !crate::packages::registry().has("grass") {
+        return;
+    }
+    vfs::scoped(Arc::new(game()), || {
+        let mut app = started_in_a(None);
+        assert!(app.core.subsystems.names().contains(&"grass"));
+        app.tick();
+        assert!(app.core.subsystems.names().contains(&"grass"));
+    });
+}
+
 #[test]
 fn a_toy_hears_every_stage_in_order() {
     vfs::scoped(Arc::new(game()), || {

@@ -54,6 +54,8 @@ pub mod panel;
 #[cfg(feature = "player")]
 pub mod player;
 mod prop;
+#[cfg(feature = "player")]
+mod rig_bones;
 mod ring;
 mod schedule;
 mod seam;

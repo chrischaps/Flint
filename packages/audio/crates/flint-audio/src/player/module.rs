@@ -29,7 +29,8 @@ const PLACE_KEYS: &[&str] = &[
     "rolloff",
 ];
 
-const HANDLE_NOTE: &str = "its handle, for stop_sound, set_sound_volume and is_sound_playing";
+const HANDLE_NOTE: &str =
+    "its handle, for stop_sound, set_sound_volume, set_sound_pitch and is_sound_playing";
 
 /// The module's name.
 pub const MODULE: &str = "audio";
@@ -158,6 +159,23 @@ impl ScriptModule for AudioModule {
         .arg("volume", Num)
         .arg("fade", Num)
         .run(|call, (h, volume, fade)| set_volume(call, h, volume, fade));
+
+        m.func(
+            "set_sound_pitch",
+            "Set the pitch of a sound a script started, by its handle: a playback-rate multiplier as play_sound's pitch is (2 is an octave up, 0.5 one down), held to 1/16..16.",
+        )
+        .arg("handle", Int)
+        .arg("pitch", Num)
+        .run(|call, (h, pitch)| set_pitch(call, h, pitch, 0.0));
+
+        m.func(
+            "set_sound_pitch",
+            "Glide a sound a script started to a pitch (a playback-rate multiplier, 1/16..16) over seconds, by its handle.",
+        )
+        .arg("handle", Int)
+        .arg("pitch", Num)
+        .arg("fade", Num)
+        .run(|call, (h, pitch, fade)| set_pitch(call, h, pitch, fade));
 
         m.func(
             "is_sound_playing",
@@ -318,6 +336,15 @@ fn set_volume(call: &mut Call<'_>, handle: i64, volume: f64, fade: f64) {
     call.ctx().commands.push(ScriptCommand::SetSoundVolume {
         handle: handle.max(0) as u64,
         volume: volume.max(0.0),
+        fade: fade.max(0.0),
+    });
+}
+
+/// `set_sound_pitch` (#1899): the engine holds the rate to its range.
+fn set_pitch(call: &mut Call<'_>, handle: i64, pitch: f64, fade: f64) {
+    call.ctx().commands.push(ScriptCommand::SetSoundPitch {
+        handle: handle.max(0) as u64,
+        pitch,
         fade: fade.max(0.0),
     });
 }
@@ -561,6 +588,8 @@ mod tests {
             let once = play_sound("ding");
             set_sound_volume(hum, 0.2, 1.5);
             set_sound_volume(tap, 0);
+            set_sound_pitch(hum, 1.5, 0.75);
+            set_sound_pitch(tap, 2);
             stop_sound(hum, 2);
             stop_sound(tap);
             stop_sound("ding", 0.25);
@@ -602,6 +631,14 @@ mod tests {
                 ),
                 format!(
                     "SetSoundVolume {{ handle: {}, volume: 0.0, fade: 0.0 }}",
+                    h[1]
+                ),
+                format!(
+                    "SetSoundPitch {{ handle: {}, pitch: 1.5, fade: 0.75 }}",
+                    h[0]
+                ),
+                format!(
+                    "SetSoundPitch {{ handle: {}, pitch: 2.0, fade: 0.0 }}",
                     h[1]
                 ),
                 format!(

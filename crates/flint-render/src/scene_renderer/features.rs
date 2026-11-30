@@ -59,18 +59,17 @@ pub(crate) struct FeatureSet {
     /// The input sections of the frame last prepared, when it was kept,
     /// described or captured: `describe_frame`'s `features.<name>.input`.
     pub frame_inputs: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// A feature asked for the refraction grab this frame
+    /// ([`PrepareCx::ask_grab`](crate::feature::PrepareCx::ask_grab), #1741).
+    pub grab_asked: bool,
+    /// The grab runs this frame: asked, through the HDR chain, shaded.
+    pub grab_this_frame: bool,
 }
 
-/// The core's own parts at a band's ranks, in the scene pass's order.
-fn reserved(band: Band) -> Option<Slot> {
-    Some(match band {
-        Band::Ground(20) => Slot::Grass,
-        Band::Water(10) => Slot::Water,
-        Band::Opaque(10) => Slot::Layer(Layer::OpaqueSkinned),
-        Band::Blended(10) => Slot::Layer(Layer::BlendedSkinned),
-        Band::Blended(20) => Slot::Layer(Layer::Echo),
-        _ => return None,
-    })
+/// The core's own parts at a band's ranks, in the scene pass's order: none
+/// is left since the ocean (#1741) and the grass (#1742) moved out.
+fn reserved(_: Band) -> Option<Slot> {
+    None
 }
 
 fn stage_of(band: Band) -> Stage {
@@ -86,7 +85,6 @@ fn stage_of(band: Band) -> Stage {
 /// The core's labels a feature's place may not take (the frame's timed
 /// parts and the scene pass's groups).
 const CORE_LABELS: &[&str] = &[
-    "Grass",
     "Shadows",
     "Scene",
     "Overdraw",
@@ -103,7 +101,6 @@ const CORE_LABELS: &[&str] = &[
     "SSAO",
     "Volumetric",
     "Sky",
-    "Water",
 ];
 
 impl FeatureSet {
@@ -159,10 +156,13 @@ impl FeatureSet {
                 if problem.is_some() {
                     break;
                 }
-                if let Some((_, other)) = labels
-                    .iter()
-                    .chain(new_labels.iter())
-                    .find(|(l, _)| l.eq_ignore_ascii_case(label))
+                // A feature's own places may share one label, the part's
+                // name (grass's scatter, blades in the shadows and in the
+                // scene are all `Grass`, #1742)
+                if new_labels.iter().any(|(l, _)| *l == label) {
+                    continue;
+                }
+                if let Some((_, other)) = labels.iter().find(|(l, _)| l.eq_ignore_ascii_case(label))
                 {
                     problem = Some(format!("{name}'s label \"{label}\" is {other}'s already"));
                 }
@@ -262,12 +262,9 @@ impl FeatureSet {
         order
     }
 
-    /// Which kinds sort back to front, by slot.
-    pub fn sorts(&self) -> Vec<bool> {
-        self.kinds
-            .iter()
-            .map(|k| k.answers.sort == Sort::BackToFront)
-            .collect()
+    /// How each kind sorts, by slot.
+    pub fn sorts(&self) -> Vec<Sort> {
+        self.kinds.iter().map(|k| k.answers.sort).collect()
     }
 
     /// The places of the encoder kind `place` is, in the features' order.
@@ -328,6 +325,7 @@ impl FeatureSet {
                 lights,
                 view_proj: self.view_proj,
                 shadow_layer: None,
+                queue: None,
                 listed_limit: usize::MAX,
                 times: None,
             };
@@ -384,10 +382,17 @@ pub(crate) struct ItemSink<'a> {
     pub(super) feature: u16,
     pub(super) first_slot: u16,
     pub(super) name: &'static str,
+    /// The frame's shallow wooze (#215), for a kind that drifts.
+    pub(super) shallow_wooze: &'a std::collections::HashMap<
+        flint_core::EntityId,
+        flint_core::field_frame::ShallowWoozeDraw,
+    >,
+    /// Some pushed item drifts this frame.
+    pub(super) any_woozy: &'a mut bool,
 }
 
 impl ItemSink<'_> {
-    pub fn push(&mut self, kind: KindId, item: FeatureItem) {
+    pub fn push(&mut self, kind: KindId, item: FeatureItem) -> bool {
         let k = kind.0 as usize;
         let (Some(items), Some(slot)) = (self.kinds.get_mut(k), self.answers.get(k)) else {
             debug_assert!(
@@ -395,7 +400,7 @@ impl ItemSink<'_> {
                 "{} pushed kind {k}, which it doesn't have",
                 self.name
             );
-            return;
+            return false;
         };
         let answers = slot.answers;
         let opaque = item.blend == Blend::Opaque;
@@ -405,7 +410,7 @@ impl ItemSink<'_> {
                 "{}'s {} item has blend {:?}, which its kind's {:?} doesn't take",
                 self.name, answers.name, item.blend, answers.blend
             );
-            return;
+            return false;
         }
         let FeatureItem {
             entity,
@@ -415,9 +420,19 @@ impl ItemSink<'_> {
             mesh,
             bounds,
             triangles,
+            soft_edge,
             lod,
         } = item;
-        items.push(DrawItem::new(
+        // Its drift, through the core's woozy vertex stage (ADR 0141
+        // section 4, #1744)
+        let drift = answers
+            .wooze
+            .then(|| {
+                use crate::wooze_pipeline::DriftUniforms;
+                Some(self.shallow_wooze.get(&entity?)?.uniforms())
+            })
+            .flatten();
+        let mut item = DrawItem::new(
             entity,
             blend,
             casts_shadow,
@@ -427,13 +442,118 @@ impl ItemSink<'_> {
                 mesh,
                 bounds,
                 triangles,
+                woozy: drift.is_some(),
+                soft_edge,
                 feature: self.feature,
                 slot: self.first_slot + kind.0,
                 answers,
                 sort_depth: 0.0,
                 lod,
             }),
-        ));
+        );
+        if let Some(drift) = drift {
+            item.vertex = super::draw_list::VertexStage::Wooze(drift);
+            *self.any_woozy = true;
+        }
+        items.push(item);
+        drift.is_some()
+    }
+}
+
+/// What a feature's [`PrepareCx`](crate::feature::PrepareCx) lends of the
+/// core (#1744): the bind cache its mesh draws share, the textures their
+/// materials read, the motion hold.
+pub(crate) struct CoreCx<'a> {
+    pub(super) cache: &'a mut super::DrawBindCache,
+    pub(super) frame: u64,
+    pub(super) layouts: &'a crate::pipeline::SceneLayouts,
+    pub textures: &'a crate::TextureCache,
+    pub motion_hold: &'a mut crate::motion_hold::MotionHold,
+}
+
+impl CoreCx<'_> {
+    /// The four texture views a material reads.
+    fn views<'t>(
+        textures: &'t crate::TextureCache,
+        material: &crate::feature::mesh::ModelMaterial,
+    ) -> [&'t wgpu::TextureView; 4] {
+        let [bc, nm, mr, em] = &material.textures;
+        let view = |name: &Option<String>, default: &'t crate::texture_cache::GpuTexture| {
+            super::SceneRenderer::resolve_texture(textures, name.as_deref(), default).0
+        };
+        [
+            view(bc, &textures.default_white),
+            view(nm, &textures.default_normal),
+            view(mr, &textures.default_metallic_roughness),
+            view(em, &textures.default_white),
+        ]
+    }
+
+    pub fn mesh_binds(
+        &mut self,
+        device: &wgpu::Device,
+        key: (flint_core::EntityId, u32),
+        transform: &crate::pipeline::TransformUniforms,
+        material: &crate::feature::mesh::ModelMaterial,
+    ) -> crate::feature::mesh::MeshBinds {
+        let [bc, nm, mr, em] = Self::views(self.textures, material);
+        let material_key = material.key();
+        let binds = super::SceneRenderer::cached_binds(
+            self.cache,
+            self.frame,
+            device,
+            self.layouts,
+            key,
+            transform,
+            &material.uniforms,
+            material_key,
+            bc,
+            nm,
+            mr,
+            em,
+        );
+        crate::feature::mesh::MeshBinds {
+            transform: binds.transform_bind_group.clone(),
+            material: binds.material_bind_group.clone(),
+            kept: crate::feature::KeptBinds {
+                key: Some(key),
+                transform: Some(binds.transform.clone()),
+                model_inv_transpose: transform.model_inv_transpose,
+                material: binds.material_buffer.clone(),
+                material_key,
+            },
+        }
+    }
+
+    pub fn shared_material(
+        &mut self,
+        device: &wgpu::Device,
+        material: &crate::feature::mesh::ModelMaterial,
+        key: u64,
+    ) -> (std::sync::Arc<wgpu::BindGroup>, crate::feature::KeptBinds) {
+        let [bc, nm, mr, em] = Self::views(self.textures, material);
+        let (buffer, bind_group) = super::SceneRenderer::shared_material(
+            self.cache,
+            self.frame,
+            device,
+            self.layouts,
+            &material.uniforms,
+            key,
+            bc,
+            nm,
+            mr,
+            em,
+        );
+        (
+            bind_group,
+            crate::feature::KeptBinds {
+                key: None,
+                transform: None,
+                model_inv_transpose: [[0.0; 4]; 4],
+                material: buffer,
+                material_key: key,
+            },
+        )
     }
 }
 
@@ -444,6 +564,7 @@ impl FeatureSet {
             transform: &layouts.transform_bind_group_layout,
             material: &layouts.material_bind_group_layout,
             lights: &layouts.light_bind_group_layout,
+            bones: &layouts.bone_bind_group_layout,
         }
     }
 }
@@ -516,21 +637,33 @@ impl super::SceneRenderer {
             // capture's, taken by `frame_inputs_state`
             self.capture_feature_inputs(inputs, world, &mut Default::default())
         });
+        let time = self.look_clock;
         let super::SceneRenderer {
             features,
             draws,
             layouts,
+            draw_bind_cache,
             texture_cache,
-            extract_frame,
+            mesh_cache,
+            motion_hold,
+            shallow_wooze,
             debug_state,
+            sway_time,
+            extract_frame,
             ..
         } = self;
+        let Some(textures) = texture_cache.as_ref() else {
+            return;
+        };
         let FeatureSet {
             list,
             kinds,
             kind_ranges,
+            grab_asked,
             ..
         } = features;
+        *grab_asked = false;
+        let mut any_woozy = false;
         for (id, feature) in list.iter_mut().enumerate() {
             let range = kind_ranges[id].clone();
             let items = draws.kinds_mut(range.clone());
@@ -541,18 +674,61 @@ impl super::SceneRenderer {
                 device,
                 queue,
                 layouts: FeatureSet::layouts(layouts),
+                time,
+                grab: &mut *grab_asked,
+                meshes: mesh_cache,
                 textures: texture_cache.as_ref(),
                 walk: *extract_frame,
                 debug: debug_state.mode,
+                sway_time: *sway_time,
                 sink: ItemSink {
                     kinds: items,
                     answers: &kinds[range.clone()],
                     feature: id as u16,
                     first_slot: range.start as u16,
                     name: feature.name(),
+                    shallow_wooze,
+                    any_woozy: &mut any_woozy,
+                },
+                core: CoreCx {
+                    cache: draw_bind_cache,
+                    frame: *extract_frame,
+                    layouts,
+                    textures,
+                    motion_hold,
                 },
             };
             feature.prepare(&mut cx, world, inputs);
+        }
+        // A feature's woozy mesh casts through the shadow pass's woozy
+        // stage, made the first frame one drifts (#1744)
+        if any_woozy {
+            if let Some(shadow_pass) = &mut self.shadow_pass {
+                shadow_pass.ensure_wooze(device);
+            }
+        }
+    }
+
+    /// Keep the bind cache's entries the features' items carry (#1744):
+    /// a feature's mesh draws are made at its `prepare`, after the core's
+    /// own extraction touched theirs, so they are touched here, before the
+    /// cache lets go of what no draw used this frame.
+    pub(super) fn touch_feature_binds(&mut self) {
+        let frame = self.extract_frame;
+        let cache = &mut self.draw_bind_cache;
+        for item in self.draws.feature_items() {
+            let crate::scene_renderer::draw_list::Draw::Feature(d) = &item.draw else {
+                continue;
+            };
+            let Some(kept) = d.mesh.as_ref().and_then(|m| m.kept.as_ref()) else {
+                continue;
+            };
+            if let Some(entry) = kept.key.and_then(|k| cache.draws.get_mut(&k)) {
+                entry.touched = frame;
+            }
+            if let Some(m) = cache.materials.get_mut(&kept.material_key) {
+                m.touched = frame;
+            }
         }
     }
 
@@ -649,11 +825,16 @@ impl super::SceneRenderer {
         scopes: &mut crate::frame_capture::FrameScopes,
         target: Option<&wgpu::TextureView>,
         depth: Option<&wgpu::TextureView>,
+        camera: &crate::Camera,
     ) {
         if self.features.places.is_empty() {
             return;
         }
         let target_format = self.surface_format;
+        let size = self.scene_size();
+        let sun_shadows = self
+            .shadows_drawn()
+            .then(|| self.lights.uniforms.directional_lights[0].direction);
         for i in 0..self.features.places.len() {
             let FeaturePlace {
                 feature,
@@ -663,7 +844,17 @@ impl super::SceneRenderer {
             if at != place {
                 continue;
             }
-            let n = scopes.times(label);
+            // Whether it records this frame, and whether twice is the same
+            // work (#1742): an idle place is the description's skip
+            let refusal = match self.features.list[feature as usize].records(place) {
+                crate::feature::Records::Idle(why) => {
+                    scopes.skip(label, || why.to_string());
+                    continue;
+                }
+                crate::feature::Records::Once(why) => Some(why),
+                crate::feature::Records::Yes => None,
+            };
+            let n = scopes.times_refusing(label, refusal);
             let Some(scope) = scopes.begin_times(encoder, label, n) else {
                 continue;
             };
@@ -675,12 +866,86 @@ impl super::SceneRenderer {
                     target,
                     target_format,
                     depth,
+                    camera,
+                    size,
+                    sun_shadows,
                 };
                 self.features.list[feature as usize].encode(place, &mut cx);
             }
             scopes.end(encoder, scope);
             self.tap_pass(device, scopes, encoder, label);
         }
+    }
+
+    /// The refraction grab's place (`Place::Grab`, #1741): each feature
+    /// placed there, in order, between the scene pass's halves. Inside the
+    /// `Scene` part, so untimed; the description names each label as one
+    /// of that part's render passes and its targets as its writes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_grab(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scopes: &mut crate::frame_capture::FrameScopes,
+        hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        camera: &crate::Camera,
+    ) {
+        let size = self.scene_size();
+        let sun_shadows = self
+            .shadows_drawn()
+            .then(|| self.lights.uniforms.directional_lights[0].direction);
+        for i in 0..self.features.places.len() {
+            let FeaturePlace {
+                feature,
+                place,
+                label,
+            } = self.features.places[i];
+            if place != Place::Grab {
+                continue;
+            }
+            let f = &self.features.list[feature as usize];
+            scopes.note("Scene", |p| {
+                let ids: Vec<&'static str> = f.targets().into_iter().map(|(id, _)| id).collect();
+                p.writes(&ids);
+                p.render_pass(label);
+            });
+            let mut cx = crate::feature::EncodeCx {
+                device,
+                queue,
+                encoder: &mut *encoder,
+                target: Some(hdr),
+                target_format: crate::postprocess::HDR_FORMAT,
+                depth: Some(depth),
+                camera,
+                size,
+                sun_shadows,
+            };
+            f.grab(&mut cx);
+        }
+    }
+
+    /// A texture a feature wrote, by its target id (`tap_texture`'s last
+    /// stop, #1741).
+    pub(super) fn feature_target(&self, id: &str) -> Option<wgpu::Texture> {
+        self.features
+            .list
+            .iter()
+            .flat_map(|f| f.targets())
+            .find(|(t, _)| *t == id)
+            .map(|(_, texture)| texture)
+    }
+
+    /// What each feature says a replay of `world`'s frame draws fresh,
+    /// in the features' order (#1882): `frame_replay::fresh_only`'s
+    /// share from the packages.
+    pub(crate) fn features_fresh_only(&self, world: &flint_ecs::FlintWorld) -> Vec<String> {
+        self.features
+            .list
+            .iter()
+            .flat_map(|f| f.fresh_only(world))
+            .collect()
     }
 
     /// What each feature starts once the frame is submitted.
@@ -690,13 +955,38 @@ impl super::SceneRenderer {
         }
     }
 
-    /// Each feature's capture section, by its name (ADR 0141 section 9).
-    pub(super) fn capture_features(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
-        self.features
-            .list
-            .iter()
-            .filter_map(|f| Some((f.name().to_string(), f.capture()?)))
-            .collect()
+    /// Each feature's capture section, by its name (ADR 0141 section 9),
+    /// and the copies of its GPU state it made in `encoder` (#1744).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn capture_features(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        world: &flint_ecs::FlintWorld,
+    ) -> (
+        std::collections::BTreeMap<String, serde_json::Value>,
+        Vec<(String, Vec<crate::frame_replay::StagedFile>)>,
+    ) {
+        let mut sections = std::collections::BTreeMap::new();
+        let mut copies = Vec::new();
+        for f in &self.features.list {
+            let mut staged = Vec::new();
+            let mut cx = crate::feature::CaptureCx::new(
+                Some(world),
+                Some(crate::feature::GpuCopies {
+                    device,
+                    encoder: &mut *encoder,
+                    staged: &mut staged,
+                }),
+            );
+            if let Some(section) = f.capture(&mut cx) {
+                sections.insert(f.name().to_string(), section);
+            }
+            if !staged.is_empty() {
+                copies.push((f.name().to_string(), staged));
+            }
+        }
+        (sections, copies)
     }
 
     /// Each feature's input this frame as data (ADR 0141 section 9, #1737),
@@ -795,12 +1085,13 @@ impl super::SceneRenderer {
     /// renderer state ([`capture_features`](Self::capture_features)).
     pub(super) fn describe_features(
         &mut self,
+        world: Option<&flint_ecs::FlintWorld>,
     ) -> std::collections::BTreeMap<String, crate::frame_capture::FeatureDescription> {
         let mut inputs = self.features.frame_inputs.take().unwrap_or_default();
         let mut out = std::collections::BTreeMap::new();
         for feature in &self.features.list {
             let input = inputs.remove(feature.name());
-            let state = feature.capture();
+            let state = feature.capture(&mut crate::feature::CaptureCx::new(world, None));
             if input.is_some() || state.is_some() {
                 out.insert(
                     feature.name().to_string(),
@@ -811,20 +1102,52 @@ impl super::SceneRenderer {
         out
     }
 
-    /// Hand each feature its section of a replay; a section for a feature
-    /// this build lacks is said, and drawn without.
+    /// Hand each feature its section of a replay and its files; a section
+    /// for a feature this build lacks is said, and drawn without. A capture
+    /// with no sections hands each feature the core's old fields and the
+    /// old `replay/skinning.bin` as `skinning.bin` (#1744).
     pub(super) fn restore_features(
         &mut self,
-        sections: &std::collections::BTreeMap<String, serde_json::Value>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &flint_ecs::FlintWorld,
+        state: &crate::frame_replay::ReplayRenderer,
+        skinning: &[u8],
     ) -> Vec<String> {
-        let mut missing = Vec::new();
-        for (name, section) in sections {
-            match self.features.list.iter_mut().find(|f| f.name() == name) {
-                Some(feature) => feature.restore(section),
-                None => missing.push(format!("feature-missing: {name}")),
+        use crate::feature::{InputFiles, RestoreSection};
+        let mut said = Vec::new();
+        let super::SceneRenderer {
+            features,
+            mesh_cache,
+            ..
+        } = self;
+        let mut cx = crate::feature::RestoreCx {
+            device,
+            queue,
+            world,
+            meshes: mesh_cache,
+        };
+        let none = InputFiles::default();
+        if state.features.is_empty() {
+            let mut legacy = InputFiles::default();
+            if !skinning.is_empty() {
+                legacy.put("skinning.bin", skinning.to_vec());
+            }
+            for feature in &mut features.list {
+                said.extend(feature.restore(&mut cx, RestoreSection::Legacy(state), &legacy));
+            }
+            return said;
+        }
+        for (name, section) in &state.features {
+            match features.list.iter_mut().find(|f| f.name() == name) {
+                Some(feature) => {
+                    let files = state.feature_files.get(name).unwrap_or(&none);
+                    said.extend(feature.restore(&mut cx, RestoreSection::Written(section), files));
+                }
+                None => said.push(format!("feature-missing: {name}")),
             }
         }
-        missing
+        said
     }
 
     /// A feature's kind answers and the feature, for a pass's `Own` arm.
@@ -883,15 +1206,39 @@ mod tests {
         fn camera(&mut self, _: &CameraCx<'_>) {}
         fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
         fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+        fn records(&self, _: Place) -> Records {
+            Records::Yes
+        }
+        fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+            true
+        }
+        fn grab(&self, _: &mut EncodeCx<'_>) {}
+        fn draws_at(&self, _: Place) -> bool {
+            false
+        }
+        fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+            Vec::new()
+        }
         fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
             false
         }
         fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
         fn submitted(&mut self) {}
-        fn capture(&self) -> Option<serde_json::Value> {
+        fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
             None
         }
-        fn restore(&mut self, _: &serde_json::Value) {}
+        fn restore(
+            &mut self,
+            _: &mut RestoreCx<'_>,
+            _: RestoreSection<'_>,
+            _: &InputFiles,
+        ) -> Vec<String> {
+            Vec::new()
+        }
+        fn fresh_only(&self, _: &flint_ecs::FlintWorld) -> Vec<String> {
+            Vec::new()
+        }
+
         fn capture_input(
             &self,
             _: &FeatureInputs<'_>,
@@ -929,6 +1276,7 @@ mod tests {
             coverage: Coverage::None,
             styled: false,
             selectable: false,
+            wooze: false,
             wireframe: Lines::None,
         }
     }
@@ -967,10 +1315,7 @@ mod tests {
             slots,
             [
                 Slot::Kind(0),
-                Slot::Grass,
-                Slot::Water,
                 Slot::Layer(L::OpaqueStatic),
-                Slot::Layer(L::OpaqueSkinned),
                 Slot::Placed {
                     feature: 1,
                     band: Band::Opaque(20)
@@ -978,8 +1323,6 @@ mod tests {
                 Slot::Layer(L::Billboard),
                 Slot::Layer(L::BlendedStatic),
                 Slot::Kind(2),
-                Slot::Layer(L::BlendedSkinned),
-                Slot::Layer(L::Echo),
                 Slot::Kind(1),
             ]
         );
@@ -988,16 +1331,10 @@ mod tests {
 
     #[test]
     fn a_taken_rank_or_label_leaves_the_feature_out() {
-        static ON_GRASS: [KindAnswers; 1] = [kind("mine", Band::Ground(20))];
         static FIRST: [KindAnswers; 1] = [kind("first", Band::Opaque(50))];
         static SECOND: [KindAnswers; 1] = [kind("second", Band::Opaque(50))];
         static SAME_LABEL: [KindAnswers; 1] = [kind("First", Band::Opaque(60))];
         let set = FeatureSet::new(vec![
-            Box::new(Ranked {
-                name: "on grass",
-                kinds: &ON_GRASS,
-                places: &[],
-            }),
             Box::new(Ranked {
                 name: "first",
                 kinds: &FIRST,

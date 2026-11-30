@@ -1,8 +1,8 @@
 //! GPU mesh cache — uploads imported meshes to GPU buffers
 
 use crate::gpu_counts::CountedDevice;
+use crate::pipeline::MAX_BONES;
 use crate::primitives::{SkinnedVertex, Vertex};
-use crate::skinned_pipeline::MAX_BONES;
 use flint_import::{ImportResult, ImportedMaterial};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -182,9 +182,12 @@ impl MeshCache {
             ..Default::default()
         };
 
+        // A mesh with no triangle would be an empty index buffer, which
+        // panics the first pass that binds it (#1342): it isn't uploaded.
         let gpu_meshes: Vec<GpuMesh> = import_result
             .meshes
             .iter()
+            .filter(|mesh| mesh.has_triangles())
             .map(|mesh| {
                 let material = mesh
                     .material_index
@@ -316,6 +319,7 @@ impl MeshCache {
         let gpu_meshes: Vec<GpuMesh> = mesh_indices
             .iter()
             .filter_map(|&idx| import_result.meshes.get(idx))
+            .filter(|mesh| mesh.has_triangles())
             .map(|mesh| {
                 let material = mesh
                     .material_index
@@ -462,7 +466,9 @@ impl MeshCache {
         let gpu_skinned: Vec<GpuSkinnedMesh> = import_result
             .meshes
             .iter()
-            .filter(|mesh| mesh.joint_indices.is_some() && mesh.joint_weights.is_some())
+            .filter(|mesh| {
+                mesh.has_triangles() && mesh.joint_indices.is_some() && mesh.joint_weights.is_some()
+            })
             .map(|mesh| {
                 let material = mesh
                     .material_index

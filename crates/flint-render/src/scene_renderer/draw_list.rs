@@ -13,7 +13,7 @@
 //! the main pass and the style mask draw in, so a pass that walks the whole
 //! list walks it in that order and the main pass draws a layer at a time.
 
-use super::{DrawCall, EchoDrawCall, SkinnedDrawCall};
+use super::DrawCall;
 use crate::billboard_pipeline::BillboardDrawCall;
 use crate::pipeline::BlendMode;
 use crate::wooze_pipeline::ShallowWoozeUniforms;
@@ -25,11 +25,6 @@ pub(super) enum Draw {
     /// A model's sub-mesh or a procedural box, opaque or blended, or a
     /// wireframe box (`DrawCall::is_wireframe`).
     Static(DrawCall),
-    /// A skinned mesh's sub-mesh, posed by its bone bind group.
-    Skinned(SkinnedDrawCall),
-    /// One part of one echo of a living prop (#228): its entity's skinned
-    /// mesh under the echo's bones, translucent, writing no depth.
-    Echo(EchoDrawCall),
     /// A camera-facing sprite, cut out at half alpha, writing depth.
     Billboard(BillboardDrawCall),
     /// A render feature's draw (ADR 0141, #1736): what every pass does
@@ -43,8 +38,6 @@ impl Draw {
         match self {
             Draw::Static(d) if d.is_wireframe => "Wire box",
             Draw::Static(_) => "Static",
-            Draw::Skinned(_) => "Skinned",
-            Draw::Echo(_) => "Echo",
             Draw::Billboard(_) => "Billboard",
             Draw::Feature(d) => d.answers.name,
         }
@@ -164,10 +157,7 @@ impl DrawItem {
         Slot::Layer(match &self.draw {
             Draw::Static(_) if opaque => Layer::OpaqueStatic,
             Draw::Static(_) => Layer::BlendedStatic,
-            Draw::Skinned(_) if opaque => Layer::OpaqueSkinned,
-            Draw::Skinned(_) => Layer::BlendedSkinned,
             Draw::Billboard(_) => Layer::Billboard,
-            Draw::Echo(_) => Layer::Echo,
             Draw::Feature(d) => return Slot::Kind(d.slot),
         })
     }
@@ -229,23 +219,18 @@ impl DrawItem {
 }
 
 /// The groups the list is kept in, in the order the main pass draws them
-/// (the main pass draws other things between them: grass and the ocean
-/// first, the grid after the billboards; a feature's kinds and band places
-/// at their bands, such as the terrain package's chunks before the grass,
-/// #1740, and the sprite package's 2D batches before the blended statics,
-/// #1665).
+/// (the main pass draws other things between them: the grid after the
+/// billboards; a feature's kinds and band places at their bands, such as
+/// the terrain package's chunks and then the grass package's blades,
+/// #1740, #1742, the ocean package's water after them, #1741, the rig
+/// package's skinned meshes after the opaque statics, #1744, and the
+/// sprite package's 2D batches before the blended statics, #1665).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
     OpaqueStatic,
-    OpaqueSkinned,
     Billboard,
     /// Sorted back to front for each camera.
     BlendedStatic,
-    /// Sorted back to front for each camera.
-    BlendedSkinned,
-    /// Sorted back to front by their entity's origin for each camera; an
-    /// entity's echoes keep their order (farthest from now first).
-    Echo,
 }
 
 impl Layer {
@@ -253,23 +238,14 @@ impl Layer {
     pub fn label(self) -> &'static str {
         match self {
             Layer::OpaqueStatic => "Opaque static",
-            Layer::OpaqueSkinned => "Opaque skinned",
             Layer::Billboard => "Billboards",
             Layer::BlendedStatic => "Blended static",
-            Layer::BlendedSkinned => "Blended skinned",
-            Layer::Echo => "Echoes",
         }
     }
 
-    pub const COUNT: usize = 6;
-    pub const ALL: [Layer; Layer::COUNT] = [
-        Layer::OpaqueStatic,
-        Layer::OpaqueSkinned,
-        Layer::Billboard,
-        Layer::BlendedStatic,
-        Layer::BlendedSkinned,
-        Layer::Echo,
-    ];
+    pub const COUNT: usize = 3;
+    pub const ALL: [Layer; Layer::COUNT] =
+        [Layer::OpaqueStatic, Layer::Billboard, Layer::BlendedStatic];
 
     pub(super) fn index(self) -> usize {
         self as usize
@@ -285,13 +261,9 @@ pub(super) enum Slot {
     Layer(Layer),
     /// A feature kind's items (every feature's kinds, numbered in order).
     Kind(u16),
-    /// The grass (Ground 20), after the terrain package's chunks.
-    Grass,
-    /// The ocean and water bodies (Water 10).
-    Water,
     /// A feature's draw at a scene band that is no item: the sprite
-    /// package's 2D batches (#1665), and ADR 0141's grass and ocean once
-    /// they move.
+    /// package's 2D batches (#1665), the grass package's blades (#1742)
+    /// and the ocean package's water (#1741).
     Placed {
         feature: u16,
         band: crate::feature::Band,
@@ -303,6 +275,8 @@ pub(super) enum Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Ground,
+    /// A feature's water, after the ground and before the opaque meshes,
+    /// read through the refraction grab when one is asked (#1741).
     Water,
     /// The opaque meshes and the billboards; the grid goes after them.
     Opaque,
@@ -313,15 +287,10 @@ pub(super) enum Stage {
 }
 
 /// The order with no feature: the core's own.
-pub(super) const CORE_ORDER: [(Stage, Slot); 8] = [
-    (Stage::Ground, Slot::Grass),
-    (Stage::Water, Slot::Water),
+pub(super) const CORE_ORDER: [(Stage, Slot); 3] = [
     (Stage::Opaque, Slot::Layer(Layer::OpaqueStatic)),
-    (Stage::Opaque, Slot::Layer(Layer::OpaqueSkinned)),
     (Stage::Opaque, Slot::Layer(Layer::Billboard)),
     (Stage::Blended, Slot::Layer(Layer::BlendedStatic)),
-    (Stage::Blended, Slot::Layer(Layer::BlendedSkinned)),
-    (Stage::Blended, Slot::Layer(Layer::Echo)),
 ];
 
 /// The frame's draws, a vector a layer and one a feature kind, each kept
@@ -330,8 +299,8 @@ pub(super) struct DrawList {
     layers: [Vec<DrawItem>; Layer::COUNT],
     /// Each feature kind's items (ADR 0141), by kind slot.
     kinds: Vec<Vec<DrawItem>>,
-    /// Which kinds sort back to front for each camera.
-    kind_sorts: Vec<bool>,
+    /// How each kind sorts for each camera.
+    kind_sorts: Vec<crate::feature::Sort>,
     /// The scene pass's order: every layer once, every kind once, and the
     /// draws between them that are no item.
     order: Vec<(Stage, Slot)>,
@@ -350,8 +319,6 @@ pub(super) struct DrawList {
 struct Controls {
     hidden: std::collections::HashSet<EntityId>,
     limit: Option<super::DrawLimit>,
-    /// The grass is past the limit.
-    grass_cut: bool,
     /// How many of each listed place's draws are within it (#1665), by
     /// its slot; a place not here draws all of them.
     placed: Vec<(Slot, usize)>,
@@ -372,9 +339,8 @@ impl Default for DrawList {
 
 impl DrawList {
     /// The features' kinds and the order with them in it, from the
-    /// renderer's features at its build. `sorts[k]`: kind `k` sorts back to
-    /// front.
-    pub fn set_kinds(&mut self, order: Vec<(Stage, Slot)>, sorts: Vec<bool>) {
+    /// renderer's features at its build. `sorts[k]`: how kind `k` sorts.
+    pub fn set_kinds(&mut self, order: Vec<(Stage, Slot)>, sorts: Vec<crate::feature::Sort>) {
         self.kinds = sorts.iter().map(|_| Vec::new()).collect();
         self.kind_sorts = sorts;
         self.order = order;
@@ -385,14 +351,14 @@ impl DrawList {
         &self.order
     }
 
-    /// Whether `slot` comes before the grass in the scene pass's order: the
-    /// ground's casters the shadow pass draws before the grass's blades (the
-    /// terrain package's chunks, #1740), as the scene pass does.
-    pub fn before_grass(&self, slot: Slot) -> bool {
+    /// Whether `slot` draws in the scene pass's ground band: the casters
+    /// the shadow pass draws before the features placed in the shadows (the
+    /// terrain package's chunks before the grass package's blades, #1740,
+    /// #1742), as the scene pass draws them before its ground places.
+    pub fn on_the_ground(&self, slot: Slot) -> bool {
         self.order
             .iter()
-            .take_while(|(_, s)| *s != Slot::Grass)
-            .any(|(_, s)| *s == slot)
+            .any(|(stage, s)| *stage == Stage::Ground && *s == slot)
     }
 
     /// The items a slot holds (none for a draw that is no item).
@@ -400,7 +366,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => &self.layers[layer.index()],
             Slot::Kind(k) => self.kinds.get(k as usize).map_or(&[], Vec::as_slice),
-            Slot::Grass | Slot::Water | Slot::Placed { .. } => &[],
+            Slot::Placed { .. } => &[],
         }
     }
 
@@ -408,7 +374,7 @@ impl DrawList {
         match slot {
             Slot::Layer(layer) => Some(&mut self.layers[layer.index()]),
             Slot::Kind(k) => self.kinds.get_mut(k as usize),
-            Slot::Grass | Slot::Water | Slot::Placed { .. } => None,
+            Slot::Placed { .. } => None,
         }
     }
 
@@ -424,7 +390,6 @@ impl DrawList {
         self.controls = controls.map(|c| Controls {
             hidden: c.hidden.iter().copied().collect(),
             limit: c.limit,
-            grass_cut: false,
             placed: Vec::new(),
         });
     }
@@ -445,37 +410,30 @@ impl DrawList {
 
     /// Cut the scene pass after the controls' draw limit, once the camera's
     /// culls are made: `counts(item)` is whether the scene pass draws it,
-    /// `grass` whether it draws grass (after the terrain), `listed(slot)`
-    /// how many draws a feature's band place lists (#1665: the sprite
-    /// package's 2D batches, after the billboards), as the frame's
+    /// `listed(slot)` how many draws a feature's band place lists (#1665:
+    /// the sprite package's 2D batches, after the billboards; #1742: the
+    /// grass package's blades, after the terrain), as the frame's
     /// description counts them. Returns nothing; the cut is kept for
-    /// [`grass_cut`](Self::grass_cut) and [`placed_drawn`](Self::placed_drawn).
+    /// [`placed_drawn`](Self::placed_drawn).
     pub fn cut_to_limit(
         &mut self,
         counts: impl Fn(&DrawItem) -> bool,
-        grass: bool,
         listed: impl Fn(Slot) -> usize,
     ) {
         let Some(limit) = self.limit_of(super::SteppedPass::Scene) else {
             return;
         };
         let mut n = 0usize;
-        let mut grass_cut = false;
         let mut placed = Vec::new();
         for i in 0..self.order.len() {
             let slot = self.order[i].1;
             match slot {
-                Slot::Grass if grass => {
-                    n += 1;
-                    grass_cut = n > limit;
-                }
                 Slot::Placed { .. } => {
                     let draws = listed(slot);
                     placed.push((slot, limit.saturating_sub(n).min(draws)));
                     n += draws;
                 }
                 // Not counted: the description lists them as the pass's `also`
-                Slot::Grass | Slot::Water => {}
                 Slot::Layer(_) | Slot::Kind(_) => {
                     for item in self.slot_mut(slot).into_iter().flatten() {
                         if item.drawn() && counts(item) {
@@ -487,7 +445,6 @@ impl DrawList {
             }
         }
         if let Some(c) = &mut self.controls {
-            c.grass_cut = grass_cut;
             c.placed = placed;
         }
     }
@@ -529,12 +486,6 @@ impl DrawList {
     pub fn within(&self, item: &DrawItem, pass: super::SteppedPass) -> bool {
         !item.cull.past_pass_limit || self.limit_of(pass).is_none()
     }
-
-    /// Whether a replay's draw limit leaves the grass out of the scene pass.
-    pub fn grass_cut(&self) -> bool {
-        self.controls.as_ref().is_some_and(|c| c.grass_cut)
-    }
-
     /// How many of a feature's band place's listed draws the scene pass
     /// draws (all, without a limit).
     pub fn placed_drawn(&self, slot: Slot) -> usize {
@@ -629,6 +580,11 @@ impl DrawList {
             .sum()
     }
 
+    /// Every feature kind's item, in slot order.
+    pub fn feature_items(&self) -> impl Iterator<Item = &DrawItem> {
+        self.kinds.iter().flatten()
+    }
+
     /// Every item, in the scene pass's order.
     pub fn iter(&self) -> impl Iterator<Item = &DrawItem> + Clone {
         self.order
@@ -658,22 +614,21 @@ impl DrawList {
         }
     }
 
-    /// Back-to-front order for this camera of the three blended layers,
-    /// by squared distance from `camera` (stable, so equally far items keep
-    /// their order: an entity's parts, an entity's echoes).
+    /// Back-to-front order for this camera of the blended layer and the
+    /// kinds that sort, by squared distance from `camera` (stable, so
+    /// equally far items keep their order: an entity's parts, an entity's
+    /// echoes).
     pub fn sort_blended(&mut self, camera: [f32; 3]) {
         flint_core::scope!("sort_blended");
         let distance = |p: [f32; 3]| {
             let (dx, dy, dz) = (p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]);
             dx * dx + dy * dy + dz * dz
         };
-        for layer in [Layer::BlendedStatic, Layer::BlendedSkinned, Layer::Echo] {
-            let items = &mut self.layers[layer.index()];
+        {
+            let items = &mut self.layers[Layer::BlendedStatic.index()];
             for item in items.iter_mut() {
                 match &mut item.draw {
                     Draw::Static(d) => d.sort_depth = distance(origin(&d.model)),
-                    Draw::Skinned(d) => d.sort_depth = distance(origin(&d.model)),
-                    Draw::Echo(d) => d.sort_depth = distance(d.origin),
                     Draw::Billboard(_) | Draw::Feature(_) => {}
                 }
             }
@@ -684,32 +639,31 @@ impl DrawList {
             items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
         }
         // A feature's kinds that answered `Sort::BackToFront`, by their
-        // bounds' centres (ADR 0141)
-        for (items, sorts) in self.kinds.iter_mut().zip(&self.kind_sorts) {
-            if !*sorts {
+        // bounds' centres, or `Sort::ByOrigin`, by their mesh's (ADR 0141,
+        // #1744: rig's blended skinned meshes and echoes)
+        use crate::feature::Sort;
+        for (items, sort) in self.kinds.iter_mut().zip(&self.kind_sorts) {
+            if *sort == Sort::Kept {
                 continue;
             }
             for item in items.iter_mut() {
                 if let Draw::Feature(d) = &mut item.draw {
-                    d.sort_depth = d.bounds.map_or(0.0, |(min, max)| {
-                        distance([
-                            (min[0] + max[0]) * 0.5,
-                            (min[1] + max[1]) * 0.5,
-                            (min[2] + max[2]) * 0.5,
-                        ])
-                    });
+                    d.sort_depth = match sort {
+                        Sort::ByOrigin => {
+                            d.mesh.as_ref().map_or(0.0, |m| distance(origin(&m.model)))
+                        }
+                        Sort::BackToFront | Sort::Kept => d.bounds.map_or(0.0, |(min, max)| {
+                            distance([
+                                (min[0] + max[0]) * 0.5,
+                                (min[1] + max[1]) * 0.5,
+                                (min[2] + max[2]) * 0.5,
+                            ])
+                        }),
+                    };
                 }
             }
             items.sort_by_cached_key(|item| farthest_first(sort_depth(item)));
         }
-    }
-}
-
-/// An echo's place among its entity's echoes, which draw in that order.
-pub(super) fn echo_order(item: &DrawItem) -> usize {
-    match &item.draw {
-        Draw::Echo(d) => d.echo,
-        Draw::Static(_) | Draw::Skinned(_) | Draw::Billboard(_) | Draw::Feature(_) => 0,
     }
 }
 
@@ -732,8 +686,6 @@ fn origin(model: &[[f32; 4]; 4]) -> [f32; 3] {
 fn sort_depth(item: &DrawItem) -> f32 {
     match &item.draw {
         Draw::Static(d) => d.sort_depth,
-        Draw::Skinned(d) => d.sort_depth,
-        Draw::Echo(d) => d.sort_depth,
         Draw::Feature(d) => d.sort_depth,
         Draw::Billboard(_) => 0.0,
     }
@@ -774,6 +726,7 @@ mod tests {
             coverage: Coverage::None,
             styled: true,
             selectable: true,
+            wooze: false,
             wireframe: Lines::Own,
         };
         DrawItem::new(
@@ -790,6 +743,8 @@ mod tests {
                 slot: 0,
                 answers: &KIND,
                 sort_depth: 0.0,
+                woozy: false,
+                soft_edge: false,
                 lod: None,
             }),
         )
@@ -801,8 +756,8 @@ mod tests {
     fn extraction_leaves_a_features_items_be() {
         let mut list = DrawList::default();
         list.set_kinds(
-            vec![(Stage::Ground, Slot::Kind(0)), (Stage::Ground, Slot::Grass)],
-            vec![false],
+            vec![(Stage::Ground, Slot::Kind(0))],
+            vec![crate::feature::Sort::Kept],
         );
         list.push(feature_item());
         list.clear_extracted();
@@ -813,7 +768,10 @@ mod tests {
     #[test]
     fn a_culled_item_comes_back_for_the_next_camera() {
         let mut list = DrawList::default();
-        list.set_kinds(vec![(Stage::Ground, Slot::Kind(0))], vec![false]);
+        list.set_kinds(
+            vec![(Stage::Ground, Slot::Kind(0))],
+            vec![crate::feature::Sort::Kept],
+        );
         list.push(feature_item());
         for item in list.iter_mut() {
             item.set_lod_culled(true);

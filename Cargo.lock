@@ -1768,6 +1768,7 @@ dependencies = [
  "flint-core",
  "flint-ecs",
  "flint-geometry",
+ "flint-grass",
  "flint-import",
  "flint-living",
  "flint-music",
@@ -1897,10 +1898,34 @@ dependencies = [
 name = "flint-geometry"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "flint-core",
  "flint-ecs",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "flint-grass"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "flint-terrain",
+ "flint-widgets",
+ "flint-wooze",
+ "image",
+ "naga",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -1946,6 +1971,7 @@ dependencies = [
  "flint-procgen",
  "flint-procgen-cli",
  "flint-render",
+ "flint-rig",
  "flint-runtime",
  "flint-scene",
  "flint-schema",
@@ -1983,6 +2009,29 @@ dependencies = [
  "toml_edit 0.22.27",
  "tracing",
  "web-time",
+]
+
+[[package]]
+name = "flint-ocean"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-geometry",
+ "flint-package",
+ "flint-physics",
+ "flint-render",
+ "flint-runtime",
+ "flint-scene",
+ "flint-schema",
+ "flint-script",
+ "naga",
+ "rhai",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -2112,9 +2161,11 @@ dependencies = [
  "flint-first-person",
  "flint-flipbook",
  "flint-geometry",
+ "flint-grass",
  "flint-import",
  "flint-living",
  "flint-music",
+ "flint-ocean",
  "flint-package",
  "flint-panels",
  "flint-particles",
@@ -2171,6 +2222,7 @@ dependencies = [
  "flint-import",
  "flint-package",
  "flint-render",
+ "flint-rig",
  "flint-scene",
  "flint-schema",
  "flint-terrain",
@@ -2248,15 +2300,18 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
+ "dirs",
  "epaint_default_fonts",
  "exr",
  "flint-asset",
  "flint-core",
  "flint-ecs",
  "flint-geometry",
+ "flint-grass",
  "flint-import",
  "flint-particles",
  "flint-pixels",
+ "flint-rig",
  "flint-scene",
  "flint-schema",
  "flint-sprite",
@@ -2323,6 +2378,7 @@ name = "flint-rig"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "clap",
  "egui",
  "flint-animation",
@@ -2338,7 +2394,9 @@ dependencies = [
  "flint-viewer",
  "image",
  "log",
+ "naga",
  "serde",
+ "serde_json",
  "toml",
  "tracing",
  "wgpu",
@@ -2439,6 +2497,7 @@ dependencies = [
  "flint-geometry",
  "flint-package",
  "flint-render",
+ "flint-schema",
  "flint-script",
  "flint-viewer",
  "image",
@@ -3575,6 +3634,8 @@ version = "0.1.947+flint.dxc-static-v1.9.2609-1"
 dependencies = [
  "cc",
  "sha2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

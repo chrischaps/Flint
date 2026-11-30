@@ -236,8 +236,8 @@ fn a_script_can_tune_and_clear_one_species() {
 #[test]
 fn without_living_props_a_call_says_the_module_is_not_enabled() {
     let mut system = crate::script_system();
-    let living = "the scene has living props, a [living] or [wooze] table, a shallow_wooze \
-                  entity or woozy grass";
+    let living =
+        "the scene has living props, a [living] or [wooze] table, or a shallow_wooze entity";
     let debug =
         format!("the player is built with its debug-hud feature (on by default) and {living}");
     for (call, module, when) in [

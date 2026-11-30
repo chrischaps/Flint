@@ -858,6 +858,11 @@ impl PreviewApp {
 
         let mut renderer = context.scene_renderer(RendererConfig {
             show_grid: !self.args.no_grid,
+            // The model is skinned: this package's render half draws it
+            // (#1744)
+            features: vec![crate::render::RigFeature::make(
+                &flint_render::feature::FeatureCx { host: "preview" },
+            )],
             ..Default::default()
         });
         if self.args.show_skeleton {
@@ -1042,7 +1047,14 @@ impl PreviewApp {
             // Upload bone matrices
             for (eid, asset) in &self.skeletal_entity_assets {
                 if let Some(matrices) = animation.bone_matrices(eid) {
-                    renderer.update_bone_matrices(&ctx.device, &ctx.queue, *eid, asset, matrices);
+                    crate::render::upload_skin(
+                        renderer,
+                        &ctx.device,
+                        &ctx.queue,
+                        *eid,
+                        asset,
+                        matrices,
+                    );
                 }
             }
 
@@ -1159,6 +1171,9 @@ impl PreviewApp {
         let load_result;
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.clear_model_data();
+            if let Some(rig) = renderer.feature_mut::<crate::render::RigFeature>() {
+                rig.forget_bone_binds();
+            }
 
             if let Some(context) = &self.render_context {
                 let config = model_load_config(&path, &asset_name);
@@ -1257,6 +1272,9 @@ impl PreviewApp {
                 (&mut self.scene_renderer, &self.render_context)
             {
                 renderer.clear_model_data();
+                if let Some(rig) = renderer.feature_mut::<crate::render::RigFeature>() {
+                    rig.forget_bone_binds();
+                }
                 let config = model_load_config(&model_path, &asset_name);
                 Some(model_loader::load_models_from_world(
                     &mut state.world,
@@ -1460,7 +1478,8 @@ impl PreviewApp {
             renderer.set_motion_time(motion_time);
             for (entity_id, asset_name) in &self.skeletal_entity_assets {
                 if let Some(matrices) = self.animation.bone_matrices(entity_id) {
-                    renderer.update_bone_matrices(
+                    crate::render::upload_skin(
+                        renderer,
                         &ctx.device,
                         &ctx.queue,
                         *entity_id,
@@ -3072,7 +3091,8 @@ impl Editor for PreviewApp {
         if self.anim_info.is_some() {
             for (entity_id, asset_name) in &self.skeletal_entity_assets {
                 if let Some(matrices) = self.animation.bone_matrices(entity_id) {
-                    renderer.update_bone_matrices(
+                    crate::render::upload_skin(
+                        renderer,
                         &context.device,
                         &context.queue,
                         *entity_id,
@@ -3105,7 +3125,7 @@ impl Editor for PreviewApp {
                 &flint_render::FrameInputs {
                     time: motion_time,
                     look_time: Some(0.0),
-                    grass_time: Some(0.0),
+                    sway_time: Some(0.0),
                     ..Default::default()
                 },
             );

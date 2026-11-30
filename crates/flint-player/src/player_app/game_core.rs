@@ -869,10 +869,18 @@ impl GameCore {
     ) {
         match ground {
             Some(ground) => {
-                self.resources
+                // A heightfield a tile (#1888): a range's meet on their
+                // shared edges
+                let grids = &mut self
+                    .resources
                     .get_or_insert_with(flint_package::surfaces::Surfaces::default)
-                    .grids
-                    .push(super::scene_loading::terrain_surface(&ground));
+                    .grids;
+                grids.extend(
+                    ground
+                        .tiles
+                        .iter()
+                        .map(super::scene_loading::terrain_surface),
+                );
                 self.resources.insert(ground);
             }
             None => {
@@ -1052,6 +1060,7 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::PlaySoundAt { .. }
         | C::StopSound { .. }
         | C::SetSoundVolume { .. }
+        | C::SetSoundPitch { .. }
         | C::SetBusVolume { .. }
         | C::SetUserBusVolume { .. }
         | C::SetBusLowpass { .. }

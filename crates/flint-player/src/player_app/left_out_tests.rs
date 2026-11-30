@@ -23,6 +23,10 @@ const MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../../../packages/engine/package.toml"),
     ),
     (
+        "grass",
+        include_str!("../../../../packages/grass/package.toml"),
+    ),
+    (
         "living",
         include_str!("../../../../packages/living/package.toml"),
     ),
@@ -41,6 +45,10 @@ const MANIFESTS: &[(&str, &str)] = &[
     (
         "rhythm",
         include_str!("../../../../packages/rhythm/package.toml"),
+    ),
+    (
+        "terrain",
+        include_str!("../../../../packages/terrain/package.toml"),
     ),
 ];
 
@@ -106,21 +114,46 @@ fn game(packages: &str) -> Arc<MemorySource> {
         "game/flint.toml",
         format!("[project]\nschemas = [\"engine/schemas\"]\n\n[packages]\n{packages}"),
     );
+    files.insert(
+        "game/engine/packages/terrain/schemas/components/terrain.toml",
+        include_str!("../../../../packages/terrain/schemas/components/terrain.toml"),
+    );
     files.insert("game/scenes/grove.scene.toml", GROVE);
+    files.insert("game/scenes/grassy.scene.toml", GRASSY);
     files.insert("game/scripts/keeper.rhai", KEEPER);
     Arc::new(files)
 }
+
+/// A hill whose terrain turns its grass on (#1896): the grass's keys
+/// (`[provides] fields = ["terrain.grass.*"]`) on the terrain package's
+/// component.
+const GRASSY: &str = r#"
+[scene]
+name = "Hill"
+
+[entities.hill]
+[entities.hill.terrain]
+width = 64.0
+depth = 64.0
+"grass.enabled" = true
+"grass.density" = 8.0
+"#;
 
 const SCENE: &str = "game/scenes/grove.scene.toml";
 
 /// The player brought up as `prepare` brings it: the one schema resolver,
 /// the scene loaded with its registry, then the first scene entered.
 fn play() -> PlayerApp {
+    play_scene(SCENE)
+}
+
+/// [`play`] of another scene of the game.
+fn play_scene(scene: &str) -> PlayerApp {
     let flags: &[&str] = &[];
     let (registry, dirs) =
-        flint_schema::SchemaRegistry::resolve(Some(SCENE.as_ref()), flags).expect("schemas");
-    let (world, file) = flint_scene::load_scene(SCENE, &registry).expect("the scene loads");
-    let mut app = PlayerApp::new(world, SCENE.into(), false, None, None);
+        flint_schema::SchemaRegistry::resolve(Some(scene.as_ref()), flags).expect("schemas");
+    let (world, file) = flint_scene::load_scene(scene, &registry).expect("the scene loads");
+    let mut app = PlayerApp::new(world, scene.into(), false, None, None);
     app.apply_scene_settings(&file);
     app.set_schemas(registry, dirs);
     app.core.clock.frame_step = Some(0.25);
@@ -238,6 +271,61 @@ fn listing_living_brings_it_back() {
         assert!(app.core.subsystems.names().contains(&"living"));
         assert!(!log.contains("unlisted-package"), "{log}");
         assert!(!log.contains("leaves out"), "{log}");
+    });
+}
+
+const GRASSY_SCENE: &str = "game/scenes/grassy.scene.toml";
+
+/// #1896: a terrain that turns its grass on, in a project that writes
+/// `grass = false`, hears it twice, as a left-out component does: the load
+/// summary's `unlisted-package` (once for the family of keys), and the
+/// grass's own line that its grass grows nowhere, each with the line to
+/// delete.
+#[test]
+fn a_terrains_grass_left_out_is_said_at_the_load_and_by_the_grass() {
+    vfs::scoped(game("grass = false\n"), || {
+        let (_app, log) = warned(|| play_scene(GRASSY_SCENE));
+        let unlisted: Vec<&str> = log
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains("unlisted-package"))
+            .collect();
+        assert_eq!(
+            unlisted,
+            [
+                "error[unlisted-package] entity 'hill' terrain.grass.density: the field \
+                 `terrain.grass.*` is the `grass` package's, and [packages] doesn't list it \
+                 (remove `grass = false` from [packages] in game/flint.toml)"
+            ],
+            "{log}"
+        );
+        // The grass's line, where the run has the package to say it
+        if crate::packages::registry().has("grass") {
+            let said: Vec<&str> = log
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("[grass] "))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    "[grass] [packages] in flint.toml leaves out `grass`: the scene's \
+                     terrain.grass.* grow no grass (remove `grass = false` from [packages] in \
+                     game/flint.toml)"
+                ],
+                "{log}"
+            );
+        }
+    });
+}
+
+/// The same hill with grass in: nothing is said of it.
+#[test]
+fn a_terrains_grass_listed_is_not_said() {
+    vfs::scoped(game(""), || {
+        let (_app, log) = warned(|| play_scene(GRASSY_SCENE));
+        assert!(!log.contains("unlisted-package"), "{log}");
+        assert!(!log.contains("[grass]"), "{log}");
     });
 }
 

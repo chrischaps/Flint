@@ -31,6 +31,11 @@ dialogs = ["flint-procgen-cli/dialogs"]
 [with.terrain]
 features = ["flint-procgen/terrain"]
 
+# With the rig package listed too (#1744): a living rig's pose goes to the
+# rig's render half, which draws skinned meshes.
+[with.rig]
+features = ["flint-procgen/rig"]
+
 [provides]
 crates = ["flint-procgen", "flint-procgen-cli"]
 # `flint edit` on a `.procgen.toml` opens its previewers, the two hidden

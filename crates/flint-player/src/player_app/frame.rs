@@ -9,7 +9,7 @@ use super::offscreen::HudTarget;
 use super::subsystem::{EncodeCtx, FrameCtx};
 use super::PlayerApp;
 use super::TransitionPhase;
-use flint_render::{FrameInputs, GrassEntityPosition, View2d};
+use flint_render::{FrameInputs, View2d};
 use std::collections::HashSet;
 
 impl PlayerApp {
@@ -135,6 +135,7 @@ impl PlayerApp {
                 &mut panels,
                 &mut flint_package::panels::PanelCtx {
                     world: &mut self.core.world,
+                    scene_path: &self.core.scene_path,
                     renderer: &mut *renderer,
                     device: &context.device,
                     camera: &mut self.camera,
@@ -220,9 +221,11 @@ impl PlayerApp {
                 encoder: &mut encoder,
                 device: &context.device,
                 queue: &context.queue,
-                output: &output.texture,
+                // The frame as drawn so far: the swapchain's, or the HDR
+                // stage (#1356)
+                output: context.frame_texture(&output.texture),
                 depth_view: &context.depth_view,
-                formats: (context.view_format, context.hud_format),
+                formats: (context.view_format, context.frame_copy_format()),
                 renderer: &mut *renderer,
                 world: &self.core.world,
                 camera: &self.camera,
@@ -238,6 +241,11 @@ impl PlayerApp {
         // RenderContext::hud_view) so egui blends in display space.
         let hud_view = context.hud_view(&output.texture);
         self.render_hud(&hud_view, &mut encoder);
+        // Presenting HDR, the HUD and the stage become the swapchain image
+        // here (#1356); nothing on the sRGB swapchain
+        if let Some(context) = &self.render_context {
+            context.finish_frame(&mut encoder, &output.texture);
+        }
         if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
             // A captured frame's HUD and bone palettes, in its encoder (#1086)
             #[cfg(not(target_arch = "wasm32"))]
@@ -482,17 +490,10 @@ impl PlayerApp {
             let note = n.gpu.map_or(String::new(), |g| {
                 super::perf::gpu_vsync_note(present, g.mean_ms as f32, avg_ms as f32)
             });
+            // The last is the GPU memory the renderer holds as the run ends
+            // (#1091), the report's `gpu_memory` (#1429)
             for line in n.lines(&note) {
                 tracing::info!(target: "report", "{line}");
-            }
-            // The GPU memory the renderer holds as the run ends (#1091)
-            if let (Some(r), Some(ctx)) = (&self.scene_renderer, &self.render_context) {
-                let device = flint_render::gpu_counts::device_memory(&ctx.device);
-                tracing::info!(target: "report",
-                    "[perf] GPU memory at exit: {}",
-                    super::perf::gpu_memory_part(&r.gpu_memory(), device)
-                        .trim_start_matches("gpu mem ")
-                );
             }
             // That GPU total leaves out the scopes that read zero (#1316)
             if n.gpu.is_some() {
@@ -956,19 +957,14 @@ impl PlayerApp {
         let Some(renderer) = &mut self.scene_renderer else {
             return;
         };
-        let cam_pos = self.camera.position;
-        // The grass bends where the camera stands
-        let benders = [GrassEntityPosition {
-            position: [cam_pos.x, cam_pos.y, cam_pos.z],
-            _pad: 0.0,
-        }];
         // A hull on a dynamic body foams with the velocity the solver gave
-        // it (#749): the physics package's share of the inputs, below
-        // (#1617); the rest have their drawn motion differenced
+        // it (#749): the ocean package's share of the inputs, below
+        // (#1741); the rest have their drawn motion differenced
         let mut inputs = FrameInputs {
-            // Ocean waves run on the clock scripts see via total_time(),
-            // keeping script-side ocean_height() queries in sync with the
-            // GPU, and so do held poses (#405), the grass and the post time
+            // The look clock (the ocean package's waves among it) runs on
+            // the clock scripts see via total_time(), keeping a script's
+            // ocean_height() on the drawn sea, and so do held poses (#405),
+            // the grass and the post time
             time: self.core.clock.total_time,
             // History styles decay by game time (#342), so a --frame-step
             // capture settles alike at any step
@@ -979,12 +975,14 @@ impl PlayerApp {
             view_2d: View2d::of(&self.camera),
             world_lines: &self.hud.world_lines,
             style_field: self.hud.style_field.shapes(),
-            grass_benders: &benders,
-            // The deprecated render mode's sea (#746): a frame behind its
-            // drain, as the stamp that sets it lands after this
-            ocean_tint: self.post.ocean_tint(),
             ..Default::default()
         };
+        // The deprecated render mode (#746), lent to the render features
+        // (the ocean package's sea, #1741): a frame behind its drain, as
+        // the stamp that sets it lands after this
+        if let Some(mode) = self.post.shown_mode() {
+            inputs.features.give(mode);
+        }
         // What the subsystems draw: the boil, shallow wooze, woozy grass
         let frame = FrameCtx {
             camera: &self.camera,
@@ -1828,10 +1826,12 @@ fn render_stats_overlay(
                     format_count(kind.triangles)
                 ));
             }
-            if stats.grass_instances > 0 {
+            // A feature's listed draw's instances (#1742: the grass package's tufts)
+            for kind in stats.kinds.iter().filter(|k| k.instances > 0) {
                 ui.label(format!(
-                    "Grass: {} inst",
-                    format_count(stats.grass_instances)
+                    "{}: {} inst",
+                    kind.name,
+                    format_count(kind.instances)
                 ));
             }
             // Repeated meshes drawn a batch at a time (#1824)

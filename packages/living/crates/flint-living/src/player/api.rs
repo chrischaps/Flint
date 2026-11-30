@@ -69,14 +69,14 @@ fn queue(call: &mut Call<'_>, command: LivingCommand) {
 
 /// When the living subsystem runs, and so `living` and `wooze` are enabled.
 const WITH_LIVING: &str = "the scene has living props, a [living] or [wooze] table, \
-                           a shallow_wooze entity or woozy grass";
+                           or a shallow_wooze entity";
 
 /// When `debug` is enabled (#854): where the living subsystem runs, in a
 /// player built with the debug HUD. The A/B and the commit are the Living
 /// Props panel's tools, so a shipped build without the panel has neither.
 const WITH_DEBUG_HUD: &str = "the player is built with its debug-hud feature (on by \
                               default) and the scene has living props, a [living] or \
-                              [wooze] table, a shallow_wooze entity or woozy grass";
+                              [wooze] table, or a shallow_wooze entity";
 
 /// The modules the living subsystem enables where it runs: `debug` only in
 /// a build with the `debug-hud` feature (#854), so a shipped build's

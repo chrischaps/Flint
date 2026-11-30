@@ -143,17 +143,20 @@ pub struct ReplayRenderer {
     /// this field reads `false`, as its replay always drew.
     pub grid: bool,
     pub motion_hold: MotionHoldState,
-    /// The palette index of `replay/skinning.bin` ([`PaletteEntry`]).
+    /// The palette index of `replay/skinning.bin` ([`PaletteEntry`]): a
+    /// capture from before #1744 (the rig package's section holds them
+    /// since, `features.rig`, and its palettes `replay/rig/skinning.bin`).
+    /// Read, never written: a new capture leaves it, and the four below,
+    /// empty, as a frame with no skinned mesh always did.
     pub skinning: Vec<PaletteEntry>,
     /// Each skinned asset's shared palette (what an entity without its own
-    /// buffer draws with), by asset name: kept on the CPU, so copied, not
-    /// read back. Empty unless a draw of the frame binds one.
+    /// buffer draws with), by asset name. Before #1744.
     pub asset_bones: BTreeMap<String, Vec<BoneMatrix>>,
-    /// Each entity's part tints (`set_entity_part_tints`).
+    /// Each entity's part tints. Before #1744.
     pub part_tints: BTreeMap<String, Vec<[f32; 3]>>,
-    /// Each entity's part softness (#582).
+    /// Each entity's part softness (#582). Before #1744.
     pub part_softness: BTreeMap<String, Vec<f32>>,
-    /// The entities whose echoes may only add light.
+    /// The entities whose echoes may only add light. Before #1744.
     pub echo_lighten: Vec<String>,
     /// Each style's frame-to-frame history (#1136): its parts, their keys
     /// and the files under `replay/` that hold their textures
@@ -164,6 +167,12 @@ pub struct ReplayRenderer {
     /// capture without features reads as it did.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, serde_json::Value>,
+    /// Each render feature's files of its state (#1744: rig's
+    /// `skinning.bin`), written under `replay/<feature>/`: their names
+    /// here, their bytes once read back ([`ReplayStateCapture::read`]) or
+    /// read in ([`read_feature_files`]). Left out when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub feature_files: BTreeMap<String, crate::feature::InputFiles>,
 }
 
 /// A palette copied in the frame's encoder, not yet read.
@@ -172,12 +181,43 @@ struct Staged {
     buffer: wgpu::Buffer,
 }
 
+/// A buffer a render feature copied for one of its files
+/// ([`CaptureCx::copy`](crate::feature::CaptureCx::copy)), not yet read.
+pub struct StagedFile {
+    file: String,
+    buffer: wgpu::Buffer,
+}
+
+impl StagedFile {
+    /// `source` copied into staging of its own in `encoder`, for `file`.
+    pub(crate) fn copy(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        file: &str,
+        source: &wgpu::Buffer,
+    ) -> Self {
+        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Frame Capture Feature Copy"),
+            size: source.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
+        Self {
+            file: file.to_string(),
+            buffer,
+        }
+    }
+}
+
 /// The renderer's replay state from one frame: the CPU part at once, the
 /// palettes once read back. See the module docs.
 pub struct ReplayStateCapture {
     /// Everything but `skinning`, which [`read`](Self::read) fills.
     pub renderer: ReplayRenderer,
     staged: Vec<Staged>,
+    /// The render features' copies (#1744), by feature, in order.
+    feature_staged: Vec<(String, StagedFile)>,
     /// The styles' history textures (#1136), copied beside the palettes.
     history: Vec<crate::stylize::history::StagedHistory>,
     mapped: Arc<AtomicUsize>,
@@ -198,6 +238,11 @@ impl ReplayStateCapture {
     /// Bytes held in staging until read.
     pub fn staging_bytes(&self) -> u64 {
         self.staged.iter().map(|s| s.buffer.size()).sum::<u64>()
+            + self
+                .feature_staged
+                .iter()
+                .map(|(_, s)| s.buffer.size())
+                .sum::<u64>()
             + self.history.iter().map(|s| s.buffer.size()).sum::<u64>()
     }
 
@@ -211,6 +256,7 @@ impl ReplayStateCapture {
             .staged
             .iter()
             .map(|s| &s.buffer)
+            .chain(self.feature_staged.iter().map(|(_, s)| &s.buffer))
             .chain(self.history.iter().map(|s| &s.buffer));
         for buffer in buffers {
             let (mapped, failed) = (self.mapped.clone(), self.failed.clone());
@@ -228,7 +274,8 @@ impl ReplayStateCapture {
     /// Whether every palette is mapped.
     pub fn ready(&self) -> bool {
         self.mapping
-            && self.mapped.load(Ordering::Acquire) == self.staged.len() + self.history.len()
+            && self.mapped.load(Ordering::Acquire)
+                == self.staged.len() + self.feature_staged.len() + self.history.len()
     }
 
     /// Run the device's callbacks without waiting; whether it's ready.
@@ -273,6 +320,21 @@ impl ReplayStateCapture {
             s.buffer.unmap();
             index.push(entry);
         }
+        // Each feature's files, its copies one after another
+        let mut files: BTreeMap<(String, String), Vec<u8>> = BTreeMap::new();
+        for (feature, s) in self.feature_staged {
+            let data = s
+                .buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| format!("{feature}'s {}: {e}", s.file))?;
+            files
+                .entry((feature, s.file.clone()))
+                .or_default()
+                .extend_from_slice(&data);
+            drop(data);
+            s.buffer.unmap();
+        }
         let mut history = Vec::with_capacity(self.history.len());
         for s in self.history {
             let data = s
@@ -286,6 +348,13 @@ impl ReplayStateCapture {
         }
         let mut renderer = self.renderer;
         renderer.skinning = index.clone();
+        for ((feature, file), bytes) in files {
+            renderer
+                .feature_files
+                .entry(feature)
+                .or_default()
+                .put(&file, bytes);
+        }
         Ok((
             renderer,
             ReadPalettes {
@@ -303,11 +372,18 @@ impl ReplayStateCapture {
         Self {
             renderer,
             staged: Vec::new(),
+            feature_staged: Vec::new(),
             history: Vec::new(),
             mapped: Arc::new(AtomicUsize::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
             mapping: false,
         }
+    }
+
+    /// Keep a render feature's copies (#1744), to read back with the rest.
+    pub(crate) fn stage_feature(&mut self, feature: &str, staged: Vec<StagedFile>) {
+        self.feature_staged
+            .extend(staged.into_iter().map(|s| (feature.to_string(), s)));
     }
 
     /// Keep the styles' history (#1136): their states, written into
@@ -320,28 +396,6 @@ impl ReplayStateCapture {
     ) {
         self.renderer.style_history = states;
         self.history = staged;
-    }
-
-    /// Copy `source` into a staging buffer of its own in `encoder`, as
-    /// `entry`'s palette. A buffer made without `COPY_SRC` is skipped.
-    pub(crate) fn stage(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        entry: PaletteEntry,
-        source: &wgpu::Buffer,
-    ) {
-        if !source.usage().contains(wgpu::BufferUsages::COPY_SRC) {
-            return;
-        }
-        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
-            label: Some("Frame Capture Bones"),
-            size: source.size(),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
-        self.staged.push(Staged { entry, buffer });
     }
 }
 
@@ -384,7 +438,11 @@ pub struct WorldLineState {
     pub thickness: f32,
 }
 
-/// A host's sea tint over the `ocean` component's (`OceanTint`).
+/// A host's sea tint over the `ocean` component's, as a capture made
+/// before #1741 kept it ([`FrameInputsState::ocean_tint`]): the ocean
+/// package's feature reads it from such a capture
+/// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy)), and
+/// writes its own section since.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OceanTintState {
@@ -409,7 +467,17 @@ pub struct FrameInputsState {
     pub time: f64,
     pub dt: f32,
     pub look_time: Option<f64>,
+    /// The hosts' hold of what sways in the wind (`FrameInputs::sway_time`,
+    /// #1742). Left out when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sway_time: Option<f32>,
+    /// A capture's before #1742: the grass's clock, which held a host's hold
+    /// and woozy grass's sway alike. The grass package's feature reads it
+    /// from such a capture (`InputSection::Legacy`); written `None` since,
+    /// so a frame with no feature keeps its format.
     pub grass_time: Option<f32>,
+    /// A capture's before #1742: woozy grass's comb (the grass package's
+    /// legacy read, as `grass_time`). Written `None` since.
     pub grass_wooze: Option<WoozeDrawState>,
     pub shallow_wooze: Vec<WoozeDrawState>,
     /// The boil: `seed`, `amount`, `step`.
@@ -427,9 +495,15 @@ pub struct FrameInputsState {
     /// written false since, so a frame with no feature keeps its format.
     pub particles: bool,
     pub world_lines: Vec<WorldLineState>,
-    /// What bent the grass, each a position.
+    /// A capture's before #1742: what bent the grass, each a position (the
+    /// grass package's legacy read). Written empty since.
     pub grass_benders: Vec<[f32; 3]>,
-    /// Each `ocean_contact` hull's velocity given this frame, by name.
+    /// A capture's before #1741: each `ocean_contact` hull's velocity given
+    /// that frame, by name, and the host's tint over the sea. The ocean
+    /// package's feature reads them from such a capture
+    /// ([`InputSection::Legacy`](crate::feature::InputSection::Legacy));
+    /// written empty since (its `ocean` section holds them), so a frame
+    /// with no feature keeps its format.
     pub contact_velocities: BTreeMap<String, [f32; 3]>,
     pub ocean_tint: Option<OceanTintState>,
     /// The screen field the game filled (#859), each shape tagged by kind.
@@ -465,11 +539,9 @@ impl FrameInputsState {
             time: inputs.time,
             dt: inputs.dt,
             look_time: inputs.look_time,
-            grass_time: inputs.grass_time,
-            grass_wooze: inputs
-                .grass_wooze
-                .as_ref()
-                .map(|d| WoozeDrawState::of(None, d)),
+            sway_time: inputs.sway_time,
+            grass_time: None,
+            grass_wooze: None,
             shallow_wooze: inputs
                 .shallow_wooze
                 .iter()
@@ -493,25 +565,9 @@ impl FrameInputsState {
                     thickness: l.thickness,
                 })
                 .collect(),
-            grass_benders: inputs.grass_benders.iter().map(|b| b.position).collect(),
-            contact_velocities: inputs
-                .contact_velocities
-                .iter()
-                .map(|(id, v)| (name(*id), *v))
-                .collect(),
-            ocean_tint: inputs.ocean_tint.map(|t| OceanTintState {
-                amount: t.amount,
-                deep: t.deep,
-                shallow: t.shallow,
-                sss: t.sss,
-                foam: t.foam,
-                sky: t.sky,
-                ramp_steps: t.ramp_steps,
-                band_wobble: t.band_wobble,
-                pools: t.pools,
-                keep_light: t.keep_light,
-                below: t.below,
-            }),
+            grass_benders: Vec::new(),
+            contact_velocities: BTreeMap::new(),
+            ocean_tint: None,
             style_field: inputs.style_field.to_vec(),
             features: BTreeMap::new(),
             feature_files: BTreeMap::new(),
@@ -527,8 +583,6 @@ pub struct OwnedFrameInputs {
     pub state: FrameInputsState,
     pub shallow_wooze: Vec<(flint_core::EntityId, crate::ShallowWoozeDraw)>,
     pub world_lines: Vec<flint_core::world_line::WorldLine>,
-    pub grass_benders: Vec<crate::GrassEntityPosition>,
-    pub contact_velocities: Vec<(flint_core::EntityId, [f32; 3])>,
     /// Each render feature's input made again from its section (#1737),
     /// lent by [`inputs`](Self::inputs): empty unless made by
     /// [`SceneRenderer::replay_inputs`](crate::SceneRenderer::replay_inputs).
@@ -552,8 +606,7 @@ impl OwnedFrameInputs {
             time: s.time,
             dt: s.dt,
             look_time: s.look_time,
-            grass_time: s.grass_time,
-            grass_wooze: s.grass_wooze.as_ref().map(WoozeDrawState::draw),
+            sway_time: s.sway_time,
             shallow_wooze: &self.shallow_wooze,
             boil: flint_core::field_frame::BoilFrame {
                 seed: s.boil_seed,
@@ -567,24 +620,6 @@ impl OwnedFrameInputs {
                 aspect_ratio: s.view_2d_aspect_ratio,
             },
             world_lines: &self.world_lines,
-            grass_benders: &self.grass_benders,
-            contact_velocities: &self.contact_velocities,
-            ocean_tint: s
-                .ocean_tint
-                .as_ref()
-                .map(|t| crate::ocean_pipeline::OceanTint {
-                    amount: t.amount,
-                    deep: t.deep,
-                    shallow: t.shallow,
-                    sss: t.sss,
-                    foam: t.foam,
-                    sky: t.sky,
-                    ramp_steps: t.ramp_steps,
-                    band_wobble: t.band_wobble,
-                    pools: t.pools,
-                    keep_light: t.keep_light,
-                    below: t.below,
-                }),
             draw_controls: None,
             style_field: &s.style_field,
             features,
@@ -620,11 +655,6 @@ impl FrameInputsState {
             .iter()
             .filter_map(|d| Some((id(d.entity.as_deref()?)?, d.draw())))
             .collect();
-        let contact_velocities = self
-            .contact_velocities
-            .iter()
-            .filter_map(|(name, v)| Some((id(name)?, *v)))
-            .collect();
         OwnedFrameInputs {
             state: self.clone(),
             shallow_wooze,
@@ -638,15 +668,6 @@ impl FrameInputsState {
                     thickness: l.thickness,
                 })
                 .collect(),
-            grass_benders: self
-                .grass_benders
-                .iter()
-                .map(|&position| crate::GrassEntityPosition {
-                    position,
-                    _pad: 0.0,
-                })
-                .collect(),
-            contact_velocities,
             features: Vec::new(),
             unknown,
             notes: Vec::new(),
@@ -761,6 +782,20 @@ pub fn read_feature_files(
     inputs: &mut ReplayInputs,
 ) -> Vec<String> {
     let mut said = Vec::new();
+    // The features' renderer state's files (#1744), whatever the inputs
+    for (feature, files) in inputs.renderer.feature_files.iter_mut() {
+        let names: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
+        for name in names {
+            if !crate::feature::InputFiles::plain(&name) {
+                said.push(format!("replay/{feature}/{name}: not a plain file name"));
+                continue;
+            }
+            match flint_core::vfs::read(replay_dir.join(feature).join(&name)) {
+                Ok(bytes) => files.put(&name, bytes),
+                Err(e) => said.push(format!("replay/{feature}/{name}: {e}")),
+            }
+        }
+    }
     let state = &mut inputs.frame;
     if state.features.is_empty() {
         let core = [
@@ -812,7 +847,8 @@ impl ReplayInputs {
 /// What a replay of this frame draws fresh rather than as captured
 /// (ADR 0126 decision 4's list), a line each: the manifest's
 /// `replay.fresh_only`, and the reason a replay names when its image
-/// differs.
+/// differs. The core's own lines come first, then each feature's
+/// ([`RenderFeature::fresh_only`](crate::feature::RenderFeature::fresh_only)).
 pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<String> {
     let mut out = Vec::new();
     let config = renderer.effective_post_process_config();
@@ -825,6 +861,12 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
         if !style.reveal.is_empty() {
             out.push(format!("{name}: its reveal region (recorded as text only)"));
         }
+    }
+    // The meter's adapted exposure stays on the GPU (#1891): a replay
+    // meters its frame afresh, settled, where the capture may have been
+    // part of the way through adapting
+    if config.auto_exposure {
+        out.push("auto exposure: metered afresh and settled at once".to_string());
     }
     let runtime: Vec<String> = world
         .entities_with_component(flint_core::components::MODEL)
@@ -841,15 +883,9 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
     if !runtime.is_empty() {
         out.push(format!("runtime meshes: {}", runtime.join(", ")));
     }
-    if renderer.grass_config().is_some() {
-        out.push("grass: mask repaints since load (update_grass_mask)".into());
-    }
-    if !world
-        .entities_with_component(flint_core::components::TERRAIN)
-        .is_empty()
-    {
-        out.push("terrain: runtime edits since load".into());
-    }
+    // A package's share it says itself (#1882): grass's mask repaints, the
+    // terrain's runtime edits
+    out.extend(renderer.features_fresh_only(world));
     out
 }
 

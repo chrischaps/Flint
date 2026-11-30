@@ -58,6 +58,7 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::Own,
     styled: false,
     selectable: false,
+    wooze: false,
     wireframe: Lines::None,
 }];
 
@@ -196,6 +197,7 @@ impl RenderFeature for ParticlesFeature {
                     bounds: None,
                     // Instanced quads, two triangles each
                     triangles: d.instance_count * 2,
+                    soft_edge: false,
                     lod: None,
                 },
             );
@@ -238,6 +240,24 @@ impl RenderFeature for ParticlesFeature {
     fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
+
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    fn draws_at(&self, _: Place) -> bool {
+        false
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
 
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
@@ -283,11 +303,22 @@ impl RenderFeature for ParticlesFeature {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
 
     fn capture_input(
         &self,

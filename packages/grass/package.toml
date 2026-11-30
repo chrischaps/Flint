@@ -1,0 +1,57 @@
+# Grass (ADR 0089, 0092, 0142; a package since #1742, epic #1734, ADR 0141
+# section 14): compute grass, tufts of blades scattered for each camera over
+# a ground, culled to its view and drawn indirect, thinned by distance, bent
+# where the player stands. A standard package: on unless a game writes
+# `grass = false`, and then the game links no grass pipeline.
+#
+# Its crate is in this folder: crates/flint-grass. Its `render` part
+# (`flint_grass::render::GrassFeature`) is the renderer's grass feature: the
+# compute and draw pipelines, both shaders, the ground it grows on (a
+# `grass_ground`'s mask, read at the scene's bind) and its input. Its
+# `player` part registers it for every host's renderer (the command line's
+# points copy it from there), with the subsystem (the benders, a terrain's
+# live `grass.*`) and the F3 Grass panel at the kernel's `ScenePanels`
+# point. The settings, `GrassConfig` (its keys and presets), are this
+# crate's with no feature on (#1863).
+
+[package]
+name = "grass"
+version = "0.1.0"
+tier = "standard"
+summary = "Compute grass: tufts scattered for each camera over a ground, drawn indirect, bent and swaying"
+engine = "^0.1"
+
+[build]
+features = ["grass"]
+
+[rust]
+player = "flint-grass"
+
+# With the terrain package listed too (ADR 0137 decision 9): a terrain's
+# grass, grown on the ground its binder made (a ground grower), and its
+# `grass.*` read again each frame and listed as live. The launchers turn the
+# feature on when a game lists both. Its schema half is
+# `schemas/with/terrain/` (#1863): the `grass.*` fields of the terrain's
+# component, which a project reads only when it has both packages.
+[with.terrain]
+features = ["flint-grass/terrain"]
+
+# With the living package listed too: woozy grass (`grass.wooze`, #252),
+# swaying on the wooze field's clock and combed each beat, from the beat
+# living lends where the viewer stands.
+[with.living]
+features = ["flint-grass/living"]
+
+[provides]
+crates = ["flint-grass"]
+components = ["grass_ground"]
+# A terrain's grass (#1896): the `grass.*` keys of the terrain package's
+# component are the grass's to read (its ground grower), so a scene that
+# writes one uses grass. `flint package used` names grass for it, and
+# `flint check` says `unlisted-package` when [packages] leaves grass out.
+fields = ["terrain.grass.*"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with a `grass_ground` hears once that it `does`.
+[without]
+does = "grow no grass"

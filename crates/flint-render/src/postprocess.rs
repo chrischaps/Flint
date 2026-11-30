@@ -29,6 +29,7 @@ pub const TEAR_MASK_WGSL: &str = include_str!("tear_mask.wgsl");
 /// the fog veil's path (#513) folded out.
 pub const COMPOSITE_WGSL: &str = concat!(
     "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = false;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -40,6 +41,26 @@ pub const COMPOSITE_WGSL: &str = concat!(
 /// draw from code that never names it.
 pub const COMPOSITE_VEILED_WGSL: &str = concat!(
     "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = false;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// The composite for a window presenting HDR (#1356): the same source
+/// with the HDR tone curve folded in, into the window's float stage.
+pub const COMPOSITE_HDR_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = true;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// [`COMPOSITE_HDR_WGSL`] for a frame with the fog veil (#513).
+pub const COMPOSITE_HDR_VEILED_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = true;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -267,14 +288,18 @@ pub struct PostProcessUniforms {
     // The post time film grain reads (must mirror composite_shader.wgsl;
     // the render modes that shared the row are styles since #746)
     pub post_time: f32,
-    pub _pad_time: [f32; 3],
+    /// HDR output (#1356; the former `_pad_time` row): headroom, knee x,
+    /// knee slope ([`crate::HdrTone`]). Zeros unless the HDR composite runs.
+    pub hdr_tone: [f32; 3],
     // Color grade (ADR 0050) — three appended 16-byte rows; grade_enabled is
     // CPU-computed (see PostProcessConfig::grade_active) so the neutral path
     // never relies on pow(x, 1.0) float identity.
     pub grade_lift: [f32; 3],
     pub grade_enabled: f32,
     pub grade_gamma: [f32; 3],
-    pub _pad3: f32,
+    /// 1 multiplies by the meter's adapted exposure instead of `exposure`
+    /// (#1891; the former `_pad3`)
+    pub auto_exposure: f32,
     pub grade_gain: [f32; 3],
     pub _pad4: f32,
     // Aerial tint and height fog density (ADR 0101) — two appended rows.
@@ -603,6 +628,10 @@ pub struct PostProcessResources {
     pub fog_veil: Option<FogVeilTargets>,
     /// The chain's bind groups, kept until a resize replaces it (#139).
     pub binds: crate::bind_cache::BindCache,
+    /// The auto exposure meter's buffers (#1891), made the first frame
+    /// that meters, and when it next settles at once.
+    pub(crate) exposure: std::sync::OnceLock<crate::auto_exposure::ExposureTargets>,
+    pub(crate) exposure_settle: crate::auto_exposure::Settle,
 }
 
 /// A single level in the bloom mip chain.
@@ -623,6 +652,12 @@ pub struct PostProcessPipeline {
     /// The composite that reads the fog veil (#513), made the first frame
     /// that draws one.
     composite_veiled: std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>,
+    /// The HDR composites (#1356), plain and veiled, made the first frame
+    /// a window presenting HDR draws one.
+    composite_hdr: [std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>; 2],
+    /// The curve the HDR composite tonemaps with; `None` (every host but a
+    /// window presenting HDR) draws the SDR composite.
+    hdr_tone: Option<crate::HdrTone>,
     composite_pipeline_layout: wgpu::PipelineLayout,
     pub composite_uniform_bgl: wgpu::BindGroupLayout,
     pub composite_scene_bgl: wgpu::BindGroupLayout,
@@ -679,6 +714,12 @@ pub struct PostProcessPipeline {
     pub surface_format: wgpu::TextureFormat,
     // FXAA pipeline — only created when enabled (ADR 0050)
     pub fxaa: Option<FxaaPipeline>,
+    /// The auto exposure meter's pipelines (#1891), built the first frame
+    /// that meters.
+    auto_exposure: std::sync::OnceLock<std::sync::Arc<crate::auto_exposure::ExposurePipelines>>,
+    /// What the composite binds as the meter's state when nothing meters:
+    /// never read, since the composite then takes `exposure`.
+    exposure_unit: wgpu::Buffer,
 }
 
 impl PostProcessPipeline {
@@ -710,17 +751,36 @@ impl PostProcessPipeline {
         let composite_uniform_bgl =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Composite Uniform BGL"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    // The auto exposure meter's state (#1891)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             });
+        let exposure_unit = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Composite Exposure Stand-in"),
+            size: std::mem::size_of::<crate::auto_exposure::ExposureState>() as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
 
         // Group 1: HDR scene texture + sampler
         let composite_scene_bgl =
@@ -1707,6 +1767,8 @@ impl PostProcessPipeline {
         Self {
             composite_pipeline,
             composite_veiled: std::sync::OnceLock::new(),
+            composite_hdr: Default::default(),
+            hdr_tone: None,
             composite_pipeline_layout,
             composite_uniform_bgl,
             composite_scene_bgl,
@@ -1750,6 +1812,8 @@ impl PostProcessPipeline {
             surface_format,
             // FXAA is created on demand via ensure_fxaa_resources (ADR 0050)
             fxaa: None,
+            auto_exposure: std::sync::OnceLock::new(),
+            exposure_unit,
         }
     }
 
@@ -2306,6 +2370,9 @@ impl PostProcessPipeline {
         ground_fog: Option<&crate::ground_fog::GroundFogGpu>,
         scene: &crate::stylize::StyleInput<'_>,
         fog_veil: Option<&FogVeilTargets>,
+        // The auto exposure meter's state, when this frame metered (#1891):
+        // then it multiplies by the adapted exposure, else by `exposure`
+        exposure: Option<&wgpu::Buffer>,
         timer: Option<&mut crate::gpu_timer::GpuTimer>,
         // Draws in its one scope: 1, 0 skipped, or a pass knob's repeat
         // (#1317)
@@ -2445,7 +2512,7 @@ impl PostProcessPipeline {
             dof_focus_range: config.dof_focus_range.max(0.001),
             dither_style: config.dither_style as f32,
             post_time: time,
-            _pad_time: [0.0; 3],
+            hdr_tone: self.hdr_tone.map_or([0.0; 3], |t| t.uniforms()),
             grade_lift: config.grade_lift,
             grade_enabled: if effects_on && config.grade_active() {
                 1.0
@@ -2453,7 +2520,7 @@ impl PostProcessPipeline {
                 0.0
             },
             grade_gamma: config.grade_gamma,
-            _pad3: 0.0,
+            auto_exposure: if exposure.is_some() { 1.0 } else { 0.0 },
             grade_gain: config.grade_gain,
             _pad4: 0.0,
             fog_tint_color: config.fog_tint_color,
@@ -2484,16 +2551,29 @@ impl PostProcessPipeline {
             bytemuck::cast_slice(&[uniforms]),
         );
 
-        let uniform_bg = resources.binds.get("composite uniform", 0, || {
-            device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Composite Uniform BG"),
-                layout: &self.composite_uniform_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.composite_uniform_buffer.as_entire_binding(),
-                }],
-            })
-        });
+        // The meter's state, or a stand-in the composite never reads
+        let exposure_state = exposure.unwrap_or(&self.exposure_unit);
+        let uniform_bg = resources.binds.get_bound(
+            "composite uniform",
+            u64::from(exposure.is_some()),
+            &[crate::bind_cache::Bound::Buffer(exposure_state)],
+            || {
+                device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Composite Uniform BG"),
+                    layout: &self.composite_uniform_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.composite_uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: exposure_state.as_entire_binding(),
+                        },
+                    ],
+                })
+            },
+        );
 
         // The scene: the HDR buffer, or the HDR styles' result (#262)
         let scene_view = scene.view;
@@ -2542,9 +2622,10 @@ impl PostProcessPipeline {
 
         let mut timer = timer;
         let scope = crate::gpu_labels::begin(timer.as_deref_mut(), encoder, "Composite");
-        let pipeline = match fog_veil {
-            Some(_) => self.composite_veiled(device),
-            None => &self.composite_pipeline,
+        let pipeline = match (fog_veil, self.hdr_tone) {
+            (_, Some(_)) => self.composite_hdr(device, fog_veil.is_some()),
+            (Some(_), None) => self.composite_veiled(device),
+            (None, None) => &self.composite_pipeline,
         };
         for _ in 0..times {
             fullscreen_pass(
@@ -2561,6 +2642,44 @@ impl PostProcessPipeline {
 }
 
 impl PostProcessPipeline {
+    /// Record the auto exposure meter for this frame over `scene` (#1891),
+    /// building its pipelines and `resources`' buffers the first time, and
+    /// return the state the composite reads. `dt` is the frame's step;
+    /// `settle` lands on the metered exposure at once.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn meter_exposure<'r>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &'r PostProcessResources,
+        scene: &wgpu::TextureView,
+        config: &PostProcessConfig,
+        dt: f32,
+        settle: bool,
+    ) -> &'r wgpu::Buffer {
+        let pipelines = self
+            .auto_exposure
+            .get_or_init(|| crate::auto_exposure::ExposurePipelines::new(device));
+        let targets = resources
+            .exposure
+            .get_or_init(|| crate::auto_exposure::ExposureTargets::new(device));
+        crate::auto_exposure::encode(
+            device,
+            queue,
+            encoder,
+            pipelines,
+            targets,
+            &resources.binds,
+            scene,
+            (resources.width, resources.height),
+            &crate::auto_exposure::Metering::of(config),
+            dt,
+            settle,
+        );
+        &targets.state
+    }
+
     /// The composite that reads the fog veil (#513), built the first time.
     fn composite_veiled(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
         self.composite_veiled.get_or_init(|| {
@@ -2583,6 +2702,53 @@ impl PostProcessPipeline {
                     )
                 },
             )
+        })
+    }
+}
+
+impl PostProcessPipeline {
+    /// The curve the composite tonemaps HDR with (#1356), or `None` for the
+    /// SDR composite. Set by a window presenting HDR, whose stage is
+    /// [`crate::hdr_output::STAGE_FORMAT`].
+    pub fn set_hdr_tone(&mut self, tone: Option<crate::HdrTone>) {
+        self.hdr_tone = tone;
+    }
+
+    /// The curve [`Self::set_hdr_tone`] set.
+    pub fn hdr_tone(&self) -> Option<crate::HdrTone> {
+        self.hdr_tone
+    }
+
+    /// An HDR composite (#1356), plain or veiled, built the first time.
+    fn composite_hdr(&self, device: &wgpu::Device, veiled: bool) -> &wgpu::RenderPipeline {
+        // DXC reads a module's label as its file name: no colon in it
+        let (key, label, source) = if veiled {
+            (
+                "post: composite_hdr_veiled",
+                "Composite Shader (HDR, fog veil)",
+                COMPOSITE_HDR_VEILED_WGSL,
+            )
+        } else {
+            (
+                "post: composite_hdr",
+                "Composite Shader (HDR)",
+                COMPOSITE_HDR_WGSL,
+            )
+        };
+        self.composite_hdr[usize::from(veiled)].get_or_init(|| {
+            crate::pipeline_cache::shared(device, key, self.surface_format, || {
+                let module = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                composite_pipeline(
+                    device,
+                    label,
+                    &module,
+                    &self.composite_pipeline_layout,
+                    self.surface_format,
+                )
+            })
         })
     }
 }
@@ -2860,6 +3026,8 @@ impl PostProcessResources {
             fxaa: None,
             fog_veil: None,
             binds: Default::default(),
+            exposure: std::sync::OnceLock::new(),
+            exposure_settle: Default::default(),
         }
     }
 }

@@ -1,23 +1,27 @@
 //! Sounds a caller keeps a key for (#699): a script's `play_sound` handle,
-//! which `stop_sound` and `set_sound_volume` name later.
+//! which `stop_sound`, `set_sound_volume` and `set_sound_pitch` name later.
 //!
 //! The engine holds each one's handle until it ends, so the caller holds
 //! only a number. A sound on a bus is a [`Keyed`]; a placed one is a
 //! [`OneShot`](super::OneShot) with its key, steered with the rest. The
 //! same calls reach kira here and the worklet's mixer (`VoiceStop`,
-//! `VoiceVolume`) through [`SoundHandle`].
+//! `VoiceVolume`, `VoiceRate`) through [`SoundHandle`].
 
 use super::{amplitude_to_db, AudioEngine, Bus};
 use crate::handle::SoundHandle;
 use crate::pan::Falloff;
 use flint_core::{Result, Vec3};
-use kira::{Easing, Tween};
+use kira::{Easing, PlaybackRate, Tween};
 use std::time::Duration;
 use web_time::Instant;
 
 /// The shortest fade a stop or a volume change takes, so a cut never
 /// clicks.
 pub const MIN_FADE: Duration = Duration::from_millis(10);
+
+/// The playback rates [`set_keyed_pitch`](AudioEngine::set_keyed_pitch)
+/// takes, four octaves either way of the sound as recorded (#1899).
+pub const PITCH_RANGE: std::ops::RangeInclusive<f64> = (1.0 / 16.0)..=16.0;
 
 /// How a keyed sound plays: its volume (0..1), pitch multiplier, whether it
 /// loops until stopped, and its bus.
@@ -50,6 +54,8 @@ pub(crate) struct Keyed {
     /// When a remote one has played out, or will have faded once stopped:
     /// the worklet reports no voice it isn't asked to watch.
     ends_at: Option<Instant>,
+    /// Its playback rate over time, which moves `ends_at` (#1899).
+    pace: Pace,
     looping: bool,
     stopped: bool,
 }
@@ -96,6 +102,100 @@ impl Ramp {
     }
 }
 
+/// A sound's playback rate over time (#1899): `from` at `start`, gliding
+/// to `to` over `secs` and held there, as kira's linear tween moves it.
+/// It says how much of a sound plays in a while, so a remote one-shot's end
+/// moves with a change of pitch: the worklet doesn't report one-shots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pace {
+    from: f64,
+    to: f64,
+    start: Instant,
+    secs: f64,
+}
+
+impl Pace {
+    /// One rate from `now` on.
+    pub(crate) fn steady(rate: f64, now: Instant) -> Self {
+        Self::glide(rate, rate, now, Duration::ZERO)
+    }
+
+    /// From `from` at `now` to `to` over `fade`. The rates are the ones
+    /// [`play_ends`](super::backend::MixerBackend::play_ends) divides by.
+    pub(crate) fn glide(from: f64, to: f64, now: Instant, fade: Duration) -> Self {
+        Self {
+            from: from.abs().max(1e-3),
+            to: to.abs().max(1e-3),
+            start: now,
+            secs: fade.as_secs_f64(),
+        }
+    }
+
+    fn since_start(&self, t: Instant) -> f64 {
+        t.saturating_duration_since(self.start).as_secs_f64()
+    }
+
+    /// The rate at `t`.
+    pub(crate) fn at(&self, t: Instant) -> f64 {
+        let x = self.since_start(t);
+        if x >= self.secs {
+            self.to
+        } else {
+            self.from + (self.to - self.from) * x / self.secs
+        }
+    }
+
+    /// Seconds of the sound played from `start` to `x` seconds after it.
+    fn played_by(&self, x: f64) -> f64 {
+        let f = self.secs;
+        if x <= f && f > 0.0 {
+            self.from * x + (self.to - self.from) * x * x / (2.0 * f)
+        } else {
+            (self.from + self.to) * f / 2.0 + self.to * (x - f)
+        }
+    }
+
+    /// Seconds of the sound played between `a` and `b`.
+    pub(crate) fn played(&self, a: Instant, b: Instant) -> f64 {
+        (self.played_by(self.since_start(b)) - self.played_by(self.since_start(a))).max(0.0)
+    }
+
+    /// When `sound_secs` more of the sound will have played, from `a`.
+    pub(crate) fn until(&self, a: Instant, sound_secs: f64) -> Instant {
+        let target = self.played_by(self.since_start(a)) + sound_secs.max(0.0);
+        let f = self.secs;
+        let glided = (self.from + self.to) * f / 2.0;
+        let x = if f > 0.0 && target <= glided {
+            // from*x + k*x^2 = target, k = (to - from) / 2f
+            let k = (self.to - self.from) / (2.0 * f);
+            if k.abs() < 1e-12 {
+                target / self.from
+            } else {
+                (-self.from + (self.from * self.from + 4.0 * k * target).max(0.0).sqrt())
+                    / (2.0 * k)
+            }
+        } else {
+            f + (target - glided) / self.to
+        };
+        self.start + Duration::from_secs_f64(x.max(0.0))
+    }
+}
+
+/// A playing sound's new rate: its pace from `now`, and where a remote
+/// one-shot's end moves to (#1899). `None` stays `None`: a loop, or a sound
+/// the mixer here reports itself.
+pub(crate) fn repace(
+    pace: Pace,
+    ends_at: Option<Instant>,
+    to: f64,
+    fade: Duration,
+    now: Instant,
+) -> (Pace, Option<Instant>) {
+    let next = Pace::glide(pace.at(now), to, now, fade);
+    let ends_at = ends_at.map(|end| next.until(now, pace.played(now, end)));
+    (next, ends_at)
+}
+
 fn tween(fade: Duration) -> Tween {
     Tween {
         duration: fade.max(MIN_FADE),
@@ -127,6 +227,7 @@ impl AudioEngine {
             bus: play.bus,
             handle,
             ends_at,
+            pace: Pace::steady(play.pitch, now),
             looping: play.looping,
             stopped: false,
         });
@@ -232,6 +333,36 @@ impl AudioEngine {
         false
     }
 
+    /// Glide the sound playing under `key` to `pitch`, a playback-rate
+    /// multiplier as [`KeyedPlay::pitch`] is, over `fade` (at least
+    /// [`MIN_FADE`]), held to [`PITCH_RANGE`] (#1899). A remote one-shot's
+    /// end moves with it, so [`is_keyed_playing`](Self::is_keyed_playing)
+    /// stays true for as long as it plays. Whether one was playing.
+    pub fn set_keyed_pitch(&mut self, key: u64, pitch: f64, fade: Duration) -> bool {
+        let pitch = if pitch.is_finite() {
+            pitch.clamp(*PITCH_RANGE.start(), *PITCH_RANGE.end())
+        } else {
+            1.0
+        };
+        let fade = fade.max(MIN_FADE);
+        let now = Instant::now();
+        let (handle, pace, ends_at) =
+            if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
+                (&mut k.handle, &mut k.pace, &mut k.ends_at)
+            } else if let Some(o) = self
+                .oneshots
+                .iter_mut()
+                .find(|o| o.key == Some(key) && !o.stolen)
+            {
+                (&mut o.handle, &mut o.pace, &mut o.ends_at)
+            } else {
+                return false;
+            };
+        handle.set_playback_rate(PlaybackRate(pitch), tween(fade));
+        (*pace, *ends_at) = repace(*pace, *ends_at, pitch, fade, now);
+        true
+    }
+
     /// Whether a sound is playing under `key`: started, not stopped, not
     /// yet ended (a remote one by its length, which the worklet doesn't
     /// report).
@@ -305,6 +436,31 @@ mod tests {
             }
             peak
         }
+
+        /// Deliver what the engine wrote, render `quanta` blocks, and the
+        /// left channel's pitch over the last `measured` of them, in Hz,
+        /// from its rising zero crossings.
+        fn pitch(&mut self, quanta: usize, measured: usize) -> f64 {
+            let out = self.link.take();
+            for l in &out.loads {
+                self.mixer
+                    .load_sound(l.id, l.sample_rate, l.channels, &l.samples);
+            }
+            self.mixer.apply(&out.batch);
+            let mut left = Vec::new();
+            for q in 0..quanta {
+                // Planar: the left channel's 128 frames, then the right's
+                let block = self.mixer.render(128);
+                if q >= quanta - measured {
+                    left.extend_from_slice(&block[..128]);
+                }
+            }
+            let rises: Vec<usize> = (1..left.len())
+                .filter(|&i| left[i - 1] < 0.0 && left[i] >= 0.0)
+                .collect();
+            let (first, last) = (rises[0], *rises.last().unwrap());
+            (rises.len() - 1) as f64 * 48_000.0 / (last - first) as f64
+        }
     }
 
     fn remote_engine() -> (AudioEngine, Worklet) {
@@ -325,6 +481,111 @@ mod tests {
         looping: true,
         bus: Bus::SFX,
     };
+
+    /// `tone()`'s pitch: 0.0627 radians a sample at 44.1 kHz.
+    const TONE_HZ: f64 = 0.0627 * 44_100.0 / std::f64::consts::TAU;
+
+    /// #1899 through the web's mixer: a loop set to pitch 2 sounds an octave
+    /// up, and a glide back down passes through the pitches between.
+    #[test]
+    fn a_keyed_loop_changes_pitch_in_the_worklet() {
+        let (mut engine, mut w) = remote_engine();
+        engine.play_keyed(1, "hum", LOOP).unwrap();
+        let as_recorded = w.pitch(60, 40);
+        assert!(
+            (as_recorded / TONE_HZ - 1.0).abs() < 0.03,
+            "{as_recorded} Hz, not {TONE_HZ}"
+        );
+
+        assert!(engine.set_keyed_pitch(1, 2.0, Duration::ZERO));
+        let octave = w.pitch(60, 40) / as_recorded;
+        assert!((octave - 2.0).abs() < 0.05, "an octave up: x{octave}");
+
+        // Back to 1 over half a second: a quarter in, about halfway there.
+        // 94 quanta of 128 frames at 48 kHz is 0.25 s.
+        assert!(engine.set_keyed_pitch(1, 1.0, Duration::from_millis(500)));
+        let midway = w.pitch(94 + 5, 10) / as_recorded;
+        assert!((1.35..1.65).contains(&midway), "gliding: x{midway}");
+        let landed = w.pitch(120, 40) / as_recorded;
+        assert!((landed - 1.0).abs() < 0.03, "landed: x{landed}");
+
+        // Held to its range; an unknown key does nothing.
+        assert!(engine.set_keyed_pitch(1, 1000.0, Duration::ZERO));
+        let top = w.pitch(60, 40) / as_recorded;
+        assert!((top - 16.0).abs() < 0.8, "held to 16: x{top}");
+        assert!(!engine.set_keyed_pitch(99, 2.0, Duration::ZERO));
+        assert_eq!(w.mixer.errors, 0);
+    }
+
+    /// #1899: a remote one-shot pitched up mid-play ends sooner, by its
+    /// rate, on a bus and placed alike, so `is_keyed_playing` says false
+    /// when it has played out and not a second later.
+    #[test]
+    fn a_one_shot_pitched_up_ends_sooner() {
+        let (mut engine, _w) = remote_engine();
+        engine.play_keyed(1, "hum", KeyedPlay::default()).unwrap();
+        let near = Vec3::new(0.0, 0.0, -0.5);
+        engine
+            .play_keyed_at(2, "hum", near, (1.0, 25.0), 2.0, KeyedPlay::default())
+            .unwrap();
+        let now = Instant::now();
+        let left = |e: &AudioEngine, key: u64| -> f64 {
+            let end = e
+                .keyed
+                .iter()
+                .find(|k| k.key == key)
+                .map(|k| k.ends_at)
+                .or_else(|| {
+                    e.oneshots
+                        .iter()
+                        .find(|o| o.key == Some(key))
+                        .map(|o| o.ends_at)
+                })
+                .flatten()
+                .expect("a remote one-shot's end");
+            end.saturating_duration_since(now).as_secs_f64()
+        };
+        // A second of tone at 44.1 kHz
+        assert!((left(&engine, 1) - 1.0).abs() < 0.02);
+        assert!((left(&engine, 2) - 1.0).abs() < 0.02);
+        assert!(engine.set_keyed_pitch(1, 2.0, Duration::ZERO));
+        assert!(engine.set_keyed_pitch(2, 4.0, Duration::ZERO));
+        // MIN_FADE's glide plays a few ms more slowly first
+        let (on_bus, placed) = (left(&engine, 1), left(&engine, 2));
+        assert!((0.49..0.52).contains(&on_bus), "half: {on_bus}");
+        assert!((0.24..0.27).contains(&placed), "a quarter: {placed}");
+    }
+
+    /// The pace's arithmetic: a glide from 1 to 3 over a second plays two
+    /// seconds of the sound, and the rest at 3.
+    #[test]
+    fn a_pace_says_how_much_plays() {
+        let t0 = Instant::now();
+        let secs = Duration::from_secs_f64;
+        let p = Pace::glide(1.0, 3.0, t0, secs(1.0));
+        assert!((p.at(t0 + secs(0.5)) - 2.0).abs() < 1e-9);
+        assert!((p.played(t0, t0 + secs(1.0)) - 2.0).abs() < 1e-9);
+        assert!((p.played(t0, t0 + secs(2.0)) - 5.0).abs() < 1e-9);
+        let close = |a: Instant, b: Instant| (a.max(b) - a.min(b)) < Duration::from_micros(5);
+        assert!(close(p.until(t0, 2.0), t0 + secs(1.0)));
+        assert!(close(p.until(t0, 4.0), t0 + secs(1.0 + 2.0 / 3.0)));
+        // Within the glide: 1.5 s of sound by x where x + x^2 = 1.5
+        let x = (-1.0 + (1.0f64 + 6.0).sqrt()) / 2.0;
+        assert!(close(p.until(t0, 1.5), t0 + secs(x)));
+        // Down: 3 to 1, the same sound in the same time
+        let d = Pace::glide(3.0, 1.0, t0, secs(1.0));
+        assert!(close(d.until(t0, 2.0), t0 + secs(1.0)));
+        // And a repace keeps what's left of the sound: 0.8 s at 1, then 2
+        let s = Pace::steady(1.0, t0);
+        let (next, end) = repace(s, Some(t0 + secs(1.0)), 2.0, Duration::ZERO, t0 + secs(0.2));
+        assert!((next.at(t0 + secs(0.3)) - 2.0).abs() < 1e-9);
+        assert!(close(end.unwrap(), t0 + secs(0.6)));
+        assert_eq!(
+            repace(s, None, 2.0, Duration::ZERO, t0).1,
+            None,
+            "a loop has no end"
+        );
+    }
 
     /// #699 through the web's mixer: what a script starts, it can stop,
     /// fade and stop by name, and the worklet goes quiet.

@@ -11,8 +11,8 @@ mod layout;
 
 use crate::widgets::{band_legend, hitch_counters, FrameGraph};
 use crate::{
-    CameraDebugPanel, CameraPanelConfig, ComponentPanel, GrassDebugPanel, OceanDebugPanel,
-    OceanPanelConfig, RenderDebugPanel, StylesDebugPanel, RENDER_DEBUG_PANEL,
+    CameraDebugPanel, CameraPanelConfig, ComponentPanel, OceanDebugPanel, OceanPanelConfig,
+    RenderDebugPanel, StylesDebugPanel, RENDER_DEBUG_PANEL,
 };
 use flint_core::world_line::WorldLine;
 use flint_package::hud::{Cards, DebugHud, GraphView, HudScene, HudUi, Toggle, WorldView};
@@ -51,19 +51,10 @@ pub struct Hud {
 
 impl DebugHud for Hud {
     fn scene_panels(&mut self, panels: &mut DebugPanels, mut scene: HudScene) {
-        // The last scene's go (grass, ocean, particles, styles...);
+        // The last scene's go (ocean, particles, styles, the packages'...);
         // Rendering & Effects (F4) and the game's own belong to the player
         // and are kept, open or closed as they were (#268)
         panels.retain(|p| p.outlives_scene());
-        if let Some(grass) = scene.grass.take() {
-            let panel = GrassDebugPanel::new(
-                grass.config,
-                std::path::PathBuf::from(scene.scene_path),
-                grass.entity,
-            )
-            .with_component(grass.component);
-            panels.push(Box::new(panel));
-        }
         panels.extend(ocean_panel(&scene));
         // A game's controllers, from their schemas (#744)
         component_panels(panels, &scene);
@@ -181,7 +172,7 @@ impl DebugHud for Hud {
             let Some(id) = view.world.get_id(ocean_panel.entity_name()) else {
                 continue;
             };
-            let ocean = view.world.view(id, flint_geometry::components::OCEAN);
+            let ocean = view.world.view(id, crate::OCEAN);
             if !ocean.exists() {
                 continue;
             }
@@ -222,12 +213,9 @@ impl DebugHud for Hud {
 /// The ocean tuning panel, if the scene has an `ocean` component.
 fn ocean_panel(scene: &HudScene) -> Option<Box<dyn DebugPanel>> {
     let world = scene.world;
-    let &id = world
-        .entities_with_component(flint_geometry::components::OCEAN)
-        .iter()
-        .next()?;
+    let &id = world.entities_with_component(crate::OCEAN).iter().next()?;
     let name = world.get_name(id)?.to_string();
-    let ocean = world.view(id, flint_geometry::components::OCEAN);
+    let ocean = world.view(id, crate::OCEAN);
     if !ocean.exists() {
         return None;
     }

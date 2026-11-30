@@ -79,20 +79,25 @@ impl Layers {
         games.sort();
         assert!(!games.is_empty(), "no game kept in the checkout");
         stacks.extend(games.iter().filter_map(|g| manifest_stack(g)));
-        // An engine schema directory brings its packages' after it, as the
-        // resolver loads them (#1332)
+        // An engine schema directory brings its packages' after it, and
+        // their parts with each other (#1863), as the resolver loads them
+        // (#1332)
         for stack in &mut stacks {
             *stack = stack
                 .iter()
                 .flat_map(|layer| {
-                    let engine = Path::new(layer).parent().unwrap_or(Path::new(""));
-                    let packages = flint_core::project::package_schema_dirs(&root.join(layer))
+                    // What the layer brings: the resolver's list less the
+                    // layer itself, which stays as the manifest spells it
+                    let brought = flint_core::project::host_schema_dirs(&[root.join(layer)], None)
+                        .dirs
                         .into_iter()
-                        .map(move |(name, _)| {
-                            let dir = engine.join("packages").join(name).join("schemas");
+                        .skip(1)
+                        .map(|dir| {
+                            let dir = dir.strip_prefix(&root).unwrap_or(&dir).to_path_buf();
                             normalize(&dir.to_string_lossy().replace('\\', "/"))
-                        });
-                    std::iter::once(layer.clone()).chain(packages)
+                        })
+                        .collect::<Vec<_>>();
+                    std::iter::once(layer.clone()).chain(brought)
                 })
                 .collect();
         }
@@ -181,6 +186,20 @@ fn toml_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The `.toml` files directly in `dir`, in name order; none when it isn't
+/// there.
+fn toml_files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    files.sort();
+    files
+}
+
 fn shown(path: &Path, root: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -236,6 +255,26 @@ fn problems(root: &Path, roots: &[&str], stacks: &[&[&str]]) -> Vec<String> {
             match kind {
                 Kind::Component | Kind::Archetype | Kind::Table => {
                     let mut registry = SchemaRegistry::new();
+                    // A package's part with another (#1863) extends the
+                    // other's items, which the resolver always loads first:
+                    // so does this, the other's own files alone
+                    let layer = parent.parent().unwrap();
+                    if let Some((_, other)) = flint_core::project::with_part_named_by(layer) {
+                        let theirs = layer
+                            .ancestors()
+                            .nth(4)
+                            .unwrap()
+                            .join(&other)
+                            .join(flint_core::project::PACKAGE_SCHEMAS_DIR)
+                            .join(parent.file_name().unwrap());
+                        for file in toml_files_in(&theirs) {
+                            let _ = match kind {
+                                Kind::Component => registry.load_component_file(&file),
+                                Kind::Archetype => registry.load_archetype_file(&file),
+                                _ => registry.load_table_file(&file),
+                            };
+                        }
+                    }
                     let loaded = match kind {
                         Kind::Component => registry.load_component_file(&file),
                         Kind::Archetype => registry.load_archetype_file(&file),
@@ -518,11 +557,24 @@ fn a_constraint_asking_an_archetype_for_a_component_it_lacks_is_found() {
         "one mistake, one problem a stack: {found:#?}"
     );
     assert!(found.iter().all(|l| l.ends_with(said)), "{found:#?}");
-    // The engine's set is `schemas` and the packages' it brings (#1332)
-    assert!(
-        found[0].starts_with(
-            "schemas + packages/living/schemas + packages/music/schemas + schemas/examples"
-        ),
-        "{found:#?}"
-    );
+    // The engine's set is `schemas` and the packages' it brings (#1332),
+    // with their parts with each other (#1863), then the examples' layer
+    for stack in &found {
+        let layers: Vec<&str> = stack.split(": ").next().unwrap().split(" + ").collect();
+        assert_eq!(layers[0], "schemas", "{found:#?}");
+        let examples = layers
+            .iter()
+            .position(|l| *l == "schemas/examples")
+            .unwrap();
+        assert!(
+            layers[1..examples]
+                .iter()
+                .all(|l| l.starts_with("packages/")),
+            "{found:#?}"
+        );
+        assert!(
+            layers.contains(&"packages/grass/schemas/with/terrain"),
+            "{found:#?}"
+        );
+    }
 }

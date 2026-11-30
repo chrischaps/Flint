@@ -97,7 +97,47 @@ macro_rules! gpu_or_skip {
     };
 }
 
+/// A renderer's grass feature (the grass package's, #1742), which
+/// [`Gpu::grass_renderer`] made it with.
+trait GrassOf {
+    fn grass(&mut self) -> &mut flint_grass::render::GrassFeature;
+}
+
+impl GrassOf for SceneRenderer {
+    fn grass(&mut self) -> &mut flint_grass::render::GrassFeature {
+        self.feature_mut::<flint_grass::render::GrassFeature>()
+            .expect("a renderer made with the grass feature")
+    }
+}
+
+/// The grass's tufts the frame's stats counted (#1742: its listed draw's
+/// instances, where `grass_instances` was).
+fn grass_instances(stats: &flint_render::RenderStats) -> u32 {
+    stats
+        .kinds
+        .iter()
+        .filter(|k| k.name == "Grass")
+        .map(|k| k.instances)
+        .sum()
+}
+
 impl Gpu {
+    /// A renderer with the grass package's render feature, as every host
+    /// makes it from the package list (#1742).
+    fn grass_renderer(&self) -> SceneRenderer {
+        SceneRenderer::new_headless(
+            self.device,
+            self.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(flint_grass::render::GrassFeature::default())],
+                ..Default::default()
+            },
+        )
+    }
+
     fn renderer(&self) -> SceneRenderer {
         SceneRenderer::new_headless(
             self.device,
@@ -106,6 +146,22 @@ impl Gpu {
             SIZE,
             SIZE,
             RendererConfig::default(),
+        )
+    }
+
+    /// A renderer that draws skinned meshes: with the rig package's render
+    /// feature, as every host whose packages list the rig has (#1744).
+    fn skinned_renderer(&self) -> SceneRenderer {
+        SceneRenderer::new_headless(
+            self.device,
+            self.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(flint_rig::render::RigFeature::new())],
+                ..Default::default()
+            },
         )
     }
 
@@ -1048,15 +1104,16 @@ fn model_data_maps_are_linear() {
 #[test]
 fn part_of_a_grass_mask_repaints_in_place() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.grass_renderer();
     let world = FlintWorld::new();
     let camera = Camera::default();
-    if !renderer.has_grass_pipeline() {
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
     // Nothing to repaint before a ground is set.
     assert!(renderer
+        .grass()
         .update_grass_mask(gpu.queue, 0, 0, 1, 1, &[255])
         .is_err());
 
@@ -1064,22 +1121,23 @@ fn part_of_a_grass_mask_repaints_in_place() {
     // (at (10, 10, 10)) looks down on.
     const N: u32 = 64;
     let bare = vec![0u8; (N * N) as usize];
-    let config = flint_terrain::GrassConfig {
+    let config = flint_grass::GrassConfig {
         enabled: true,
         density: 20.0,
         max_distance: 60.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
-    let ground = flint_render::GrassGround {
+    let ground = flint_grass::render::GrassGround {
         origin: [-10.0, -10.0],
         size: [20.0, 20.0],
         mask: &bare,
         mask_width: N,
         mask_height: N,
         scale_by_mask: false,
-        height: flint_render::GrassHeight::Flat(0.0),
+        height: flint_grass::render::GrassHeight::Flat(0.0),
     };
     renderer
+        .grass()
         .set_grass_ground(gpu.device, gpu.queue, &config, &ground)
         .unwrap();
     // The blade count is read back a frame or two late.
@@ -1087,13 +1145,14 @@ fn part_of_a_grass_mask_repaints_in_place() {
         for _ in 0..4 {
             gpu.frame(renderer, &world, &camera);
         }
-        renderer.collect_stats().grass_instances
+        grass_instances(&renderer.collect_stats())
     };
     assert_eq!(blades(&mut renderer), 0, "a bare mask grows nothing");
 
     // Fill the middle quarter: grass grows there, with the same buffers.
     let full = vec![255u8; (N / 2 * N / 2) as usize];
     renderer
+        .grass()
         .update_grass_mask(gpu.queue, N / 4, N / 4, N / 2, N / 2, &full)
         .unwrap();
     let grown = blades(&mut renderer);
@@ -1102,6 +1161,7 @@ fn part_of_a_grass_mask_repaints_in_place() {
     // Clear a corner of it again: fewer blades, but some.
     let clear = vec![0u8; (N / 4 * N / 4) as usize];
     renderer
+        .grass()
         .update_grass_mask(gpu.queue, N / 4, N / 4, N / 4, N / 4, &clear)
         .unwrap();
     let fewer = blades(&mut renderer);
@@ -1109,15 +1169,18 @@ fn part_of_a_grass_mask_repaints_in_place() {
 
     // A patch off the mask's edge, or of the wrong length, is refused.
     assert!(renderer
+        .grass()
         .update_grass_mask(gpu.queue, N - 1, 0, 2, 1, &[0, 0])
         .is_err());
     assert!(renderer
+        .grass()
         .update_grass_mask(gpu.queue, 0, 0, 2, 2, &[0; 3])
         .is_err());
 
     // Once the grass is gone, so is the mask.
-    renderer.unload_grass();
+    renderer.grass().unload_grass();
     assert!(renderer
+        .grass()
         .update_grass_mask(gpu.queue, 0, 0, 1, 1, &[255])
         .is_err());
 }
@@ -1130,19 +1193,22 @@ fn slope(x: f32, z: f32) -> f32 {
 
 /// One frame of grass over the 20 m square round the origin, which the
 /// default camera looks down on, and the blades it grew.
-fn grown_blades(gpu: &Gpu, renderer: &mut SceneRenderer) -> Vec<flint_render::GrassInstanceGpu> {
+fn grown_blades(
+    gpu: &Gpu,
+    renderer: &mut SceneRenderer,
+) -> Vec<flint_grass::render::GrassInstanceGpu> {
     gpu.frame(renderer, &FlintWorld::new(), &Camera::default());
-    let blades = renderer.read_grass_blades(gpu.device, gpu.queue);
+    let blades = renderer.grass().read_grass_blades(gpu.device, gpu.queue);
     assert!(blades.len() > 500, "only {} blades grew", blades.len());
     blades
 }
 
-fn grass_config() -> flint_terrain::GrassConfig {
-    flint_terrain::GrassConfig {
+fn grass_config() -> flint_grass::GrassConfig {
+    flint_grass::GrassConfig {
         enabled: true,
         density: 20.0,
         max_distance: 60.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     }
 }
 
@@ -1154,21 +1220,22 @@ fn grass_config() -> flint_terrain::GrassConfig {
 fn grass_blades_come_out_in_grid_order_every_run() {
     let gpu = gpu_or_skip!();
     let config = grass_config();
-    let ground = flint_render::GrassGround {
+    let ground = flint_grass::render::GrassGround {
         origin: [-10.0, -10.0],
         size: [20.0, 20.0],
         mask: &[255],
         mask_width: 1,
         mask_height: 1,
         scale_by_mask: false,
-        height: flint_render::GrassHeight::Flat(0.0),
+        height: flint_grass::render::GrassHeight::Flat(0.0),
     };
     let grow = || {
-        let mut renderer = gpu.renderer();
-        if !renderer.has_grass_pipeline() {
+        let mut renderer = gpu.grass_renderer();
+        if !renderer.grass().has_grass_pipeline() {
             return None;
         }
         renderer
+            .grass()
             .set_grass_ground(gpu.device, gpu.queue, &config, &ground)
             .unwrap();
         let first = grown_blades(&gpu, &mut renderer);
@@ -1179,7 +1246,7 @@ fn grass_blades_come_out_in_grid_order_every_run() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     };
-    let bytes = |blades: &[flint_render::GrassInstanceGpu]| -> Vec<u8> {
+    let bytes = |blades: &[flint_grass::render::GrassInstanceGpu]| -> Vec<u8> {
         bytemuck::cast_slice(blades).to_vec()
     };
     assert_eq!(
@@ -1223,8 +1290,8 @@ fn grass_blades_come_out_in_grid_order_every_run() {
 #[test]
 fn grass_stands_on_the_blend_of_a_ground_maps_heights() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
-    if !renderer.has_grass_pipeline() {
+    let mut renderer = gpu.grass_renderer();
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
@@ -1236,20 +1303,21 @@ fn grass_stands_on_the_blend_of_a_ground_maps_heights() {
     let heights: Vec<f32> = (0..N)
         .flat_map(|j| (0..N).map(move |i| slope(centre(i), centre(j))))
         .collect();
-    let ground = flint_render::GrassGround {
+    let ground = flint_grass::render::GrassGround {
         origin: [-10.0, -10.0],
         size: [20.0, 20.0],
         mask: &[255],
         mask_width: 1,
         mask_height: 1,
         scale_by_mask: false,
-        height: flint_render::GrassHeight::Map {
+        height: flint_grass::render::GrassHeight::Map {
             heights: &heights,
             width: N,
             depth: N,
         },
     };
     renderer
+        .grass()
         .set_grass_ground(gpu.device, gpu.queue, &grass_config(), &ground)
         .unwrap();
 
@@ -1276,15 +1344,15 @@ fn grass_stands_on_the_blend_of_a_ground_maps_heights() {
 }
 
 /// A level 120 m square of full grass round the origin.
-fn wide_meadow() -> flint_render::GrassGround<'static> {
-    flint_render::GrassGround {
+fn wide_meadow() -> flint_grass::render::GrassGround<'static> {
+    flint_grass::render::GrassGround {
         origin: [-60.0, -60.0],
         size: [120.0, 120.0],
         mask: &[255],
         mask_width: 1,
         mask_height: 1,
         scale_by_mask: false,
-        height: flint_render::GrassHeight::Flat(0.0),
+        height: flint_grass::render::GrassHeight::Flat(0.0),
     }
 }
 
@@ -1304,8 +1372,8 @@ fn distance_from(camera: &Camera, at: [f32; 3]) -> f32 {
 #[test]
 fn tufts_thin_with_distance_and_the_ones_left_widen() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
-    if !renderer.has_grass_pipeline() {
+    let mut renderer = gpu.grass_renderer();
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
@@ -1320,24 +1388,25 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
     };
     const DENSITY: f32 = 16.0;
     const REACH: f32 = 25.0;
-    let thinning = flint_terrain::GrassConfig {
+    let thinning = flint_grass::GrassConfig {
         enabled: true,
         density: DENSITY,
         lod_distance: 15.0,
         max_distance: 80.0,
         fade_start: 70.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
-    let in_reach = |blade: &flint_render::GrassInstanceGpu| {
+    let in_reach = |blade: &flint_grass::render::GrassInstanceGpu| {
         let [x, _, z] = blade.position;
         (x * x + z * z).sqrt() < REACH
     };
-    let mut grow = |config: &flint_terrain::GrassConfig| {
+    let mut grow = |config: &flint_grass::GrassConfig| {
         renderer
+            .grass()
             .set_grass_ground(gpu.device, gpu.queue, config, &wide_meadow())
             .unwrap();
         gpu.frame(&mut renderer, &FlintWorld::new(), &camera);
-        let blades = renderer.read_grass_blades(gpu.device, gpu.queue);
+        let blades = renderer.grass().read_grass_blades(gpu.device, gpu.queue);
         assert!(
             blades.len() as u32 <= config.instance_capacity(120.0, 120.0),
             "{} tufts outran the buffer's {}",
@@ -1348,7 +1417,7 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
     };
 
     // Never thinned: every cell's tuft, each at its own width
-    let never = flint_terrain::GrassConfig {
+    let never = flint_grass::GrassConfig {
         lod_distance: 0.0,
         ..thinning.clone()
     };
@@ -1433,8 +1502,8 @@ fn tufts_thin_with_distance_and_the_ones_left_widen() {
 #[test]
 fn tufts_sink_into_the_ground_over_the_fade() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
-    if !renderer.has_grass_pipeline() {
+    let mut renderer = gpu.grass_renderer();
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
@@ -1444,7 +1513,7 @@ fn tufts_sink_into_the_ground_over_the_fade() {
         target: flint_core::Vec3::new(0.0, 1.0, 40.0),
         ..Camera::default()
     };
-    let config = flint_terrain::GrassConfig {
+    let config = flint_grass::GrassConfig {
         enabled: true,
         density: 8.0,
         // Neither thinned nor varied: the fade is all that sizes a tuft
@@ -1452,13 +1521,14 @@ fn tufts_sink_into_the_ground_over_the_fade() {
         height_variation: 0.0,
         fade_start: 20.0,
         max_distance: 40.0,
-        ..flint_terrain::GrassConfig::default()
+        ..flint_grass::GrassConfig::default()
     };
     renderer
+        .grass()
         .set_grass_ground(gpu.device, gpu.queue, &config, &wide_meadow())
         .unwrap();
     gpu.frame(&mut renderer, &FlintWorld::new(), &camera);
-    let blades = renderer.read_grass_blades(gpu.device, gpu.queue);
+    let blades = renderer.grass().read_grass_blades(gpu.device, gpu.queue);
     assert!(blades.len() > 500, "only {} tufts grew", blades.len());
 
     let (mut near, mut sinking, mut nearly_gone) = (0, 0, 0);
@@ -1488,8 +1558,8 @@ fn tufts_sink_into_the_ground_over_the_fade() {
 #[test]
 fn terrain_grass_stands_where_the_terrain_mesh_does() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
-    if !renderer.has_grass_pipeline() {
+    let mut renderer = gpu.grass_renderer();
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
@@ -1504,7 +1574,7 @@ fn terrain_grass_stands_where_the_terrain_mesh_does() {
     let heights: Vec<f32> = (0..N)
         .flat_map(|j| (0..N).map(move |i| slope(corner(i), corner(j)) / SCALE))
         .collect();
-    renderer.load_grass(
+    renderer.grass().load_grass(
         gpu.device,
         gpu.queue,
         &grass_config(),
@@ -1708,6 +1778,46 @@ fn a_double_sided_glb_card_draws_from_behind() {
     assert!(
         !blue(one_below) && !orange(one_below),
         "the one-sided card from below is culled: {one_below:?}"
+    );
+}
+
+/// A GLB whose primitive has no index buffer (#1342) draws as a triangle
+/// list in vertex order, through the shadow pass that used to panic on it
+/// ("buffer slice can not be empty"). And a mesh that reaches the renderer
+/// with no indices anyway (an import made some other way) is not uploaded,
+/// so it can't panic a pass either. The fixture is
+/// `tools/test-models/unindexed.py`'s: a warm 2 m card facing up.
+#[test]
+fn a_glb_with_no_index_buffer_draws_in_vertex_order() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/models/Unindexed.glb"
+    );
+    let mut model = flint_import::import_gltf(path).unwrap();
+    // A second mesh with vertices and no indices, as a hand-built import
+    // could carry: before the fix, an empty index buffer
+    let mut bare = model.meshes[0].clone();
+    bare.indices.clear();
+    model.meshes.push(bare);
+    model.nodes[0].mesh_primitive_indices.push(1);
+    renderer.load_model(gpu.device, gpu.queue, "card", &model);
+    assert_eq!(
+        renderer.mesh_cache().get("card").map(Vec::len),
+        Some(1),
+        "the mesh with no indices isn't uploaded"
+    );
+
+    let mut world = FlintWorld::new();
+    set_sun(&mut world, [0.3, 1.0, 0.2], 2.0);
+    spawn(&mut world, "card", "card", [0.0; 3]);
+    gpu.frame(&mut renderer, &world, &looking_at([0.0; 3], true));
+    let [r, g, b, _] = gpu.centre_pixel();
+    assert!(
+        r > b + 50 && g > b,
+        "the warm card at the centre: {:?}",
+        [r, g, b]
     );
 }
 
@@ -2348,15 +2458,15 @@ fn every_instance_of_a_skinned_model_stays_skinned() {
     assert!(loaded.models.iter().all(|m| !m.was_expanded));
 }
 
-/// A scene's `grass_ground` loads through `flint_render::load_scene_grass_ground`,
+/// A scene's `grass_ground` loads through `flint_grass::render::load_scene_grass_ground`,
 /// the one loader the player, `flint render` and the scene viewer share
 /// (#332: the viewer had none, so `flint edit` showed a meadow bare). Its
 /// mask is found beside the scene, and the blades grow inside its square.
 #[test]
 fn a_scenes_grass_ground_loads_from_beside_the_scene() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
-    if !renderer.has_grass_pipeline() {
+    let mut renderer = gpu.grass_renderer();
+    if !renderer.grass().has_grass_pipeline() {
         eprintln!("no compute grass on this adapter; skipping");
         return;
     }
@@ -2388,12 +2498,12 @@ fn a_scenes_grass_ground_loads_from_beside_the_scene() {
         "grass.max_distance" = 60.0
     };
 
-    let loaded = flint_render::load_scene_grass_ground(
+    let loaded = flint_grass::render::load_scene_grass_ground(
         &world_with(ground.clone()),
         &scene,
         gpu.device,
         gpu.queue,
-        &mut renderer,
+        renderer.grass(),
     )
     .expect("the grass_ground loads");
     assert_eq!(loaded.entity_name, "meadow");
@@ -2414,17 +2524,17 @@ fn a_scenes_grass_ground_loads_from_beside_the_scene() {
     let mut missing = ground;
     missing.insert("mask".into(), "not_drawn_yet.png".into());
     for (what, ground) in [("switched off", off), ("a missing mask", missing)] {
-        let mut renderer = gpu.renderer();
-        let loaded = flint_render::load_scene_grass_ground(
+        let mut renderer = gpu.grass_renderer();
+        let loaded = flint_grass::render::load_scene_grass_ground(
             &world_with(ground),
             &scene,
             gpu.device,
             gpu.queue,
-            &mut renderer,
+            renderer.grass(),
         );
         assert!(loaded.is_none(), "{what} still loaded grass");
         assert!(
-            renderer.grass_config().is_none(),
+            renderer.grass().grass_config().is_none(),
             "{what} set a grass config"
         );
     }
@@ -2438,7 +2548,7 @@ fn a_scenes_grass_ground_loads_from_beside_the_scene() {
 #[test]
 fn a_skinned_model_still_draws_after_a_reload() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.skinned_renderer();
     let demo = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/scenes/x.scene.toml"
@@ -2474,6 +2584,51 @@ fn a_skinned_model_still_draws_after_a_reload() {
     );
 }
 
+/// GPU skinning is the rig package's (#1744): a renderer with no render
+/// feature (a build without the rig) loads a skinned GLB and draws none of
+/// it, makes no skinned pipeline, and the frame's other draws are what they
+/// were; the same renderer with the rig's feature draws it skinned.
+#[test]
+fn without_the_rig_feature_a_skinned_model_draws_nothing() {
+    let gpu = gpu_or_skip!();
+    let demo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/scenes/x.scene.toml"
+    );
+    let config = flint_render::model_loader::ModelLoadConfig::from_scene_path(demo);
+    let camera = Camera::default();
+    let mut draws = Vec::new();
+    for mut renderer in [gpu.renderer(), gpu.skinned_renderer()] {
+        let mut world = FlintWorld::new();
+        let id = world.spawn("ybot").unwrap();
+        let mut model = toml::Table::new();
+        model.insert("asset".into(), "YBotWithIdle".into());
+        world.set_component(id, "model", model.into()).unwrap();
+        let loaded = flint_render::model_loader::load_models_from_world(
+            &mut world,
+            &mut renderer,
+            gpu.device,
+            gpu.queue,
+            &config,
+        );
+        assert!(
+            loaded.skinned_entities.contains_key(&id),
+            "it loads skinned either way"
+        );
+        gpu.frame(&mut renderer, &world, &camera);
+        let stats = renderer.collect_stats();
+        draws.push((
+            stats.skinned_draws,
+            stats.draw_calls,
+            renderer.feature_names().count(),
+        ));
+    }
+    let (kernel, rig) = (draws[0], draws[1]);
+    assert_eq!(kernel, (0, 0, 0), "the kernel draws no skinned mesh");
+    assert!(rig.0 > 0, "the rig's feature draws it: {rig:?}");
+    assert_eq!(rig.0, rig.1, "and nothing else");
+}
+
 /// The terrain editor's two uploads (`flint terrain-edit`): a full load
 /// from data, then a brush stroke that reloads only the chunks and keeps
 /// the material. The stroke reshapes what's drawn, and the reloaded
@@ -2497,7 +2652,6 @@ fn a_sculpted_terrain_reloads_its_chunks() {
         layer_surfaces: Default::default(),
         metallic: 0.0,
         roughness: 0.8,
-        grass: None,
         lod_distance: 0.0,
     };
     let chunks = |heights: &[f32]| {

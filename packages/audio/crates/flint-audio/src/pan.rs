@@ -65,6 +65,23 @@ pub struct Ears {
 }
 
 impl Ears {
+    /// Ears at `position` facing the way an eye with this `yaw` and `pitch`
+    /// looks ([`flint_runtime::Eye`]: yaw about +Y, 0 down +Z and a quarter
+    /// turn down +X; pitch up from level). kira's listener faces -Z with
+    /// its right ear on +X, so an eye at yaw 0 is it turned half a turn, and
+    /// its right ear is the eye's screen right (#1666).
+    pub fn facing(position: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            position,
+            orientation: Quat::from_euler(
+                glam::EulerRot::YXZ,
+                yaw + std::f32::consts::PI,
+                pitch,
+                0.0,
+            ),
+        }
+    }
+
     /// The left and right gains kira's spatial track gives a mono sound at
     /// `source`: the falloff, times each ear's `0.25 + 0.75·(cos + 1) / 2`
     /// towards it, each ear turned π/8 forward of straight out.

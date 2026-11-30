@@ -3,9 +3,9 @@
 //!
 //! | when | what |
 //! |---|---|
-//! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): the first `terrain`'s chunks, material and grass built into the renderer, and its [`SceneGround`] handed back |
+//! | the scene's bind (the kernel's scene binder, every host) | [`scene::bind_terrain`](crate::scene::bind_terrain): every `terrain`'s chunks and material built into the renderer (#1888: a range's tiles side by side), and their [`SceneGround`] handed back, a tile each (its grass the grass package's, grown on that ground, #1742) |
 //! | a scene no renderer binds (`flint playtest` without `--render`, #1343) | [`scene::read_ground`](crate::scene::read_ground), the kernel's ground reader (`Registry::ground_reader`): the same [`SceneGround`] made with no GPU |
-//! | the player, after the bind or the read | physics' static heightfield over the ground's grid (the physics package's, #1617) |
+//! | the player, after the bind or the read | physics' static heightfield over each tile's grid (the physics package's, #1617) |
 //! | the scene's build | the [`TerrainSubsystem`], which hands the `terrain` module (`terrain_height`, `terrain_normal`, `terrain_slope`, `terrain_surface`) the ground the host kept in its resources |
 //! | a package's fixed step (#1819) | the same ground, `ctx.resources.get::<SceneGround>()`: [`SceneGround::at`] is height, normal and layer weights at a point in one call |
 //!
@@ -23,6 +23,7 @@ use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
+pub use crate::TerrainLiveFields;
 pub use live::live_fields;
 pub use module::{TerrainGround, TerrainModule, TERRAIN_MODULE};
 
@@ -53,8 +54,9 @@ impl Package for TerrainPackage {
     }
 }
 
-/// The scene binder: the scene's first terrain built into the renderer the
-/// scene was just bound into, and its ground for the host.
+/// The scene binder: the scene's every terrain built into the renderer the
+/// scene was just bound into (#1888: a range's tiles side by side), and
+/// their ground for the host.
 pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
     let loaded = bind_terrain(
         ctx.gpu.renderer,
@@ -62,8 +64,8 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
         ctx.gpu.queue,
         ctx.world,
         ctx.bound,
-    )?;
-    Some(loaded.ground())
+    );
+    crate::scene::ground_of(&loaded)
 }
 
 /// The ground reader (#1343): the ground [`bind`] would hand back, for a
@@ -94,27 +96,30 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
 pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     let height = TerrainGround::of(ctx.resources.get::<SceneGround>());
     ctx.script.set_module_state(height);
+    // The fields other packages' parts make live (#1863: the grass's)
+    let others = ctx.resources.get::<TerrainLiveFields>().cloned();
+    ctx.script.set_module_state(others.unwrap_or_default());
     let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
-    let live = live::LiveTerrain::of(ctx.world, ctx.project, scene_dir);
-    let watch = if ctx.capture.is_none() {
-        watch::SpecWatch::of(ctx)
+    let live = live::LiveTerrain::all(ctx.world, ctx.project, scene_dir);
+    let watches = if ctx.capture.is_none() {
+        watch::SpecWatch::all(ctx)
     } else {
-        None
+        Vec::new()
     };
     Some(Box::new(TerrainSubsystem {
         live,
-        watch,
+        watches,
         scene_dir: scene_dir.to_path_buf(),
     }))
 }
 
-/// The scene's terrain, as its scripts read it (the `terrain` module) and
-/// change it: what they set on its material and grass reaches the renderer
-/// at the frame's sync (#1698, [`live`]); and, in the player, the watch on
-/// its recipe, which rebakes it when the recipe is saved (#1697, [`watch`]).
+/// The scene's terrains, as its scripts read them (the `terrain` module)
+/// and change them: what they set on a material reaches the renderer at the
+/// frame's sync (#1698, [`live`]); and, in the player, the watch on each
+/// recipe, which rebakes its terrains when it is saved (#1697, [`watch`]).
 pub struct TerrainSubsystem {
-    live: Option<live::LiveTerrain>,
-    watch: Option<watch::SpecWatch>,
+    live: Vec<live::LiveTerrain>,
+    watches: Vec<watch::SpecWatch>,
     scene_dir: PathBuf,
 }
 
@@ -134,24 +139,32 @@ impl Subsystem for TerrainSubsystem {
     /// to the renderer (#1698).
     fn update(&mut self, stage: Stage, ctx: &mut StageCtx) {
         if stage == Stage::PreScripts {
-            let rebuilt = self.watch.as_mut().and_then(|watch| watch.poll(ctx));
-            if let (Some(recipe), Some(live)) = (rebuilt, &mut self.live) {
-                live.rebase(ctx.world, Some(&recipe), &self.scene_dir);
+            for watch in &mut self.watches {
+                let Some(recipe) = watch.poll(ctx) else {
+                    continue;
+                };
+                let rebuilt: Vec<_> = watch.entities().collect();
+                for live in self
+                    .live
+                    .iter_mut()
+                    .filter(|l| rebuilt.contains(&l.entity()))
+                {
+                    live.rebase(ctx.world, Some(&recipe), &self.scene_dir);
+                }
             }
             return;
         }
         if stage != Stage::Sync {
             return;
         }
-        if let Some(live) = &mut self.live {
-            let ground = ctx.resources.get::<SceneGround>();
-            live.sync(ctx.world, ctx.renderer.as_deref_mut(), ctx.gpu, ground);
+        for live in &mut self.live {
+            live.sync(ctx.world, ctx.renderer.as_deref_mut(), ctx.gpu);
         }
     }
 
     /// The scene's heights go with it.
     fn scene_unloading(&mut self, ctx: &mut SceneCtx) {
         ctx.script.set_module_state(TerrainGround::default());
-        self.watch = None;
+        self.watches.clear();
     }
 }

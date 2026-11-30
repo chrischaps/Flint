@@ -16,10 +16,12 @@
 //! | `direct_light.wgsl` | the loops over every light | meshes, terrain |
 //! | `local_lights.wgsl` | one point or spot light at a point, for a look of its own | ocean, grass |
 //! | `tonemap.wgsl` | `aces_filmic` | meshes, terrain, ocean, the composite |
-//! | `pbr_surface.wgsl` | the PBR material and every fragment stage but the entry | meshes |
+//! | `pbr_surface.wgsl` | the PBR material, the lit surface, and a mesh's answers to the veils and the albedo | meshes |
 //! | `mesh_vertex.wgsl` | `TransformUniforms` at group 0, `world_of` / `clip_of` / `world_normal_of`, a woozy draw's `drifted` | meshes, terrain, ocean, grass, wireframe, the woozy stages, both masks |
 //! | `skinning.wgsl` | `skin_transform` (each shader binds its own `bone_matrices`) | skinned meshes, shadows, wireframe, the woozy stages, both masks |
-//! | `fog_veil.wgsl` | the fog veil's texel (#513) | meshes, and through `wgsl::FOG_VEIL` the particles package (#1738) |
+//! | `fog_veil.wgsl` | the fog veil's texel (#513) | meshes, and through `wgsl::FOG_VEIL` the particles and rig packages |
+//! | `coverage.wgsl` | the veils' fragment stages over `coverage_of` / `light_coverage_of` (#1914) | meshes, and through `wgsl::COVERAGE` the particles and rig packages |
+//! | `albedo.wgsl` | the style albedo's stage over `albedo_of` (#1914) | meshes, and through `wgsl::ALBEDO` the rig package |
 //!
 //! Before #738 each shader carried its own copy of what it used, and the
 //! copies drifted: #500 (spots lit backwards on meshes, not on terrain),
@@ -47,8 +49,9 @@ macro_rules! wgsl {
     };
 }
 
-/// A static mesh: `vs_main` / `fs_main` and the surface's other stages
-/// (`fs_veil`, `fs_fog_veil`, `fs_fog_veil_light`, `fs_albedo`).
+/// A static mesh: `vs_main` / `fs_main`, and the style frame's stages over
+/// the surface's answers (`fs_veil`, `fs_veil_light`, `fs_fog_veil`,
+/// `fs_fog_veil_light`, `fs_albedo`; #1914).
 pub(crate) const SCENE: &str = wgsl!(
     "lights.wgsl",
     "light_bindings.wgsl",
@@ -59,11 +62,15 @@ pub(crate) const SCENE: &str = wgsl!(
     "mesh_vertex.wgsl",
     "fog_veil.wgsl",
     "pbr_surface.wgsl",
+    "coverage.wgsl",
+    "albedo.wgsl",
     "shader.wgsl",
 );
 
-/// A skinned mesh: `vs_skinned`, `fs_skinned`, `fs_skinned_lighten`, over
-/// the same surface as [`SCENE`].
+/// A skinned mesh's vertex stage, `vs_skinned`, over the same surface as
+/// [`SCENE`] (its veils' and albedo's stages): what the core's passes redraw
+/// a skinned mesh through. The rig package's skinned pipelines compose the
+/// same files with their fragment stages after (#1744).
 pub(crate) const SKINNED: &str = wgsl!(
     "lights.wgsl",
     "light_bindings.wgsl",
@@ -75,42 +82,9 @@ pub(crate) const SKINNED: &str = wgsl!(
     "skinning.wgsl",
     "fog_veil.wgsl",
     "pbr_surface.wgsl",
-    "skinned_shader.wgsl",
-);
-
-/// The ocean and water bodies: their own stylized shading, the scene's
-/// lights (the point and spot lights through `local_lights.wgsl`, #1048) and
-/// the sun's cascades.
-pub(crate) const OCEAN: &str = wgsl!(
-    "lights.wgsl",
-    "light_bindings.wgsl",
-    "brdf.wgsl",
-    "shadows.wgsl",
-    "local_lights.wgsl",
-    "tonemap.wgsl",
-    "mesh_vertex.wgsl",
-    "ocean_shader.wgsl",
-);
-
-/// Grass blades. The comb (#252) is shallow wooze's noise, so grass and a
-/// bench standing in it are moved by one field. Lanterns reach the blades
-/// through `local_lights.wgsl` (#1048).
-pub(crate) const GRASS: &str = wgsl!(
-    "wooze_noise.wgsl",
-    "lights.wgsl",
-    "light_bindings.wgsl",
-    "brdf.wgsl",
-    "shadows.wgsl",
-    "local_lights.wgsl",
-    "mesh_vertex.wgsl",
-    "grass_render.wgsl",
-);
-
-/// The skinned wireframe (#602): its edge lines on the scene's pose.
-pub(crate) const WIRE: &str = wgsl!(
-    "mesh_vertex.wgsl",
-    "skinning.wgsl",
-    "skinned_wire_shader.wgsl"
+    "coverage.wgsl",
+    "albedo.wgsl",
+    "skinned_vertex.wgsl",
 );
 
 /// The shadow pass's two vertex stages, static and skinned.
@@ -171,11 +145,9 @@ pub(crate) const VOLUMETRIC: &str = wgsl!(
 
 /// Every assembled shader, by the name its errors should carry.
 #[cfg(test)]
-pub(crate) const ALL: [(&str, &str); 5] = [
+pub(crate) const ALL: [(&str, &str); 3] = [
     ("shader.wgsl", SCENE),
-    ("skinned_shader.wgsl", SKINNED),
-    ("ocean_shader.wgsl", OCEAN),
-    ("grass_render.wgsl", GRASS),
+    ("skinned_vertex.wgsl", SKINNED),
     ("volumetric_shader.wgsl", VOLUMETRIC),
 ];
 
@@ -211,7 +183,6 @@ mod tests {
             .map(|&(name, source)| (name, source.to_string()))
             .collect();
         out.extend([
-            ("skinned_wire_shader.wgsl", WIRE.to_string()),
             ("wooze_vertex.wgsl", wooze_vertex()),
             (
                 "style_mask.wgsl",
@@ -264,6 +235,12 @@ mod tests {
             ("fn world_normal_of(", "mesh_vertex.wgsl"),
             ("fn skin_transform(", "skinning.wgsl"),
             ("fn fog_veil_texel(", "fog_veil.wgsl"),
+            ("fn style_veil_texel(", "coverage.wgsl"),
+            ("fn fs_veil(", "coverage.wgsl"),
+            ("fn fs_veil_light(", "coverage.wgsl"),
+            ("fn fs_fog_veil(", "coverage.wgsl"),
+            ("fn fs_fog_veil_light(", "coverage.wgsl"),
+            ("fn fs_albedo(", "albedo.wgsl"),
         ] {
             let found: Vec<&str> = files
                 .iter()
@@ -324,10 +301,10 @@ mod tests {
             "mesh_vertex.wgsl",
             "skinning.wgsl",
             "fog_veil.wgsl",
+            "coverage.wgsl",
+            "albedo.wgsl",
             "shader.wgsl",
             "skinned_shader.wgsl",
-            "ocean_shader.wgsl",
-            "grass_render.wgsl",
             "volumetric_shader.wgsl",
             "skinned_wire_shader.wgsl",
             "shadow_shader.wgsl",
@@ -576,7 +553,13 @@ mod tests {
         };
         let plain = entries(SCENE);
         assert_eq!(plain, entries(SKINNED));
-        for name in ["fs_veil", "fs_fog_veil", "fs_fog_veil_light", "fs_albedo"] {
+        for name in [
+            "fs_veil",
+            "fs_veil_light",
+            "fs_fog_veil",
+            "fs_fog_veil_light",
+            "fs_albedo",
+        ] {
             assert!(plain.iter().any(|n| n == name), "{name} missing");
         }
     }

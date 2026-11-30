@@ -58,6 +58,12 @@ flint-terrain = { workspace = true, features = ["render"] }
 # `tests/quality.rs`) draw through the particles package's render feature
 # (#1738), as every host does
 flint-particles = { workspace = true, features = ["render"] }
+# The grass GPU tests (`tests/runtime_mesh.rs`, the frame-input tests) draw
+# through the grass package's render feature (#1742), as every host does
+flint-grass = { workspace = true, features = ["render"] }
+# The skinned GPU tests (living props' echoes in `tests/quality.rs`, skinned
+# shadows and masks) draw through the rig package's render feature (#1744)
+flint-rig = { workspace = true, features = ["render"] }
 # The sprite tests (a styled billboard in `tests/stylize.rs`, a sprite's
 # read mistakes in `tests/frame_inputs.rs`) draw through the sprite
 # package's render feature (#1665), as every host does
@@ -85,6 +91,9 @@ exr = { version = "1.74", default-features = false }
 # which file it got. Already in the tree through wgpu-hal.
 [target.'cfg(windows)'.dependencies]
 libloading = "0.8"
+# The DXIL cache's folder (#1355, `dxil_cache`): the OS cache directory,
+# %LOCALAPPDATA% on Windows.
+dirs = { workspace = true }
 
 # The linked DXC's version and notices (`gpu_select::static_dxc`): the
 # same crate wgpu-hal links, on the target it links it on.

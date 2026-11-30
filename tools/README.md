@@ -34,10 +34,11 @@ CLAUDE.md asks.
 | `ascii_flips.py` | Counts ASCII glyph flips and A-B-A reversals (shimmer) across captured frames (#277) | reads `flint-player` captures | numpy, Pillow |
 | **Assets** | | | |
 | `assets/cap_textures.py` | Brings textures under the tree's caps (2048 texels a side, 3 MB; ADR 0122, #759): halves with `flint_pixels::mip_chain`'s own filter, colour maps to JPEG, data maps PNG, GLBs rewritten whole. `scripts/size-check.py` names it | | numpy, Pillow |
-| `assets/pack_book_images.py` | Packs the book's PNGs smaller with the same pixels (#1276): drops an opaque alpha, tries a palette, Pillow's slowest zlib, checks each against the original. `scripts/size-check.py` names it for a book PNG with alpha | | Pillow |
+| `assets/pack_book_images.py` | Packs the book's PNGs smaller with the same pixels (#1276), or with `--goldens` every golden render (#1918): drops an opaque alpha, tries an exact palette, Pillow's slowest zlib, checks each against the original. `scripts/size-check.py` names it for a book or golden PNG with alpha | | Pillow |
 | **Test fixtures** | | | |
 | `make_sphere_glb.py` | `demo/models/Sphere.glb`, a UV sphere for the ASCII edge tests (#267) | | standard library |
 | `test-models/double_sided_card.py` | `tests/fixtures/models/DoubleSidedCard.glb`, the glTF `doubleSided` fixture (#623) | | standard library |
+| `test-models/unindexed.py` | `tests/fixtures/models/Unindexed.glb`, a primitive with no `indices` and one of two vertices, no triangle (#1342) | | standard library |
 | `test-models/double_sided_palm.py` | `demo/models/palm_{two,one}_sided.glb` for `demo/double_sided.scene.toml` (#623) | | standard library |
 | **The showcase film** | | | |
 | `flint-examples/film/` | Not here: the film's scenes, shot list, score (`music.py`, `score.py`, `synth.py`) and editor (`cut.py`, `check_cut.py`) are flint-examples' (#984, #1195; its `CLAUDE.md`) | `flint capture`, `flint music render` | numpy, scipy, Pillow, ffmpeg |

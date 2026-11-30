@@ -9,7 +9,7 @@
 //! never what the last scene left. What tears the last scene down is
 //! `teardown_current_scene` in `transition.rs`.
 
-use super::scene_loading::{build_model_load_config, load_scripts_from_world, LoadedGrassInfo};
+use super::scene_loading::{build_model_load_config, load_scripts_from_world};
 use super::PlayerApp;
 use anyhow::Result;
 use flint_core::frame_notes::{self, NoteKind};
@@ -75,9 +75,9 @@ impl PlayerApp {
         // the physics package's builder; none the last scene's
         self.core.resources.insert(Surfaces::default());
 
-        let grass = self.stage_scene_in_renderer();
+        self.stage_scene_in_renderer();
         // The run's debug HUD makes the scene's panels (#1559)
-        self.create_scene_debug_panels(grass);
+        self.create_scene_debug_panels();
         self.apply_camera_tuning();
 
         if entry == SceneEntry::Start {
@@ -136,7 +136,7 @@ impl PlayerApp {
     /// Run [`stage_scene`](Self::stage_scene) on the renderer, when there
     /// is one (a headless test has none). The renderer and its context are
     /// taken off `self` for the call and put back.
-    fn stage_scene_in_renderer(&mut self) -> Option<LoadedGrassInfo> {
+    fn stage_scene_in_renderer(&mut self) {
         // What spawns from here on is late, and its models load on their
         // own (#1107); what the staging spawns is the scene's
         self.late_models.enter_scene(&self.core.world);
@@ -144,7 +144,7 @@ impl PlayerApp {
         let mut renderer = self.scene_renderer.take();
         let gpu = context.as_ref().map(|c| (&c.device, &c.queue));
         let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
-        let grass = match (renderer.as_mut(), gpu) {
+        match (renderer.as_mut(), gpu) {
             (Some(renderer), Some((device, queue))) => self.stage_scene(renderer, device, queue),
             _ => {
                 // Nothing is drawn, but the scene is still stood on (#1343):
@@ -168,25 +168,22 @@ impl PlayerApp {
                     self.assets.of(&self.core.project),
                 );
                 self.core.make_collider_meshes(&config, None);
-                None
             }
-        };
+        }
         self.render_context = context;
         self.scene_renderer = renderer;
         self.late_models.skip_to(&self.core.world);
-        grass
     }
 
     /// The renderer's share of a scene: procgen and models, splines, the
     /// lighting levers, the skybox, post-processing and terrain, each set
-    /// from the scene's settings. Returns the grass the terrain loaded, for
-    /// its debug panel.
+    /// from the scene's settings.
     pub(super) fn stage_scene(
         &mut self,
         renderer: &mut SceneRenderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<LoadedGrassInfo> {
+    ) {
         // The scene, bound (#739): its project and folder, which the
         // renderer's styles find palettes, glyph sets and papers from (ADR
         // 0114); no style history, bones or levers of the last scene; and
@@ -201,8 +198,8 @@ impl PlayerApp {
             .unwrap_or_else(|| flint_render::SceneBinding::new(self.kept_asset_scope()))
             .with_archetypes(&schemas);
         let mut bound = renderer.bind_scene(device, queue, &self.core.world, &binding);
-        // The packages' share of the bind (#1623): the terrain's chunks and
-        // grass, which the renderer built in `bind_scene` until #1615, before
+        // The packages' share of the bind (#1623): the terrain's chunks, and
+        // what grows on the ground (the grass package's, #1742), which the renderer built in `bind_scene` until #1615, before
         // the models as it was, and the ground it hands back
         let ground = crate::packages::registry().bind_scene(
             self.core.packages.as_ref(),
@@ -333,11 +330,6 @@ impl PlayerApp {
         );
 
         self.core.keep_scene_ground(ground);
-        bound.grass.map(|grass| LoadedGrassInfo {
-            config: grass.config,
-            terrain_entity_name: grass.entity_name,
-            component: grass.component,
-        })
     }
 
     /// Physics, audio, animation, particles and scripts, in that order. The

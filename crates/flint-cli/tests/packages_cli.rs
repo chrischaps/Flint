@@ -398,6 +398,8 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
             { "name": "audio", "line": "audio = false" },
             { "name": "first-person", "line": "first-person = false" },
             { "name": "flipbook", "line": "flipbook = false" },
+            { "name": "grass", "line": "grass = false" },
+            { "name": "ocean", "line": "ocean = false" },
             { "name": "panels", "line": "panels = false" },
             { "name": "particles", "line": "particles = false" },
             { "name": "procgen", "line": "procgen = false" },
@@ -432,8 +434,8 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     set_packages(
         &game,
         "procgen = false\nanimation = false\nflipbook = false\nparticles = false\n\
-         rig = false\nterrain = false\nfirst-person = false\naudio = false\npanels = false\n\
-         sprite = false\n",
+         rig = false\nterrain = false\ngrass = false\nfirst-person = false\naudio = false\n\
+         panels = false\nocean = false\nsprite = false\n",
     );
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     assert_eq!(doc["leave_out"], serde_json::json!([]), "{doc:#}");
@@ -441,8 +443,8 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(o.status.success(), "{}", said(&o));
     assert!(
         stdout(&o).contains(
-            "left out  animation, audio, first-person, flipbook, panels, particles, procgen, rig, \
-             sprite, terrain, ai, living, music, rhythm, vehicle"
+            "left out  animation, audio, first-person, flipbook, grass, ocean, panels, particles, \
+             procgen, rig, sprite, terrain, ai, living, music, rhythm, vehicle"
         ),
         "{}",
         said(&o)
@@ -494,6 +496,8 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "debug-hud",
             "first-person",
             "flipbook",
+            "grass",
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -516,6 +520,8 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "debug-hud",
             "first-person",
             "flipbook",
+            "grass",
+            "ocean",
             "panels",
             "particles",
             "physics",
@@ -541,8 +547,8 @@ fn build_dry_run_names_a_launcher_holding_only_the_listed_package() {
     set_packages(
         &game,
         "procgen = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
-         particles = false\nphysics = false\nrig = false\nterrain = false\nfirst-person = false\naudio = false\n\
-         panels = false\nsprite = false\n",
+         particles = false\nphysics = false\nrig = false\nterrain = false\ngrass = false\n\
+         first-person = false\naudio = false\npanels = false\nocean = false\nsprite = false\n",
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));
@@ -636,6 +642,100 @@ fn a_project_that_leaves_terrain_out_names_it_and_builds_without_it() {
     let doc = json(&flint(&game, &["check", "--json"]));
     assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
     assert!(with_code(&doc, "unknown-component").is_empty(), "{doc:#}");
+}
+
+/// #1863's done-when: a terrain's `grass.*` keys and its recipe's
+/// `[grass]` are the grass package's. With it, `flint check` holds the
+/// recipe's table to the package's fields (a typo is named with the near
+/// spelling, a wrong type is an error) and knows the component's keys;
+/// with `grass = false`, the terrain's schema has no `grass.*` field, a key
+/// written is the left-out package's (`unlisted-package`, #1896) and nothing
+/// else, and the recipe's table is said to grow nothing, where both used to
+/// pass in silence and draw nothing.
+#[test]
+fn a_terrains_grass_keys_are_the_grass_packages() {
+    let game = game("grass_out");
+    std::fs::write(
+        game.join("scenes/land.terrain.toml"),
+        "[meta]\nname = \"land\"\n[seed]\nvalue = 3\n\
+         [geometry]\nwidth = 40.0\ndepth = 40.0\nheight_scale = 4.0\nresolution = 9\n\
+         [grass]\nenabled = true\ndensty = 3.0\nblade_height = \"tall\"\n\
+         [[height_layers]]\nop = \"noise\"\noctaves = 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        game.join("scenes/land.scene.toml"),
+        "[scene]\nname = \"land\"\n\n[entities.ground]\narchetype = \"terrain\"\n\n\
+         [entities.ground.transform]\nposition = [0.0, 0.0, 0.0]\n\n\
+         [entities.ground.terrain]\nspec = \"land.terrain.toml\"\n\"grass.density\" = 4.0\n",
+    )
+    .unwrap();
+    let on_terrain = |doc: &serde_json::Value, code: &str| -> Vec<serde_json::Value> {
+        with_code(doc, code)
+            .into_iter()
+            .filter(|d| d["field"].as_str().is_some_and(|f| f.starts_with("grass")))
+            .cloned()
+            .collect()
+    };
+
+    // With the grass package: the recipe's mistakes, and nothing about the
+    // component's key, which the package's part declares
+    let doc = json(&flint(&game, &["check", "--json"]));
+    let unknown = on_terrain(&doc, "unknown-field");
+    assert_eq!(unknown.len(), 1, "{doc:#}");
+    assert!(
+        unknown[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("land.terrain.toml"),
+        "{doc:#}"
+    );
+    assert!(
+        unknown[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[grass] densty"),
+        "{doc:#}"
+    );
+    assert!(
+        unknown[0]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("density"),
+        "{doc:#}"
+    );
+    let typed = on_terrain(&doc, "bad-type");
+    assert_eq!(typed.len(), 1, "{doc:#}");
+    assert_eq!(typed[0]["field"], "grass.blade_height", "{doc:#}");
+    assert!(
+        !said(&flint(&game, &["check"])).contains("grows nothing"),
+        "the grass package is in"
+    );
+
+    // Without it: the component's key is the left-out package's (#1896's
+    // `unlisted-package`, naming the line to change), in no schema, and not
+    // said again as an `unknown-field`; the table grows nothing
+    set_packages(&game, "grass = false\n");
+    let doc = json(&flint(&game, &["check", "--json"]));
+    let unlisted = on_terrain(&doc, "unlisted-package");
+    let density = unlisted
+        .iter()
+        .find(|d| d["field"] == "grass.density")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    assert_eq!(density["component"], "terrain", "{doc:#}");
+    assert_eq!(density["entity"], "ground", "{doc:#}");
+    assert!(on_terrain(&doc, "unknown-field").is_empty(), "{doc:#}");
+    let schema = json(&flint(&game, &["schema", "terrain", "--format", "json"]));
+    assert!(
+        !schema.to_string().contains("grass.density"),
+        "with grass left out, the terrain declares no grass field: {schema:#}"
+    );
+    let grows = with_code(&doc, "bad-terrain-spec")
+        .into_iter()
+        .filter(|d| d["message"].as_str().unwrap().contains("grows nothing"))
+        .count();
+    assert_eq!(grows, 1, "{doc:#}");
+    assert!(on_terrain(&doc, "bad-type").is_empty(), "{doc:#}");
 }
 
 /// The default build has every package, so a project listing `living`
@@ -777,6 +877,103 @@ fn check_names_rhythm_for_a_chart_with_only_music_listed() {
     let doc = json(&flint(
         &plain,
         &["check", "scenes/main.scene.toml", "--json"],
+    ));
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+}
+
+/// A `flint init` blank project with one scene of two terrains, each
+/// writing `terrain` (#1896).
+fn terrain_game(name: &str, terrain: &str) -> PathBuf {
+    let dir = scratch(name);
+    let o = flint(&dir, &["init", "game", "--template", "blank"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("game");
+    std::fs::write(
+        game.join("scenes/grassy.scene.toml"),
+        format!(
+            "[scene]\nname = \"hill\"\n\n[entities.hill.terrain]\n{terrain}\n\n\
+             [entities.dale.terrain]\n{terrain}\n"
+        ),
+    )
+    .unwrap();
+    game
+}
+
+const GRASSY: &str = "width = 64.0\ndepth = 64.0\n\"grass.enabled\" = true\n\
+                      \"grass.density\" = 8.0\n\"grass.max_distance\" = 40.0";
+
+/// #1896: a terrain's `grass.*` keys are the grass's (`[provides] fields =
+/// ["terrain.grass.*"]`), so the scan names grass with the family as one
+/// use, and with `grass = false` `flint check` says so once a file, with
+/// the line to delete; with grass in, or a terrain with no grass key, it
+/// says nothing of it.
+#[test]
+fn a_terrains_grass_is_a_use_of_grass_that_check_and_used_both_see() {
+    let game = terrain_game("grass_used", GRASSY);
+    let doc = json(&flint(&game, &["package", "used", "--json"]));
+    let names = used_names(&doc);
+    assert!(names.contains(&"grass".to_string()), "{doc:#}");
+    let grass = doc["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "grass")
+        .unwrap();
+    assert_eq!(
+        grass["uses"],
+        serde_json::json!([{
+            "file": "scenes/grassy.scene.toml",
+            "kind": "field",
+            "item": "terrain.grass.*",
+        }]),
+        "{doc:#}"
+    );
+    let text = stdout(&flint(&game, &["package", "used"]));
+    assert!(
+        text.contains("field terrain.grass.* in scenes/grassy.scene.toml"),
+        "{text}"
+    );
+
+    set_packages(&game, "grass = false\n");
+    let o = flint(&game, &["check", "scenes/grassy.scene.toml", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let doc = json(&o);
+    let unlisted = with_code(&doc, "unlisted-package");
+    assert_eq!(unlisted.len(), 1, "{doc:#}");
+    let grass = unlisted[0];
+    assert_eq!(grass["entity"], "dale", "{grass:#}");
+    assert_eq!(grass["component"], "terrain");
+    assert_eq!(grass["field"], "grass.density");
+    assert_eq!(
+        grass["message"],
+        "the field `terrain.grass.*` is the `grass` package's, and [packages] doesn't list it \
+         (1 other entity too)"
+    );
+    assert!(
+        grass["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("remove `grass = false` from [packages] in "),
+        "{grass:#}"
+    );
+    // A folder's check too, the issue's first miss
+    let doc = json(&flint(&game, &["check", "--json"]));
+    assert_eq!(with_code(&doc, "unlisted-package").len(), 1, "{doc:#}");
+
+    set_packages(&game, "");
+    let doc = json(&flint(
+        &game,
+        &["check", "scenes/grassy.scene.toml", "--json"],
+    ));
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+
+    let bare = terrain_game("grass_unused", "width = 64.0\ndepth = 64.0");
+    let doc = json(&flint(&bare, &["package", "used", "--json"]));
+    assert!(!used_names(&doc).contains(&"grass".to_string()), "{doc:#}");
+    set_packages(&bare, "grass = false\n");
+    let doc = json(&flint(
+        &bare,
+        &["check", "scenes/grassy.scene.toml", "--json"],
     ));
     assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
 }

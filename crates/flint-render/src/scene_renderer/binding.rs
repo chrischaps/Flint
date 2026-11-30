@@ -10,8 +10,8 @@
 //! - [`SceneRenderer::bind_scene`] gives the renderer the scene's project and
 //!   folder, forgets everything per entity and per scene the last one left
 //!   (style history, bone buffers and holds, the `[environment]` levers, the
-//!   terrain and its grass), then loads the scene's `grass_ground` from its
-//!   world. The player, the viewer and `flint render` call it; before #739
+//!   features' scene state), then has each render feature bind the scene
+//!   (the grass package's `grass_ground`, #1742). The player, the viewer and `flint render` call it; before #739
 //!   each wired these by hand, and the viewer loaded no terrain at all.
 //!   The terrain is built by the terrain package since #1615, the scene
 //!   binder it registers (#1623), which each host runs next: the renderer
@@ -22,7 +22,6 @@
 
 use super::SceneRenderer;
 use crate::stylize::StyleRegistry;
-use flint_core::components as comp;
 use flint_core::project::AssetScope;
 use flint_ecs::FlintWorld;
 use flint_schema::{ArchetypeVisual, SchemaRegistry};
@@ -125,25 +124,12 @@ impl SceneBinding {
     }
 }
 
-/// What [`SceneRenderer::bind_scene`] loaded from the scene's world, for the
-/// host's own share of it (the grass debug panel, `flint render`'s lines).
+/// What [`SceneRenderer::bind_scene`] made of the scene's world, lent to
+/// the packages' scene binders. Empty since #1742: the grass it held is
+/// the grass package's render feature's own (`GrassFeature::bound`).
 #[derive(Default)]
-pub struct BoundScene {
-    /// The scene's grass: a `grass_ground`'s, or else the terrain's, which
-    /// the terrain package sets when it builds the terrain after
-    /// `bind_scene` (#1615).
-    pub grass: Option<BoundGrass>,
-}
-
-/// The grass [`SceneRenderer::bind_scene`] loaded, and where its settings
-/// live.
-pub struct BoundGrass {
-    pub config: flint_geometry::grass::GrassConfig,
-    /// The entity whose component holds the `grass.*` fields.
-    pub entity_name: String,
-    /// That component: `terrain` or `grass_ground`.
-    pub component: &'static str,
-}
+#[non_exhaustive]
+pub struct BoundScene {}
 
 impl SceneRenderer {
     /// Bind the scene `binding` names, whose world is `world`, in place of
@@ -160,11 +146,12 @@ impl SceneRenderer {
     ///    `[environment]` over them ([`SceneBinding::with_environment`]),
     ///    and the archetypes' placeholder boxes in place of the last
     ///    scene's ([`SceneBinding::with_archetypes`]);
-    /// 3. the last scene's terrain and grass unloaded, then this scene's
-    ///    `grass_ground` loaded. The terrain is the packages' scene binders',
-    ///    which the host runs next (#1615, #1623), and which masks its
-    ///    chunks when the entity is styled (#310) and grows its grass unless
-    ///    a `grass_ground`'s is in (ADR 0089).
+    /// 3. each render feature's share of the scene (`bind_scene`: the grass
+    ///    package's `grass_ground`, #1742). The terrain is the packages'
+    ///    scene binders', which the host runs next (#1615, #1623), and which
+    ///    masks its chunks when the entity is styled (#310); what grows on
+    ///    its ground comes after them (the grass package's `[with.terrain]`
+    ///    part, unless a `grass_ground`'s is in, ADR 0089).
     pub fn bind_scene(
         &mut self,
         device: &wgpu::Device,
@@ -187,8 +174,11 @@ impl SceneRenderer {
         ) {
             tracing::warn!("{warning}");
         }
+        // A new scene's first frame follows on from nothing: no style
+        // history, and its light metered afresh, not adapted to from the
+        // last scene's (#1891)
         self.reset_style_history();
-        self.clear_entity_bone_buffers();
+        self.clear_motion_holds();
         self.reset_ambient();
         self.set_scene_shadows(true);
         self.set_default_lights(true);
@@ -199,19 +189,9 @@ impl SceneRenderer {
             self.set_environment(env);
         }
         self.archetype_visuals = binding.archetype_visuals.clone();
-        self.unload_grass();
-
-        let project = &binding.assets.project;
-        let scene_dir = binding.assets.scene_dir.as_path();
-        let grass = super::load_grass_ground_in(world, project, scene_dir, device, queue, self)
-            .map(|ground| BoundGrass {
-                config: ground.config,
-                entity_name: ground.entity_name,
-                component: comp::GRASS_GROUND,
-            });
         // Each render feature's share of the scene (ADR 0141 section 8)
         self.bind_features(device, queue, world);
-        BoundScene { grass }
+        BoundScene {}
     }
 }
 

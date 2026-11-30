@@ -250,6 +250,21 @@ fn folder_of(path: &str) -> &str {
         .unwrap_or(KERNEL)
 }
 
+/// `(package, with)` for a file of a package's part with another
+/// (#1863): `packages/<package>/schemas/with/<with>/..`.
+fn with_part_of(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix(&format!("{PACKAGES_DIR}/"))?;
+    let mut parts = rest.split('/');
+    let package = parts.next()?;
+    let schemas = parts.next()?;
+    let with = parts.next()?;
+    let other = parts.next()?;
+    (schemas == flint_core::project::PACKAGE_SCHEMAS_DIR
+        && with == flint_core::project::WITH_PARTS_DIR
+        && parts.next().is_some())
+    .then_some((package, other))
+}
+
 /// The schema folder of a package, as the tree spells it.
 fn schemas_folder(package: &str) -> String {
     if package == KERNEL {
@@ -321,6 +336,26 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 file_owners.into_iter().collect::<Vec<_>>().join(" and ")
             ));
         } else if let Some(owner) = file_owners.first() {
+            // A package's part with another's (#1863): the other's items,
+            // extended, in a folder the resolver brings only with both
+            if let Some((package, with)) = with_part_of(&file.path) {
+                let declared_with = packages
+                    .packages
+                    .iter()
+                    .any(|p| p.name == package && p.with.contains_key(with));
+                if with != *owner {
+                    out.push(format!(
+                        "{}: its items are {owner}'s, and the file is in {package}'s part with                          {with}: a part with {with} extends only {with}'s",
+                        file.path
+                    ));
+                } else if !declared_with {
+                    out.push(format!(
+                        "{}: {package}'s manifest has no [with.{with}], so this part is                          nobody's: add the table, or move the file",
+                        file.path
+                    ));
+                }
+                continue;
+            }
             // In its package's folder (#1332): what a game leaves out has
             // to be a folder it can leave out
             let folder = folder_of(&file.path);
@@ -438,13 +473,20 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
         .iter()
         .flat_map(|s| s.fields.iter().map(String::as_str))
         .collect();
-    let has_field = |entry: &str| fields.contains(entry);
+    // ... or, for a family (`terrain.grass.*`, #1896), at least one
+    let has_field = |entry: &str| {
+        fields.contains(entry)
+            || fields
+                .iter()
+                .any(|f| flint_core::package::field_names(entry, f))
+    };
     for p in &packages.packages {
         let file = flint_core::project::shown(&p.file);
-        // ... of a component another package owns, the kernel or one it
-        // requires: its own component's fields are its already, and a
-        // field of one it doesn't bring could be written where the
-        // component isn't
+        // ... of a component another package owns, the kernel, one it
+        // requires or one it has a part with (`[with.terrain]`: the
+        // grass's `terrain.grass.*`, #1896): its own component's fields
+        // are its already, and a field of one it neither brings nor works
+        // with could be written where nothing of it reads them
         for entry in &p.provides.fields {
             let Some((component, _)) = flint_core::package::field_of(entry) else {
                 continue;
@@ -456,11 +498,12 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 )),
                 Some(owner)
                     if owner.tier != flint_core::package::Tier::Kernel
-                        && !p.requires.contains_key(&owner.name) =>
+                        && !p.requires.contains_key(&owner.name)
+                        && !p.with.contains_key(&owner.name) =>
                 {
                     out.push(format!(
                         "{file}: provides.fields lists `{entry}`, and `{component}` is the \
-                         `{}` package's, which it doesn't require",
+                         `{}` package's, which it neither requires nor has a `[with]` part for",
                         owner.name
                     ))
                 }
@@ -475,6 +518,7 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 Kind::Flag => &has_flag,
                 Kind::Spec => &has_spec,
                 Kind::Field => &has_field,
+                Kind::ModelPart => &|i| flint_core::package::MODEL_PARTS.contains(&i),
                 _ => &|i| declared.get(&kind).is_some_and(|s| s.contains(i)),
             };
             for item in p.provides.of(kind) {
@@ -565,7 +609,7 @@ fn every_item_of_the_tree_has_exactly_one_package() {
 }
 
 /// The counts ADR 0136 decision 7 surveyed on 2026-11-24, so an inventory
-/// that read nothing can't pass.
+/// that read nothing can't pass; the script modules against the manifests.
 #[test]
 fn the_inventory_sees_the_whole_tree() {
     let inv = Inventory::of_repo();
@@ -581,36 +625,35 @@ fn the_inventory_sees_the_whole_tree() {
     assert!(count(Kind::SceneTable) >= 7);
     assert!(inv.crates.len() >= 34, "{}", inv.crates.len());
     assert!(inv.commands.len() >= 26);
-    // The script API is this build's player's: a package's modules are
-    // there exactly when flint-cli was built with it (#1333).
-    // 30 with no package at all, since particle (#1622), animation's two (#1620),
-    // physics' three (#1617), terrain (#1623), audio and music (#1619), and
-    // panels (#1739) moved out
-    assert!(inv.script_modules.len() >= 30, "{:?}", inv.script_modules);
-    for (module, package) in [
-        ("living", "living"),
-        ("wooze", "living"),
-        ("debug", "living"),
-        ("physics", "physics"),
-        ("physics_2d", "physics"),
-        ("nav", "physics"),
-        ("conducted", "rhythm"),
-        ("audio", "audio"),
-        ("music", "music"),
-        ("panels", "panels"),
-    ] {
-        let built = package == "engine" || crate::commands::absent::built_with(package);
-        assert_eq!(
-            inv.script_modules.iter().any(|m| m == module),
-            built,
-            "{module}"
-        );
+    // The script API is this build's player's (#1333): each module a
+    // manifest lists is there exactly when flint-cli was built with its
+    // package, the kernel's always. Read from the manifests, so a module
+    // that moves into a package moves here with it: a hand-kept count went
+    // stale with every move (#1719, #1872, #1741: 30, 28, 27). With
+    // `every_item_of_the_tree_has_exactly_one_package` (each module has an
+    // owner) the inventory is exactly the built packages' modules.
+    let packages = engine_packages();
+    let kernel = packages.get(KERNEL).expect("the kernel's manifest");
+    assert!(
+        kernel.provides.script_modules.len() >= 20,
+        "{:?}",
+        kernel.provides.script_modules
+    );
+    let mut wrong = Vec::new();
+    for package in &packages.packages {
+        let built = super::is_built(package);
+        for module in &package.provides.script_modules {
+            if inv.script_modules.contains(module) != built {
+                wrong.push(format!(
+                    "`{module}` ({}'s, {}built) is {}in the script API",
+                    package.name,
+                    if built { "" } else { "not " },
+                    if built { "not " } else { "" },
+                ));
+            }
+        }
     }
-    if crate::commands::absent::built_with("living")
-        && crate::commands::absent::built_with("rhythm")
-    {
-        assert!(inv.script_modules.len() >= 44, "{:?}", inv.script_modules);
-    }
+    assert!(wrong.is_empty(), "{wrong:#?}\n{:?}", inv.script_modules);
 }
 
 #[test]
@@ -820,10 +863,18 @@ fn a_field_entry_is_a_declared_field_of_a_required_packages_component() {
         .find(|p| p.name == "music")
         .unwrap();
     music.provides.fields.push("music_session.events".into());
+    // A family names at least one field (#1896)
+    let grass = packages
+        .packages
+        .iter_mut()
+        .find(|p| p.name == "grass")
+        .unwrap();
+    grass.provides.fields.push("terrain.gras.*".into());
     let found = problems(&packages, &inv);
     for want in [
         "packages/rhythm/package.toml: provides.fields lists `music_session.chrat`, and the tree has no field of that name",
-        "packages/rhythm/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it doesn't require",
+        "packages/rhythm/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it neither requires nor has a `[with]` part for",
+        "packages/grass/package.toml: provides.fields lists `terrain.gras.*`, and the tree has no field of that name",
         "packages/music/package.toml: provides.fields lists `music_session.events`, of its own component: its components' fields are its already",
     ] {
         assert!(

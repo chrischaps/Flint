@@ -24,7 +24,8 @@
     "commands": "array",
     "flags": "array",
     "specs": "array",
-    "fields": "array"
+    "fields": "array",
+    "model_parts": "array"
   },
   "packages": [
     ["engine", "kernel"],
@@ -33,6 +34,8 @@
     ["debug-hud", "standard"],
     ["first-person", "standard"],
     ["flipbook", "standard"],
+    ["grass", "standard"],
+    ["ocean", "standard"],
     ["panels", "standard"],
     ["particles", "standard"],
     ["physics", "standard"],

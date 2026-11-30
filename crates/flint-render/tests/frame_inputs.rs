@@ -230,6 +230,8 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         &mut world,
         &mut bound,
     )
+    .into_iter()
+    .next()
     .expect("the scene's terrain loaded");
     assert_eq!(terrain.entity, ground);
     assert_eq!(terrain.heightmap_size, (257, 257));
@@ -262,7 +264,7 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         &mut empty,
         &mut bound,
     );
-    assert!(terrain.is_none() && bound.grass.is_none());
+    assert!(terrain.is_empty());
     let after = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
     let mut fresh = gpu.renderer();
     fresh.bind_scene(gpu.device, gpu.queue, &empty, &binding);

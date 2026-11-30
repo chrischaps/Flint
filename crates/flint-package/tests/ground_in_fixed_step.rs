@@ -7,7 +7,7 @@
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_geometry::heightmap::{HeightGrid, Heightmap};
-use flint_package::bind::{GroundPoint, SceneGround, SplatWeights};
+use flint_package::bind::{GroundPoint, GroundTile, SceneGround, SplatWeights};
 use flint_package::{FixedCtx, Resources, Subsystem};
 use flint_runtime::{EventBus, InputState, StateConfig};
 
@@ -34,7 +34,7 @@ impl Subsystem for Ski {
 fn slope() -> SceneGround {
     let fall = 30f32.to_radians().tan() * 40.0;
     let heights: Vec<f32> = (0..25).map(|i| 1.0 - (i / 5) as f32 / 4.0).collect();
-    SceneGround {
+    SceneGround::one(GroundTile {
         entity: EntityId::from_raw(1),
         name: "slope".into(),
         grid: HeightGrid {
@@ -50,7 +50,8 @@ fn slope() -> SceneGround {
         height_scale: fall,
         chunks: 1,
         splat: SplatWeights::new(1, 1, vec![0, 0, 0, 255]),
-    }
+        range: None,
+    })
 }
 
 #[test]

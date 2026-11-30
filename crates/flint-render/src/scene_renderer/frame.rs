@@ -3,18 +3,17 @@
 //!
 //! - `render` (a window) and `render_to` (any target, with its own submit)
 //!   both go through `encode_to`, which records the whole frame into the
-//!   caller's encoder: the grass compute, the shadow cascades, the
-//!   per-frame uniforms, the scene pass (split around the ocean's
-//!   refraction grab when water draws, with MSAA's depth resolved after
+//!   caller's encoder: the features before the shadows, the shadow cascades, the
+//!   per-frame uniforms, the scene pass (split around a render feature's
+//!   refraction grab when one asks, with MSAA's depth resolved after
 //!   each opaque phase), the style mask and albedo, the post chain, the
 //!   depth upscale and the world lines (#139, one submission a frame).
 //! - `encode_again_to` draws the same frame into another target.
-//! - `frame_submitted` runs after the host's submit: the grass count and GPU
-//!   timer read-backs.
+//! - `frame_submitted` runs after the host's submit: the features' and the
+//!   GPU timer's read-backs.
 //!
-//! The subsystems own their state (`msaa`, `sky`, `lights`, `terrain`,
-//! `style_mask`, `water`, `skinning`, `grass`) and this file orchestrates
-//! them.
+//! The subsystems own their state (`msaa`, `sky`, `lights`, `style_mask`,
+//! `skinning`) and this file orchestrates them.
 //!
 //! The host protocol (ADR 0118 decision 5, #739), the same for the player,
 //! the viewer and `flint render`:
@@ -41,27 +40,29 @@ use super::*;
 ///
 /// One clock: `time` is the frame's game time, and everything that moves
 /// runs on it unless a host holds part of it still (`look_time`,
-/// `grass_time`).
+/// `sway_time`).
 #[derive(Clone)]
 pub struct FrameInputs<'a> {
     /// The frame's clock, in seconds of game time (the player's
     /// `total_time`, a capture's moment). Motion held on twos ticks on it
-    /// (#405), and so, unless held below, do the ocean's waves and its
-    /// contact foam, the sky, the post chain's grain and animated styles
-    /// (`post_time`), and the grass's wind.
+    /// (#405), and so, unless held below, do the sky, the post chain's
+    /// grain and animated styles (`post_time`), the render features' look
+    /// clock (the ocean's waves, `PrepareCx::time`) and what sways in the wind.
     pub time: f64,
     /// Seconds this frame stepped, for styles whose history is a rate
     /// (ASCII's smoothing, #342). Default 1/60, what a per-frame weight
     /// always meant.
     pub dt: f32,
-    /// Holds the ocean, the sky and the post chain at this moment while
-    /// `time` runs on (`--style-time`, #328). `None`: they run on `time`.
+    /// Holds the sky, the post chain and the features' look clock at this
+    /// moment while `time` runs on (`--style-time`, #328). `None`: they run
+    /// on `time`.
     pub look_time: Option<f64>,
-    /// Holds the grass's wind at this moment (woozy grass's sway, #252, or a
-    /// still's rest). `None`: the wind runs on `time`.
-    pub grass_time: Option<f32>,
-    /// The comb of woozy grass this frame (#252). `None` combs nothing.
-    pub grass_wooze: Option<ShallowWoozeDraw>,
+    /// Holds what sways in the wind at this moment (#1742: a still's rest,
+    /// a sequence's own clock), read by the render features through
+    /// `PrepareCx::sway_time` (the grass package's blades). `None`: it runs
+    /// on `time`. A feature's own input may hold it closer (woozy grass's
+    /// sway on the wooze field's clock).
+    pub sway_time: Option<f32>,
     /// Each woozy entity's drift this frame (#215). Empty: every mesh at rest.
     pub shallow_wooze: &'a [(flint_core::EntityId, ShallowWoozeDraw)],
     /// The shading boil's drawing this frame (#214), from whoever owns the
@@ -75,17 +76,6 @@ pub struct FrameInputs<'a> {
     pub view_2d: View2d,
     /// Depth-tested script lines (ADR 0083), widths in logical points.
     pub world_lines: &'a [flint_core::world_line::WorldLine],
-    /// What bends the grass this frame (bend-on-contact). Empty bends none.
-    pub grass_benders: &'a [GrassEntityPosition],
-    /// Each `ocean_contact` hull's velocity in m/s this frame, from whoever
-    /// knows it (the player's physics, for a dynamic body; #749). A hull
-    /// not listed has its drawn position differenced across frames instead.
-    pub contact_velocities: &'a [(flint_core::EntityId, [f32; 3])],
-    /// A tint for the sea this frame over its `ocean` component's (#746),
-    /// from a host that drives one without the component: the
-    /// `set_render_mode` shim's blood (2) and underside (5). `None` draws
-    /// the component's.
-    pub ocean_tint: Option<crate::ocean_pipeline::OceanTint>,
     /// A frame debugger's controls over what is drawn (#1089): entities
     /// left out of every pass, and one pass stopped after its Nth draw.
     /// Debug only: `None`, every frame a game draws, changes nothing.
@@ -108,8 +98,8 @@ pub struct FrameInputs<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrawControls {
     /// Entities drawn in no pass: not in the shadows, the scene, the style
-    /// mask or the selection. Grass, water and the sky aren't entity draws
-    /// and stay.
+    /// mask or the selection. Water, the sky and a feature's draws that are
+    /// no item (the grass package's) aren't entity draws and stay.
     pub hidden: Vec<flint_core::EntityId>,
     /// One pass drawn only up to its Nth draw (#1204); every other pass
     /// draws whole.
@@ -147,8 +137,8 @@ pub struct DrawLimit {
 /// the frame's draw items again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SteppedPass {
-    /// The scene pass: the entities' draws with grass and 2D sprite batches
-    /// among them; the sky, water and grid aren't counted and always draw.
+    /// The scene pass: the entities' draws with the features' listed draws
+    /// (the grass package's) and 2D sprite batches among them; the sky, water and grid aren't counted and always draw.
     /// What follows the scene (the style mask and albedo, the fog veil, the
     /// selection) draws only what it drew.
     Scene,
@@ -156,7 +146,7 @@ pub enum SteppedPass {
     /// spot's ([`SPOT_SHADOW_LAYER`](crate::shadow::SPOT_SHADOW_LAYER)) or
     /// the casting point light's six faces
     /// ([`POINT_SHADOW_LAYER`](crate::shadow::POINT_SHADOW_LAYER)).
-    /// Its casters in list order; the grass it casts isn't counted. The
+    /// Its casters in list order; a feature's own casters (grass) aren't counted. The
     /// scene still reads the whole of every other layer.
     Shadow(usize),
     /// The entity style mask's styled draws; the veil over them stays whole.
@@ -198,16 +188,12 @@ impl Default for FrameInputs<'_> {
             time: 0.0,
             dt: 1.0 / 60.0,
             look_time: None,
-            grass_time: None,
-            grass_wooze: None,
+            sway_time: None,
             shallow_wooze: &[],
             boil: Default::default(),
             pixels_per_point: 1.0,
             view_2d: View2d::default(),
             world_lines: &[],
-            grass_benders: &[],
-            contact_velocities: &[],
-            ocean_tint: None,
             draw_controls: None,
             style_field: &[],
             features: Default::default(),
@@ -315,12 +301,11 @@ impl SceneRenderer {
     }
 
     /// Everything of `inputs` but the world and the features'.
-    fn take_inputs(&mut self, queue: &wgpu::Queue, inputs: &FrameInputs<'_>) {
+    fn take_inputs(&mut self, _queue: &wgpu::Queue, inputs: &FrameInputs<'_>) {
         // The one clock and what holds part of it
         self.set_motion_time(inputs.time);
-        self.ocean_time = inputs.look_time.unwrap_or(inputs.time);
-        self.grass_time = inputs.grass_time.unwrap_or(inputs.time as f32);
-        self.grass_wooze = inputs.grass_wooze;
+        self.look_clock = inputs.look_time.unwrap_or(inputs.time);
+        self.sway_time = inputs.sway_time.unwrap_or(inputs.time as f32);
         self.style_dt = inputs.dt;
         // The boil is the frame's, whatever config a host sets before
         // `encode_to`: it goes into the drawn config there too
@@ -337,9 +322,6 @@ impl SceneRenderer {
         self.ortho_height = ortho_height;
         self.aspect_ratio = aspect_ratio;
         self.set_shallow_wooze(inputs.shallow_wooze.iter().copied());
-        self.update_grass_entities(queue, inputs.grass_benders);
-        self.water.set_contact_velocities(inputs.contact_velocities);
-        self.water.set_frame_tint(inputs.ocean_tint);
         self.world_lines.clear();
         self.world_lines.extend_from_slice(inputs.world_lines);
         self.world_line_px_per_point = inputs.pixels_per_point;
@@ -546,49 +528,9 @@ impl SceneRenderer {
             self.lights.upload(queue, camera_pos);
         }
 
-        // Grass compute (ADR 0092): scatters this camera's blades, culled to
-        // its view, and counts them into the indirect draw arguments. It goes
-        // before the shadow pass so the cascades cast this frame's blades.
-        // Nothing waits on it: the draws read the count on the GPU, and the
-        // stats get it a frame or so late.
-        self.grass.drawing = false;
-        if self.grass.needs_realloc {
-            if let Some(config) = self.grass.config.clone() {
-                self.reload_grass_config(device, config);
-            }
-        }
-        if self.grass.config.as_ref().is_some_and(|c| c.enabled) {
-            let grass_time = self.grass_time;
-            // It counts blades into its draw arguments, which reset once a
-            // frame: a second run would double them (#1317)
-            let n = scopes.times_refusing("Grass", Some(crate::pass_knobs::ADDS_INTO_ITS_TARGET));
-            if let Some(scope) = scopes.begin_times(encoder, "Grass", n) {
-                self.dispatch_grass_compute(device, queue, encoder, camera, grass_time);
-                scopes.end(encoder, scope);
-                scopes.note("Grass", |p| {
-                    p.writes(&["grass_instances"]);
-                });
-                self.tap_pass(device, &mut scopes, encoder, "Grass");
-                // Its count is read back once the frame is submitted
-                self.grass.readback_due = true;
-            } else {
-                // Skipped: the scene draws the blades the last compute left
-                self.grass.drawing = self.grass.draw_args_buffer.is_some();
-            }
-        } else {
-            self.grass.instance_count = 0;
-            let config = self.grass.config.is_some();
-            scopes.skip("Grass", || {
-                if config {
-                    "grass is off (enabled = false)"
-                } else {
-                    "no grass in the scene"
-                }
-                .to_string()
-            });
-        }
-
-        // The render features placed before the shadows (ADR 0141)
+        // The render features placed before the shadows (ADR 0141): the
+        // grass package's compute scatters this camera's blades here, so the
+        // cascades cast this frame's (#1742)
         self.encode_features(
             crate::feature::Place::BeforeShadows,
             device,
@@ -597,6 +539,7 @@ impl SceneRenderer {
             &mut scopes,
             None,
             None,
+            camera,
         );
 
         // Shadow pass: render depth from light perspective. It sees every
@@ -643,25 +586,11 @@ impl SceneRenderer {
             0
         };
 
-        // Grab-pass refraction runs only with an active ocean + postprocess
-        // (the HDR buffer is what gets snapshotted) in normal render mode.
-        // Water bodies refract through the same grab (ADR 0094).
-        self.water.grab_this_frame = self.water_active()
-            && has_postprocess
-            && !wireframe_only
-            && self.pipelines.ocean.is_some();
-        self.water.camera_near_far = (camera.near, camera.far);
-        if self.water.grab_this_frame {
-            let (w, h) = {
-                let res = self.postprocess_resources.as_ref().unwrap();
-                (res.width, res.height)
-            };
-            self.water
-                .ensure_grab(device, self.pipelines.ocean.as_deref(), w, h);
-            if self.water.grab.bind_group.is_none() {
-                self.water.grab_this_frame = false;
-            }
-        }
+        // The refraction grab (#1741): a feature asked for it at `prepare`
+        // (the ocean package's water, ADR 0094), and it runs only through
+        // the HDR chain (the HDR buffer is what is copied) in a shaded view.
+        let grab = self.features.grab_asked && has_postprocess && !wireframe_only;
+        self.features.grab_this_frame = grab;
 
         // The fog veil (#513): while the fog reaches a translucent draw, the
         // main pass ends before the first one, the picture behind them is
@@ -680,6 +609,7 @@ impl SceneRenderer {
 
         // Update all per-frame uniforms and sort transparent draws
         self.update_per_frame_uniforms(
+            device,
             queue,
             view_proj,
             camera_pos,
@@ -743,8 +673,8 @@ impl SceneRenderer {
         scopes.repeat(scene_times, |scopes| {
             // A replay's draw times count the list from its start (#1203)
             self.draw_times.begin_pass();
-            if !self.water.grab_this_frame {
-                // Single-pass path (unchanged for scenes without an ocean), split
+            if !grab {
+                // Single-pass path (unchanged for scenes without a grab), split
                 // before the translucent draws while the fog veil is drawn.
                 scopes.note("Scene", |p| p.render_pass("Render Pass"));
                 let mut render_pass = scene_pass(
@@ -761,7 +691,7 @@ impl SceneRenderer {
                     queue,
                     camera,
                     if fog_veiled {
-                        RenderPhase::OPAQUE_AND_OCEAN
+                        RenderPhase::OPAQUE_AND_WATER
                     } else {
                         RenderPhase::ALL
                     },
@@ -793,18 +723,16 @@ impl SceneRenderer {
                     self.msaa.resolve_depth_into(device, encoder, depth_view);
                 }
             } else {
-                // ── Grab-pass split: opaque scene → snapshot → ocean + rest ──
+                // ── The grab's split: opaque scene → the features' copies →
+                // the water and the rest ──
                 // Pass A: sky + all opaque geometry (including the legs).
                 scopes.note("Scene", |p| {
-                    p.writes(&["ocean_grab_color", "ocean_grab_depth"]);
-                    p.render_pass("Render Pass A (pre-ocean)");
-                    p.render_pass("Ocean Grab Blit");
-                    p.render_pass("Render Pass B (ocean + transparents)");
+                    p.render_pass("Render Pass A (before the grab)");
                 });
                 {
                     let mut pass_a = scene_pass(
                         encoder,
-                        "Render Pass A (pre-ocean)",
+                        "Render Pass A (before the grab)",
                         pass_color_view,
                         pass_resolve_target,
                         pass_depth_view,
@@ -815,86 +743,37 @@ impl SceneRenderer {
                         wireframe_only,
                         queue,
                         camera,
-                        RenderPhase::PRE_OCEAN,
+                        RenderPhase::BEFORE_GRAB,
                     );
                 }
 
-                // With MSAA, the grab blit below reads the caller's single-sample
+                // With MSAA, the grab reads the caller's single-sample
                 // depth view — resolve the opaque depth into it first (ADR 0058).
                 if msaa_active {
                     self.msaa.resolve_depth_into(device, encoder, depth_view);
                 }
 
-                // Blit: snapshot opaque color + depth into sampleable copies.
-                {
-                    let op = self.pipelines.ocean.as_deref().unwrap();
-                    // The grab runs only into the HDR chain, so the bind group
-                    // is the chain's to keep while the depth is its too (#139).
-                    let resources = self.postprocess_resources.as_ref().unwrap();
-                    let blit_bind_group = resources.binds.get_over(
-                        depth_key,
-                        "ocean grab blit",
-                        0,
-                        &[crate::bind_cache::Bound::View(scene_target_view)],
-                        || {
-                            device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                                layout: &op.blit_bind_group_layout,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: wgpu::BindingResource::TextureView(
-                                            scene_target_view,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: wgpu::BindingResource::TextureView(depth_view),
-                                    },
-                                ],
-                                label: Some("Grab Blit Bind Group"),
-                            })
-                        },
-                    );
-                    let grab_color_view = &self.water.grab.color.as_ref().unwrap().1;
-                    let grab_depth_view = &self.water.grab.depth.as_ref().unwrap().1;
-                    let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Ocean Grab Blit"),
-                        color_attachments: &[
-                            Some(wgpu::RenderPassColorAttachment {
-                                view: grab_color_view,
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            }),
-                            Some(wgpu::RenderPassColorAttachment {
-                                view: grab_depth_view,
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            }),
-                        ],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    blit_pass.set_pipeline(&op.blit_pipeline);
-                    blit_pass.set_bind_group(0, &*blit_bind_group, &[]);
-                    blit_pass.draw(0..3, 0..1);
-                }
+                // The features' grab (`Place::Grab`): the opaque colour and
+                // depth copied into what their water reads
+                self.encode_grab(
+                    device,
+                    queue,
+                    encoder,
+                    scopes,
+                    scene_target_view,
+                    depth_view,
+                    camera,
+                );
 
-                // Pass B: ocean (sampling the snapshots) + transparents/particles,
-                // split after the ocean while the fog veil is drawn.
+                // Pass B: the water (reading the copies) + transparents/particles,
+                // split after the water while the fog veil is drawn.
+                scopes.note("Scene", |p| {
+                    p.render_pass("Render Pass B (after the grab)");
+                });
                 {
                     let mut pass_b = scene_pass(
                         encoder,
-                        "Render Pass B (ocean + transparents)",
+                        "Render Pass B (after the grab)",
                         pass_color_view,
                         pass_resolve_target,
                         pass_depth_view,
@@ -906,9 +785,9 @@ impl SceneRenderer {
                         queue,
                         camera,
                         if fog_veiled {
-                            RenderPhase::OCEAN
+                            RenderPhase::WATER
                         } else {
-                            RenderPhase::POST_OCEAN
+                            RenderPhase::AFTER_GRAB
                         },
                     );
                 }
@@ -960,6 +839,7 @@ impl SceneRenderer {
             &mut scopes,
             None,
             Some(depth_view),
+            camera,
         );
 
         // A replay's draw times (#1203) toward their read-back, and its
@@ -1136,6 +1016,7 @@ impl SceneRenderer {
             &mut scopes,
             Some(target_view),
             Some(surface_depth_view),
+            camera,
         );
 
         // World lines (ADR 0083) go over the finished image, tested against
@@ -1215,7 +1096,7 @@ impl SceneRenderer {
     }
 
     /// Start what waits on the frame [`encode_to`](Self::encode_to)
-    /// recorded: the grass count's read-back and, once
+    /// recorded: the features' read-backs (the grass package's blade count) and, once
     /// [`encode_gpu_timings`](Self::encode_gpu_timings) resolved them, the
     /// GPU timer's. Call once that frame is submitted.
     ///
@@ -1235,11 +1116,6 @@ impl SceneRenderer {
             self.gpu_frames.1 += 1;
             use flint_core::frame_notes::{note, NoteKind};
             note(NoteKind::GpuObjects, || calls.created_line(), None);
-        }
-        if std::mem::take(&mut self.grass.readback_due) {
-            if let Some(readback) = &mut self.grass.count_readback {
-                readback.start_map();
-            }
         }
         if let Some(timer) = &mut self.gpu_timer {
             timer.start_readback();

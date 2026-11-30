@@ -38,6 +38,10 @@
 //!                   repeat the key for more (`style=ascii&style=invert`),
 //!                   kept through scene transitions
 //!   width=, height= fix the canvas to this many CSS pixels instead of the page
+//!   hdr_output=on   an HDR canvas (#1356: `rgba16float` with extended tone
+//!                   mapping) where the browser offers one and the display
+//!                   is HDR; Chrome does, Firefox 159 doesn't (`force` skips
+//!                   the display check)
 //!   frame_step=<s>  step game time exactly s per frame (`--frame-step`)
 //!   seed=<n>        seed scripts' random() (`--seed`, #635); frame_step
 //!                   seeds it too, as the player's --frame-step does
@@ -116,7 +120,7 @@ mod web {
     /// the page's own keys.
     struct WebArgs {
         /// msaa, scale, quality, style, touch, frame_step, seed, hold_at,
-        /// fps, perf, mix, skip_pass and repeat_pass
+        /// fps, perf, mix, hdr_output, skip_pass and repeat_pass
         options: PlayOptions,
         /// The values that didn't read, each a console warning
         problems: Vec<String>,
@@ -474,8 +478,15 @@ mod web {
     fn engine_registry() -> Result<SchemaRegistry, String> {
         let mut registry = SchemaRegistry::new();
         // The kernel's, then each package's the run has (#1529): the build
-        // carries only its packages', and a launcher may list fewer
-        let ours = |package: &&(&str, &str)| !flint_player::packages::lacks(package.0);
+        // carries only its packages', and a launcher may list fewer. A
+        // package's part with another (#1863) is under `<name>+<other>`:
+        // it loads when the run has both
+        let ours = |package: &&(&str, &str)| {
+            package
+                .0
+                .split('+')
+                .all(|name| !flint_player::packages::lacks(name))
+        };
         for (_, toml) in engine_schemas::COMPONENTS.iter().filter(ours) {
             registry
                 .load_component_string(toml)

@@ -1,0 +1,59 @@
+# The Mountain from the top (#1826): the terrain package's example slope
+# (packages/terrain/examples/mountain/) as its golden `terrain-mountain`
+# draws it. Everything the backcountry epic (#1818) gave the terrain is in
+# one frame: the chunks at three levels of detail (#1822), four snow layers
+# with their own normal maps and roughness and the rock triplanar (#1823),
+# and the forest the recipe places (#1825), drawn instanced (#1824).
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/mountain.scene.toml --output mountain.png --no-grid
+#
+# Unlike the other cases' scenes, this one names the example's own recipe
+# rather than a frozen copy: the golden holds the slope a skiing prototype
+# starts from, so a change to that recipe (its shape, its snow, its forest)
+# moves this golden, and is made on purpose and re-blessed. The example's
+# camera, sky, sun and post-processing are copied here; its ball and its
+# camera flight are left out (a still runs no scripts).
+
+[scene]
+name = "The Mountain"
+version = "1.0"
+description = "The terrain package's 2 km example slope, from the top, for a golden (#1826)"
+
+# From over the bowl, looking down the fall line to the glade
+[camera]
+position = [-40.0, 880.0, 820.0]
+target = [10.0, 140.0, -520.0]
+fov = 45.0
+far = 4000.0
+
+[post_process]
+exposure = 0.9
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00008
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.85, 0.42, 0.3]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "../../../terrain/examples/mountain/mountain.terrain.toml"
+lod_distance = 160.0

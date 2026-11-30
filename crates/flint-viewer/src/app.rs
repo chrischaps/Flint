@@ -393,6 +393,12 @@ pub struct ViewerApp {
 
     // Editor mode (None = standard viewer)
     editor: Option<SplineEditor>,
+    /// The editor's `revision` the track was last swept at (#1441): a
+    /// frame whose points moved since sweeps the edited spline again.
+    swept_revision: u64,
+    /// When the last of those sweeps ended and what it took, which paces
+    /// the sweeps while a handle is dragged.
+    last_sweep: Option<(Instant, Duration)>,
 
     // Undo/redo
     undo_stack: UndoStack,
@@ -577,6 +583,11 @@ impl SceneWatch {
 /// to build (#1615, #1623): its scene binder runs right after the bind, as
 /// in the player and `flint render`, one of `binders` (the CLI's, from
 /// [`scene_binders`]) for each package the scene's `[packages]` lets in.
+/// Last, its `spline_mesh`es are swept (#1441), as the player and `flint
+/// render` sweep them, the colliders dropped (the viewer runs no physics);
+/// the track editor's spline along the points it holds (`held`), so a
+/// reload keeps unsaved edits on screen.
+#[allow(clippy::too_many_arguments)]
 fn stage_scene(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
@@ -585,6 +596,7 @@ fn stage_scene(
     binding: SceneBinding,
     config: &ModelLoadConfig,
     binders: &SceneBinders,
+    held: Option<flint_render::HeldSpline>,
 ) -> (flint_render::BoundScene, Option<SceneGround>) {
     let binding = binding
         .with_environment(state.environment.as_ref())
@@ -603,6 +615,14 @@ fn stage_scene(
         },
     );
     model_loader::load_models_from_world(&mut state.world, renderer, device, queue, config);
+    flint_render::load_scene_splines_holding(
+        &state.scene_path,
+        &mut state.world,
+        renderer,
+        device,
+        queue,
+        held,
+    );
     (bound, ground)
 }
 
@@ -770,6 +790,8 @@ impl ViewerApp {
             violation_messages: Vec::new(),
             diagnostics: DiagnosticsPanel::new(),
             editor: None,
+            swept_revision: 0,
+            last_sweep: None,
             undo_stack: UndoStack::new(),
             dirty: false,
             last_save_time: None,
@@ -915,6 +937,10 @@ impl ViewerApp {
         {
             let mut state = self.state.lock().unwrap();
             let config = ModelLoadConfig::from_scene_path(&state.scene_path);
+            let held = self
+                .editor
+                .as_ref()
+                .map(|e| (e.entity.as_str(), e.spline_file()));
             stage_scene(
                 &mut scene_renderer,
                 &render_context.device,
@@ -923,7 +949,12 @@ impl ViewerApp {
                 self.bound_scene(&config),
                 &config,
                 &scene_binders(),
+                held.as_ref()
+                    .map(|(entity, file)| flint_render::HeldSpline { entity, file }),
             );
+            if let Some(editor) = &self.editor {
+                self.swept_revision = editor.revision;
+            }
 
             // Particles (ADR 0068): effects next to the scene, then textures.
             let project = &config.project;
@@ -1064,8 +1095,61 @@ impl ViewerApp {
         // Particles: step, pack, upload (ADR 0068)
         self.tick_particles();
 
+        // The track follows the handles (#1441)
+        self.sweep_edited_track();
+
         // The frame's inputs and the world (#739)
         self.prepare_frame();
+    }
+
+    /// The track editor's spline, swept again when its points moved since
+    /// the last sweep: a drag, an insert, a delete, an undo. Only the
+    /// meshes following the edited spline are swept, from the points in
+    /// hand, so the road moves with a handle before anything is saved.
+    ///
+    /// A sweep of the Sweep Garden's six meshes took 30 to 160 ms in a
+    /// debug build (#1441), so while a handle is held the road follows at
+    /// most once every twice what the last sweep took (every frame when
+    /// sweeps are quick), the overlay's centreline every frame; the drag's
+    /// end, or any other edit, sweeps at once.
+    fn sweep_edited_track(&mut self) {
+        let (Some(editor), Some(context), Some(renderer)) =
+            (&self.editor, &self.render_context, &mut self.scene_renderer)
+        else {
+            return;
+        };
+        if editor.revision == self.swept_revision {
+            return;
+        }
+        if let (true, Some((done, took))) = (editor.dragging, self.last_sweep) {
+            if done.elapsed() < took * 2 {
+                return;
+            }
+        }
+        self.swept_revision = editor.revision;
+        let file = editor.spline_file();
+        let mut state = self.state.lock().unwrap();
+        let state = &mut *state;
+        let started = Instant::now();
+        let swept = flint_render::sweep_held_spline(
+            &state.scene_path,
+            &mut state.world,
+            renderer,
+            &context.device,
+            &context.queue,
+            flint_render::HeldSpline {
+                entity: &editor.entity,
+                file: &file,
+            },
+        );
+        let took = started.elapsed();
+        self.last_sweep = Some((Instant::now(), took));
+        tracing::debug!(
+            target: "viewer",
+            "track swept again: {} meshes in {:.2} ms",
+            swept.meshes,
+            took.as_secs_f64() * 1000.0
+        );
     }
 
     /// The panels over the frame (the gizmo is always drawn), then what
@@ -1140,8 +1224,8 @@ impl ViewerApp {
     /// player does once a frame: the clock motion on twos ticks by (#871),
     /// the viewer's own wall clock, which the grass's wind and the shallow
     /// wooze also run on; the post time held where it stands (0, or
-    /// `--style-time`); the boil, shallow wooze and woozy grass from the
-    /// field's clock; the particles; the window's scale. The world is read
+    /// `--style-time`); the boil, shallow wooze and the beat woozy grass
+    /// sways on from the field's clock; the particles; the window's scale. The world is read
     /// every frame, so an edit, a drag or a held entity's tick shows on the
     /// next frame without asking.
     fn prepare_frame(&mut self) {
@@ -1157,8 +1241,6 @@ impl ViewerApp {
             // History styles decay by the frame's time (#342)
             dt: self.frame_dt,
             look_time: Some(self.style_time.map_or(0.0, f64::from)),
-            grass_time: self.field_clocks.grass_time(),
-            grass_wooze: self.field_clocks.grass_comb(),
             shallow_wooze: if woozy {
                 self.field_clocks.shallow_draws()
             } else {
@@ -1172,6 +1254,11 @@ impl ViewerApp {
                 .map_or(1.0, |w| w.scale_factor() as f32),
             ..Default::default()
         };
+        // The field's beat at the viewer, for what sways on it (woozy grass,
+        // the grass package's, #1742)
+        if woozy {
+            self.field_clocks.lend(&mut inputs.features);
+        }
         // The particles, lent to the package's render feature (#1738)
         if let (Some(particles), true) = (&self.particles, self.show_particles) {
             particles.lend(&mut inputs.features);
@@ -1281,7 +1368,6 @@ impl ViewerApp {
             state.wooze.as_ref(),
             &state.world,
             eye,
-            renderer.grass_config().and_then(|c| c.wooze_comb()),
             renderer.post_process_config().boil_on,
             dt,
         );
@@ -2361,6 +2447,12 @@ impl ViewerApp {
                                 renderer.styles(),
                             ),
                         };
+                        // The edited spline from the points in hand: a
+                        // reload keeps the unsaved track on screen
+                        let held = self
+                            .editor
+                            .as_ref()
+                            .map(|e| (e.entity.as_str(), e.spline_file()));
                         stage_scene(
                             renderer,
                             &context.device,
@@ -2369,7 +2461,12 @@ impl ViewerApp {
                             binding,
                             &config,
                             &scene_binders(),
+                            held.as_ref()
+                                .map(|(entity, file)| flint_render::HeldSpline { entity, file }),
                         );
+                        if let Some(editor) = &self.editor {
+                            self.swept_revision = editor.revision;
+                        }
 
                         // Particles: effects may have changed on disk too
                         // (the watcher covers the scene dir recursively).
@@ -3016,10 +3113,12 @@ fn render_stats_overlay(
                             format_count(kind.triangles)
                         ));
                     }
-                    if stats.grass_instances > 0 {
+                    // A feature's listed draw's instances (#1742: the grass package's tufts)
+                    for kind in stats.kinds.iter().filter(|k| k.instances > 0) {
                         ui.label(format!(
-                            "Grass: {} inst",
-                            format_count(stats.grass_instances)
+                            "{}: {} inst",
+                            kind.name,
+                            format_count(kind.instances)
                         ));
                     }
 

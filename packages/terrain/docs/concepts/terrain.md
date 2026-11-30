@@ -282,7 +282,7 @@ Nobody should write two thousand tree entities by hand. A recipe's `[[scatter]]`
 # land/pine_slope.terrain.toml
 [[scatter]]
 name = "pines"                   # seeds the rule, and names its trees
-model = "pine"                   # a model.asset: models/pine.glb, or a spec's name
+model = "pine"                   # models/pine.glb or a spec's name; a file path is from this recipe
 density = 0.05                   # placements a square metre where every test passes in full
 spacing = 3.0                    # no two closer, in metres
 height_max = 0.8                 # the treeline, in normalized height
@@ -311,6 +311,8 @@ spacing = 6.0
 **The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
 
 **Trunks a skier hits.** `collider = { radius, height }` gives each placement a static body and a `capsule` standing on the ground, in the model's metres and scaled with it; `collider = false` (the default) gives none, for distant or decorative rules. A playtest stands on them as the window does: `crates/flint-cli/tests/terrain_scatter_cli.rs` throws a ball at a trunk and it stops short of the trunk's axis by the two radii. **Colliders cost a step.** Measured in a release build of `flint playtest` on a 160 m slope with 20 falling balls (RTX 5070 laptop, a busy machine): the scene loads in 2 ms bare, 23 ms with 5,000 placements and no colliders, 45 ms with them; a frame of one physics step is 0.2 ms bare, 0.3 ms with 5,000 placements and no colliders, and 1.7 to 2.9 ms with 5,000 trunk colliders, about the same with nothing moving. Give colliders to the trees a player can reach, and `collider = false` to a second rule for the rest.
+
+**A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
 
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
 
@@ -402,6 +404,8 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `layer0_triplanar` ... `layer3_triplanar` | bool | false | Sample the layer from all three axes |
 
 ## Grass
+
+The grass is grown by the grass package's `[with.terrain]` part (#1742), so with `grass = false` under `[packages]` a terrain grows no grass and its `grass.*` keys draw nothing ([Grass on Any Ground](grass-ground.md)).
 
 Terrain can carry a GPU-instanced grass layer. A compute shader scatters **tufts**, each a handful of slim curved blades fanned from one root; gusts cross the field as waves, a passing foot bends it, and the blades near the camera cast shadows. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
 
@@ -513,7 +517,7 @@ The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debu
 
 ### Changing the grass and the ground while the game runs
 
-A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: every `grass.*` key above, `texture_tile`, `metallic` and `roughness`.
+A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: `texture_tile`, `metallic` and `roughness`, and every `grass.*` key above when the game has the grass package.
 
 ```rust
 fn on_update() {
@@ -654,13 +658,93 @@ The coarse levels take every second or fourth vertex of the same grid, with its 
 
 On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_distance = 160`), seen whole from high on the slope at 1080p, the scene pass drew 0.53 million triangles where it drew 6.5 million, and the shadow cascades 1.6 million where they drew 19.6 million. On an integrated GPU the frame went from 22.6 ms to 12.9 ms; on a discrete one the GPU's share of it fell from 3.6 ms to 1.6 ms (Flint#1822).
 
-The switch is a pop, not a blend: pick a distance that keeps the full level as far out as the detail you need to read, and look at it with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
+**The switch doesn't read at a skier's speed.** A chunk changes level in one frame, with no morph between, so the question is whether that frame shows. A camera skied down that mountainside at 25 m/s, 2 m over the ground, drawn at 1080p with `lod_distance = 160` and again with every chunk whole, never put a patch of the picture more than 8 levels (of 255) from the whole frame, in any frame: what differs is single pixels of texture shimmer on chunks past 320 m, and a far ridge line crawling by a pixel, which the whole run does too. The geometry says why: at 1 m texels, 99.9% of the vertices a coarse level skips lie within a pixel of where it draws the ground, at the distance it starts drawing. The Mountain's flight, from 14 m up, held the same down to `lod_distance = 40` (Flint#1861). A terrain at coarser texels, or with sharper bumps between them, can pop where these don't: `tests/fixtures/scenes/terrain/lod_pops.py` measures a run of yours against the same run drawn whole.
+
+**A chunk keeps its level until the camera is clear of the switch.** The level the camera last drew a chunk at holds it 1/16 of `lod_distance` past each switch (10 m at 160), out and back, so a camera rocking on a switch distance doesn't flip a chunk between two levels frame to frame. A still picture has no last frame, and draws the switches where they are.
+
+Look at the levels with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
+
+## A Range in Tiles
+
+A recipe makes one terrain, and one terrain is one heightmap: 2049 x 2049 is 2 km at 1 m texels. A mountain range bigger than that is several terrains side by side, and where two meet, nothing may notice the border: not the light, not the snow, not a ski (Flint#1888).
+
+A recipe says it is a range by how many tiles it is cut in, a side. Its `[geometry]` is the whole range's; each tile is a terrain entity that names the recipe and its place in it:
+
+```toml
+# range.terrain.toml: 4 km of mountains, cut 2 x 2 into 2048 m tiles
+[geometry]
+width = 4096.0
+depth = 4096.0
+height_scale = 900.0
+resolution = 1025      # 4 m texels; resolution - 1 must divide by tiles
+chunk_resolution = 32
+tiles = 2
+```
+
+```toml
+# Every tile names the same transform: the range's first corner
+[entities.range_sw]
+archetype = "terrain"
+[entities.range_sw.transform]
+position = [-2048, 0, -2048]
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]           # [column along x, row along z]
+
+[entities.range_se]
+archetype = "terrain"
+[entities.range_se.transform]
+position = [-2048, 0, -2048]
+[entities.range_se.terrain]
+spec = "range.terrain.toml"
+tile = [1, 0]
+# ...and [0, 1], [1, 1]
+```
+
+![Four terrain tiles meeting at the middle of the frame, ridges and shadows running across both borders](../images/terrain-range.jpg)
+
+*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain, 103 pixels of a 1280 x 720 frame differ by more than two levels of 255: single pixels, each alone, on the borders where they cross the far ridges, and only with distance LOD on. The depth there is the whole range's to the bit, so it is shading, not a gap (Flint#1922). From a skier's height no pixel differs by more than one level.*
+
+**The range is baked whole, then cut.** The recipe bakes once, as a recipe of one terrain would (through the same cache), so its falloffs, its erosion and its splat rules see the whole range: water that runs across a border carries its sediment with it, and a falloff's island is the range's island. Each tile is then its share of the bake:
+
+- **Heights:** `(resolution - 1) / tiles + 1` samples a side. A border's samples belong to both tiles, so the two stand at the same height along it, and their colliders meet edge to edge.
+- **Normals:** each tile keeps a ring of its neighbours' samples just past its edge, and its border vertices take their normal from both sides, so the two tiles shade the border alike, to the bit.
+- **Snow:** each tile reads the window of the range's splat map it covers, with a texel or two of its neighbours' past the edge, so the blend runs on over the border.
+- **Levels of detail:** with `lod_distance`, a chunk on a border with another tile hangs its skirts there too, so either side may draw any level.
+- **What grows on it:** a recipe's `[[scatter]]` is placed over the whole range and each tile spawns what stands on its own area, so no tree stands twice on a seam and none is missing from one.
+
+A tile stands where its entity's transform puts the range's corner, plus its column's widths and its row's depths. A recipe with `tiles` named by a terrain with no `tile` draws the whole range as one terrain. A tile takes no `heightmap` or `splat_map` of its own (it is cut from its recipe), and `flint check` names a tile outside its range or a resolution that can't be cut.
+
+**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
+
+**Not yet:** tiles stream in and out by distance (Flint#1889), and a coarse far ring of peaks past them (Flint#1890). Grass, one field a scene, grows on the first tile.
+
+## An Example: The Mountain
+
+The package ships an example, [`packages/terrain/examples/mountain/`](https://github.com/chrischaps/Flint/tree/main/packages/terrain/examples/mountain): one 2 km slope with everything on this page at once, and the regression test for all of it (Flint#1826). From the top down: a granite headwall over a bowl, an open apron below it, a glade on a bench, and a forest of about 2,300 pines, on four layers (powder with wind ripples, crust carved into sastrugi, ice, and the rock triplanar) with `lod_distance = 160`.
+
+![The Mountain from the top: the bowl and its apron sweeping down to the glade, the forest below it](../images/terrain-mountain.jpg)
+
+*The terrain package's golden `terrain-mountain`. Nothing in the scene names a tree.*
+
+The recipe's shape is a stack of `gradient` falloffs, each one section of the fall line, added together. A falloff's `curve` shapes its rise: under 1 the rise starts at once, which stands the apron up off the glade in about 50 m, and over 1 it steepens toward the top, which turns the bowl up into the headwall. Keep the profile concave from the top to where you want the player to look: a slope that steepens on the way down hides what's below its lip from anyone above it.
+
+The forest keeps to ground that is neither flat nor steep (`slope_min = 0.17`, `slope_max = 0.55`) and below a treeline (`height_max = 0.17`, fading over the top 40% of the band), so the glade's bench and the apron above it stay open with no rule naming either.
+
+```bash
+flint play packages/terrain/examples/mountain/mountain.scene.toml       # a camera flight down it, on a loop
+flint playtest packages/terrain/examples/mountain/mountain.scene.toml \
+  --input-script packages/terrain/examples/mountain/playtests/roll.input --timeout 150
+flint examples --dir packages/terrain/examples --check
+```
+
+The playtest lets a 3 m ball go on the apron and waits for it to reach the glade (at 32.4 s) and for a trunk to stop it (at 66.6 s, 75 m into the forest); two runs write the same report byte for byte, and CI plays it. The flight is what the frame time is measured on: at 1080p and the default quality, the frame's median was 14.8 ms on a discrete laptop GPU and 17.2 ms on an integrated one, both bound by the CPU, most of which is the renderer's per-tree work each frame (Flint#1831). The pines themselves draw as one instanced batch, about 270 draw calls a frame for the whole scene.
 
 ## Scene Transitions
 
 Terrain is fully cleared and reloaded during [scene transitions](scripting.md). When `load_scene()` is called:
 
-1. Current terrain draw calls and physics collider are removed
+1. Current terrains' draw calls and physics colliders are removed
 2. New scene is loaded
 3. New terrain (if any) is generated, uploaded to GPU, and registered with physics
 4. `terrain_height()` reads the new heightmap
@@ -670,8 +754,9 @@ Terrain is fully cleared and reloaded during [scene transitions](scripting.md). 
 Terrain is the `terrain` package (`packages/terrain/`), its one crate `flint-terrain`. The engine names no terrain code: the package registers its parts, and the plain data on either side is the kernel's.
 
 - **`flint-terrain`** --- the package's crate. With no feature it is pure data (no GPU dependency): heightmap reading, the spec format and its bake, chunked mesh geometry (positions, normals, UVs, indices). Its `render` part builds a scene's terrain into the renderer; its `player` part registers that as a *scene binder*, which every host runs right after binding a scene (the player, the scene viewer and `flint render`), a *ground reader*, which makes the same ground with no GPU for a host that binds no renderer (`flint playtest` without `--render`), and the `terrain` script module; its `cli` part is the terrain editor.
-- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the grass settings (`GrassConfig`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
-- **`flint-render`** --- `TerrainPipeline` and `terrain_shader.wgsl`. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738). `GrassPipeline` with `grass_compute.wgsl` and `grass_render.wgsl` owns the grass layer; `flint-terrain` only holds its `GrassConfig`.
+- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
+- **`flint-render`** --- the render-feature seam the terrain's pipeline and `terrain_shader.wgsl` draw through. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738).
+- **The grass package** (`flint-grass`) --- the grass on a terrain, its part *with* terrain: its settings (`GrassConfig`), its pipelines, the terrain component's `grass.*` fields (a schema part the project reads only when it has both packages) and the recipe's `[grass]`, which the terrain carries without reading. A game with `grass = false` draws its terrain bare, and `flint check` names any `grass.*` key it still writes.
 - **`flint-physics`** --- `register_static_heightfield()` takes the ground's grid (the chunks' vertices as one grid) for collision; the player registers it from the `SceneGround`, so physics reads no terrain files and the terrain names no physics crate. A rebaked recipe hands physics the kernel's `Surfaces` again, and physics makes that entity's heightfield anew.
 - **`terrain_height(x, z)`** --- the package's `terrain` script module, which reads the ground the player kept for the scene.
 - **`flint-procgen`** --- `terrain_v1`, which `flint gen x.terrain.toml` runs, is the procgen package's part *with* terrain: a game that lists both has it.
@@ -680,13 +765,14 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **One terrain per scene** --- currently only the first terrain entity is loaded
-- **LOD pops** --- a chunk switches level at once, with no morph between ([Distance LOD](#distance-lod)); without `lod_distance` every chunk draws whole
+- **Every tile loaded at once** --- a range's tiles are all built at the scene's load; streaming them by distance is Flint#1889
+- **One grass field a scene** --- of several terrains, grass grows on the first
+- **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 
-See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: several terrains a scene, and more.
+See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features.
 
 ## Further Reading
 

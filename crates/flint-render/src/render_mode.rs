@@ -6,10 +6,10 @@
 //! | mode | what it is now |
 //! |---|---|
 //! | 1 Matrix | the `matrix` style, `blend_source = "tear"`, `rate` = z |
-//! | 2 blood | the `blood` style following the tear, and the ocean's tint ([`OceanTint::blood`]) |
+//! | 2 blood | the `blood` style following the tear, and the ocean's tint (the ocean package's blood tint, read from [`RenderModeShim::shown`]) |
 //! | 3 drunk | the `drunk` style at `blend` = mix |
 //! | 4 Tron | the `tron` style following the tear |
-//! | 5 underwater | the `underwater` style (`depth`, `churn`, `daylight`, `glow` = x, y, z, w; `blend` = mix) and the ocean's [`OceanTint::underside`] |
+//! | 5 underwater | the `underwater` style (`depth`, `churn`, `daylight`, `glow` = x, y, z, w; `blend` = mix) and the ocean's underside tint (the ocean package's) |
 //! | 6 tear | the tear alone |
 //!
 //! Modes 1-4 and 6 set `[post_process] tear` to the mix, `tear_scale` to x
@@ -18,8 +18,12 @@
 //! A mode was transient: shown only the frames a script asks for it. So is
 //! this: [`RenderModeShim::stamp`] saves what it overwrites the first frame
 //! a mode is asked for and puts it back the first frame none is.
+//!
+//! The sea's half of modes 2 and 5 is the ocean package's (#1741): a host
+//! lends the mode it drew ([`RenderModeShim::shown`]) to the frame's
+//! render features (`FrameInputs::features`), and the ocean's feature
+//! tints its sea by it.
 
-use crate::ocean_pipeline::OceanTint;
 use crate::postprocess::PostProcessConfig;
 use crate::stylize::StyleSettings;
 
@@ -79,17 +83,6 @@ impl RenderMode {
             _ => {}
         }
     }
-
-    /// The sea's tint the mode drew (blood's pools, the underside from a
-    /// buried eye), for `FrameInputs::ocean_tint`.
-    pub fn ocean_tint(&self) -> Option<OceanTint> {
-        let mix = self.mix.clamp(0.0, 1.0);
-        match self.mode {
-            2 => Some(OceanTint::blood(mix)),
-            5 => Some(OceanTint::underside(mix)),
-            _ => None,
-        }
-    }
 }
 
 /// What the shim overwrote, to put back.
@@ -105,7 +98,7 @@ struct Saved {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderModeShim {
     saved: Option<Saved>,
-    /// The mode drawn last, for its ocean tint.
+    /// The mode drawn last, which a host lends the render features.
     shown: Option<RenderMode>,
 }
 
@@ -137,9 +130,11 @@ impl RenderModeShim {
         self.saved.is_some()
     }
 
-    /// The ocean tint of the mode stamped last, if it has one.
-    pub fn ocean_tint(&self) -> Option<OceanTint> {
-        self.shown.and_then(|m| m.ocean_tint())
+    /// The mode stamped last, if it draws: what a host lends the frame's
+    /// render features (`FrameInputs::features`), so the ocean's tints its
+    /// sea by modes 2 and 5 (#1741).
+    pub fn shown(&self) -> Option<&RenderMode> {
+        self.shown.as_ref()
     }
 
     /// Forget the mode without putting anything back: a scene load, whose
@@ -211,15 +206,6 @@ mod tests {
             STYLES.iter().all(|s| !config.styles.is_enabled(s)),
             "the tear alone"
         );
-        assert_eq!(
-            mode(2, 0.4, [0.0; 4]).unwrap().ocean_tint(),
-            Some(OceanTint::blood(0.4))
-        );
-        assert_eq!(
-            mode(5, 1.0, [0.0; 4]).unwrap().ocean_tint(),
-            Some(OceanTint::underside(1.0))
-        );
-        assert_eq!(mode(1, 1.0, [0.0; 4]).unwrap().ocean_tint(), None);
     }
 
     /// Transient, as the mode was: the scene's own settings come back the
