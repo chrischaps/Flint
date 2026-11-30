@@ -104,16 +104,6 @@ struct MainPipelines<'a> {
 }
 
 impl MainPipe {
-    /// Whether it draws through shallow wooze's vertex stage (#215). The
-    /// veils redraw an item and follow this (#1241), so they put each
-    /// vertex where this pass did.
-    pub(super) fn woozy(self) -> bool {
-        match self {
-            MainPipe::Mesh { woozy, .. } | MainPipe::MeshBlended { woozy, .. } => woozy,
-            MainPipe::Line | MainPipe::MeshInstanced { .. } | MainPipe::Billboard => false,
-        }
-    }
-
     /// What the frame's description calls it.
     pub(super) fn name(self) -> &'static str {
         use crate::pipeline::BlendMode as M;
@@ -1767,48 +1757,6 @@ impl SceneRenderer {
         render_pass.set_vertex_buffer(1, slots.slice(..));
         render_pass.set_index_buffer(b.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         render_pass.draw_indexed(0..b.index_count, 0, b.scene.clone());
-    }
-    /// Each style id's screen bounds this frame (#385): the projected world
-    /// bounds of exactly the draws the mask draws for it (a feature's meshes
-    /// in view, opaque and transparent models and boxes, skinned meshes as
-    /// posed, billboards' quads), so a styled pixel is always inside its
-    /// id's rect.
-    pub(super) fn style_bounds(&self, view_proj: &[[f32; 4]; 4]) -> crate::style_mask::StyleBounds {
-        use crate::style_mask::IdBounds;
-        let mut bounds = crate::style_mask::StyleBounds::known();
-        let ids = &self.style_mask.by_entity;
-        if ids.is_empty() {
-            return bounds;
-        }
-        let frustum = self.camera_frustum.as_ref();
-        let of = |aabb: Option<([f32; 3], [f32; 3])>| match aabb {
-            Some((min, max)) if frustum.is_some_and(|f| !f.aabb_visible(min, max)) => {
-                IdBounds::Nowhere
-            }
-            Some((min, max)) => IdBounds::of_box(view_proj, min, max),
-            None => IdBounds::Everywhere,
-        };
-        for item in self.draws.drawn() {
-            let Some(id) = item.entity.as_ref().and_then(|e| ids.get(e).copied()) else {
-                continue;
-            };
-            // What the mask draws for an id, and where
-            let aabb = match &item.draw {
-                Draw::Static(d) if !d.is_wireframe => d.world_aabb.or(d.style_aabb),
-                // Its quad under any turn of the camera (#1011)
-                Draw::Billboard(d) => Some(d.world_aabb),
-                // Its kind's answers (ADR 0141): masked as it is, where its
-                // bounds say (none: anywhere)
-                Draw::Feature(d) if d.answers.styled && d.answers.geometry != Redraw::None => {
-                    d.bounds
-                }
-                Draw::Feature(_) => continue,
-                // Not in the mask
-                Draw::Static(_) => continue,
-            };
-            bounds.add(id, of(aabb));
-        }
-        bounds
     }
 
     /// Run post-processing: SSAO, bloom, composite HDR → sRGB.
