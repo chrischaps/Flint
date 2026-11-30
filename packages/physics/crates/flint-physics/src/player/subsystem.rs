@@ -133,6 +133,27 @@ fn prepare(ctx: &mut SceneCtx, entering: bool) {
     ctx.resources.insert(made);
 }
 
+/// A grid's heightfield shape, made wherever the grid is (#1889): the
+/// physics package's [`ShapeMaker`](flint_package::surfaces::ShapeMaker),
+/// lent in the run's resources. The shape `refresh_surfaces` makes on the
+/// frame for a grid that has none.
+pub(super) fn grid_shape(
+    grid: &flint_package::surfaces::SurfaceGrid,
+) -> Option<flint_package::surfaces::MadeShape> {
+    let field = StaticHeightfield {
+        columns: grid.columns,
+        rows: grid.rows,
+        heights: grid.heights.clone(),
+        width: grid.width,
+        depth: grid.depth,
+        origin: grid.origin,
+    };
+    let shape = crate::sync::heightfield_shape(grid.entity, &field)?;
+    Some(flint_package::surfaces::MadeShape(std::sync::Arc::new(
+        shape,
+    )))
+}
+
 impl PhysicsSubsystem {
     /// A ground that changed while the scene plays (#1697: the terrain
     /// package rebaked its recipe and put the kernel's `Surfaces` in
@@ -142,6 +163,7 @@ impl PhysicsSubsystem {
         let Some(surfaces) = ctx.resources.remove::<Surfaces>() else {
             return;
         };
+        flint_core::scope!("physics::refresh_surfaces");
         let Some(physics) = of_mut(ctx.resources) else {
             return;
         };
@@ -152,6 +174,22 @@ impl PhysicsSubsystem {
         }
         for grid in surfaces.grids {
             physics.remove_entity(grid.entity);
+            // Made already, off the frame (#1889): only its body to add
+            let made = grid
+                .shape
+                .as_ref()
+                .and_then(|m| m.0.downcast_ref::<crate::rapier::prelude::SharedShape>());
+            if let Some(shape) = made {
+                physics.register_static_heightfield_shape(
+                    grid.entity,
+                    shape.clone(),
+                    [grid.width, grid.depth],
+                    grid.origin,
+                    grid.friction,
+                    grid.restitution,
+                );
+                continue;
+            }
             let field = StaticHeightfield {
                 columns: grid.columns,
                 rows: grid.rows,

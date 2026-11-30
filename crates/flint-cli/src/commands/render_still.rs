@@ -180,6 +180,7 @@ pub(super) fn render_still(
         &scene_file,
         binding,
         packages.as_ref(),
+        camera.position.to_array(),
     );
 
     // A package's debug view (#1770) reads the scene before its models load

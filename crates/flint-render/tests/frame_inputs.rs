@@ -229,6 +229,7 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         gpu.queue,
         &mut world,
         &mut bound,
+        None,
     )
     .into_iter()
     .next()
@@ -263,6 +264,7 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         gpu.queue,
         &mut empty,
         &mut bound,
+        None,
     );
     assert!(terrain.is_empty());
     let after = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
@@ -272,6 +274,117 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         after,
         gpu.frame(&mut fresh, &empty, &FrameInputs::default()),
         "the last scene's terrain is still drawn"
+    );
+}
+
+/// #1889: a terrain streamed in draws nothing while its chunks are staged
+/// a share at a time, then, committed, the pixels the scene's bind draws of
+/// it; removed, the frame is the empty scene's again.
+#[test]
+fn a_staged_terrain_draws_once_committed_as_the_bind_draws_it_and_goes_when_removed() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    use flint_terrain::render::{TerrainFeature, TerrainSplat};
+    let (mut world, ground) = terrain_world();
+    let binding = SceneBinding::for_scene(&fixture_scene());
+
+    // What the bind draws of it
+    let mut bound_renderer = gpu.renderer();
+    let mut bound = bound_renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
+    flint_terrain::scene::bind_terrain(
+        &mut bound_renderer,
+        gpu.device,
+        gpu.queue,
+        &mut world,
+        &mut bound,
+        None,
+    );
+    let bound_frame = gpu.frame(&mut bound_renderer, &world, &FrameInputs::default());
+
+    // The same terrain, its work done as a streamed tile's, into a renderer
+    // whose bind built nothing of it
+    let mut renderer = gpu.renderer();
+    let mut empty = FlintWorld::new();
+    renderer.bind_scene(gpu.device, gpu.queue, &empty, &binding);
+    let empty_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    let scene_dir = fixture_scene().parent().unwrap().to_path_buf();
+    let mut bake = flint_terrain::stream::TileWork::run(flint_terrain::stream::TileOrder {
+        entity: ground,
+        name: "ground".into(),
+        component: world.get_component(ground, "terrain").unwrap().clone(),
+        position: [-40.0, -1.0, -40.0],
+        project: flint_core::project::Project::for_scene(&fixture_scene()),
+        scene_dir: scene_dir.clone(),
+    })
+    .expect("the terrain's work");
+    let scope = renderer.asset_scope();
+    let config = bake.made.config.clone();
+    let count = bake.terrain.chunks.len();
+    let transform = flint_core::Transform {
+        position: flint_core::Vec3::new(-40.0, -1.0, -40.0),
+        ..Default::default()
+    };
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.stage(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &bake.terrain.chunks,
+        0,
+        config.lod_distance,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    ));
+    // One chunk a call, whatever the budget, until all are up
+    let mut next = 0;
+    let mut calls = 0;
+    while next < count {
+        next = feature.stage_chunks(
+            gpu.device,
+            ground,
+            &mut bake.terrain.chunks,
+            bake.levels.as_deref_mut(),
+            &transform,
+            next,
+            Some(0.0),
+            &mut |_, _| {},
+        );
+        calls += 1;
+    }
+    assert_eq!(calls, count);
+    // Each chunk's vertices freed once up
+    assert!(bake.terrain.chunks.iter().all(|c| c.positions.is_empty()));
+    assert!(!feature.has(ground));
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        empty_frame,
+        "a staged terrain is drawn before it is committed"
+    );
+
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.commit(ground));
+    assert!(feature.has(ground));
+    assert!(
+        gpu.frame(&mut renderer, &world, &FrameInputs::default()) == bound_frame,
+        "the streamed terrain draws other pixels than the bind's"
+    );
+
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.remove(ground));
+    assert!(!feature.remove(ground));
+    empty = FlintWorld::new();
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        empty_frame,
+        "a removed terrain is still drawn"
     );
 }
 
@@ -325,6 +438,7 @@ fn a_mistake_in_a_sprite_its_ui_a_material_or_the_terrain_is_said_once() {
         gpu.queue,
         &mut world,
         &mut bound,
+        None,
     );
     for _ in 0..3 {
         gpu.frame(&mut renderer, &world, &FrameInputs::default());

@@ -612,6 +612,8 @@ fn stage_scene(
             },
             world: &mut state.world,
             bound: &mut bound,
+            // The viewer is a look at everything (#1889)
+            focus: None,
         },
     );
     model_loader::load_models_from_world(&mut state.world, renderer, device, queue, config);

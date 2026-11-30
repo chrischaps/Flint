@@ -170,19 +170,18 @@ impl SpecWatch {
             let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
             let tile = loaded.ground();
             grids.push(SurfaceGrid::of_ground(&tile));
-            match ground.tiles.iter_mut().find(|t| t.entity == *entity) {
-                Some(old) => *old = tile,
-                None => ground.tiles.push(tile),
-            }
+            ground.put(tile);
             tracing::info!(target: "player", "[terrain] '{name}' rebuilt from {words}");
         }
         ctx.script
             .set_module_state(TerrainGround::of(Some(&ground)));
-        ctx.resources.insert(Surfaces {
-            meshes: Vec::new(),
-            grids,
-            gone,
-        });
+        // Beside what a streamed tile put there this frame (#1889)
+        let surfaces = ctx.resources.get_or_insert_with(Surfaces::default);
+        surfaces
+            .grids
+            .retain(|g| grids.iter().all(|n| n.entity != g.entity));
+        surfaces.grids.extend(grids);
+        surfaces.gone.extend(gone);
         ctx.resources.insert(ground);
         Some(source)
     }

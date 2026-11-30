@@ -518,11 +518,12 @@ pub fn made_from(
         }
         let tiles = made.source.spec.geometry.tiles();
         let maps = &made.maps;
-        let (heightmap, splat, range) = crate::tile::cut(maps, &maps.png_heights(), tiles, tile)
-            .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
-        config.width /= tiles as f32;
-        config.depth /= tiles as f32;
-        let offset = [tile[0] as f32 * config.width, tile[1] as f32 * config.depth];
+        // Each sample quantized as the PNG would (`png_heights`), only the
+        // tile's: a range's whole copy was the range's size a tile (#1889)
+        let (heightmap, splat, range) =
+            crate::tile::cut(maps, &|i| png_height(maps.heights[i]), tiles, tile)
+                .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
+        let offset = tile_place(&mut config, tiles, tile);
         return Ok(MadeTerrain {
             config,
             heightmap,
@@ -555,6 +556,66 @@ pub fn made_from(
         recipe,
         tile: None,
     })
+}
+
+/// A tile's size and place in its range of `tiles` x `tiles` (#1888):
+/// `config`'s width and depth become the tile's, and the offset from the
+/// range's corner to the tile's is returned.
+fn tile_place(config: &mut TerrainConfig, tiles: u32, tile: [u32; 2]) -> [f32; 2] {
+    config.width /= tiles as f32;
+    config.depth /= tiles as f32;
+    [tile[0] as f32 * config.width, tile[1] as f32 * config.depth]
+}
+
+/// Where a terrain lies in plan, from its component and its recipe's
+/// settings, with nothing baked (#1889): what streaming measures the
+/// camera's distance to before deciding to bake it. `position` is its
+/// entity's transform's. Reads the recipe's file (a parse, no bake); `Err`
+/// as [`made_from`] would say it, for a tile its range can't hold.
+pub fn footprint(
+    view: &flint_ecs::ComponentView<'_>,
+    project: &Project,
+    scene_dir: &Path,
+    position: [f32; 3],
+) -> Result<crate::stream::Footprint, String> {
+    let source = spec_path(view, project, scene_dir)
+        .map(|path| SpecSource::read(&path?))
+        .transpose()?;
+    let base = match &source {
+        Some(source) => TerrainConfig::from_spec(source, scene_dir),
+        None => TerrainConfig::default(),
+    };
+    let mut config = TerrainConfig::over(view, base);
+    let mut offset = [0.0; 2];
+    if let Some(tile) = crate::tile::tile_key(view) {
+        let tile = tile?;
+        let Some(source) = &source else {
+            return Err(
+                "names a `tile` but no `spec`: a tile is cut from its recipe's range".into(),
+            );
+        };
+        let tiles = source.spec.geometry.tiles();
+        crate::tile::tile_samples(source.spec.geometry.resolution, tiles)?;
+        if tile[0] >= tiles || tile[1] >= tiles {
+            return Err(format!(
+                "tile [{}, {}] is outside its range of {tiles} x {tiles}",
+                tile[0], tile[1]
+            ));
+        }
+        offset = tile_place(&mut config, tiles, tile);
+    }
+    let (x, z) = (position[0] + offset[0], position[2] + offset[1]);
+    Ok(crate::stream::Footprint {
+        min: [x, z],
+        max: [x + config.width, z + config.depth],
+    })
+}
+
+/// One height as a heightmap PNG holds it: quantized to 16 bits as
+/// [`height_samples`] does and read back, what [`TerrainMaps::png_heights`]
+/// makes of each (`png_height_is_png_heights` holds the two together).
+pub fn png_height(h: f32) -> f32 {
+    ((h.clamp(0.0, 1.0) * 65535.0) as u16) as f32 / 65535.0
 }
 
 impl TerrainMaps {
@@ -668,6 +729,22 @@ height_min = 0.5
         assert_eq!((how, &*read), (Baked::Disk, &*made));
         assert_eq!(*made, crate::bake(&s, s.seed.value));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn png_height_is_png_heights() {
+        let maps = crate::bake(&spec(SMALL), 9);
+        let one: Vec<f32> = maps.heights.iter().map(|&h| png_height(h)).collect();
+        assert_eq!(one, maps.png_heights());
+        for h in [-0.5, 0.0, 0.3, 1.0, 2.0, f32::NAN] {
+            assert_eq!(png_height(h).to_bits(), {
+                let m = TerrainMaps {
+                    heights: vec![h],
+                    ..maps.clone()
+                };
+                m.png_heights()[0].to_bits()
+            });
+        }
     }
 
     #[test]

@@ -511,6 +511,29 @@ impl ScatterReport {
     }
 }
 
+/// What a terrain made from its recipe places, with no world (#1889: a
+/// streamed tile's are placed on its worker, then spawned a share a frame):
+/// [`place`]'s, or a tile's share of its range's. `None` when the terrain
+/// has no recipe or its recipe no rule.
+pub fn placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
+    let recipe = made.recipe.as_ref()?;
+    let spec = &recipe.source.spec;
+    if spec.scatter.is_empty() {
+        return None;
+    }
+    flint_core::scope!("terrain::scatter");
+    Some(match &made.tile {
+        None => place(
+            spec,
+            &recipe.maps,
+            &made.heightmap,
+            &made.config,
+            recipe.seed,
+        ),
+        Some(tile) => tile_placements(spec, recipe, made, tile),
+    })
+}
+
 /// [`place`] and [`spawn`] for a terrain made from its recipe, named from
 /// a scene in `scene_dir` (its models are looked for from both).
 pub fn scatter_made(
@@ -520,23 +543,10 @@ pub fn scatter_made(
     made: &crate::source::MadeTerrain,
     scene_dir: &Path,
 ) -> Option<ScatterReport> {
+    let start = web_time::Instant::now();
+    let scattered = placed(made)?;
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
-    if spec.scatter.is_empty() {
-        return None;
-    }
-    flint_core::scope!("terrain::scatter");
-    let start = web_time::Instant::now();
-    let scattered = match &made.tile {
-        None => place(
-            spec,
-            &recipe.maps,
-            &made.heightmap,
-            &made.config,
-            recipe.seed,
-        ),
-        Some(tile) => tile_placements(spec, recipe, made, tile),
-    };
     let models = ModelAssets::of(spec, &recipe.source.path, scene_dir);
     let spawned = spawn(
         world,

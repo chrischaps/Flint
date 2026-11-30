@@ -34,6 +34,10 @@ pub struct BindCtx<'a> {
     pub gpu: Gpu<'a>,
     pub world: &'a mut FlintWorld,
     pub bound: &'a mut BoundScene,
+    /// Where the host's camera stands as the scene comes up (#1889), when it
+    /// knows: a binder of what streams by distance (the terrain's tiles)
+    /// builds only what is near it. `None` (the viewer): build everything.
+    pub focus: Option<[f32; 3]>,
 }
 
 /// A package's share of the bind: what it built into the renderer, and the
@@ -54,6 +58,8 @@ pub type GrowOnGround = fn(&mut BindCtx, &SceneGround);
 pub struct GroundCtx<'a> {
     pub world: &'a mut FlintWorld,
     pub scope: &'a flint_core::project::AssetScope,
+    /// Where the host's camera stands, as [`BindCtx::focus`] (#1889).
+    pub focus: Option<[f32; 3]>,
 }
 
 /// A package's ground for a scene no renderer binds: the same

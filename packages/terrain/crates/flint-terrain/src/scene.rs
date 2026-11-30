@@ -67,20 +67,23 @@ impl LoadedTerrain {
 
 /// The ground of every terrain loaded, `None` for none.
 pub fn ground_of(loaded: &[LoadedTerrain]) -> Option<SceneGround> {
-    (!loaded.is_empty()).then(|| SceneGround {
-        tiles: loaded.iter().map(LoadedTerrain::ground).collect(),
-    })
+    SceneGround::new(loaded.iter().map(LoadedTerrain::ground))
 }
 
 /// The scene's terrains as [`bind_terrain`] finds them (every `terrain`
 /// entity that makes: a heightmap, a recipe that reads, a tile its range
 /// cuts), made but not uploaded: each one's entity, name and what it is
 /// made of, in the world's order. Each one that doesn't make is warned and
-/// passed over, as the bind does.
+/// passed over, as the bind does. A terrain that streams (#1889: its
+/// `load_radius`) is made only when `focus` (where the host's camera
+/// stands) is within that of it, or when the host doesn't say
+/// ([`streams_in_at`]); the subsystem brings in the rest as the camera
+/// nears them.
 fn scene_terrains(
     world: &FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
 ) -> Vec<(EntityId, String, MadeTerrain)> {
     let mut made = Vec::new();
     for entity in world.all_entities() {
@@ -89,12 +92,42 @@ fn scene_terrains(
         if !view.exists() {
             continue;
         }
+        if !streams_in_at(world, entity.id, project, scene_dir, focus) {
+            tracing::debug!(
+                "Terrain '{}': past its load radius, left to stream in",
+                entity.name
+            );
+            continue;
+        }
         match make_terrain(&view, project, scene_dir) {
             Ok(terrain) => made.push((entity.id, entity.name.clone(), terrain)),
             Err(e) => tracing::warn!("Terrain entity '{}': {e}", entity.name),
         }
     }
     made
+}
+
+/// Whether `entity`'s terrain is made at the scene's bind (#1889): always,
+/// unless it streams and `focus` is past its load radius. One whose
+/// footprint doesn't read is made, so the bind says what is wrong with it.
+pub fn streams_in_at(
+    world: &FlintWorld,
+    entity: EntityId,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
+) -> bool {
+    let view = world.view(entity, comp::TERRAIN);
+    let (Some(radii), Some(focus)) = (crate::stream::Radii::of(&view), focus) else {
+        return true;
+    };
+    let position = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    match crate::source::footprint(&view, project, scene_dir, position) {
+        Ok(footprint) => radii.keeps(false, footprint.distance(focus[0], focus[2])),
+        Err(_) => true,
+    }
 }
 
 /// Where `made` stands for `entity`: its transform's position (a terrain is
@@ -117,10 +150,11 @@ pub fn read_ground(
     world: &mut FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
 ) -> Option<SceneGround> {
     flint_core::scope!("read_terrain_ground");
     let mut tiles = Vec::new();
-    for (entity, name, made) in scene_terrains(world, project, scene_dir) {
+    for (entity, name, made) in scene_terrains(world, project, scene_dir, focus) {
         // What grows on it, as the bind spawns it (#1825): its trunks stand
         // in a playtest as in a window
         scatter(world, entity, &name, &made, scene_dir);
@@ -141,7 +175,7 @@ pub fn read_ground(
         });
         tiles.push(terrain.ground(entity, &name, &made.config, pos, splat));
     }
-    (!tiles.is_empty()).then_some(SceneGround { tiles })
+    SceneGround::new(tiles)
 }
 
 /// A terrain's `[[scatter]]` placed and spawned as its children
@@ -190,18 +224,20 @@ pub fn scatter(
 /// terrain that names its recipe (`spec`, #1697) is baked from it; a tile
 /// (#1888) is cut from its range's bake. Their grass grows on the ground
 /// [`ground_of`] makes of them (the grass package's, #1742). Empty in a
-/// scene with none.
+/// scene with none. A terrain that streams is built only near `focus`
+/// (#1889, [`streams_in_at`]).
 pub fn bind_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     world: &mut FlintWorld,
     _bound: &mut BoundScene,
+    focus: Option<[f32; 3]>,
 ) -> Vec<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let mut loaded = Vec::new();
-    for (entity, name, made) in scene_terrains(world, &scope.project, &scope.scene_dir) {
+    for (entity, name, made) in scene_terrains(world, &scope.project, &scope.scene_dir, focus) {
         // What grows on it (#1825): spawned before the host loads the
         // scene's models, so they draw, and before physics builds, so they
         // stand
@@ -246,20 +282,7 @@ pub fn build_terrain(
         ..Default::default()
     };
 
-    let splat_arg = match &splat {
-        SplatMap::None => TerrainSplat::None,
-        SplatMap::File(name) => TerrainSplat::File(name),
-        SplatMap::Baked(maps) => TerrainSplat::Pixels {
-            rgba: &maps.splat,
-            width: maps.resolution,
-            height: maps.resolution,
-        },
-        SplatMap::Cut(window) => TerrainSplat::Pixels {
-            rgba: &window.rgba,
-            width: window.width,
-            height: window.height,
-        },
-    };
+    let splat_arg = splat_of(&splat);
     // Into the renderer's terrain feature (#1740); a renderer made without
     // it (a host that hands it no package's features) draws none, and the
     // ground is still the host's
@@ -326,6 +349,24 @@ pub fn build_terrain(
         offset: pos,
         spec: recipe.map(|r| r.source.path),
         splat: weights,
+    }
+}
+
+/// A terrain's splat map as the feature takes it.
+pub(crate) fn splat_of(splat: &SplatMap) -> TerrainSplat<'_> {
+    match splat {
+        SplatMap::None => TerrainSplat::None,
+        SplatMap::File(name) => TerrainSplat::File(name),
+        SplatMap::Baked(maps) => TerrainSplat::Pixels {
+            rgba: &maps.splat,
+            width: maps.resolution,
+            height: maps.resolution,
+        },
+        SplatMap::Cut(window) => TerrainSplat::Pixels {
+            rgba: &window.rgba,
+            width: window.width,
+            height: window.height,
+        },
     }
 }
 
