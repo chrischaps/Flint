@@ -15,6 +15,7 @@ mod fog_veil;
 mod frame;
 mod helpers;
 mod instancing;
+mod kept_draws;
 mod lights;
 mod msaa;
 mod overdraw;
@@ -92,8 +93,10 @@ pub(super) const MODEL_FALLBACK_COLOR: [f32; 4] = [0.27, 1.0, 0.53, 1.0];
 /// `character` yellow.
 pub(super) const SKINNED_MODEL_FALLBACK_COLOR: [f32; 4] = [1.0, 1.0, 0.27, 1.0];
 
-/// A single draw call with its own GPU resources
+/// A single draw call with its own GPU resources. `Clone` copies the
+/// handles: what a kept entity's items are pushed again from (#1831).
 #[allow(dead_code)]
+#[derive(Clone)]
 pub(super) struct DrawCall {
     // GPU handles are `Arc`s so the per-entity caches below can hand the
     // same buffers and bind groups to every frame's draw list. Since wgpu
@@ -222,6 +225,9 @@ pub(super) struct CachedDrawBinds {
     /// `extract_frame` of the last frame that used this entry; stale entries
     /// (despawned entities, swapped models) are evicted after extraction.
     pub touched: u64,
+    /// A kept entity's items hold it (#1831, `kept_draws.rs`): kept past
+    /// frames that don't touch it, until the kept record lets it go.
+    pub kept: bool,
 }
 
 /// One material's uniform buffer and bind group, shared by every draw whose
@@ -247,6 +253,9 @@ pub(super) struct DrawBindCache {
     pub materials: HashMap<u64, SharedMaterial>,
     /// The draws' transform uniforms, a slot each (#139).
     pub arena: TransformArena,
+    /// Moves when the cache is emptied, which a kept entity's items
+    /// outlive (#1831): they are read afresh after it.
+    pub stamp: u64,
 }
 
 impl DrawBindCache {
@@ -255,13 +264,14 @@ impl DrawBindCache {
             entry.transform.free_in(&mut self.arena);
         }
         self.materials.clear();
+        self.stamp = crate::cache_stamp::next();
     }
 
     /// Drop the entries and materials no draw used in `frame`.
     pub fn retain_frame(&mut self, frame: u64) {
         let arena = &mut self.arena;
         self.draws.retain(|_, c| {
-            let keep = c.touched == frame;
+            let keep = c.touched == frame || c.kept;
             if !keep {
                 c.transform.free_in(arena);
             }
@@ -470,6 +480,8 @@ pub struct SceneRenderer {
     draw_bind_cache: DrawBindCache,
     /// The frame's instanced batches of opaque statics (#1824).
     instancing: instancing::Instancing,
+    /// Each still model entity's items from the frame before (#1831).
+    kept_draws: kept_draws::KeptDraws,
     /// Uploaded procedural boxes keyed by size/colour/wireframe.
     box_mesh_cache: HashMap<u64, CachedBoxMesh>,
     /// Bumped once per `update_from_world`; stamps cache entries.
@@ -738,6 +750,7 @@ impl SceneRenderer {
             mesh_cache: MeshCache::new(),
             draw_bind_cache: DrawBindCache::default(),
             instancing: instancing::Instancing::default(),
+            kept_draws: kept_draws::KeptDraws::default(),
             box_mesh_cache: HashMap::new(),
             extract_frame: 0,
             ray_meshes: HashMap::new(),
@@ -994,12 +1007,9 @@ impl SceneRenderer {
         self.entity_children.clear();
         {
             flint_core::scope!("extract::hierarchy");
-            for entity in world.all_entities() {
-                if let Some(parent) = world.get_parent(entity.id) {
-                    self.entity_children
-                        .entry(parent)
-                        .or_default()
-                        .push(entity.id);
+            for id in world.ids_by_name() {
+                if let Some(parent) = world.get_parent(id) {
+                    self.entity_children.entry(parent).or_default().push(id);
                 }
             }
         }
@@ -1068,35 +1078,53 @@ impl SceneRenderer {
         // (#628): empty and unwalked in a scene that never hides anything.
         let hidden = world.hidden_entities();
 
+        // A still model entity pushes its items of the frame before (#1831),
+        // unless the frame reads more than the entity: debug views made per
+        // draw, or motion holds (the drawn matrix is the held one)
+        let keeps = !need_overlay && !need_normals && !self.motion_hold.any();
+        if !keeps {
+            self.kept_draws.clear(&mut self.draw_bind_cache);
+        }
+        self.kept_draws.begin();
+        let mesh_stamp = self.mesh_cache.stamp();
+        let texture_stamp = tex_cache_ref.stamp();
+
         {
             // One scope for the walk, never one an entity (#1096)
             flint_core::scope!("extract::entities", world.entity_count());
-            for entity in world.all_entities() {
-                if hidden.contains(&entity.id) {
+            for id in world.ids_by_name() {
+                if hidden.contains(&id) {
                     continue;
                 }
-                let visual = entity
-                    .archetype
-                    .as_deref()
-                    .and_then(|archetype| self.archetype_visuals.get(archetype))
-                    .copied()
-                    .unwrap_or_default();
+                if keeps {
+                    if let Some(kept) = self.kept_draws.reuse(
+                        id,
+                        world,
+                        mesh_stamp,
+                        texture_stamp,
+                        self.extract_frame,
+                        &mut self.draw_bind_cache,
+                        &mut self.draws,
+                    ) {
+                        if let Some(mesh) = self.ray_meshes.get(&kept.asset) {
+                            ray_scene.add(id, mesh.clone(), kept.matrix);
+                        }
+                        continue;
+                    }
+                }
 
                 let model_matrix = world
-                    .get_world_matrix(entity.id)
+                    .get_world_matrix(id)
                     .unwrap_or_else(|| Transform::default().to_matrix());
                 // Held on twos (#405): where it was drawn when its tick began
-                let model_matrix = self.motion_hold.matrix(entity.id, model_matrix);
+                let model_matrix = self.motion_hold.matrix(id, model_matrix);
 
                 // Check if entity has a model component
-                let model_asset = world
-                    .view(entity.id, comp::MODEL)
-                    .opt_str("asset")
-                    .map(String::from);
+                let model_asset = world.view(id, comp::MODEL).opt_str("asset");
 
-                if let Some(asset_name) = &model_asset {
+                if let Some(asset_name) = model_asset {
                     if let Some(mesh) = self.ray_meshes.get(asset_name) {
-                        ray_scene.add(entity.id, mesh.clone(), model_matrix);
+                        ray_scene.add(id, mesh.clone(), model_matrix);
                     }
 
                     // A skinned model is a render feature's to draw (rig's,
@@ -1105,17 +1133,22 @@ impl SceneRenderer {
                         continue;
                     }
 
-                    // Check for standard (non-skinned) model
+                    // Check for standard (non-skinned) model, kept for the
+                    // next frame when the frame keeps
+                    let made = keeps
+                        .then(|| kept_draws::Made::of(world, id, mesh_stamp, texture_stamp))
+                        .flatten();
                     if self.extract_model_entity(
                         device,
                         tex_cache_ref,
                         world,
-                        entity.id,
+                        id,
                         asset_name,
                         model_matrix,
                         need_overlay,
                         need_normals,
                         arrow_length,
+                        made,
                     ) {
                         continue;
                     }
@@ -1124,12 +1157,19 @@ impl SceneRenderer {
                 // An entity a render feature draws itself (#1665: the
                 // sprite package's sprites, billboards and 2D text), with
                 // the matrix it is drawn with
-                if self.feature_entity(device, tex_cache_ref, world, entity.id, model_matrix) {
+                if self.feature_entity(device, tex_cache_ref, world, id, model_matrix) {
                     continue;
                 }
 
+                let visual = world
+                    .get_components(id)
+                    .and_then(|c| c.archetype.as_deref())
+                    .and_then(|archetype| self.archetype_visuals.get(archetype))
+                    .copied()
+                    .unwrap_or_default();
+
                 // Only draw fallback geometry for entities that explicitly have bounds
-                if let Some(components) = world.get_components(entity.id) {
+                if let Some(components) = world.get_components(id) {
                     let has_bounds = components.get(comp::BOUNDS).is_some();
                     if !has_bounds {
                         continue;
@@ -1141,7 +1181,7 @@ impl SceneRenderer {
                     device,
                     tex_cache_ref,
                     world,
-                    entity.id,
+                    id,
                     &visual,
                     model_matrix,
                     need_overlay,
@@ -1181,6 +1221,8 @@ impl SceneRenderer {
         // What the features' items of the frame before carry (#1744): their
         // `prepare` comes after, and touches this frame's
         self.touch_feature_binds();
+        self.kept_draws
+            .retain_frame(frame, &mut self.draw_bind_cache);
         self.draw_bind_cache.retain_frame(frame);
         self.ray_scene = Arc::new(ray_scene);
 

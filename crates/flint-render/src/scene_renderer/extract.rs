@@ -333,6 +333,9 @@ impl SceneRenderer {
 
     /// Extract a standard (non-skinned) model entity into draw calls.
     /// Returns `true` if meshes were found (caller should `continue`).
+    /// With `made` (what the entity is made from this frame), what it
+    /// pushes is kept for the next frame (#1831, `kept_draws.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn extract_model_entity(
         &mut self,
         device: &wgpu::Device,
@@ -344,11 +347,13 @@ impl SceneRenderer {
         need_overlay: bool,
         need_normals: bool,
         arrow_length: f32,
+        made: Option<super::kept_draws::Made>,
     ) -> bool {
         let gpu_meshes = match self.mesh_cache.get(asset_name) {
             Some(meshes) => meshes,
             None => return false,
         };
+        let mut kept = made.map(|_| Vec::with_capacity(gpu_meshes.len()));
 
         let inv_transpose = mat4_inv_transpose(&model_matrix);
         let entity_draw_distance = Self::ecs_draw_distance(world, entity_id);
@@ -504,9 +509,19 @@ impl SceneRenderer {
                 draw.world_aabb,
             );
 
+            let blend = Blend::of_mesh(is_transparent, blend_mode);
+            if let Some(kept) = &mut kept {
+                kept.push(super::kept_draws::KeptItem {
+                    blend,
+                    casts_shadow,
+                    bind_key: (entity_id, mesh_index as u32),
+                    material_key,
+                    draw: draw.clone(),
+                });
+            }
             self.draws.push(DrawItem::new(
                 Some(entity_id),
-                Blend::of_mesh(is_transparent, blend_mode),
+                blend,
                 casts_shadow,
                 Draw::Static(draw),
             ));
@@ -575,6 +590,17 @@ impl SceneRenderer {
             }
         }
 
+        if let (Some(made), Some(items)) = (made, kept) {
+            self.kept_draws.keep(
+                entity_id,
+                made,
+                asset_name,
+                model_matrix,
+                items,
+                self.extract_frame,
+                &mut self.draw_bind_cache,
+            );
+        }
         true
     }
 

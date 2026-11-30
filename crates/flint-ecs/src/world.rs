@@ -504,6 +504,14 @@ impl FlintWorld {
     }
 
     /// Get number of entities
+    /// Every entity's id, by name: [`Self::all_entities`]' order with
+    /// nothing copied, for a walk that runs every frame (the renderer's
+    /// extraction, #1831), where `all_entities` made a name, a component
+    /// list and a parent name an entity.
+    pub fn ids_by_name(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.name_map.values().copied()
+    }
+
     pub fn entity_count(&self) -> usize {
         self.name_map.len()
     }
@@ -881,6 +889,19 @@ mod tests {
         let gone = world.spawn("a").unwrap();
         world.despawn(gone).unwrap();
         assert_eq!(world.in_name_order([gone, z, m]), [m, z, gone]);
+    }
+
+    #[test]
+    fn ids_by_name_walk_all_entities_order() {
+        let mut world = FlintWorld::new();
+        for name in ["pine", "ash", "yew", "birch"] {
+            world.spawn(name).unwrap();
+        }
+        let gone = world.get_id("yew").unwrap();
+        world.despawn(gone).unwrap();
+        let walked: Vec<EntityId> = world.all_entities().iter().map(|e| e.id).collect();
+        assert_eq!(world.ids_by_name().collect::<Vec<_>>(), walked);
+        assert_eq!(names_of(&world, &walked), ["ash", "birch", "pine"]);
     }
 
     #[test]

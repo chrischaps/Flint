@@ -64,6 +64,7 @@ impl SceneRenderer {
                 material_bind_group: mbg.clone(),
                 material_key,
                 touched: frame,
+                kept: false,
             }
         });
         if entry.material_key != material_key {

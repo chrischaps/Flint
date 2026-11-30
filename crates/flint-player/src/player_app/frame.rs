@@ -1842,6 +1842,14 @@ fn render_stats_overlay(
                     stats.instanced_batches
                 ));
             }
+            // Still models' draws kept from the frame before (#1831)
+            if stats.kept_entities > 0 {
+                ui.label(format!(
+                    "Kept: {} still, {} read",
+                    format_count(stats.kept_entities),
+                    format_count(stats.read_entities)
+                ));
+            }
             // Style chain memory (#302): every target, and how
             // many are full output size (FXAA's included)
             if stats.style_targets > 0 {
