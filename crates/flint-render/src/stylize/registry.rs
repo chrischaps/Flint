@@ -234,6 +234,19 @@ impl StyleRegistry {
         }
     }
 
+    /// A registry with no style in it, built-in or other: what a game that
+    /// lists no style package draws with once the styles leave the kernel
+    /// (ADR 0143). The post chain draws with it and makes no style target
+    /// (#1912).
+    pub fn empty() -> Self {
+        Self {
+            styles: Vec::new(),
+            game: Vec::new(),
+            failed: Default::default(),
+            poll_dirs: None,
+        }
+    }
+
     /// A copy holding only the native styles (built-ins and the game's):
     /// what [`for_scene`](Self::for_scene) loads a scene's user styles
     /// into.

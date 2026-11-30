@@ -31,15 +31,21 @@ impl SceneRenderer {
         // display-stage targets are too, and they hold ASCII's per-cell
         // history (#277): keep them, and a step doesn't reset it. HDR-stage
         // targets in the set are remade at the new size on their next use.
+        // The stage's hand-offs are the chain's (#1912) and the styles'
+        // own textures the style frame's: both are kept so, and both go
+        // with a new surface size.
         let kept = same_surface
             .then(|| self.postprocess_resources.take())
             .flatten()
-            .map(|old| old.styles);
+            .map(|old| old.stage);
         let mut resources = PostProcessResources::new(device, w, h);
-        if let Some(styles) = kept {
-            resources.styles = styles;
+        if let Some(stage) = kept {
+            resources.stage = stage;
         }
         self.postprocess_resources = Some(resources);
+        if !same_surface {
+            self.style_frame.targets = Default::default();
+        }
         // Below the surface's size the scene keeps a depth buffer of its own
         // (#122); at scale 1 it draws into the caller's, as it always has.
         if (w, h) == (width, height) {
@@ -349,11 +355,11 @@ impl SceneRenderer {
         every_draw: &[&str],
     ) -> Vec<&'static str> {
         flint_core::scope!("prepare_styles");
-        let Some(pp) = &mut self.postprocess_pipeline else {
+        let Some(pp) = &self.postprocess_pipeline else {
             return Vec::new();
         };
         let surface_format = pp.surface_format;
-        pp.styles.prepare_with(
+        self.style_frame.set.prepare_with(
             device,
             surface_format,
             config,
@@ -366,17 +372,12 @@ impl SceneRenderer {
     /// The styles [`prepare_styles`](Self::prepare_styles) has building
     /// that no frame has taken in yet, by name.
     pub fn styles_preparing(&self) -> Vec<&'static str> {
-        self.postprocess_pipeline
-            .as_ref()
-            .map(|pp| pp.styles.preparing())
-            .unwrap_or_default()
+        self.style_frame.set.preparing()
     }
 
     /// Whether style `name`'s passes are built (prepared or drawn).
     pub fn style_built(&self, name: &str) -> bool {
-        self.postprocess_pipeline
-            .as_ref()
-            .is_some_and(|pp| pp.styles.is_built(name))
+        self.style_frame.set.is_built(name)
     }
 
     /// Build the pipelines of every stylize pass the config switches on
@@ -390,12 +391,12 @@ impl SceneRenderer {
     /// shaders; a style that fails stays off and marks the device lost.
     pub fn ensure_style_resources(&mut self, device: &wgpu::Device) {
         flint_core::scope!("ensure_style_resources");
-        let Some(pp) = &mut self.postprocess_pipeline else {
+        let Some(pp) = &self.postprocess_pipeline else {
             return;
         };
         let surface_format = pp.surface_format;
         let mut failures = Vec::new();
-        for failed in pp.styles.ensure(
+        for failed in self.style_frame.set.ensure(
             device,
             surface_format,
             &self.postprocess_config,
@@ -406,7 +407,7 @@ impl SceneRenderer {
         }
         // A style built again from a changed shader file (#418) made new
         // buffers: the kept bind groups hold the old ones
-        if pp.styles.take_rebuilt() {
+        if self.style_frame.set.take_rebuilt() {
             if let Some(resources) = &self.postprocess_resources {
                 resources.binds.clear();
             }
@@ -469,9 +470,7 @@ impl SceneRenderer {
     /// fragment per cell and a copy to the CPU a frame, so it's off unless
     /// asked for. Does nothing without post-processing, where no style runs.
     pub fn set_style_text_capture(&mut self, on: bool) {
-        if let Some(pp) = &mut self.postprocess_pipeline {
-            pp.styles.set_text_capture(on);
-        }
+        self.style_frame.set.set_text_capture(on);
     }
 
     /// The character grid style `name` drew in the last frame rendered
@@ -482,25 +481,18 @@ impl SceneRenderer {
         device: &wgpu::Device,
         name: &str,
     ) -> Option<crate::stylize::GlyphText> {
-        self.postprocess_pipeline
-            .as_ref()?
-            .styles
-            .read_text(name, device)
+        self.style_frame.set.read_text(name, device)
     }
 
     pub fn style_edge_runs(&self) -> u64 {
-        self.postprocess_pipeline
-            .as_ref()
-            .map_or(0, |pp| pp.styles.edge_runs())
+        self.style_frame.set.edge_runs()
     }
 
     /// How many times the framework's cross-fade (#396) has been drawn:
     /// once after each style it fades, on each frame some mask pixel is
     /// below a blend of 1.
     pub fn style_fade_runs(&self) -> u64 {
-        self.postprocess_pipeline
-            .as_ref()
-            .map_or(0, |pp| pp.styles.fade_runs())
+        self.style_frame.set.fade_runs()
     }
 
     /// The old name of [`ensure_style_resources`](Self::ensure_style_resources),
@@ -548,25 +540,25 @@ impl SceneRenderer {
     /// The style chain's textures (#302): see
     /// [`StyleTargets::summary`](crate::stylize::StyleTargets::summary).
     pub fn style_target_summary(&self) -> crate::stylize::TargetSummary {
-        self.postprocess_resources
-            .as_ref()
-            .map(|r| {
-                r.styles.summary(
-                    self.surface_format,
-                    self.surface_size.0,
-                    self.surface_size.1,
-                )
-            })
-            .unwrap_or_default()
+        crate::post_targets::TargetSummary::of(
+            &self.style_target_entries(),
+            self.surface_format,
+            self.surface_size.0,
+            self.surface_size.1,
+        )
     }
 
     /// Each of the style chain's textures with its size and bytes (#412):
     /// the built-ins' and every user style's targets (`<style>.<target>`,
     /// `.a`/`.b` for a history pair), sorted by name.
     pub fn style_target_entries(&self) -> Vec<crate::stylize::TargetEntry> {
-        self.postprocess_resources
-            .as_ref()
-            .map(|r| r.styles.entries())
-            .unwrap_or_default()
+        // The stage's hand-offs are the chain's since #1912, the styles'
+        // own textures the style frame's: one listing, as before
+        let mut entries = self.style_frame.targets.entries();
+        if let Some(r) = &self.postprocess_resources {
+            entries.extend(r.stage.entries());
+        }
+        entries.sort_by(|a, b| a.name.cmp(b.name));
+        entries
     }
 }

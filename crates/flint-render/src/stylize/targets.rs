@@ -1,23 +1,24 @@
-//! Textures the stylize chain draws into: each stage's ping-pong pair and
-//! the styles' own intermediates. They live in the post chain's resources,
-//! which a resize rebuilds, so every one of them (and every bind group
-//! cached over one) goes with the old size. A render-scale step keeps the
-//! surface's size, so it keeps the set (#270): display-stage targets, and
-//! the history in them, carry on, and HDR-stage ones are remade at the
-//! scene's new size the next time they're asked for.
+//! The styles' own textures: their intermediates and history. The stage
+//! ping-pong the styles draw through is the post chain's
+//! ([`StageTargets`](crate::post_targets::StageTargets), #1912), which the
+//! style frame borrows. These live beside the chain's resources, in the
+//! style frame's state for the view, made the first frame a style asks for
+//! one (a run with no style makes none), and go with the old size on a
+//! resize, as every bind group cached over one does. A render-scale step
+//! keeps the surface's size, so it keeps the set (#270): display-stage
+//! textures, and the history in them, carry on, and HDR-stage ones are
+//! remade at the scene's new size the next time they're asked for.
 
-use crate::gpu_counts::CountedDevice;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A texture and its default view.
-pub struct StyleTexture {
-    pub texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
-    pub width: u32,
-    pub height: u32,
-}
+pub use crate::post_targets::{TargetEntry, TargetSummary};
+
+/// A texture and its default view: the chain's
+/// [`PostTexture`](crate::post_targets::PostTexture), so a style's own
+/// textures and the stage's ping-pong are one kind.
+pub type StyleTexture = crate::post_targets::PostTexture;
 
 /// The textures a style draws into that it holds itself, outside
 /// [`StyleTargets`] (#1161: ASCII's edge cells and their history, its tone
@@ -105,32 +106,9 @@ impl StyleTargets {
                 t.height
             );
         }
-        let texture = device.create_texture_counted(&wgpu::TextureDescriptor {
-            label: Some(name),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                // Copied out by a frame capture (#1085), and a style's
-                // history written back in by its replay (#1136)
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let made = Arc::new(StyleTexture {
-            texture,
-            view,
-            width,
-            height,
-        });
+        let made = Arc::new(crate::post_targets::post_texture(
+            device, name, format, width, height,
+        ));
         textures.insert((name, format), made.clone());
         made
     }
@@ -183,19 +161,7 @@ impl StyleTargets {
     /// textures, #302). Textures stay until a resize, so this is everything
     /// any configuration since then has asked for.
     pub fn summary(&self, format: wgpu::TextureFormat, width: u32, height: u32) -> TargetSummary {
-        let Ok(textures) = self.textures.lock() else {
-            return TargetSummary::default();
-        };
-        let mut summary = TargetSummary::default();
-        for ((_, f), t) in textures.iter() {
-            summary.count += 1;
-            let texel = f.block_copy_size(None).unwrap_or(4);
-            summary.bytes += u64::from(t.width) * u64::from(t.height) * u64::from(texel);
-            if (*f, t.width, t.height) == (format, width, height) {
-                summary.full_size += 1;
-            }
-        }
-        summary
+        TargetSummary::of(&self.entries(), format, width, height)
     }
 
     /// Every texture it holds, by name (#412): what each costs, for
@@ -206,49 +172,9 @@ impl StyleTargets {
         };
         let mut entries: Vec<TargetEntry> = textures
             .iter()
-            .map(|((name, format), t)| TargetEntry {
-                name,
-                format: *format,
-                width: t.width,
-                height: t.height,
-                bytes: u64::from(t.width)
-                    * u64::from(t.height)
-                    * u64::from(format.block_copy_size(None).unwrap_or(4)),
-            })
+            .map(|((name, format), t)| TargetEntry::of(name, *format, t.width, t.height))
             .collect();
         entries.sort_by(|a, b| a.name.cmp(b.name));
         entries
     }
-}
-
-/// One texture of [`StyleTargets::entries`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TargetEntry {
-    pub name: &'static str,
-    pub format: wgpu::TextureFormat,
-    pub width: u32,
-    pub height: u32,
-    pub bytes: u64,
-}
-
-impl TargetEntry {
-    /// `name  WxH  format  1.2 MB`, for a report.
-    pub fn line(&self) -> String {
-        format!(
-            "{}  {}x{}  {:?}  {:.2} MB",
-            self.name,
-            self.width,
-            self.height,
-            self.format,
-            self.bytes as f64 / (1024.0 * 1024.0)
-        )
-    }
-}
-
-/// [`StyleTargets::summary`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TargetSummary {
-    pub count: u32,
-    pub bytes: u64,
-    pub full_size: u32,
 }

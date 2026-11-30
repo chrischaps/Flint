@@ -498,3 +498,36 @@ named is the one most worth his weighing.
 ## As built
 
 Filled in by #1915 to #1917.
+
+### The post chain owns its targets (#1912)
+
+Before any style moves, the chain stands without them. `StyleTargets`
+was a field of `PostProcessResources` and `StyleSet` of
+`PostProcessPipeline`; the composite drew into the style target "style
+display in", FXAA's intermediate was the display stage's `Final` slot,
+bloom asked the HDR styles whether one `feeds_bloom`, and the fog veil was
+left out by asking whether the HDR stage returned anything.
+
+- **The hand-offs are the chain's.** `post_targets::StageTargets`
+  (`PostProcessResources::stage`) holds the HDR stage's ping-pong, the
+  composite's output when display styles follow it and the display ping,
+  each made the first frame a stage asks. The style frame borrows them
+  (`StyleFrame::stage`). Their labels and description ids are unchanged.
+- **What the HDR stage hands back is a value the chain reads**,
+  `post_targets::HdrStage`: its result, `feeds_bloom`, the result's name.
+  `ran()` leaves the fog veil out; `bloom_source` is the result only when a
+  style that ran feeds bloom.
+- **The style frame's state is beside the chain**, in
+  `SceneRenderer::style_frame`: the built `StyleSet` and the view's
+  `StyleTargets` (a comic panel's view swaps its own).
+- **The chain's code names no style type**, held by
+  `tests/post_chain_names_no_style.rs` over `postprocess.rs`,
+  `post_targets.rs`, `auto_exposure.rs` and `scene_renderer/post_chain.rs`.
+  The chain calls the style frame's hooks in `scene_renderer/style_stages.rs`
+  at its two places. The `[post_process]` config, which holds the styles'
+  tables, moved to `post_config.rs`.
+- **`tear_mask.wgsl` is the public prelude's `wgsl::TEAR_MASK`.**
+- **A run with no style registered** (`StyleRegistry::empty()`, what a game
+  with no style package will draw with) makes no style target, and draws
+  the frame the built-ins draw with none on.
+- Every golden is byte-identical, all-on and kernel (the PR lists the run).

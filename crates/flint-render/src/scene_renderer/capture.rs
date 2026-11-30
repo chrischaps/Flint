@@ -93,9 +93,7 @@ impl SceneRenderer {
     /// (the next frame is captured only if asked again). `None` when
     /// nothing was asked.
     pub fn take_frame_capture(&mut self) -> Option<FrameCapture> {
-        if let Some(r) = &self.postprocess_resources {
-            r.styles.record_touches(false);
-        }
+        self.style_frame.targets.record_touches(false);
         self.frame_taps.take().map(|t| t.finish())
     }
 
@@ -109,9 +107,9 @@ impl SceneRenderer {
     /// Before a view's frame is recorded: the style chain notes the targets
     /// each style asks for while the frame is captured.
     pub(super) fn begin_view_taps(&self, scopes: &FrameScopes) {
-        if let Some(r) = &self.postprocess_resources {
-            r.styles.record_touches(scopes.taps.is_some());
-        }
+        self.style_frame
+            .targets
+            .record_touches(scopes.taps.is_some());
     }
 
     /// Copy every target the last logged pass named `label` wrote, as the
@@ -212,17 +210,14 @@ impl SceneRenderer {
             scopes.run_refusing(label, encoder, run, refuse_repeat);
             return;
         }
-        let Some(resources) = &self.postprocess_resources else {
-            scopes.run_refusing(label, encoder, run, refuse_repeat);
-            return;
-        };
+        let targets = &self.style_frame.targets;
         // What the part asks for, from here
-        resources.styles.take_touched();
+        targets.take_touched();
         if let Some(h) = held {
             h.begin();
         }
         scopes.run_refusing(label, encoder, run, refuse_repeat);
-        let touched = resources.styles.take_touched();
+        let touched = targets.take_touched();
         let held = held.map(|h| h.end()).unwrap_or_default();
         if let Some(dst) = dst {
             scopes.note(label, |p| {
@@ -251,7 +246,7 @@ impl SceneRenderer {
             if Some(name) == dst || taps.was_tapped(name) {
                 continue;
             }
-            if let Some(texture) = resources.styles.texture(name) {
+            if let Some(texture) = targets.texture(name) {
                 pass.writes(&[name]);
                 taps.copy(device, encoder, pass, name, None, &texture, None);
             }
@@ -339,8 +334,10 @@ impl SceneRenderer {
                 .map(|m| m.texture.clone())
                 .ok_or("no such bloom mip");
         }
-        r.styles
+        // The chain's stage hand-offs (#1912), then the styles' own
+        r.stage
             .texture(id)
+            .or_else(|| self.style_frame.targets.texture(id))
             .ok_or("not a texture the renderer holds")
     }
 }
@@ -428,12 +425,12 @@ impl SceneRenderer {
         capture.renderer = renderer;
         // Each style's frame-to-frame history (#1136): the textures it read
         // as last frame's, which the frame left as they were
-        if let Some(pp) = &self.postprocess_pipeline {
+        {
             let frame = self
                 .style_frame_serial
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .wrapping_sub(1);
-            let (states, staged) = pp.styles.export_history(device, encoder, frame);
+            let (states, staged) = self.style_frame.set.export_history(device, encoder, frame);
             capture.stage_history(states, staged);
         }
         capture
@@ -453,18 +450,13 @@ impl SceneRenderer {
         &mut self,
         histories: Vec<crate::stylize::history::ImportedHistory>,
     ) {
-        if let Some(pp) = &mut self.postprocess_pipeline {
-            pp.styles.import_history(histories);
-        }
+        self.style_frame.set.import_history(histories);
     }
 
     /// What the styles said of the history handed to them since the last
     /// call, a line each: taken, or why it was drawn fresh.
     pub fn take_style_history_notes(&mut self) -> Vec<String> {
-        self.postprocess_pipeline
-            .as_mut()
-            .map(|pp| pp.styles.take_history_notes())
-            .unwrap_or_default()
+        self.style_frame.set.take_history_notes()
     }
 }
 

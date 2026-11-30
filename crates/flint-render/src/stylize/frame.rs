@@ -116,11 +116,9 @@ pub(crate) struct SnappedOwnership {
 }
 
 /// The view a style reads, with an id that's stable for as long as the
-/// chain's bind groups are.
-pub struct StyleInput<'a> {
-    pub view: &'a wgpu::TextureView,
-    pub id: u64,
-}
+/// chain's bind groups are: the post chain's
+/// [`PostInput`](crate::post_targets::PostInput) (#1912).
+pub type StyleInput<'a> = crate::post_targets::PostInput<'a>;
 
 /// The camera, for styles that read depth (edges, fog-aware washes).
 #[derive(Clone, Copy, Debug)]
@@ -236,7 +234,11 @@ pub struct StyleFrame<'a> {
     /// [`DebugMode::StyleEdges`](crate::DebugMode::StyleEdges), #349).
     pub debug_mode: crate::DebugMode,
     pub(crate) binds: &'a BindCache,
+    /// The styles' own textures, the style frame's for this view.
     pub(crate) targets: &'a StyleTargets,
+    /// The stage ping-pong the styles draw through: the post chain's,
+    /// borrowed (#1912).
+    pub(crate) stage: &'a crate::post_targets::StageTargets,
     /// The grid the stage's ownership cut snaps to (#534), set by
     /// [`run_stage`] from [`StylePass::ownership_cells`]; `None` cuts to
     /// the mask's pixel.

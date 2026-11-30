@@ -55,9 +55,16 @@ pub const FOG_VEIL: &str = include_str!("fog_veil.wgsl");
 /// The style veil's texel (#290): `style_veil_texel`. A `Coverage::Own`
 /// feature composes it with [`FOG_VEIL`] for its two veil stages.
 pub const COVERAGE: &str = include_str!("coverage.wgsl");
+/// The frame's tear (#397, #746): `tear_mask_at(uv, aspect, tear)`, the
+/// mask the composite, the style mask, a style's `blend_source = "tear"`
+/// and the reality styles all cut along, with the noise under it (`hash2`,
+/// `value_noise`, `fbm`; the composite's grain hashes with `hash2`). The
+/// tear's `vec4` is `postprocess::tear_params`. Public since #1912, so a
+/// style that leaves the kernel (ADR 0143) still tears where the frame does.
+pub const TEAR_MASK: &str = include_str!("tear_mask.wgsl");
 
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 14] = [
+pub const ALL: [(&str, &str); 15] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
@@ -72,6 +79,7 @@ pub const ALL: [(&str, &str); 14] = [
     ("wooze_noise.wgsl", WOOZE_NOISE),
     ("fog_veil.wgsl", FOG_VEIL),
     ("coverage.wgsl", COVERAGE),
+    ("tear_mask.wgsl", TEAR_MASK),
 ];
 
 /// A feature's module: the prelude pieces it names, then its own WGSL, in

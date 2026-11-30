@@ -113,23 +113,36 @@ fn a_render_scale_step_keeps_the_style_targets() {
             ..Default::default()
         },
     );
+    // A style's own texture, the style frame's (#1912)
     let probe = |r: &super::SceneRenderer| {
-        r.postprocess_resources.as_ref().unwrap().styles.get(
+        r.style_frame
+            .targets
+            .get(&ctx.device, "probe", wgpu::TextureFormat::Rgba16Uint, 8, 8)
+    };
+    // And the chain's own hand-off the display stage reads, at the
+    // surface's size
+    let display_in = |r: &super::SceneRenderer| {
+        let (w, h) = r.surface_size;
+        r.postprocess_resources.as_ref().unwrap().stage.get(
             &ctx.device,
-            "probe",
-            wgpu::TextureFormat::Rgba16Uint,
-            8,
-            8,
+            crate::post_targets::StageTarget::DisplayIn,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            w,
+            h,
         )
     };
     let before = probe(&renderer);
+    let input = display_in(&renderer);
     renderer.set_render_scale(&ctx.device, 0.5);
     assert_eq!(renderer.scene_size(), (32, 32));
     assert!(std::sync::Arc::ptr_eq(&before, &probe(&renderer)));
+    assert!(std::sync::Arc::ptr_eq(&input, &display_in(&renderer)));
     renderer.set_render_scale(&ctx.device, 1.0);
     assert!(std::sync::Arc::ptr_eq(&before, &probe(&renderer)));
+    assert!(std::sync::Arc::ptr_eq(&input, &display_in(&renderer)));
     renderer.resize_postprocess(&ctx.device, 128, 64);
     assert!(!std::sync::Arc::ptr_eq(&before, &probe(&renderer)));
+    assert!(!std::sync::Arc::ptr_eq(&input, &display_in(&renderer)));
 }
 
 /// Every pipeline the main and shadow passes can draw through has a name
