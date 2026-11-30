@@ -4,10 +4,12 @@
 //! posed lines, shallow wooze's woozy set, and the echoes' own coverage
 //! in both veils.
 //!
-//! The scene module is the core's lighting and surface, the core's
-//! `vs_skinned` ([`wgsl::SKINNED_VERTEX`]) and this package's fragment
-//! stages, composed in the order flint-render's skinned shader was, so the
-//! pipelines are the ones the core built and every pixel is what it was.
+//! The scene module is the core's lighting and surface, the style frame's
+//! veil and albedo stages over the surface's answers ([`wgsl::COVERAGE`],
+//! [`wgsl::ALBEDO`], #1914), the core's `vs_skinned`
+//! ([`wgsl::SKINNED_VERTEX`]) and this package's fragment stages, composed
+//! in the order flint-render's `wgsl_sources::SKINNED` is, so the pipelines
+//! are the ones the core builds and every pixel is what it was.
 
 use flint_render::feature::mesh::{ADDITIVE_BLEND, LIGHTEN_BLEND, MULTIPLY_BLEND};
 use flint_render::feature::{targets, FeatureLayouts, SkinnedVertex};
@@ -34,6 +36,8 @@ pub fn source() -> String {
         wgsl::SKINNING,
         wgsl::FOG_VEIL,
         wgsl::PBR_SURFACE,
+        wgsl::COVERAGE,
+        wgsl::ALBEDO,
         wgsl::SKINNED_VERTEX,
         OWN,
     ])
