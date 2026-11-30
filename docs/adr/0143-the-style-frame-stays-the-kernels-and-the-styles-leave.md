@@ -1,0 +1,500 @@
+# ADR 0143: The style frame stays the kernel's: what two families share stays with it, and each built-in style family leaves as a package that registers its styles
+
+Status: proposed, 2026-11-29 (#1910). Epic #1909 (Modularity, Phase 4b).
+Every decision under "Decisions" is Chris's; each has its recommendation
+written first.
+Builds on [ADR 0141](0141-the-render-feature-seam.md) (section 15 and its
+decision 15: the style frame is a frame-wide service, not a render
+feature, and the styles can leave),
+[ADR 0129](0129-the-style-registry-is-a-value.md) (the registry is a value:
+built-ins, then game styles, then user styles),
+[ADR 0111](0111-stylized-rendering.md) (a style is a descriptor and a pass
+over a `StyleFrame`), [ADR 0112](0112-user-authored-styles.md) (user
+styles), [ADR 0136](0136-the-package-model.md),
+[ADR 0137](0137-the-public-package-api.md) and
+[ADR 0138](0138-the-standard-packages.md) (packages, their `Registry` and
+the standard tier). It shapes #1911 to #1917.
+
+## Context
+
+ADR 0141 section 15 walked stylize through the render-feature seam and
+found two parts. The **style frame** is what every draw has to answer: the
+mask, the albedo, the veils, the bounds, `StyleTargets` and the post
+chain's two style places. The **styles** are values in a registry. That
+section accepted the split but left the line, the packages and their order
+to this record.
+
+### What is there (main at `86f1e1564`, counted by file)
+
+`crates/flint-render/src/stylize/` is 38,193 lines in 109 files (31,140 of
+them Rust), plus `style_mask.rs` (3,619), `look.rs` (962), `entity_style.rs`
+(991), `palette.rs` (812), `look_fade.rs` (570), `post_style.rs` (447),
+`render_mode.rs` (248), `tear_mask.wgsl` and `palette.wgsl`. Fifteen styles
+are registered (`register_styles!` in `stylize/mod.rs`). By the code only
+they read:
+
+| Family | Styles | Lines (Rust + WGSL) | Files | Per-entity component | Golden cases naming it |
+|---|---|---:|---:|---|---:|
+| ASCII | `ascii` | 8,761 | 22 | `ascii_style` | 31 |
+| pencil | `pencil` | 2,748 | 7 | `pencil_style` | 20 |
+| watercolor | `watercolor` | 979 | 3 | `watercolor_style` | 5 |
+| reality | `matrix`, `blood`, `drunk`, `tron`, `underwater` | 975 (364 of them the shared `reality.rs` pass) | 12 | none | 11 |
+| Kuwahara | `kuwahara` | 547 | 4 | none | 4 |
+| display bloom | `display_bloom` | 492 | 2 | none | 1 |
+| contour | `contour` | 470 | 2 | none | 3 |
+| palette | `palette` | 371 | 2 | none | 3 |
+| invert | `invert` | 125 | 2 | none | 1 |
+| the frame's views | `mask_view`, `edges_view` | 404 | 4 | none | 3 |
+
+The golden counts are the cases, over every list, whose `--style` argument
+or per-entity bench switches the style on (a case can count for two). The
+17 `look-*` cases are left out; each goes with its look's family. Most are
+in `packages/rig/goldens/rig.goldens.toml`, since the props benches' YBot
+is skinned (#1811).
+
+The rest of `stylize/` is the frame's: 13,346 lines (the registry,
+descriptors, `StyleFrame`, `StyleSet`, settings, specs, the catalog,
+component schemas, the kit, hot reload, targets, the variant table, history,
+images, glyph text, the blend, fade, ownership and reveal passes, the shared
+edges and the WGSL prelude). User styles' runtime, `stylize/custom/`, is
+8,975 lines (2,843 of them tests).
+
+### What the families share
+
+| Part | Read by | |
+|---|---|---|
+| shared edges (`edges.rs`, `edges.wgsl`) | ASCII, pencil, contour, `edges_view` | three families |
+| variant table (`variant_table.rs`) | ASCII, pencil, watercolor, user styles | three families and user styles |
+| style images (`images.rs`: papers, strokes) | pencil, watercolor, contour | three families |
+| palettes (`palette.rs`, `palette.wgsl`, `PaletteCache`) | ASCII, palette | two families; `flint asset where` and the project's `Palettes` kind |
+| glyph atlas (`glyph_atlas/`, `GlyphSetCache`) | ASCII, `ui_text` fonts (`BitmapFont`, `SceneRenderer::load_ui_font`) | a family and the sprite package's text |
+| history and held targets (`history.rs`, `HeldTargets`) | ASCII, user styles | the capture format's (ADR 0126) |
+| prelude, noise, mask and slot readers | every style | the public prelude |
+| `tear_mask.wgsl` | the composite, reveal, reality | the core's |
+| `reality.rs`, `reality.wgsl` | the five reality styles | one family |
+| pencil's `paper_choices`, `image_entry`, `image_stack_entry`, `NO_IMAGE` | pencil, watercolor, contour | three families, through `super::pencil::` |
+| ASCII's `palette_choices` | ASCII, palette | two families, through `super::ascii::` |
+
+The last two rows are the only places a family reaches into another
+today (every `super::<family>::` path in `stylize/`).
+
+### Where the kernel names a built-in style today
+
+Outside the styles' own files and outside test code, flint-render names one
+in these places:
+
+1. `register_styles!` lists all fifteen modules (`stylize/mod.rs`).
+2. `look.rs`'s `BUILTIN` compiles in nine looks. Each uses one family:
+   `ascii_noir` and `matrix` ASCII; `graphite`, `charcoal`,
+   `coloured_pencil`, `blueprint` and `rotoscope` pencil; `watercolor`
+   watercolor; `ink_wash` Kuwahara.
+3. `render_mode.rs`: the deprecated render-mode shim (#746) writes the five
+   reality styles by name (`STYLES`), and the ocean package reads its
+   `RenderMode` for its tint.
+4. `scene_renderer/post.rs`: `DebugMode::StyleEdges` switches ASCII on
+   (`ascii_forced`), since ASCII draws the edges view (#349); its legend,
+   `EDGE_VIEW_LEGEND` and `edge_view_thresholds`, is ASCII's, re-exported
+   for the CLI's `render` and flint-widgets' render panel.
+5. `postprocess.rs`: `boil_amounts` / `set_boil_amounts`, the shading boil's
+   two amounts, are Kuwahara's and contour's `boil` params.
+6. `scene_renderer/post.rs`: `ensure_kuwahara_resources`, the old name of
+   `ensure_style_resources`.
+7. `stylize/dev_shader.rs`: `FLINT_STYLE_SHADER_DIR` is checked by looking
+   for `invert.wgsl` in it.
+8. `packages/engine/package.toml` lists `ascii_style`, `pencil_style` and
+   `watercolor_style` as the kernel's components.
+
+Outside the renderer, flint-scene's `LEGACY_STYLE_KEYS` folds the flat
+`kuwahara_*` and `contour_*` keys into their tables (#298, #599), and
+`PostProcessDef::boil` reads the same two. The other kernel crates that name
+a style by name are listed under "Outside the renderer" below.
+
+The frame's own unit tests use ASCII, Kuwahara and invert as their example
+styles (`entity_style.rs`, `post_style.rs`, `spec.rs`, `catalog.rs`,
+`history.rs` and more), and `tests/stylize.rs` is 5,561 lines of GPU tests,
+104 functions, most of them about one style.
+
+### What the package checks will say
+
+`scripts/package-names-check.py` will hold the move, unasked, once a
+package exists:
+
+- **Rule 4** (#1746) fails flint-render on a package's name as a word of any
+  name outside test code. Simulated over flint-render without the styles'
+  own files: `palette` hits the kernel's palette module (`PaletteCache`,
+  `PALETTE_WGSL`, `palette.wgsl`'s `palette_ink`) and `frame_replay.rs`'s
+  `PaletteEntry`; `invert` hits the glyph atlas's `invert` (a grid image's
+  inverted coverage, `glyph_atlas/mod.rs` and `set.rs`) and reveal's
+  `invert`; `ascii` hits Rust's own `to_ascii_lowercase`,
+  `eq_ignore_ascii_case`, `is_ascii_alphanumeric` and their kin in 13
+  files (four of them in `custom/`) and the glyph atlas's
+  `printable_ascii`; `styles` hits almost every file.
+  `pencil`, `watercolor`, `kuwahara`, `contour`, `reality` and
+  `display-bloom` hit nothing that stays.
+- **The string rule** (#1591) fails every kernel crate on a string literal
+  that is a package's name outside test code. So once the `kuwahara`
+  package exists, flint-scene's `LEGACY_STYLE_KEYS` and `boil_amounts`'
+  `"kuwahara"` fail, and the same for each family's name wherever a kernel
+  crate writes it.
+
+Both are the gate #1917 wants, arriving a family at a time.
+
+### Outside the renderer
+
+Searched across every crate and package outside flint-render (code, not
+comments or help text):
+
+- **ASCII**, the most named:
+  - The CLI reads its glyph grid by name. `renderer.style_text(&device,
+    "ascii")` backs `--ascii-text`, flip counts (`frame_seq.rs`) and the text
+    goldens (`render_still.rs`, `render_sequence.rs`, `render_stages.rs`,
+    `render_goldens.rs`). `look_measure.rs`'s `AsciiMeasures` reads its
+    `font` and `ramp` options.
+  - `render_still.rs` and flint-widgets' render panel draw the edges view's
+    legend from `EDGE_VIEW_LEGEND`.
+  - `render_retired.rs` maps the retired `--ascii-*` flags to `--style
+    ascii:..`.
+- **Kuwahara and contour**, through the shading boil:
+  - flint-scene keeps the 14 flat keys as `PostProcessDef` fields, and
+    `set_boil` matches on the two names. `schemas/scene/post_process.toml`
+    declares the same keys.
+  - Two other packages name the pair. Living's tuning
+    (`player/tuning.rs`, `panel/knobs.rs`) checks `is_enabled("kuwahara")`
+    and `is_enabled("contour")`. Procgen's `scene_tables` has `Boil {
+    kuwahara, contour }` and writes `kuwahara_boil` / `contour_boil`.
+- **The reality styles**, through the render-mode shim:
+  - The CLI's deprecated `--render-mode` (`render_post.rs`).
+  - The player's `RenderModeShim` behind Rhai's `set_render_mode` and
+    `set_render_mode_params` (`state.rs`, `headless_game.rs`).
+  - The ocean package's `OceanTint::of_render_mode`.
+- **Pencil, watercolor, invert, display bloom, palette**: only in help
+  text and doc examples.
+- **Components**: `schemas/components/ascii_style.toml`,
+  `pencil_style.toml` and `watercolor_style.toml` are in the engine's
+  schema layer, and the engine manifest claims them. Tests in flint-scene,
+  flint-schema, flint-cli (16 files) and flint-player (4 files) load them or
+  name a style.
+- **Generic use** (the registry, descriptors, settings, looks, naming no
+  style): about 390 references in eleven crates, most in flint-player (127)
+  and flint-cli (125). These stay as they are.
+
+## Decision
+
+### 1. Where the line falls: a part stays with the frame when the core or two packages read it
+
+The rule is the one ADR 0141 used for features and the kernel's own test
+(a primitive moves down only when a second client from another package
+needs it): **a part stays with the style frame when the core's passes read
+it, or when two families (or a family and another package) read it. A part
+one family alone reads goes with that family.**
+
+What that keeps with the frame:
+
+- **The frame proper**: `StyleTargets`, the style mask and its veil, the
+  albedo, the bounds, `StyleSet` and the stage chains, the blend, tear,
+  fade, reveal and ownership passes, `StyleFrame`, the kit and hot reload.
+- **The registry and its language**: `StyleRegistry`, `StyleDescriptor`,
+  `StyleParam` / `StyleOption` / `StyleColor`, `StyleSettings`, specs,
+  the catalog, `component_schema`, `entity_style.rs` and `post_style.rs`
+  (generic over the registry already: they name a style only in tests).
+- **What two families share**: the shared edges, the variant table, style
+  images, palettes, the glyph atlas, history and held targets, the WGSL
+  prelude (`prelude_core.wgsl`, `noise.wgsl`, `mask_read.wgsl`,
+  `mask_slot.wgsl`, `style_image*.wgsl`, `blit.wgsl`, `blend_tear.wgsl`)
+  and `tear_mask.wgsl` (the composite's too; #1912 puts it in the public
+  prelude).
+- **Looks as a mechanism**: `look.rs`'s reading, resolving and listing,
+  `look_fade.rs`, commits. The nine built-in looks are not the mechanism:
+  each goes with its family (decision 4).
+- **The frame's own views**: `mask_view` and `edges_view` draw the mask and
+  the shared edges, which are the frame's, and stay with it.
+
+What leaves with a family: its descriptor module, its WGSL, its pass state,
+its per-entity component (decision 3), its looks, its golden cases and its
+GPU tests. `reality.rs` and `reality.wgsl` leave with the reality family,
+which is all that reads them.
+
+**Before any family that uses them leaves**, the two reaches between
+families end: pencil's four shared helpers (`paper_choices`, `image_entry`,
+`image_stack_entry`, `NO_IMAGE`) move into the frame's `images` module,
+since three families read them, and ASCII's `palette_choices` moves into
+the frame's palettes, since two do. The palette style's test that it and
+ASCII compile one matcher (`ascii_and_palette_compile_one_matcher`) becomes
+the frame's: each package's shader holds `PALETTE_WGSL` once.
+
+### 2. One package per family: nine, in the standard tier
+
+A family is a set of styles that share code no other style reads. There are
+nine (the table above): ASCII, pencil, watercolor, reality, Kuwahara,
+display bloom, contour, palette and invert. **Each is a package of its own**,
+in `packages/<name>/` with its crate (`flint-<name>`), manifest, shaders,
+goldens and book page.
+
+Why per family, not one `styles` package: the phase is for a game that
+pulls the subset it draws (Chris, 2026-11-27: the corpus, not the bytes). A
+pixel-art game wants palette and not ASCII's 8,761 lines; a game built on
+the reality looks wants that family and not pencil's. With one package, leaving out ASCII means leaving
+out every style. Nothing in a family reads another family once decision 1's
+helpers have moved, so the packages need no `[requires]` between them.
+
+Why not finer: the five reality styles share one pass and one WGSL file
+(`reality::create`, `RealityUniforms`), and the deprecated render mode maps
+onto all five. Splitting them would put that pass in the kernel for one
+family.
+
+**The tier is standard** (on unless a game writes `<name> = false`), so
+every scene in the repo and in the three games draws as it does today,
+which is what the epic's all-on byte-identical goldens hold. The 2d
+template writes `= false` for each (#1897's template test holds the text).
+
+**Names.** A package is named for its family where names-check rule 4
+lets it be, so `pencil`, `watercolor`, `kuwahara`, `contour`, `reality`
+and `display-bloom`. Three need a choice:
+
+- **ASCII as `ascii`**: Rust's own method names (`to_ascii_lowercase`,
+  `eq_ignore_ascii_case`, `is_ascii_alphanumeric`, `make_ascii_*`) are not
+  the renderer naming a package. Rule 4 learns them as Rust's words, one
+  list for every file, and the glyph atlas's `printable_ascii` (the
+  character range a TTF atlas takes, not the style) is excused by file with
+  that reason.
+- **Palette as `palette-style`**: the kernel keeps palettes (decision 1),
+  and a package called `palette` would make the kernel's whole palette
+  module read as the package. The style keeps its name, `palette`, so
+  `[post_process.styles.palette]` and `--style palette:..` don't change;
+  only `[packages]` says `palette-style`.
+- **Invert as `invert`**: two kernel words are the same word and not the
+  style (the glyph atlas's inverted grid, reveal's inverted mask). Each is
+  excused by file with that reason in `RENDERER_WORDS`, as #1746's excuses
+  are.
+
+### 3. A per-entity style's component goes with its style
+
+`ascii_style`, `pencil_style` and `watercolor_style` are each one
+descriptor's `component`. **Each leaves the engine manifest's `[provides]
+components` for its family's manifest, and its schema file
+(`schemas/components/<style>_style.toml`) goes to the package's
+`schemas/components/`**, as the sprite and grass packages keep theirs. The
+run-time schema (`component_schema`, #556) is made from the descriptor
+either way, and `style_mask::tests::built_in_style_schemas_carry_their_params_ranges`
+moves with each file, holding the package's schema to its descriptor. The
+package's `[without] does` line tells a scene that uses the component what
+it lost, as the sprite package's does.
+
+`style_mask` stays the kernel's: it is the frame's own component (the mask
+names a style through the registry, by string). `entity_style.rs` stays:
+`set_entity_style`, `set_style_param`, `clear_entity_style` and
+`per_entity_styles` are generic over the registry and name no style outside
+their tests. A scene's `style_mask { style = "pencil" }` in a game without
+pencil is a style the registry doesn't have, which `flint check` already
+names; #1915 makes it say which package has it.
+
+### 4. What the kernel says of a style becomes the descriptor's answer
+
+Each place the kernel names a style today (the list in Context) is turned
+into something the style answers, as ADR 0141 turned a pass's question
+about a kind into a `KindAnswers` field. No list of styles stays anywhere in
+the kernel.
+
+| Today | After |
+|---|---|
+| `register_styles!` names the fifteen | it names the two frame views; each family's package registers its own (decision 5) |
+| a style's chain place is its registration index | each style that leaves carries its index today as `default_order(<n>)` (Kuwahara 0, watercolor 1, ASCII 2, pencil 3, palette 4, display bloom 5, invert 6, contour 9, reality `reality::ORDER`), and a game or user style's index counts on from 15 whatever packages are in, so a scene's `order` means what it does today |
+| `look.rs`'s nine built-in looks | each look's file moves to its family's package, which registers it as a built-in look; the kernel compiles in none |
+| `DebugMode::StyleEdges` forces ASCII on; its legend is ASCII's | a descriptor answers which debug view it draws, with its legend (`debug_view`); the kernel switches on the style that answers it, and with none the view is unavailable and says so |
+| `boil_amounts` reads Kuwahara's and contour's `boil` | a param marked as part of the shading boil (`StyleParam::shading_boil()`); the kernel reads and writes every marked param through the registry, and living's tuning and procgen's `[wooze]` commit go through that instead of naming the two (otherwise each would name another package's style without requiring it) |
+| the CLI reads ASCII's glyph grid by name (`style_text(.., "ascii")`), and look measures read its `font` and `ramp` | a descriptor answers that it keeps a text grid (`GlyphText`, already the frame's `stylize::text`); `--ascii-text`, the flip counts, the text goldens and the look measures ask the registry for the drawn style that keeps one. The flags keep their names |
+| flint-scene's `LEGACY_STYLE_KEYS`, `PostProcessDef::boil` / `set_boil` and the 14 keys in `schemas/scene/post_process.toml` | a descriptor's `legacy_keys` (the flat key and its param); the fold runs where a scene's `[post_process]` is read against its registry (`SceneBinding`), and the keys' schema entries go to the package, claimed as fields of the kernel's table (`[provides] fields = ["post_process.kuwahara_*"]`, the form #1896 gave `terrain.grass.*`), so flint-scene names no style and a scene with the old keys in a game without the package hears which package they were |
+| the CLI's retired `--ascii-*`, `--kuwahara-*` and `--contour*` flags (`render_retired.rs`) | left as they are: a retired flag is a message naming its replacement, and the names sit inside longer strings, which the string rule doesn't read |
+| the render-mode shim's `STYLES` and style writes | the shim's style half is the reality package's; `RenderMode` itself (mode, mix, params) stays plain kernel data, which the ocean reads, and the tear keys stay the kernel's |
+| `ensure_kuwahara_resources` | removed (an alias whose one caller is `tests/shading_boil.rs`) |
+| `dev_shader`'s `invert.wgsl` check | `FLINT_STYLE_SHADER_DIR` is checked for `prelude_core.wgsl`, and a package's style finds its own files under its shader folder (one directory per package beneath the variable's, or the variable's own) |
+
+**The frame's own tests use a toy style.** A test-support style,
+`style_swatch` (beside #1736's `feature_swatch`), with a param, an option, a
+colour, a per-entity component and a history target, stands in for ASCII,
+Kuwahara and invert in the kernel's unit tests. A kernel test that needs a
+real family takes it as a dev-dependency, never under `cfg(feature)`
+(names-check refuses that).
+
+### 5. A package registers styles on the Package API
+
+Today a game's Rust styles come through `PlayerExtension::styles`, which a
+package can't reach. **The Package API's `Registry` gets
+`style(&'static StyleDescriptor)`**, and its looks `look(name, text)`. The
+hosts put the package list's styles into the base `StyleRegistry` before a
+scene is bound, as they make render features from the package list (ADR
+0141 section 11): the player's `init`, the CLI's `Points` (copied from the
+player's registry, as `points_of` copies the scene binders), the viewer and
+`flint render`'s still and stage. `SceneBinding::over(scope, &base)`
+already layers a scene's user styles over such a base. A style package's
+descriptors are game styles to the registry (`is_game_style`), registered
+in package-list order; decision 4's ranks keep the chain's order apart from
+that.
+
+A style package has **no render feature and no `Subsystem`**. A style is a
+value and the frame draws it (ADR 0141 section 15). Its F4 rows are the
+descriptor-driven `StylesEditor`'s, which stays the kernel's. Its pipelines
+come through the kit, as a game style's do. Its crate's `render` part is the
+whole crate: it depends on flint-render and flint-package and nothing else.
+
+### 6. User styles stay the kernel's through Phase 4b, then leave as `user-styles`
+
+`stylize/custom/` is the registry's third source (ADR 0129: `Style::User`),
+and it is woven through the hosts: `SceneBinding` loads a scene's styles,
+the player, the viewer and `flint render --watch` reload them, `flint check`
+reads them (`check/references.rs`, `check/scene.rs`), bundles carry them
+(flint-core's `bundle.rs` and the `Styles` asset kind), flint-widgets lists
+their errors, and `flint style new | check | prelude` makes and checks
+them. It names no built-in style.
+
+The kernel's test is that every game needs a thing (ADR 0139), and not
+every game writes a `.shader.toml`. So user styles should leave too. But
+leaving takes a seam the built-ins don't need: a **style source** a
+package registers (`for_scene(scope)`, `reload_changed`, `check(scope)`, its
+failures), which the six host paths ask instead of calling `custom::`. It
+has one client. And #1917's gate (flint-render names no built-in style)
+doesn't need it.
+
+**Recommended: user styles stay the kernel's until ASCII has left, then
+move as a standard `user-styles` package through a style-source seam, in a
+ticket of its own** (#1929, filed naming #1909, for Chris to place). Its
+seam is designed then, against a frame that by then serves nine packages. Until
+then `flint style new`, `check` and `prelude` are the kernel's, and when
+the package lands they go with it; `flint style list` (every style a scene
+can use) stays the kernel's for good.
+
+### 7. The order: invert first, ASCII last
+
+**#1915's pilot is invert**: 125 lines, two files, one full-screen pass,
+no component, no look, no legacy key, no history, one golden case
+(`invert`, in the rig's list). It is
+the smallest family, so the pilot tests the package shape (manifest,
+registration on the Package API, the 2d template, `check` and the player
+saying what a scene lost, goldens in the package's list, the package
+matrix) and not a style's internals. It also clears the two things every
+later move needs: `dev_shader`'s marker (decision 4) and the first
+`RENDERER_WORDS` excuse for a style package.
+
+The five reality styles were the other candidate: they are smaller one by
+one, but as a family they are 975 lines, and the deprecated render mode and
+the ocean's tint come with them.
+
+**#1916's order** follows size, with each move bringing one new kind of
+thing, so a PR that goes wrong goes wrong for one reason:
+
+| | Package | Lines | What it brings first |
+|---|---|---:|---|
+| 1 | `palette-style` | 371 | a package reading the kernel's palettes; the named-package excuse case |
+| 2 | `contour` | 470 | the shared edges and a style image read from a package; the first `legacy_keys` and `shading_boil()` |
+| 3 | `kuwahara` | 547 | the second of each (so `LEGACY_STYLE_KEYS` and `boil_amounts` leave the kernel here); its look `ink_wash` |
+| 4 | `display-bloom` | 492 | a style's mip chain of targets (`target_sized`) |
+| 5 | `reality` | 975 | five styles in one package; the render-mode shim's style half; the tear |
+| 6 | `watercolor` | 979 | the first per-entity component and variant table; its look |
+| 7 | `pencil` | 2,748 | a component, the shared edges and images together; five looks |
+| 8 | `ascii` | 8,761 | the glyph atlas, palettes, history, held targets, the edges debug view and its legend, two looks |
+
+Then `user-styles` (decision 6, #1929). Kuwahara goes third, ahead of display
+bloom's smaller count, so the two styles that share `LEGACY_STYLE_KEYS` and
+the shading boil move one after the other and the kernel's last name for
+either goes in the second PR.
+
+### 8. Which of #1911 to #1917 this changes
+
+- **#1911, #1912, #1913, #1914**: unchanged in scope. They are the frame's
+  own work, and the answers are pass-neutral (ADR 0141 section 3).
+- **#1915**: the family is invert. It adds the Package API's
+  `Registry::style` and `look`, the hosts' step putting the package list's
+  styles under the registry, `default_order` ranks for the moving styles
+  and the index base for game and user styles, `dev_shader`'s marker, the
+  `style_swatch` test style, and the `invert` excuses in `RENDERER_WORDS`.
+- **#1916**: the families, their package names and their order are
+  decision 7's; ASCII's `palette_choices` moves into the frame before
+  `palette-style`, and pencil's image helpers before contour;
+  each family's descriptor answers (decision 4) go in its PR; one
+  sub-issue per family, as the ticket already says.
+- **#1917**: the gate holds flint-render to no built-in style by path,
+  identifier or string, rule 4 learns Rust's ASCII method names, and the
+  `style` command's split follows decision 6 (`new`, `check`, `prelude`
+  stay the kernel's until `user-styles` exists).
+
+## Alternatives considered
+
+- **One `styles` package.** One move instead of nine and one `= false` in
+  the 2d template, but a game takes every style or none, which is the
+  coupling the phase exists to remove. It also keeps pencil's and ASCII's
+  shared helpers where they are, and so hides the two reaches between
+  families.
+- **Stylize as one render feature** (ADR 0141 section 15's alternative,
+  declined there): the frame's questions are every draw's, so the
+  feature would be named by every kind.
+- **A package per style** (fifteen): the reality styles would need their
+  shared pass in the kernel for one family, and `mask_view` / `edges_view`
+  would be packages viewing the kernel's own targets.
+- **Palettes and the glyph atlas with ASCII.** ASCII is the largest
+  reader of both, but palettes are the palette style's too and the atlas is
+  the sprite package's text's; with ASCII left out those would lose them.
+- **User styles as a package now.** It would put the style-source seam
+  ahead of the families, while the frame's public surface is still being
+  found by the built-ins, and it isn't on the gate's path (decision 6).
+- **User styles as the kernel's for good.** Simpler, but every game links
+  8,975 lines it may never use, which the kernel's test (ADR 0139) refuses.
+- **Keep the legacy keys and the boil pair in the kernel as excused
+  names.** Smaller PRs, but the kernel would know two styles' keys after
+  they left, and the string rule would need an exception per key.
+
+## Consequences
+
+- After #1916 flint-render holds the frame and the two views, about 13,750
+  lines of `stylize/` (the frame's 13,346 and the views' 404) plus
+  `custom/` until decision 6's ticket. The families' 15,468 lines are in
+  nine packages.
+- A game lists the styles it draws. A game that lists none draws with the
+  frame and no style: the mask, albedo and targets are made only when a
+  style asks (#1912 holds that a run with no style allocates none).
+- The 2d template gains nine `= false` lines.
+- A scene or look that names a style its game left out is one diagnosis
+  per package, through the manifests (`flint check`, the player's log),
+  as #1896 gave grass.
+- Every golden stays byte-identical all-on; each style's cases move to its
+  package's list (a case that also needs rig into `<p>-with-rig`, as
+  #1811's did).
+- `tests/stylize.rs` is split by family as each leaves: a family's GPU tests
+  go to its crate, the frame's stay on `style_swatch`.
+- The standard tier goes from fourteen packages to twenty-three.
+- Size is context, not a gate (Chris, 2026-11-27).
+
+## Decisions
+
+Each one is Chris's. The recommendation is written first; the alternative
+named is the one most worth his weighing.
+
+1. **The line** (section 1): a part stays with the frame when the core or
+   two packages read it; pencil's and ASCII's shared helpers move into the
+   frame first. Recommended as written. Alternative: palettes and the glyph
+   atlas with ASCII.
+2. **A package per family, nine, standard tier, named `ascii`, `pencil`,
+   `watercolor`, `reality`, `kuwahara`, `display-bloom`, `contour`,
+   `palette-style` and `invert`** (section 2). Recommended as written.
+   Alternative: one `styles` package.
+3. **Per-entity components and their schema files go with their style**;
+   `style_mask` and `entity_style.rs` stay (section 3). Recommended as
+   written.
+4. **Every place the kernel names a style becomes a descriptor answer**
+   (section 4): ranks, looks, `debug_view`, `shading_boil()`, a text grid,
+   `legacy_keys`, the render-mode shim's style half to reality, a toy
+   `style_swatch` for the kernel's tests. Recommended as written.
+   Alternative: keep the legacy keys and the boil pair as excused names.
+5. **Styles and looks registered on the Package API's `Registry`**, no
+   render feature (section 5). Recommended as written.
+6. **User styles: the kernel's until ASCII has left, then `user-styles`
+   through a style-source seam** (section 6, #1929). Recommended as
+   written. Alternatives: a package now, or the kernel's for good.
+7. **Invert first, then palette-style, contour, Kuwahara, display bloom,
+   reality, watercolor, pencil, ASCII** (section 7). Recommended as
+   written. Alternative: the reality family as the pilot.
+8. **#1915, #1916 and #1917 rewritten to these; #1911 to #1914 unchanged**
+   (section 8).
+
+## As built
+
+Filled in by #1915 to #1917.

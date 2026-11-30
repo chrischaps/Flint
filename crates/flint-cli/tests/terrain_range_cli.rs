@@ -107,9 +107,12 @@ fn on_update() {
 }
 "#;
 
-/// A game holding the golden range's recipe, its ball and its script.
-fn game() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("terrain_range_cli");
+/// A game holding the golden range's recipe, its ball and its script, in a
+/// folder of its own a test (they run side by side).
+fn game(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("terrain_range_cli")
+        .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
     std::fs::copy(
@@ -215,7 +218,7 @@ fn at(log: &serde_json::Map<String, Value>, key: &str) -> [f64; 4] {
 /// 5e-5.
 #[test]
 fn a_ball_rolled_across_the_corner_of_four_tiles_reads_one_ground_and_rolls_the_ranges_path() {
-    let dir = game();
+    let dir = game("roll");
     let ball = [START[0], ground(&dir, START[0], START[1]) + 1.8, START[1]];
     let tiled = roll(&dir, "tiles.scene.toml", &scene(true, ball));
     let whole = roll(&dir, "whole.scene.toml", &scene(false, ball));
@@ -292,7 +295,7 @@ fn a_ball_rolled_across_the_corner_of_four_tiles_reads_one_ground_and_rolls_the_
 /// outside the range, and one with no recipe. The good tiles say nothing.
 #[test]
 fn check_names_a_tile_outside_its_range_and_one_with_no_recipe() {
-    let dir = game();
+    let dir = game("check");
     let scene = scene(true, [0.0, 900.0, 0.0])
         .replace("tile = [1, 1]", "tile = [2, 1]")
         .replace(

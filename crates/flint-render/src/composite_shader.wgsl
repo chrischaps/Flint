@@ -57,7 +57,9 @@ struct PostProcessUniforms {
     grade_lift: vec3<f32>,
     grade_enabled: f32,
     grade_gamma: vec3<f32>,
-    _pad3: f32,
+    // 1: multiply by the auto exposure meter's adapted exposure instead of
+    // `exposure` (#1891; the former _pad3)
+    auto_exposure: f32,
     grade_gain: vec3<f32>,
     _pad4: f32,
     // Aerial tint and height fog density (ADR 0101), two appended rows.
@@ -88,6 +90,18 @@ struct PostProcessUniforms {
 
 @group(0) @binding(0)
 var<uniform> params: PostProcessUniforms;
+
+// The auto exposure meter's state (#1891, auto_exposure.wgsl): written by
+// this frame's meter before the composite; a stand-in nothing reads when
+// params.auto_exposure is 0.
+struct ExposureState {
+    ev: f32,
+    scale: f32,
+    primed: f32,
+    target_ev: f32,
+};
+@group(0) @binding(1)
+var<storage, read> exposure_state: ExposureState;
 
 @group(1) @binding(0)
 var hdr_texture: texture_2d<f32>;
@@ -590,7 +604,13 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
 
     // ── Exposure → Tonemapping ──
     // Output stays LINEAR — the sRGB render target applies gamma encoding.
-    color = color * params.exposure;
+    // With auto exposure the meter's scale holds the compensation already;
+    // without it the multiply is the one it always was.
+    if (params.auto_exposure > 0.5) {
+        color = color * exposure_state.scale;
+    } else {
+        color = color * params.exposure;
+    }
     var mapped = aces_filmic(color);
     if (HDR_OUTPUT) {
         mapped = aces_hdr(color);

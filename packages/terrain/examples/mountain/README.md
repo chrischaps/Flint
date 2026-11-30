@@ -27,9 +27,10 @@ see all the way down it, as a skier dropping in does.
   a stack of gradient falloffs, one a section of the fall line; the snow is
   four splat rules; the forest one `[[scatter]]` rule. Its comments say
   which layer makes what.
-- `mountain.scene.toml`: the scene. One sun low on the left, a hand-tuned
-  `[post_process] exposure = 0.9` for it (the epic defers auto exposure),
-  `lod_distance = 160`.
+- `mountain.scene.toml`: the scene. One sun low on the left, auto
+  exposure (#1891: `[post_process] auto_exposure = true`, `exposure = 3`
+  the compensation that says it is snow, `exposure_max = 1` so the forest
+  keeps its shade; it was a hand-tuned `exposure = 0.9`), `lod_distance = 160`.
 - `scripts/flight.rhai`: the camera flown down the slope on a loop, 14 m
   over the snow at about 25 m/s, laid over `terrain_height` on the first
   frame (`set_camera_on_path`).
