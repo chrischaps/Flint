@@ -575,6 +575,15 @@ kernel registers fourteen styles and names invert nowhere outside tests.
   `glyph_atlas/set.rs` and `stylize/reveal.rs`, each with its reason.
 - **The 2d template** writes `invert = false` (nine lines), which
   `init::tests` and `scripts/package-kernel-2d.py` hold.
+- **Measured** (RTX 4070, Vulkan, debug): every golden list with the
+  branch base's binary, then with this one: 146 cases, 168 render files
+  SHA-identical, the same 86 pipelines built (the drift on
+  `terrain-forest` and `terrain-lod-seams` is main's, the same bytes
+  before and after). A flint with no package runs the kernel's 11 cases
+  with drift none and skips invert's list by name. `flint check` and
+  `flint playtest` were run on a `flint init` project whose scene has a
+  `[post_process.styles.invert]`, with the package left out and with a
+  flint built without it; each names the package and what to do.
 
 **As built (#1913): the style frame's state leaves `SceneRenderer`.** The
 renderer holds no style state. `style_frame_serial` and `style_history_epoch`
