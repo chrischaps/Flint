@@ -108,19 +108,30 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
     let registry = crate::packages::registry();
     let mut built = Vec::new();
     let mut said: Vec<&str> = Vec::new();
+    let say = |package: &'static str, ctx: &SceneCtx, said: &mut Vec<&'static str>| {
+        if said.contains(&package) {
+            return;
+        }
+        said.push(package);
+        for line in registry.left_out_lines(package) {
+            if let Some(line) = line(ctx) {
+                tracing::warn!(target: "load", "{line}");
+            }
+        }
+    };
     for (package, build) in registry.builders() {
         if ctx.leaves_out(package).is_some() {
-            if !said.contains(&package) {
-                said.push(package);
-                for line in registry.left_out_lines(package) {
-                    if let Some(line) = line(ctx) {
-                        tracing::warn!(target: "load", "{line}");
-                    }
-                }
-            }
+            say(package, ctx, &mut said);
             continue;
         }
         built.extend(build(ctx));
+    }
+    // A package with no scene builder says its line too (#1915: a style
+    // package's, which only registers a style)
+    for package in registry.built_with() {
+        if ctx.leaves_out(package).is_some() {
+            say(package, ctx, &mut said);
+        }
     }
     built
 }

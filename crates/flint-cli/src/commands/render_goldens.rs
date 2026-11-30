@@ -970,7 +970,8 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
         let Some(packages) = packages else {
             continue;
         };
-        let uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
+        let mut uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
+        super::golden_lists::arg_uses(&case.args, packages, &mut uses);
         misplaced.extend(super::golden_lists::misplaced(
             &case.name,
             list.manifest.suite.package.as_deref(),

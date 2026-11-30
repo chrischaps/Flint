@@ -280,7 +280,7 @@ fn list(args: ListArgs) -> Result<()> {
     // The styles and choices a scene there sees, by its project's one
     // asset search (ADR 0114); with no scene, the working directory's
     let assets = flint_core::project::AssetScope::for_dir(scene_dir.unwrap_or(Path::new(".")));
-    let mut styles = flint_render::stylize::StyleRegistry::new();
+    let mut styles = crate::base_styles();
     if scene_dir.is_some() {
         for message in styles.load_for(&assets) {
             eprintln!("warning: {message}");

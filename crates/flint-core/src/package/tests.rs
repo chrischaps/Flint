@@ -221,6 +221,27 @@ fn every_mistake_is_reported_at_once() {
     );
 }
 
+/// #1915: a scene table's field entry (`post_process.styles.invert`) is
+/// followed through the nested tables a scene writes, and a family's `*`
+/// is any key there.
+#[test]
+fn a_scene_tables_field_is_followed_through_its_nested_tables() {
+    let tables: toml::Table = toml::from_str(
+        "[post_process]\nbloom = true\n[post_process.styles.invert]\nstrength = 1\n",
+    )
+    .unwrap();
+    assert!(table_writes_field("post_process.styles.invert", &tables));
+    assert!(table_writes_field("post_process.styles.*", &tables));
+    assert!(!table_writes_field("post_process.styles.ascii", &tables));
+    assert!(!table_writes_field("environment.styles.invert", &tables));
+    let dotted: toml::Table = toml::from_str("[post_process]\n\"styles.invert\" = 1\n").unwrap();
+    assert!(table_writes_field("post_process.styles.invert", &dotted));
+    assert!(!table_writes_field(
+        "post_process.styles.invert",
+        &toml::Table::new()
+    ));
+}
+
 /// #1581: a `[provides] fields` entry is a component and one field.
 #[test]
 fn a_field_entry_is_a_component_and_one_of_its_fields() {
@@ -444,7 +465,7 @@ fn the_engines_manifests_read() {
     let read = Packages::read(&dir);
     let lines: Vec<String> = read.problems.iter().map(Diagnostic::one_line).collect();
     assert!(lines.is_empty(), "{lines:#?}");
-    assert_eq!(read.packages.len(), 20);
+    assert_eq!(read.packages.len(), 21);
     assert_eq!(read.packages[0].name, "engine");
     assert_eq!(read.packages[0].tier, Tier::Kernel);
 }

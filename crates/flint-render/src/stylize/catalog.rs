@@ -18,10 +18,14 @@ pub struct StyleListing {
     /// `"hdr"` (linear, before fog/bloom/tonemap) or `"display"` (after
     /// the composite, at output resolution).
     pub stage: &'static str,
-    /// `"builtin"`, `"game"` for a Rust style a game binary registered
-    /// ([`register`](super::register), #419), or `"user"` for a
+    /// `"builtin"`, `"package"` for a style package's (ADR 0143, #1915:
+    /// `package` names it), `"game"` for a Rust style a game binary
+    /// registered ([`register`](super::register), #419), or `"user"` for a
     /// `styles/<name>.shader.toml`.
     pub source: &'static str,
+    /// The package a `"package"` style came with (`invert`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<&'static str>,
     /// Where a scene sets it: `[post_process.styles.<name>]`.
     pub table: String,
     /// The component an entity takes the style with (per-entity styles).
@@ -128,11 +132,14 @@ pub fn listing_in(
         },
         source: if is_builtin(d.name) {
             "builtin"
+        } else if styles.package_of(d.name).is_some() {
+            "package"
         } else if styles.is_game_style(d.name) {
             "game"
         } else {
             "user"
         },
+        package: styles.package_of(d.name),
         table: format!("[post_process.styles.{}]", d.name),
         component: d.component.map(str::to_string),
         yields: d.yields,
@@ -292,7 +299,7 @@ mod tests {
 
     #[test]
     fn lists_kuwahara_and_invert_with_stages_and_ranges() {
-        let all = catalog(&crate::stylize::StyleRegistry::new());
+        let all = catalog(&crate::style_swatch::registry());
         let kuwahara = all.iter().find(|s| s.name == "kuwahara").unwrap();
         assert_eq!(kuwahara.stage, "hdr");
         let radius = kuwahara.params.iter().find(|p| p.name == "radius").unwrap();
@@ -301,10 +308,10 @@ mod tests {
         assert_eq!(radius.key, "radius");
         assert_eq!(kuwahara.table, "[post_process.styles.kuwahara]");
         assert!(radius.integer);
-        let invert = all.iter().find(|s| s.name == "invert").unwrap();
+        let invert = all.iter().find(|s| s.name == "style_swatch").unwrap();
         assert_eq!(invert.stage, "display");
-        assert!(invert.params.iter().any(|p| p.name == "strength"));
-        assert_eq!(invert.table, "[post_process.styles.invert]");
+        assert!(invert.params.iter().any(|p| p.name == "amount"));
+        assert_eq!(invert.table, "[post_process.styles.style_swatch]");
     }
 
     #[test]

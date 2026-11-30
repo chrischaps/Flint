@@ -74,6 +74,10 @@ pub(crate) mod skybox_pipeline;
 pub mod split_view;
 pub(crate) mod style_albedo;
 pub mod style_mask;
+/// A style for the kernel's tests (#1915, ADR 0143 decision 4): one of
+/// everything a descriptor carries, standing in for the families that leave.
+#[cfg(any(test, feature = "test-support"))]
+pub mod style_swatch;
 pub mod stylize;
 mod surface_frame;
 mod texture_cache;

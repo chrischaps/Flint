@@ -1,0 +1,36 @@
+# The invert package's goldens (#1915, ADR 0143): its one case, which was
+# the rig's list's (and the kernel's stylize list's before #1811), its
+# goldens moved byte for byte. A case is invert's when it draws invert, by
+# a scene's `[post_process.styles.invert]` or its own `--style invert`
+# (`golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Its scene, pbr_test, draws the skinned YBot too, which is the rig's
+# (`[provides] model_parts = ["skin"]`), so the list runs only in a build
+# with both, as sprite-with-rig and grass-with-rig do.
+#
+#   cargo run --bin flint -- goldens packages/invert/goldens/invert-with-rig.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+
+[suite]
+name = "invert-with-rig"
+package = "invert"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# The template style (#262): the finished picture's negative, full strength
+[[case]]
+name = "invert"
+scene = "tests/fixtures/scenes/pbr_test.scene.toml"
+args = ["--style", "invert:strength=1"]
+tolerance = { level = 8, share = 0.003, mean = 0.25 }
