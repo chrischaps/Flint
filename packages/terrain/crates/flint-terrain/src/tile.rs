@@ -482,6 +482,69 @@ mod tests {
         assert_eq!(cells, range);
     }
 
+    /// The range placed once and shared out (#1893: the far trees of every
+    /// tile not in, at the bind) is each tile's own placing, to the tree.
+    #[test]
+    fn each_tiles_share_of_the_range_placed_once_is_its_own() {
+        let (dir, project, world, ids) = range_world(false);
+        let made: Vec<_> = ids
+            .iter()
+            .map(|&id| made(&world, id, &project, &dir))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let all = crate::scatter::range_placed(&made[0]).expect("a range with a rule");
+        let mut total = 0;
+        for m in &made {
+            let own = crate::scatter::placed(m).unwrap();
+            let share = crate::scatter::share_of(&all, m);
+            assert_eq!(share.placements, own.placements);
+            total += own.placements.len();
+        }
+        assert_eq!(total, all.placements.len());
+        assert!(total > 20, "{total}");
+    }
+
+    /// A stand-in (#1893) cut from a tile stands where the tile does: its
+    /// grid is the tile's every fourth vertex, normals and uvs included, so
+    /// where it meets a neighbour that is in, its edge vertices are that
+    /// neighbour's own.
+    #[test]
+    fn a_tiles_stand_in_meets_its_neighbours_edge() {
+        use crate::Terrain;
+        let (dir, project, world, ids) = range_world(false);
+        let made: Vec<_> = ids
+            .iter()
+            .map(|&id| made(&world, id, &project, &dir))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The south-west tile as its stand-in, the south-east one in
+        let (sw, se) = (&made[0], &made[1]);
+        let stand = crate::stand_in::stand_in(
+            &sw.heightmap,
+            &sw.config,
+            sw.tile.as_ref().map(|t| &t.range),
+        );
+        let east = se.tile.as_ref().unwrap();
+        let terrain = Terrain::generate_tile(&se.heightmap, &se.config, Some(east.range.clone()));
+        let mut met = 0;
+        for chunk in terrain.chunks.iter().filter(|c| c.grid_pos.0 == 0) {
+            for (p, n) in chunk.positions.iter().zip(&chunk.normals) {
+                if p[0] != 0.0 {
+                    continue;
+                }
+                // The neighbour's west edge, in the stand-in's frame
+                let at = [p[0] + east.offset[0], p[1], p[2] + east.offset[1]];
+                if let Some(k) = stand.positions.iter().position(|q| *q == at) {
+                    assert_eq!(stand.normals[k], *n, "at {at:?}");
+                    met += 1;
+                }
+            }
+        }
+        // Every fourth of the edge's 33 vertices, the chunks' shared ones
+        // twice
+        assert!(met >= 9, "{met}");
+    }
+
     /// A streamed tile's work (#1889) makes the tile the bind makes, to the
     /// bit: its chunks, its levels, its ground and its trees, whether it
     /// runs at once (a thread, a capture) or a sliver a call (the web's

@@ -239,8 +239,11 @@ pub fn scatter(
 /// The far trees of a terrain's scatter (#1892): each model a rule with an
 /// `impostor` places, baked into its atlas ([`impostor::bake::atlas_of`],
 /// kept on the disk by the model's bytes) and handed to the renderer's
-/// impostor feature with every one of its placements (`report`'s), in the
-/// world where the terrain at `entity` stands. A model that can't be baked
+/// impostor feature with every one of its placements (`placed`), in the
+/// world where the terrain at `entity` stands. A streamed tile's are
+/// handed over at the scene's bind whether or not it is in (#1893), so its
+/// far trees stand while it is out, and its meshes hand over to them as
+/// they come and go. A model that can't be baked
 /// (not a file the scene's search finds, a file with no triangles) is
 /// warned, and its trees keep their meshes at every distance: their `lod`
 /// is taken off. Replaces the impostors this terrain drew before; another
@@ -254,7 +257,7 @@ pub fn impostors(
     entity: EntityId,
     name: &str,
     made: &MadeTerrain,
-    report: Option<&crate::scatter::ScatterReport>,
+    placed: Option<&crate::scatter::Scattered>,
     scope: &flint_core::project::AssetScope,
 ) {
     use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
@@ -262,7 +265,7 @@ pub fn impostors(
         return;
     };
     feature.forget(entity);
-    let (Some(recipe), Some(report)) = (&made.recipe, report) else {
+    let (Some(recipe), Some(placed)) = (&made.recipe, placed) else {
         return;
     };
     let spec = &recipe.source.spec;
@@ -277,7 +280,7 @@ pub fn impostors(
     let models = crate::scatter::ModelAssets::of(spec, &recipe.source.path, &scope.scene_dir);
     // Each model's trees, in the placements' order
     let mut kinds: Vec<(String, Vec<ImpostorInstance>, Vec<String>)> = Vec::new();
-    for p in &report.scattered.placements {
+    for p in &placed.placements {
         let Some(imp) = spec.scatter.get(p.rule).and_then(|r| r.impostor) else {
             continue;
         };
@@ -407,15 +410,32 @@ pub fn bind_terrain(
             entity,
             &name,
             &made,
-            report.as_ref(),
+            report.as_ref().map(|r| &r.scattered),
             &scope,
         );
+        // A tile that streams keeps its stand-in for when it goes (#1893)
+        if streams(world, entity) {
+            put_stand_in(renderer, device, queue, world, entity, &made);
+        }
         loaded.push(build_terrain(
             renderer, device, queue, world, entity, &name, made,
         ));
     }
-    // The far rings, around the ground just built (#1890)
-    let ground = ground_of(&loaded);
+    // The tiles left to stream in (#1893): their stand-ins and their far
+    // trees from now, so the range is whole wherever the camera is, and the
+    // ground they would be for the far rings to stand round
+    let outside = streamed_out(
+        renderer,
+        device,
+        queue,
+        world,
+        &scope,
+        focus,
+        !rings.is_empty(),
+    );
+    // The far rings, around the ground just built and the tiles to come
+    // (#1890)
+    let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
     for (entity, name, made, far) in rings {
         build_far(
             renderer,
@@ -430,6 +450,164 @@ pub fn bind_terrain(
         );
     }
     loaded
+}
+
+/// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is
+/// ground, not a far ring.
+fn streams(world: &FlintWorld, entity: EntityId) -> bool {
+    let view = world.view(entity, comp::TERRAIN);
+    crate::stream::Radii::of(&view).is_some() && FarRing::of(&view).is_none()
+}
+
+/// `entity`'s stand-in (#1893, [`crate::stand_in`]) made of `made` and put
+/// into `renderer`: drawn while its tile isn't in.
+fn put_stand_in(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &FlintWorld,
+    entity: EntityId,
+    made: &MadeTerrain,
+) {
+    let scope = renderer.asset_scope();
+    let pos = position_of(world, entity, made);
+    let config = &made.config;
+    let chunk = crate::stand_in::stand_in(
+        &made.heightmap,
+        config,
+        made.tile.as_ref().map(|t| &t.range),
+    );
+    let transform = Transform {
+        position: Vec3::new(pos[0], pos[1], pos[2]),
+        ..Default::default()
+    };
+    if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
+        feature.put_stand_in(
+            device,
+            queue,
+            &scope,
+            entity,
+            &chunk,
+            &transform,
+            config.texture_tile,
+            config.metallic,
+            config.roughness,
+            splat_arg(&made.splat),
+            &config.layer_textures,
+            &config.layer_surfaces,
+            &scope.scene_dir,
+        );
+    }
+}
+
+/// The streamed tiles the bind left out (#1893: past their load radius of
+/// `focus`), each made from its recipe: its stand-in put, and its far
+/// trees' cards handed over (its range's placements made once, each tile
+/// taking its share). With `rims`, each one's ground as a far ring stands
+/// round it ([`grid_of`](crate::stand_in::grid_of): its drawn heights, no
+/// chunk made), which is returned; nothing of it is anyone's ground.
+#[allow(clippy::too_many_arguments)]
+fn streamed_out(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    scope: &flint_core::project::AssetScope,
+    focus: Option<[f32; 3]>,
+    rims: bool,
+) -> Vec<GroundTile> {
+    // With no focus every tile was made
+    if focus.is_none() {
+        return Vec::new();
+    }
+    let left: Vec<(EntityId, String)> = world
+        .all_entities()
+        .into_iter()
+        .filter(|e| {
+            streams(world, e.id)
+                && !streams_in_at(world, e.id, &scope.project, &scope.scene_dir, focus)
+        })
+        .map(|e| (e.id, e.name))
+        .collect();
+    if left.is_empty() {
+        return Vec::new();
+    }
+    flint_core::scope!("terrain::stand_ins");
+    let start = web_time::Instant::now();
+    // A range's placements, by its recipe and size: every tile's share
+    type RangeKey = (PathBuf, [u32; 3]);
+    let mut ranges: Vec<(RangeKey, Option<crate::scatter::Scattered>)> = Vec::new();
+    let mut out = Vec::new();
+    for (entity, name) in &left {
+        let made = {
+            let view = world.view(*entity, comp::TERRAIN);
+            match make_terrain(&view, &scope.project, &scope.scene_dir) {
+                Ok(made) => made,
+                // Said again when it streams in
+                Err(e) => {
+                    tracing::warn!("Terrain entity '{name}': {e}");
+                    continue;
+                }
+            }
+        };
+        put_stand_in(renderer, device, queue, world, *entity, &made);
+        let key = made.recipe.as_ref().map(|r| {
+            let c = &made.config;
+            (
+                r.source.path.clone(),
+                [
+                    c.width.to_bits(),
+                    c.depth.to_bits(),
+                    c.height_scale.to_bits(),
+                ],
+            )
+        });
+        let share = key.and_then(|key| {
+            let at = match ranges.iter().position(|(k, _)| *k == key) {
+                Some(at) => at,
+                None => {
+                    ranges.push((key, crate::scatter::range_placed(&made)));
+                    ranges.len() - 1
+                }
+            };
+            ranges[at]
+                .1
+                .as_ref()
+                .map(|all| crate::scatter::share_of(all, &made))
+        });
+        impostors(
+            renderer,
+            device,
+            queue,
+            world,
+            *entity,
+            name,
+            &made,
+            share.as_ref(),
+            scope,
+        );
+        if rims {
+            let origin = position_of(world, *entity, &made);
+            out.push(GroundTile {
+                entity: *entity,
+                name: name.clone(),
+                grid: crate::stand_in::grid_of(&made.heightmap, &made.config),
+                origin,
+                size: [made.config.width, made.config.depth],
+                height_scale: made.config.height_scale,
+                chunks: 0,
+                splat: None,
+                range: made.tile.map(|t| t.range),
+                heightmap: made.heightmap,
+            });
+        }
+    }
+    tracing::info!(
+        "{} terrain tiles left to stream in drawn as stand-ins, made in {:.0} ms",
+        left.len(),
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    out
 }
 
 /// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`

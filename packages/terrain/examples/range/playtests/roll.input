@@ -1,0 +1,18 @@
+# The Range's playtest (#1893): a 3 m ball let go low on the face west of
+# the spur's foot runs down into the valley's forest, where a trunk stops
+# it, on tiles
+# that stream in round the camera chasing it (scripts/flight.rhai), the
+# way a skier's would. scripts/ball.rhai says when each happens
+# (`test_log`, `fire_event`); this holds the run to them.
+#
+#   flint playtest packages/terrain/examples/range/range.scene.toml \
+#     --input-script packages/terrain/examples/range/playtests/roll.input --timeout 150
+#
+# No input: the ball rolls on gravity alone, so the run is the recipe's,
+# the forest's, the streaming's and the physics' own, the same every run.
+
+# Down the face and into the forest
+0.0  wait event ball_in_forest within 100
+# Then a trunk's collider, not the snow, stops it
+0.0  wait event ball_hit_trunk within 100
+0.0  expect log trunk_z < -700

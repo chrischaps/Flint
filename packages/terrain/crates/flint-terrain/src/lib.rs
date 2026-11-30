@@ -38,6 +38,7 @@ pub mod scene;
 pub mod source;
 pub mod spec;
 pub mod splatgen;
+pub mod stand_in;
 pub mod stream;
 pub mod terrain;
 pub mod tile;

@@ -388,6 +388,129 @@ fn a_staged_terrain_draws_once_committed_as_the_bind_draws_it_and_goes_when_remo
     );
 }
 
+/// #1893: a streamed tile's stand-in draws while the tile isn't in; once the
+/// tile commits only the tile draws (the bind's pixels, to the byte), and
+/// once it is removed the stand-in draws again.
+#[test]
+fn a_stand_in_draws_until_its_tile_is_in_and_again_once_it_goes() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    use flint_terrain::render::{TerrainFeature, TerrainSplat};
+    let (mut world, ground) = terrain_world();
+    let binding = SceneBinding::for_scene(&fixture_scene());
+
+    let mut bound_renderer = gpu.renderer();
+    let mut bound = bound_renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
+    flint_terrain::scene::bind_terrain(
+        &mut bound_renderer,
+        gpu.device,
+        gpu.queue,
+        &mut world,
+        &mut bound,
+        None,
+    );
+    let bound_frame = gpu.frame(&mut bound_renderer, &world, &FrameInputs::default());
+
+    let mut renderer = gpu.renderer();
+    let empty = FlintWorld::new();
+    renderer.bind_scene(gpu.device, gpu.queue, &empty, &binding);
+    let empty_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    let scene_dir = fixture_scene().parent().unwrap().to_path_buf();
+    let mut bake = flint_terrain::stream::TileWork::run(flint_terrain::stream::TileOrder {
+        entity: ground,
+        name: "ground".into(),
+        component: world.get_component(ground, "terrain").unwrap().clone(),
+        position: [-40.0, -1.0, -40.0],
+        project: flint_core::project::Project::for_scene(&fixture_scene()),
+        scene_dir: scene_dir.clone(),
+    })
+    .expect("the terrain's work");
+    let scope = renderer.asset_scope();
+    let config = bake.made.config.clone();
+    let transform = flint_core::Transform {
+        position: flint_core::Vec3::new(-40.0, -1.0, -40.0),
+        ..Default::default()
+    };
+    let stand = flint_terrain::stand_in::stand_in(&bake.made.heightmap, &config, None);
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    feature.put_stand_in(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &stand,
+        &transform,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    );
+    assert_eq!(
+        (feature.stand_in_count(), feature.stand_ins_drawn()),
+        (1, 1)
+    );
+    let stand_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    assert!(stand_frame != empty_frame, "a stand-in drew nothing");
+
+    // The tile in: its own chunks, the stand-in gone
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.stage(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &bake.terrain.chunks,
+        0,
+        config.lod_distance,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    ));
+    let count = bake.terrain.chunks.len();
+    let next = feature.stage_chunks(
+        gpu.device,
+        ground,
+        &mut bake.terrain.chunks,
+        bake.levels.as_deref_mut(),
+        &transform,
+        0,
+        None,
+        &mut |_, _| {},
+    );
+    assert_eq!(next, count);
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        stand_frame,
+        "a staged tile hid its stand-in before it was in"
+    );
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.commit(ground));
+    assert_eq!(feature.stand_ins_drawn(), 0);
+    assert!(
+        gpu.frame(&mut renderer, &world, &FrameInputs::default()) == bound_frame,
+        "with its tile in, a stand-in still drew"
+    );
+
+    // Gone again: the stand-in again
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.remove(ground));
+    assert_eq!(feature.stand_ins_drawn(), 1);
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        stand_frame,
+        "a tile streamed out left no stand-in"
+    );
+}
+
 /// #802: the renderer reads materials, the sprite package's feature sprites
 /// and their 2D UI (#1665), and the terrain package the terrain (#1615),
 /// through the typed view, so a wrong
