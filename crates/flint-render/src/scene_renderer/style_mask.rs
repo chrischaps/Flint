@@ -8,8 +8,15 @@
 //! What the passes draw is gathered here too, by `SceneRenderer`'s
 //! `encode_style_mask` and `encode_style_albedo`: each is a selector over
 //! the frame's one draw list (#737), and the state holds no draws of its own.
+//! The style bounds are made here from the same answers.
+//!
+//! Every selector asks an item what it answers (`SceneRenderer::answers`,
+//! ADR 0141 section 3, #1911): whether it is styled, its geometry, its
+//! albedo and its coverage, never its kind's payload, pipelines or buffers.
+//! `scripts/package-names-check.py` holds this file to that.
 
-use super::{Blend, Draw, DrawItem, SceneRenderer, SteppedPass};
+use super::answers::{Answers, Covers, Geometry, MeshView};
+use super::{DrawItem, SceneRenderer, SteppedPass};
 use crate::camera::Camera;
 use crate::postprocess::PostProcessConfig;
 use crate::style_albedo::StyleAlbedoPass;
@@ -141,13 +148,14 @@ impl SceneRenderer {
         flint_core::scope!("encode_style_mask");
         self.style_mask.veiled = false;
         // A replay stepping the mask (#1204): its styled draws past the limit
-        let (state, frustum) = (&self.style_mask, self.camera_frustum.as_ref());
+        let (asking, state) = (self.asking(), &self.style_mask);
         self.draws.cut_pass(SteppedPass::StyleMask, |item| {
-            item.drawn() && mask_draw(item, state, frustum).is_some()
+            item.drawn() && mask_draw(asking.of(item), state).is_some()
         });
         let Some(resources) = &self.postprocess_resources else {
             return;
         };
+        let samples = self.scene_samples();
         let bones = &self.layouts.bone_bind_group_layout;
         let pass = self.style_mask.passes.mask.get_or_insert_with(|| {
             crate::style_mask::StyleMaskPass::new(
@@ -164,7 +172,7 @@ impl SceneRenderer {
         // and resolved, so a feature thinner than a pixel keeps the pixels
         // the scene's samples gave it (#306).
         let msaa_depth = match self.msaa.depth_at(resources.width, resources.height) {
-            Some(view) if self.pipelines.samples() == crate::style_mask::MSAA_SAMPLES => {
+            Some(view) if samples == crate::style_mask::MSAA_SAMPLES => {
                 pass.ensure_msaa(device, &self.layouts.transform_bind_group_layout, bones);
                 Some(crate::style_mask::MsaaDepth { view })
             }
@@ -185,39 +193,29 @@ impl SceneRenderer {
             resources.height,
         );
         let ids = &self.style_mask.by_entity;
-        let id_of = |e: &Option<flint_core::EntityId>| e.as_ref().and_then(|e| ids.get(e).copied());
-        let frustum = self.camera_frustum.as_ref();
         let mut draws = Vec::new();
         if !ids.is_empty() {
             draws.extend(
                 self.draws
                     .drawn()
                     .filter(|item| self.draws.within(item, SteppedPass::StyleMask))
-                    .filter_map(|item| mask_draw(item, &self.style_mask, frustum)),
+                    .filter_map(|item| mask_draw(asking.of(item), &self.style_mask)),
             );
-        }
-        for d in &mut draws {
-            d.woozy = self.masks_woozy(d);
         }
         if draws.iter().any(|d| d.woozy) {
             if let Some(pass) = &mut self.style_mask.passes.mask {
                 pass.ensure_wooze(device, &self.layouts.transform_bind_group_layout, bones);
             }
         }
-        // A styled billboard (#1011): the sprite's layouts and quad are the
-        // billboard pipeline's, which drew it
-        if let (Some(pass), Some(bp)) = (
-            &mut self.style_mask.passes.mask,
-            self.pipelines.billboard.as_deref(),
-        ) {
-            if draws.iter().any(|d| d.is_billboard()) {
-                pass.ensure_billboard(
-                    device,
-                    &bp.billboard_bind_group_layout,
-                    &bp.texture_bind_group_layout,
-                    &bp.quad_index_buffer,
-                );
-            }
+        // A styled billboard (#1011): its quad's layouts are the ones the
+        // scene drew it with
+        let quad = draws
+            .iter()
+            .any(|d| d.is_billboard())
+            .then(|| self.quad_layouts())
+            .flatten();
+        if let (Some(pass), Some(q)) = (&mut self.style_mask.passes.mask, &quad) {
+            pass.ensure_billboard(device, q.uniforms(), q.texture(), q.quad());
         }
         // The veil's selector (#290): what's in front of them, every item
         // that blends and isn't styled itself, drawn as its coverage
@@ -229,55 +227,33 @@ impl SceneRenderer {
         // The feature items that draw their own coverage (ADR 0141)
         let mut own: Vec<&DrawItem> = Vec::new();
         if !draws.is_empty() {
-            let veils =
-                |item: &&super::DrawItem| item.blend.blends() && id_of(&item.entity).is_none();
-            for item in self.draws.drawn().filter(veils) {
-                // Through the vertex stage the main pass drew it with
-                // (#1241), so it covers where it drifted to
-                let woozy = match &item.draw {
-                    Draw::Feature(d) => d.woozy,
-                    _ => self
-                        .main_pipe(item)
-                        .is_some_and(super::render_passes::MainPipe::woozy),
-                };
-                match &item.draw {
-                    Draw::Static(d) if !d.is_wireframe => {
-                        veil.meshes.push(crate::style_mask::VeilMesh {
-                            vertex_buffer: &d.vertex_buffer,
-                            index_buffer: &d.index_buffer,
-                            index_count: d.index_count,
-                            transform_bind_group: &d.transform_bind_group,
-                            material_bind_group: &d.material_bind_group,
-                            bones: None,
-                            woozy,
-                        })
-                    }
-                    // Its kind's answer: its feature draws its coverage (a
-                    // living prop's echoes, rig's, #228, #737, #1744), or the
-                    // core does as a skinned mesh posed (the soft edge too,
-                    // which the scene drew translucent)
-                    Draw::Feature(d) => match (d.answers.coverage, &d.mesh) {
-                        (crate::feature::Coverage::Own, _) => own.push(item),
-                        (crate::feature::Coverage::AsSkinned, Some(m)) => {
-                            if let (Some(material), Some(bones)) = (&m.material, &m.bones) {
-                                veil.meshes.push(crate::style_mask::VeilMesh {
-                                    vertex_buffer: &m.vertex,
-                                    index_buffer: &m.index,
-                                    index_count: m.index_count,
-                                    transform_bind_group: &m.transform,
-                                    material_bind_group: material,
-                                    bones: Some(bones),
-                                    woozy,
-                                })
-                            }
+            for item in self.draws.drawn() {
+                let a = asking.of(item);
+                if a.entity().is_some_and(|e| ids.contains_key(e)) {
+                    continue;
+                }
+                match a.coverage() {
+                    // Through the vertex stage the scene drew it with
+                    // (#1241), so it covers where it drifted to; a posed
+                    // mesh posed (the soft edge too, which the scene drew
+                    // translucent)
+                    Covers::Mesh { mesh, .. } => {
+                        if let Some(material) = mesh.material {
+                            veil.meshes.push(crate::style_mask::VeilMesh {
+                                vertex_buffer: mesh.vertex,
+                                index_buffer: mesh.index,
+                                index_count: mesh.index_count,
+                                transform_bind_group: mesh.transform,
+                                material_bind_group: material,
+                                bones: mesh.bones,
+                                woozy: mesh.woozy,
+                            })
                         }
-                        (crate::feature::Coverage::AsSkinned, None)
-                        | (crate::feature::Coverage::None, _) => {}
-                    },
-                    // Billboards don't blend (a billboard's alpha cuts it out,
-                    // and what's kept writes depth, so the mask's own depth
-                    // test leaves it out); a wireframe isn't a surface
-                    Draw::Static(_) | Draw::Billboard(_) => {}
+                    }
+                    // Its feature draws its coverage (a living prop's
+                    // echoes, rig's, #228, #737, #1744)
+                    Covers::Own => own.push(item),
+                    Covers::None => {}
                 }
             }
         }
@@ -353,19 +329,21 @@ impl SceneRenderer {
             resources.height,
         );
         // The scene's own samples while it drew 4x at this size
+        let samples = self.scene_samples();
         let (scene_depth, samples) = match self.msaa.depth_at(resources.width, resources.height) {
-            Some(view) if self.pipelines.samples() > 1 => (view, self.pipelines.samples()),
+            Some(view) if samples > 1 => (view, samples),
             _ => (depth_view, 1),
         };
         // A replay stepping the albedo (#1204): its meshes past the limit
+        let asking = self.asking();
         self.draws.cut_pass(SteppedPass::StyleAlbedo, |item| {
-            item.drawn() && albedo_mesh(item).is_some()
+            item.drawn() && albedo_mesh(asking.of(item)).is_some()
         });
         let meshes: Vec<crate::style_albedo::AlbedoMesh<'_>> = self
             .draws
             .drawn()
             .filter(|item| self.draws.within(item, SteppedPass::StyleAlbedo))
-            .filter_map(albedo_mesh)
+            .filter_map(|item| albedo_mesh(asking.of(item)))
             .collect();
         let layouts = crate::style_albedo::AlbedoLayouts {
             transform: &self.layouts.transform_bind_group_layout,
@@ -455,13 +433,12 @@ impl SceneRenderer {
     /// ([`mask_draw`]) over the same drawn items, with those a replay's
     /// limit set aside beside them. The veil drawn with them is `also`.
     pub(super) fn log_style_mask_draws(&self, pass: &mut crate::frame_capture::LoggedPass) {
-        let frustum = self.camera_frustum.as_ref();
         if !self.style_mask.by_entity.is_empty() {
             for item in self.draws.drawn() {
-                let Some(d) = mask_draw(item, &self.style_mask, frustum) else {
+                let Some(d) = mask_draw(self.answers(item), &self.style_mask) else {
                     continue;
                 };
-                let name = match (d.is_billboard(), d.bones().is_some(), self.masks_woozy(&d)) {
+                let name = match (d.is_billboard(), d.bones().is_some(), d.woozy) {
                     (true, _, _) => "style mask billboard",
                     (false, false, false) => "style mask",
                     (false, true, false) => "style mask skinned",
@@ -481,26 +458,11 @@ impl SceneRenderer {
         }
     }
 
-    /// Whether the mask draws `d` through the woozy vertex stages (#737):
-    /// it drifts, and the main pass drew it through its own (they're made
-    /// on its first woozy draw), so the two put each vertex alike.
-    fn masks_woozy(&self, d: &crate::style_mask::MaskDraw<'_>) -> bool {
-        d.woozy
-            && !d.is_billboard()
-            && if d.bones().is_some() {
-                // A feature's skinned mesh: its feature drew it woozy (rig
-                // makes its woozy set the frame one drifts, #1744)
-                true
-            } else {
-                self.pipelines.wooze_standard.is_some()
-            }
-    }
-
     /// Log the style albedo's meshes (#1204), as
     /// [`log_style_mask_draws`](Self::log_style_mask_draws) logs the mask's.
     pub(super) fn log_style_albedo_draws(&self, pass: &mut crate::frame_capture::LoggedPass) {
         for item in self.draws.drawn() {
-            let Some(m) = albedo_mesh(item) else {
+            let Some(m) = albedo_mesh(self.answers(item)) else {
                 continue;
             };
             let name = if m.bones.is_some() {
@@ -516,12 +478,46 @@ impl SceneRenderer {
             }
         }
     }
+
+    /// Each style id's screen bounds this frame (#385): the projected world
+    /// bounds of exactly the draws the mask draws for it (their geometry
+    /// answer, where their bounds answer says: a feature's meshes in view,
+    /// opaque and transparent models and boxes, skinned meshes as posed,
+    /// billboards' quads), so a styled pixel is always inside its id's rect.
+    pub(super) fn style_bounds(&self, view_proj: &[[f32; 4]; 4]) -> crate::style_mask::StyleBounds {
+        use crate::style_mask::IdBounds;
+        let mut bounds = crate::style_mask::StyleBounds::known();
+        let ids = &self.style_mask.by_entity;
+        if ids.is_empty() {
+            return bounds;
+        }
+        let frustum = self.camera_frustum.as_ref();
+        let of = |aabb: Option<([f32; 3], [f32; 3])>| match aabb {
+            Some((min, max)) if frustum.is_some_and(|f| !f.aabb_visible(min, max)) => {
+                IdBounds::Nowhere
+            }
+            Some((min, max)) => IdBounds::of_box(view_proj, min, max),
+            None => IdBounds::Everywhere,
+        };
+        for item in self.draws.drawn() {
+            let a = self.answers(item);
+            let Some(id) = a.entity().and_then(|e| ids.get(e).copied()) else {
+                continue;
+            };
+            // Not in the mask
+            if !a.styled() || a.geometry().is_none() {
+                continue;
+            }
+            bounds.add(id, of(a.bounds()));
+        }
+        bounds
+    }
 }
 
-/// The mask's selector: what it draws `item` as, if anything. Every item of
-/// a styled entity this camera draws, in list order. The ground comes first
-/// (#310: the terrain package's chunks, #1740), and the props on it after:
-/// each fragment's depth test decides
+/// The mask's selector: what it draws an item as, from its answers, if
+/// anything. Every item of a styled entity this camera draws, in list
+/// order. The ground comes first (#310: the terrain package's chunks,
+/// #1740), and the props on it after: each fragment's depth test decides
 /// who owns a pixel anyway. Styled blended meshes come last, back to front
 /// as the scene drew them (#310): they write no depth, so the depth test
 /// keeps them behind the opaques in front of them and nothing else, and
@@ -529,113 +525,73 @@ impl SceneRenderer {
 /// what's behind. A styled glass is a lens, drawing what's seen through it
 /// in its style. A styled billboard is opaque too (#1011): its quad, cut
 /// out by its alpha at 0.5 as the main pass cut it. Whether the camera
-/// draws it is the caller's to ask.
+/// draws it is the caller's to ask (a kind that culls by its bounds was
+/// culled by them for this camera already).
 fn mask_draw<'a>(
-    item: &'a DrawItem,
+    a: Answers<'a>,
     state: &StyleMaskState,
-    frustum: Option<&crate::frustum::Frustum>,
 ) -> Option<crate::style_mask::MaskDraw<'a>> {
     use crate::style_mask::MaskShape;
-    let entity = item.entity.as_ref()?;
+    let entity = a.entity()?;
     let id = state.by_entity.get(entity).copied()?;
-    let shape = match &item.draw {
-        Draw::Static(d) if !d.is_wireframe => MaskShape::Mesh {
-            vertex_buffer: &d.vertex_buffer,
-            index_buffer: &d.index_buffer,
-            index_count: d.index_count,
-            transform_bind_group: &d.transform_bind_group,
-            bones: None,
-        },
-        Draw::Static(_) => return None,
-        // A styled billboard (#1011): its quad, cut out by its alpha as the
-        // scene drew it, with the sprite's own bind groups
-        Draw::Billboard(d) => MaskShape::Billboard {
-            billboard_bind_group: &d.billboard_bind_group,
-            texture_bind_group: &d.texture_bind_group,
-        },
-        // A feature's item, by its kind's answers (ADR 0141): as a mesh,
-        // where its bounds are in view
-        Draw::Feature(d) => match (d.answers.styled, d.answers.geometry, &d.mesh) {
-            // Posed, wherever it is (its bounds move with its bones)
-            (true, crate::feature::Redraw::AsSkinned, Some(m)) if m.bones.is_some() => {
-                MaskShape::Mesh {
-                    vertex_buffer: &m.vertex,
-                    index_buffer: &m.index,
-                    index_count: m.index_count,
-                    transform_bind_group: &m.transform,
-                    bones: m.bones.as_deref(),
-                }
-            }
-            (true, crate::feature::Redraw::AsMesh, Some(m)) => {
-                if let (Some(f), Some((min, max))) = (frustum, d.bounds) {
-                    if !f.aabb_visible(min, max) {
-                        return None;
-                    }
-                }
-                MaskShape::Mesh {
-                    vertex_buffer: &m.vertex,
-                    index_buffer: &m.index,
-                    index_count: m.index_count,
-                    transform_bind_group: &m.transform,
-                    bones: None,
-                }
-            }
-            _ => return None,
-        },
+    if !a.styled() {
+        return None;
+    }
+    let (shape, woozy) = match a.geometry()? {
+        // Through the woozy vertex stages when the scene drew it through
+        // its own (#737), so the two put each vertex alike
+        Geometry::Mesh(m) => (
+            MaskShape::Mesh {
+                vertex_buffer: m.vertex,
+                index_buffer: m.index,
+                index_count: m.index_count,
+                transform_bind_group: m.transform,
+                bones: m.bones,
+            },
+            m.woozy,
+        ),
+        // Its quad, cut out by its alpha as the scene drew it, with its
+        // own bind groups (#1011)
+        Geometry::Quad { uniforms, texture } => (
+            MaskShape::Billboard {
+                billboard_bind_group: uniforms,
+                texture_bind_group: texture,
+            },
+            false,
+        ),
     };
     Some(crate::style_mask::MaskDraw {
         shape,
         id,
         blend: state.blend_by_entity.get(entity).copied().unwrap_or(1.0),
         source: state.blend_sources.get(entity).copied().unwrap_or_default(),
-        woozy: item.wooze().is_some(),
+        woozy,
     })
 }
 
-/// The albedo's selector: opaque meshes with a plain vertex stage (and a
-/// feature's that answered `albedo`); billboards read as no mesh. A billboard is never lit (its fragment
-/// stage returns the texture's colour), so where it draws the picture is
-/// already its albedo, which is what a reader falls back on there: a
-/// styled billboard needs no albedo draw (#1011). Whether the camera draws
-/// it is the caller's to ask.
-fn albedo_mesh(item: &DrawItem) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
-    if item.blend != Blend::Opaque || item.wooze().is_some() {
-        return None;
-    }
-    let (vertex_buffer, index_buffer, index_count, t, m, bones) = match &item.draw {
-        Draw::Static(d) if !d.is_wireframe => (
-            &d.vertex_buffer,
-            &d.index_buffer,
-            d.index_count,
-            &d.transform_bind_group,
-            &d.material_bind_group,
-            None,
-        ),
-        // A feature's opaque mesh whose kind answered `albedo` (ADR 0141),
-        // posed when it answers `AsSkinned` (#1744)
-        Draw::Feature(d) if d.answers.albedo => {
-            let m = d.mesh.as_ref()?;
-            let bones = match d.answers.geometry {
-                crate::feature::Redraw::AsSkinned => Some(&**m.bones.as_ref()?),
-                crate::feature::Redraw::AsMesh | crate::feature::Redraw::None => None,
-            };
-            (
-                &m.vertex,
-                &m.index,
-                m.index_count,
-                &m.transform,
-                m.material.as_ref()?,
-                bones,
-            )
-        }
-        Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => return None,
-    };
-    Some(crate::style_albedo::AlbedoMesh {
-        vertex_buffer,
-        index_buffer,
+/// The albedo's selector: an item's albedo answer, an opaque mesh with a
+/// plain vertex stage (a feature's when its kind answered `albedo`, posed
+/// when it answers `AsSkinned`, #1744). A billboard is never lit (its
+/// fragment stage returns the texture's colour), so where it draws the
+/// picture is already its albedo, which is what a reader falls back on
+/// there: a styled billboard needs no albedo draw (#1011). Whether the
+/// camera draws it is the caller's to ask.
+fn albedo_mesh(a: Answers<'_>) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
+    let MeshView {
+        vertex,
+        index,
         index_count,
-        transform_bind_group: t,
-        material_bind_group: m,
+        transform,
+        material,
+        bones,
+        woozy: _,
+    } = a.albedo()?;
+    Some(crate::style_albedo::AlbedoMesh {
+        vertex_buffer: vertex,
+        index_buffer: index,
+        index_count,
+        transform_bind_group: transform,
+        material_bind_group: material?,
         bones,
     })
 }

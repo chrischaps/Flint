@@ -35,6 +35,15 @@ name. This fails on each way the source can name one:
      named is RENDERER_WORDS, each identifier by its file with the reason,
      and one that matches nothing fails, as for EXCEPTIONS.
 
+  5. in the renderer's style passes (STYLE_PASSES: the style mask, its
+     veil, the style albedo, the style bounds and the fog veil; #1911, epic
+     #1909): a reach past the answers outside test code (STYLE_PASS_REACHES:
+     a `Draw::` variant, a payload type, an item's `.draw`, `.answers`,
+     `self.pipelines`, `main_pipe`). They redraw every kind's draws, and ask
+     each one what it answers (`scene_renderer/answers.rs`, ADR 0141
+     section 3), so the style frame names no kind and the styles can leave
+     it. A listed file that is gone fails too.
+
 Comments are not read, nor are string literals for (2) and (4). A word
 inside a longer string (`"[procgen] ..."`) is not (3): only a literal that
 is the name. The kernel's own name, `engine`, is its own.
@@ -525,6 +534,60 @@ def renderer_failures(names):
     return failures, held
 
 
+# --- rule 5: the style passes read the answers ------------------------------
+
+# The files of the passes that redraw other kinds' draws (#1911, epic #1909):
+# they ask each item through `SceneRenderer::answers`
+# (`scene_renderer/answers.rs`), never its kind's payload or pipelines.
+STYLE_PASSES = {
+    "crates/flint-render/src/scene_renderer/style_mask.rs": "the style mask, its veil, "
+    "the style albedo and the style bounds",
+    "crates/flint-render/src/scene_renderer/fog_veil.rs": "the fog veil",
+}
+
+# What reaches past the answers into a kind, and what it is.
+STYLE_PASS_REACHES = [
+    (re.compile(r"\bDraw\s*::"), "a `Draw` variant, a kind's payload"),
+    (re.compile(r"\b\w*DrawCall\b|\bFeatureDraw\b"), "a kind's payload type"),
+    (re.compile(r"\.\s*draw\b(?!\s*\()"), "an item's `draw`, its kind's payload"),
+    (
+        re.compile(r"\.\s*answers\b(?!\s*\()"),
+        "a kind's `KindAnswers`, read past `SceneRenderer::answers`",
+    ),
+    (re.compile(r"\bself\s*\.\s*pipelines\b"), "the scene's pipelines, where each kind's are"),
+    (re.compile(r"\b(?:main_pipe|MainPipe)\b"), "the main pass's pipeline for a kind"),
+]
+
+
+def style_pass_failures():
+    """Each reach past the answers in a style pass's file, outside test
+    code (comments and strings are not read); and a listed file that is
+    gone, so the rule never shrinks in silence."""
+    failures = []
+    for shown, what in STYLE_PASSES.items():
+        file = REPO / shown
+        if not file.is_file():
+            failures.append(
+                f"STYLE_PASSES lists {shown} ({what}), which is gone: list the file its "
+                f"passes moved to in scripts/package-names-check.py"
+            )
+            continue
+        bare = blanked(file, keep_strings=False)
+        regions = test_regions(bare)
+        for pattern, reach in STYLE_PASS_REACHES:
+            for m in pattern.finditer(bare):
+                if any(a <= m.start() < b for a, b in regions):
+                    continue
+                line = bare.count("\n", 0, m.start()) + 1
+                failures.append(
+                    f"{shown}:{line} ({what}) reaches past the answers (#1911): "
+                    f"`{m.group(0)}`, {reach}. A style pass asks an item what it "
+                    f"answers (`self.answers(item)`, ADR 0141 section 3); an answer "
+                    f"a pass lacks goes in scene_renderer/answers.rs"
+                )
+    return failures
+
+
 # --- the check -------------------------------------------------------------
 
 
@@ -595,6 +658,7 @@ def main():
             )
     renderer, renderer_held = renderer_failures(names)
     failures += renderer
+    failures += style_pass_failures()
     if failures:
         for f in failures:
             print(f"package-names-check: {f}", file=sys.stderr)
@@ -610,7 +674,8 @@ def main():
         f"package-names-check: no package named in the {len(kernel)} kernel crates' src/ "
         f"({len(features)} features, {len(crates)} crates, {len(names)} names; "
         f"{held} exceptions, each with its reason); {RENDERER} names no feature "
-        f"({renderer_held} words excused, each by its file and reason)"
+        f"({renderer_held} words excused, each by its file and reason), and its "
+        f"{len(STYLE_PASSES)} style pass files read only the answers"
     )
     return 0
 
