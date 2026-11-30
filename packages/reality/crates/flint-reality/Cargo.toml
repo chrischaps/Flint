@@ -1,0 +1,31 @@
+[package]
+name = "flint-reality"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The reality package (#1971, ADR 0143): the matrix, blood, drunk, tron and underwater styles and the render modes' style half"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the five styles registered on the
+# Package API, which every host puts under its base style registry, and the
+# render modes' styles. flint-player's generated `reality` feature turns it on.
+player = ["dep:flint-package"]
+
+# The kernel only (#1624's rule). A style is the whole crate: its
+# descriptors, their shared pass and WGSL, over flint-render's style frame,
+# kit, prelude and render-mode shim (ADR 0143 decisions 1 and 5)
+[dependencies]
+flint-render = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+flint-package = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Its unit tests validate the shader on naga, as the player's GPU would
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

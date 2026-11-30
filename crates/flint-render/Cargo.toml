@@ -80,6 +80,9 @@ flint-contour = { workspace = true }
 # The chain and blend tests' HDR stage (`tests/stylize.rs`), Kuwahara's
 # package's since #1957
 flint-kuwahara = { workspace = true }
+# The preload test's styles (`tests/pipeline_cache.rs`), the reality
+# package's since #1971
+flint-reality = { workspace = true }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

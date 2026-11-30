@@ -1,7 +1,7 @@
 //! Matrix (#746; it was render mode 1): the frame as falling code. The
 //! screen is cut into glyph cells, each a procedural dot-matrix glyph lit
 //! by the picture's luminance there, with a rain head falling down each
-//! column. A reality style ([`super::reality`]).
+//! column. A reality style ([`crate::reality`]).
 //!
 //! ```toml
 //! [post_process.styles.matrix]
@@ -9,10 +9,21 @@
 //! blend_source = "tear"    # only where [post_process] tear opens the frame
 //! ```
 
-use super::reality::{self, row};
-use super::{StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage};
+use crate::reality::{self, row};
+use flint_render::stylize::prelude::Piece;
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// Its own WGSL, after the shared prelude ([`reality::shader`]).
+pub(crate) const OWN: Piece = Piece::own(
+    reality::PACKAGE_NAME,
+    "matrix.wgsl",
+    include_str!("matrix.wgsl"),
+);
+
+/// The matrix style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("matrix", "Matrix", StyleStage::Display, create)
         .params(&[
             StyleParam::new("cell_w", 8.0, 2.0..=32.0)
@@ -27,7 +38,9 @@ pub(super) static STYLE: StyleDescriptor =
             StyleParam::new("fall", 1.0, 0.0..=4.0)
                 .label("Fall")
                 .help("How fast the rain heads fall; 0 holds them"),
-            StyleParam::new("ink_r", 0.15, 0.0..=1.0).label("Ink").help("A lit glyph's colour"),
+            StyleParam::new("ink_r", 0.15, 0.0..=1.0)
+                .label("Ink")
+                .help("A lit glyph's colour"),
             StyleParam::new("ink_g", 1.0, 0.0..=1.0),
             StyleParam::new("ink_b", 0.3, 0.0..=1.0),
             StyleParam::new("ground_r", 0.0, 0.0..=1.0)
@@ -50,12 +63,7 @@ pub(super) static STYLE: StyleDescriptor =
         .default_order(reality::ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(
-        d,
-        "Matrix Pass",
-        super::kit::wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl", "matrix.wgsl"),
-        fill,
-    )
+    reality::create(d, "Matrix Pass", reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {

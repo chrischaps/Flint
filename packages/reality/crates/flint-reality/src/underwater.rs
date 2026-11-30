@@ -6,7 +6,7 @@
 //! `tint` with `tint_preset = "underside"` (`OceanTint::underside`, #1035)
 //! turns the surface above into the ceiling it is from below. Its `blend` is how far under the look
 //! is (the style draws its own blend, since the sway grows with it). A
-//! reality style ([`super::reality`]).
+//! reality style ([`crate::reality`]).
 //!
 //! ```toml
 //! [post_process.styles.underwater]
@@ -14,10 +14,21 @@
 //! daylight = 1.0
 //! ```
 
-use super::reality::{self, own_blend};
-use super::{StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage};
+use crate::reality::{self, own_blend};
+use flint_render::stylize::prelude::Piece;
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// Its own WGSL, after the shared prelude ([`reality::shader`]).
+pub(crate) const OWN: Piece = Piece::own(
+    reality::PACKAGE_NAME,
+    "underwater.wgsl",
+    include_str!("underwater.wgsl"),
+);
+
+/// The underwater style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("underwater", "Underwater", StyleStage::Display, create)
         .params(&[
             StyleParam::new("depth", 0.4, -2.0..=10.0)
@@ -41,12 +52,7 @@ pub(super) static STYLE: StyleDescriptor =
         .draws_blend(reality::always);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(
-        d,
-        "Underwater Pass",
-        super::kit::wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl", "underwater.wgsl"),
-        fill,
-    )
+    reality::create(d, "Underwater Pass", reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {

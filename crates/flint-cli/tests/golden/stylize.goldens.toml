@@ -162,17 +162,8 @@ args = ["--no-grid", "--style", "edges_view", "--style", "broken_inputs"]
 matches = ["--no-grid", "--style", "edges_view"]
 error = "broken_inputs.wgsl:11:9"
 
-# Tron on a ground plane at a grazing angle (#1181): 2 m above a 500 m tiled
-# plane, 5 degrees below the horizon. Its depth climbs steeply from pixel to
-# pixel there, which the first difference read as a silhouette everywhere:
-# main fills the ground from about 30 m out to the horizon with glow (the
-# horizon's rows read a mean luma of 193, against 49 now). The grid's lines
-# thin and fade toward the horizon instead of breaking into dashes, and the
-# crate keeps its outline
-[[case]]
-name = "reality-tron-ground"
-scene = "tests/fixtures/scenes/tron_ground.scene.toml"
-args = ["--no-grid", "--style", "tron"]
+# Tron on a ground plane (#1181) is the reality package's since #1971:
+# packages/reality/goldens/reality.goldens.toml
 
 # --- packages' cases ----------------------------------------------------------
 #

@@ -31,6 +31,13 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
     styles
         .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
         .unwrap();
+    // And the reality styles, which the preload test switches on (their
+    // package's since #1971)
+    for style in flint_reality::STYLES {
+        styles
+            .register_from(flint_reality::PACKAGE_NAME, style)
+            .unwrap();
+    }
     styles
 }
 

@@ -765,6 +765,7 @@ mod tests {
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
             // Its own package since #1665
             "sprite",
@@ -806,6 +807,7 @@ mod tests {
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
             "sprite",
             "flipbook",
@@ -835,6 +837,7 @@ mod tests {
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
             "sprite",
             "flipbook",

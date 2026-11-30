@@ -1,7 +1,7 @@
 //! Tron (#746; it was render mode 4): a wire world. The scene dims to a
 //! ghost, its silhouettes and luminance edges glow, and a world-space grid
 //! rebuilt from depth rides the surfaces. A reality style
-//! ([`super::reality`]).
+//! ([`crate::reality`]).
 //!
 //! ```toml
 //! [post_process.styles.tron]
@@ -9,10 +9,21 @@
 //! blend_source = "tear"
 //! ```
 
-use super::reality::{self, row};
-use super::{StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage};
+use crate::reality::{self, row};
+use flint_render::stylize::prelude::Piece;
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleParam, StylePass, StyleStage,
+};
 
-pub(super) static STYLE: StyleDescriptor =
+/// Its own WGSL, after the shared prelude ([`reality::shader`]).
+pub(crate) const OWN: Piece = Piece::own(
+    reality::PACKAGE_NAME,
+    "tron.wgsl",
+    include_str!("tron.wgsl"),
+);
+
+/// The tron style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("tron", "Tron", StyleStage::Display, create)
         .params(&[
             StyleParam::new("glow_r", 0.1, 0.0..=1.0)
@@ -46,12 +57,7 @@ pub(super) static STYLE: StyleDescriptor =
         .default_order(reality::ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(
-        d,
-        "Tron Pass",
-        super::kit::wgsl!("prelude_core.wgsl", "../tear_mask.wgsl", "reality.wgsl", "tron.wgsl"),
-        fill,
-    )
+    reality::create(d, "Tron Pass", reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {

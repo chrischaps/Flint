@@ -2250,6 +2250,7 @@ dependencies = [
  "flint-pixels",
  "flint-procgen",
  "flint-query",
+ "flint-reality",
  "flint-render",
  "flint-rhythm-game",
  "flint-rig",
@@ -2372,6 +2373,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-reality"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-package",
+ "flint-render",
+ "naga",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-render"
 version = "0.1.0"
 dependencies = [
@@ -2391,6 +2403,7 @@ dependencies = [
  "flint-kuwahara",
  "flint-particles",
  "flint-pixels",
+ "flint-reality",
  "flint-rig",
  "flint-scene",
  "flint-schema",

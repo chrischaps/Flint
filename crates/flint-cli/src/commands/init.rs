@@ -205,6 +205,7 @@ impl Template {
                 "contour = false        # the contour style, ink lines round the scene's shapes: delete to get it back\n",
                 "kuwahara = false       # the Kuwahara style and its ink_wash look, the frame in brush pools: delete to get it back\n",
                 "display-bloom = false  # the display bloom style, a glow across glyph cells: delete to get it back\n",
+                "reality = false        # the reality styles (matrix, blood, drunk, tron, underwater): delete to get them back\n",
                 "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
             ),
             _ => "",
@@ -740,12 +741,12 @@ mod tests {
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
     /// first-person, rig, particles, terrain, grass (#1742), panels, ocean,
     /// invert (#1915, the first style package), palette-style, contour,
-    /// kuwahara and display-bloom (#1916), each a standard package of the engine's manifests, and lists sprite
+    /// kuwahara, display-bloom and reality (#1916), each a standard package of the engine's manifests, and lists sprite
     /// (#1665); walk and blank list nothing, so every standard package is
     /// in. CI's `kernel 2d` job builds and plays the 2d project with the
     /// rest of the tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_thirteen_standard_packages() {
+    fn the_2d_template_leaves_out_fourteen_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -776,11 +777,12 @@ mod tests {
                 "panels",
                 "particles",
                 "physics",
+                "reality",
                 "rig",
                 "terrain"
             ]
         );
-        assert_eq!(two_d.len(), 14, "{two_d:?}");
+        assert_eq!(two_d.len(), 15, "{two_d:?}");
         assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
@@ -913,7 +915,7 @@ mod tests {
             .collect();
         let count = [
             "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen",
+            "eleven", "twelve", "thirteen", "fourteen", "fifteen",
         ][off.len()];
         assert!(
             file("AGENTS.md").contains(&format!("{count} `= false` lines")),

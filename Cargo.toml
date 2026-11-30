@@ -271,6 +271,9 @@ flint-kuwahara = { path = "packages/kuwahara/crates/flint-kuwahara", default-fea
 # The display-bloom package (#1966, ADR 0143): the display bloom style, the
 # first package style with a mip chain of its own; `player` registers it
 flint-display-bloom = { path = "packages/display-bloom/crates/flint-display-bloom", default-features = false }
+# The reality package (#1971, ADR 0143): the five reality styles and the
+# render modes' style half; `player` registers them
+flint-reality = { path = "packages/reality/crates/flint-reality", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }
