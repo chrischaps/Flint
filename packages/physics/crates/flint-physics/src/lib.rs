@@ -6,6 +6,7 @@
 //! - `PhysicsSystem` — the fixed-step simulation the player steps; its contacts go
 //!   into the caller's `EventBus`
 
+mod broad;
 mod contact;
 pub mod debug_view;
 pub mod gravity;
@@ -48,6 +49,8 @@ mod nav_tests;
 mod order_tests;
 #[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod still_tests;
 
 use flint_core::resources::Resources;
 use flint_core::{EntityId, Result};
@@ -694,6 +697,10 @@ impl PhysicsSystem {
         self.sync.carried.remove(&entity_id);
         self.sync.bodies_seen.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
+        self.sync.unfile_body(entity_id);
+        // Still holding a rigidbody, it is made again at the next sync,
+        // as when every sync walked every body (#1839)
+        self.sync.recheck.insert(entity_id);
     }
 
     /// Reset all physics state for a scene transition.

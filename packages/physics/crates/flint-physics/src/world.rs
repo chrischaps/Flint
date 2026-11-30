@@ -25,7 +25,8 @@ pub struct PhysicsWorld {
     pub(crate) integration_parameters: IntegrationParameters,
     pub(crate) physics_pipeline: PhysicsPipeline,
     pub(crate) island_manager: IslandManager,
-    pub(crate) broad_phase: DefaultBroadPhase,
+    /// Rapier's broad phase, holding back pairs that can't touch (#1839)
+    pub(crate) broad_phase: crate::broad::HoldingBroadPhase,
     pub(crate) narrow_phase: NarrowPhase,
     pub(crate) impulse_joint_set: ImpulseJointSet,
     pub(crate) multibody_joint_set: MultibodyJointSet,
@@ -76,7 +77,7 @@ impl PhysicsWorld {
             },
             physics_pipeline: PhysicsPipeline::new(),
             island_manager: IslandManager::new(),
-            broad_phase: DefaultBroadPhase::new(),
+            broad_phase: crate::broad::HoldingBroadPhase::default(),
             narrow_phase: NarrowPhase::new(),
             impulse_joint_set: ImpulseJointSet::new(),
             multibody_joint_set: MultibodyJointSet::new(),

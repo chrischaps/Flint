@@ -66,7 +66,8 @@ The ball, 3 m across, is let go on the apron at z = 150. It reaches the
 glade at 32.4 s and is stopped by `mountain__pines_261_91` at 66.6 s,
 z = -635, 75 m into the forest; the playtest passes at 67.63 s, 4,059
 frames, the same every run, and the same on a debug build as a release one
-(CI's is debug: the pair of runs takes 3 minutes there, 10 s in release).
+(CI's is debug: the pair of runs, each baking the recipe afresh, took 3
+minutes there until #1839 and takes 84 s now, 10 s in release).
 It is damped (`linear_damping = 0.06`) so it runs at a skier's 20 m/s down
 the apron rather than a falling stone's, and swept (`ccd`) so no trunk is
 thin enough to miss. Its size is the margin: a 1.2 m ball had a lane 2.4 m
@@ -110,7 +111,10 @@ It holds on the discrete GPU and misses the integrated one by about half a
 millisecond at the median. Both are CPU-bound, and the CPU is the forest's:
 the renderer's `sync` phase rebuilds every tree's draw items every frame
 (7.9 ms of the 17.5, #1831), and 2,300 static trunk colliders cost physics
-1.4 ms a frame with nothing near them moving (#1839). On the GPU, SSAO is
+1.4 ms a frame with nothing near them moving. Since #1839 a still forest
+costs a step about 10 us, and a ball rolling among 5,000 trunks about 0.2 ms
+(`still_forest_cost`; the rest is Rapier's broad phase, #1962); the table
+above is from before. On the GPU, SSAO is
 7.7 of the 14.2 ms. The draws are cheap: the pines draw as one instanced
 batch, 271 draw calls a frame in all, 0.36 M triangles in the scene pass and
 1.07 M in the shadows, with 2,048 chunk levels LOD-culled.

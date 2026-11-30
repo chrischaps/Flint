@@ -11,8 +11,10 @@ mod entity;
 pub mod motion_hold;
 mod view;
 mod world;
+mod written;
 
 pub use component::{ComponentsMut, DynamicComponents};
 pub use entity::EntityInfo;
 pub use view::{ComponentView, ReadReports, KEPT_REPORTS};
 pub use world::FlintWorld;
+pub use written::{WriteMark, WRITE_LOG};
