@@ -44,6 +44,17 @@ name. This fails on each way the source can name one:
      section 3), so the style frame names no kind and the styles can leave
      it. A listed file that is gone fails too.
 
+  6. in a render feature's shaders (every `.wgsl` under a package crate's
+     `src/render/`, the feature's half; #1914, epic #1909): a name of the
+     style frame's fragment contract (FRAME_PIECES: every `fn` that
+     `coverage.wgsl`, `albedo.wgsl` and `fog_veil.wgsl` declare, the veils'
+     and the albedo's stages and texels), declared or called, or `style` or
+     `veil` as a word of any name. A feature answers `coverage_of`, `light_coverage_of`
+     (and `albedo_of`) and composes `wgsl::COVERAGE` (and `wgsl::ALBEDO`),
+     whose stages draw the veils and the albedo from those answers, so what a
+     veil or albedo pixel means is written once, and the core's meshes speak
+     the same contract. A listed piece that is gone fails too.
+
 Comments are not read, nor are string literals for (2) and (4). A word
 inside a longer string (`"[procgen] ..."`) is not (3): only a literal that
 is the name. The kernel's own name, `engine`, is its own.
@@ -588,6 +599,72 @@ def style_pass_failures():
     return failures
 
 
+# --- rule 6: a feature's shader names no part of the style frame ------------
+
+# The style frame's fragment contract (#1914, epic #1909, ADR 0141 section
+# 7): the pieces whose stages draw every kind's veils and albedo from the
+# answers its module gives (`coverage_of`, `light_coverage_of`, `albedo_of`).
+FRAME_PIECES = {
+    "crates/flint-render/src/coverage.wgsl": "wgsl::COVERAGE, the veils' stages",
+    "crates/flint-render/src/albedo.wgsl": "wgsl::ALBEDO, the style albedo's stage",
+    "crates/flint-render/src/fog_veil.wgsl": "wgsl::FOG_VEIL, the fog veil's texels",
+}
+
+# The frame's words: a feature's name with one in is the style frame's or a
+# style's (`style_tint`), or a veil stage of its own (`fs_veil_additive`).
+FRAME_WORDS = {"style", "styles", "veil", "veils"}
+
+WGSL_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def frame_names():
+    """{name: the piece declaring it} over FRAME_PIECES, and the failures
+    for a piece that is gone."""
+    names, failures = {}, []
+    for shown, what in FRAME_PIECES.items():
+        file = REPO / shown
+        if not file.is_file():
+            failures.append(
+                f"FRAME_PIECES lists {shown} ({what}), which is gone: list the file the "
+                f"frame's stages moved to in scripts/package-names-check.py"
+            )
+            continue
+        for m in WGSL_FN.finditer(blanked(file, keep_strings=False)):
+            names[m.group(1)] = what
+    return names, failures
+
+
+def feature_shaders():
+    """Every render feature's WGSL: the `.wgsl` files under a package
+    crate's `src/render/`."""
+    return sorted((REPO / "packages").glob("*/crates/*/src/render/**/*.wgsl"))
+
+
+def feature_shader_failures():
+    """Each name of the style frame in a render feature's shader (comments
+    are not read): a stage or texel of its pieces, or the frame's word."""
+    names, failures = frame_names()
+    for file in feature_shaders():
+        shown = file.relative_to(REPO).as_posix()
+        bare = blanked(file, keep_strings=False)
+        for m in IDENT.finditer(bare):
+            ident = m.group(0)
+            if ident in names:
+                why = f"a stage or texel of {names[ident]}"
+            elif FRAME_WORDS & set(words(ident)):
+                why = "a word of the style frame's (a style, or a veil stage of its own)"
+            else:
+                continue
+            line = bare.count("\n", 0, m.start()) + 1
+            failures.append(
+                f"{shown}:{line} names the style frame (#1914): `{ident}`, {why}. A "
+                f"feature's shader answers `coverage_of` / `light_coverage_of` (and "
+                f"`albedo_of`) and composes wgsl::COVERAGE (and wgsl::ALBEDO), whose "
+                f"stages draw its veils and albedo (ADR 0141 section 7)"
+            )
+    return failures
+
+
 # --- the check -------------------------------------------------------------
 
 
@@ -659,6 +736,7 @@ def main():
     renderer, renderer_held = renderer_failures(names)
     failures += renderer
     failures += style_pass_failures()
+    failures += feature_shader_failures()
     if failures:
         for f in failures:
             print(f"package-names-check: {f}", file=sys.stderr)
@@ -675,7 +753,8 @@ def main():
         f"({len(features)} features, {len(crates)} crates, {len(names)} names; "
         f"{held} exceptions, each with its reason); {RENDERER} names no feature "
         f"({renderer_held} words excused, each by its file and reason), and its "
-        f"{len(STYLE_PASSES)} style pass files read only the answers"
+        f"{len(STYLE_PASSES)} style pass files read only the answers; the "
+        f"{len(feature_shaders())} render feature shaders name no part of the style frame"
     )
     return 0
 

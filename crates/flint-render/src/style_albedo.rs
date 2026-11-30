@@ -11,8 +11,9 @@
 //! The pass redraws the frame's opaque static, procedural and skinned draws
 //! with their cached transform and material bind groups (as the veil, #290,
 //! draws transparents), with the scene's own vertex stages and a fragment
-//! stage (`fs_albedo` in `shader.wgsl` / `skinned_shader.wgsl`) that only
-//! builds the base colour: no lights, no shadow taps. It tests against the
+//! stage (`fs_albedo`, `albedo.wgsl`'s, over `pbr_surface.wgsl`'s
+//! `albedo_of`, in both mesh modules, #1914) that only builds the base
+//! colour: no lights, no shadow taps. It tests against the
 //! depth the scene drew (read-only, `LessEqual`, so the same vertices land
 //! on their own depth), 4x against the scene's samples under MSAA and
 //! resolved, so its silhouettes are the picture's. Terrain, grass, the

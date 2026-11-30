@@ -163,48 +163,51 @@ impl SceneRenderer {
                 );
             }
         }
-        let frame = (!hdr.is_empty() || !display.is_empty()).then(|| StyleFrame {
-            device,
-            queue,
-            config,
-            descriptor: hdr.first().or(display.first()).unwrap().0,
-            styles: &self.styles,
-            width: resources.width,
-            height: resources.height,
-            format: crate::postprocess::HDR_FORMAT,
-            depth: depth_view,
-            depth_size: [resources.width, resources.height],
-            depth_key,
-            camera: crate::stylize::StyleCamera {
-                view_proj: camera.view_projection_matrix(),
-                inv_view_proj: camera.inverse_view_projection_matrix(),
-                position: camera.position_array(),
-                near: camera.near,
-                far: camera.far,
-            },
-            mask: inputs.mask.as_ref().map(|m| &m.view),
-            mask_fades: self.style_mask_fades(),
-            style_ids: &self.style_mask.ids,
-            style_bounds: &inputs.bounds,
-            scissor: self.style_mask.scissor,
-            edges: None,
-            albedo: inputs.albedo.clone(),
-            linear_sampler: &pp.linear_sampler,
-            // held on twos under a whole-frame motion_hold (#405)
-            time: self.post_time(),
-            dt: self.style_dt,
-            frame: self
-                .style_frame_serial
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            history_epoch: self.style_history_epoch,
-            pixels_per_point: self.pixels_per_point,
-            scene_dir: self.scene_dir.as_deref(),
-            assets: &inputs.assets,
-            debug_mode: self.debug_state.mode,
-            binds: &resources.binds,
-            targets: &self.style_frame.targets,
-            stage: &resources.stage,
-            snapped_ownership: None,
+        let frame = (!hdr.is_empty() || !display.is_empty()).then(|| {
+            // This view's frame number, and the chain's run (#1913)
+            let (frame, run) = self.style_frame.set.next_frame();
+            StyleFrame {
+                device,
+                queue,
+                config,
+                descriptor: hdr.first().or(display.first()).unwrap().0,
+                styles: &self.styles,
+                width: resources.width,
+                height: resources.height,
+                format: crate::postprocess::HDR_FORMAT,
+                depth: depth_view,
+                depth_size: [resources.width, resources.height],
+                depth_key,
+                camera: crate::stylize::StyleCamera {
+                    view_proj: camera.view_projection_matrix(),
+                    inv_view_proj: camera.inverse_view_projection_matrix(),
+                    position: camera.position_array(),
+                    near: camera.near,
+                    far: camera.far,
+                },
+                mask: inputs.mask.as_ref().map(|m| &m.view),
+                mask_fades: self.style_mask_fades(),
+                style_ids: &self.style_mask.ids,
+                style_bounds: &inputs.bounds,
+                scissor: self.style_mask.scissor,
+                edges: None,
+                albedo: inputs.albedo.clone(),
+                linear_sampler: &pp.linear_sampler,
+                // held on twos under a whole-frame motion_hold (#405)
+                time: self.post_time(),
+                dt: self.style_dt,
+                frame,
+                run,
+                history_epoch: self.style_frame.set.history_epoch(),
+                pixels_per_point: self.pixels_per_point,
+                scene_dir: self.scene_dir.as_deref(),
+                assets: &inputs.assets,
+                debug_mode: self.debug_state.mode,
+                binds: &resources.binds,
+                targets: &self.style_frame.targets,
+                stage: &resources.stage,
+                snapped_ownership: None,
+            }
         });
         StyleStages {
             hdr_steps: crate::stylize::plan(hdr.len(), false),

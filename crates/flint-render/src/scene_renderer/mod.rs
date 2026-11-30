@@ -630,11 +630,6 @@ pub struct SceneRenderer {
     /// OS scale factor. Styles sized in points (ASCII cells, #265) scale by
     /// it. Hosts with a window set it; 1 headless.
     pixels_per_point: f32,
-    /// Frames drawn through the post chain, handed to styles as
-    /// [`StyleFrame::frame`](crate::stylize::StyleFrame::frame) (#277).
-    style_frame_serial: std::sync::atomic::AtomicU64,
-    /// Bumped by [`reset_style_history`](Self::reset_style_history).
-    style_history_epoch: u64,
     /// The clock what sways in the wind reads this frame
     /// (`FrameInputs::sway_time`, else `time`), lent to the features (#1742).
     sway_time: f32,
@@ -813,8 +808,6 @@ impl SceneRenderer {
             asset_scope: std::sync::Mutex::new(None),
             styles: crate::stylize::StyleRegistry::new(),
             pixels_per_point: 1.0,
-            style_frame_serial: std::sync::atomic::AtomicU64::new(0),
-            style_history_epoch: 0,
             sway_time: 0.0,
             device_lost: false,
         }
@@ -1032,7 +1025,6 @@ impl SceneRenderer {
                 // ride the matrix it is drawn with, the held one
                 let hold = &mut self.motion_hold;
                 self.style_mask
-                    .ids
                     .hold_local_frames(|root, live| hold.matrix(root, live));
             }
         }

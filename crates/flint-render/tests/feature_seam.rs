@@ -111,7 +111,9 @@ static KNOBS: [Knob; 2] = [
     },
 ];
 
-/// The toy's own WGSL, over the core's vertex side, lights and veils.
+/// The toy's own WGSL, over the core's vertex side and lights. Its veils
+/// are the core's stages (`wgsl::COVERAGE`, #1914) over its one answer: the
+/// pane covers half of what's behind it.
 const TOY_WGSL: &str = r#"
 struct Toy {
     tint: vec4<f32>,
@@ -120,8 +122,8 @@ struct Toy {
 @group(1) @binding(0)
 var<uniform> toy: Toy;
 
-struct Out {
-    @builtin(position) clip: vec4<f32>,
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
     @location(0) normal: vec3<f32>,
 };
 
@@ -131,15 +133,15 @@ fn vs(
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) uv: vec2<f32>,
-) -> Out {
-    var out: Out;
-    out.clip = clip_of(world_of(vec4<f32>(position, 1.0)));
+) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = clip_of(world_of(vec4<f32>(position, 1.0)));
     out.normal = world_normal_of(normal);
     return out;
 }
 
 @fragment
-fn fs_slab(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_slab(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -150,18 +152,16 @@ fn fs_slab(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
 }
 
 @fragment
-fn fs_pane(in: Out) -> @location(0) vec4<f32> {
+fn fs_pane(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(toy.tint.bgr, 0.5);
 }
 
-@fragment
-fn fs_fog_veil(in: Out) -> @location(0) vec4<f32> {
-    return fog_veil_texel(0.5, in.clip.z);
+fn coverage_of(in: VertexOutput) -> f32 {
+    return 0.5;
 }
 
-@fragment
-fn fs_style_veil(in: Out) -> @location(0) vec4<f32> {
-    return style_veil_texel(0.5);
+fn light_coverage_of(in: VertexOutput) -> f32 {
+    return 0.5;
 }
 "#;
 
@@ -348,12 +348,7 @@ impl RenderFeature for Toy {
                 cx.samples,
             ),
             fog_veil: make("fs_fog_veil", targets::fog_veil(), targets::depth(false), 1),
-            style_veil: make(
-                "fs_style_veil",
-                targets::style_veil(),
-                targets::depth(false),
-                1,
-            ),
+            style_veil: make("fs_veil", targets::style_veil(), targets::depth(false), 1),
         });
         // The uniform and the meshes are made once: they hold no sample count
         if self.uniform.is_none() {

@@ -88,6 +88,34 @@ pub trait StylePass: Send + Sync {
         let line = format!("{}: keeps no history to take back", history.state.style);
         history.say(line);
     }
+
+    /// Trade the state this style keeps from frame to frame (its history,
+    /// and what it keeps at the view's size) with `view`'s (#1913). The
+    /// frame may be drawn as several views (ADR 0120's comic panels), each
+    /// with its own targets and frame count but these same passes; the
+    /// renderer calls this around each view's draw, twice, so each view
+    /// keeps one history and the frame's own view gets its own back. `None`
+    /// is a view that hasn't drawn yet: leave a fresh state in it to start
+    /// from. A style that keeps nothing (the default) does nothing. A
+    /// style that [`keeps_history`](Self::keeps_history) implements it, or
+    /// its views take turns with one history.
+    fn swap_view(&mut self, _view: &mut Option<Box<dyn std::any::Any + Send>>) {}
+}
+
+/// Trade `pass`'s per-view state `T` with `view`'s (#1913,
+/// [`StylePass::swap_view`]): `swap(pass, &mut theirs)` trades the fields,
+/// and a view with nothing yet (or another style's) starts from `T`'s
+/// default.
+pub(crate) fn swap_view_state<T: Default + Send + 'static>(
+    view: &mut Option<Box<dyn std::any::Any + Send>>,
+    swap: impl FnOnce(&mut T),
+) {
+    let mut theirs: Box<T> = view
+        .take()
+        .and_then(|held| held.downcast::<T>().ok())
+        .unwrap_or_default();
+    swap(&mut theirs);
+    *view = Some(theirs);
 }
 
 /// A whole-frame grid the [`ownership`] cut snaps to (#534), in output
@@ -208,15 +236,21 @@ pub struct StyleFrame<'a> {
     /// Read it through [`per_60hz`] to turn a per-60 Hz-frame weight into
     /// this frame's.
     pub dt: f32,
-    /// This frame's number: one more than the last frame the renderer drew
+    /// This frame's number: one more than the last frame this view drew
     /// through the post chain. A style that keeps history from frame to
     /// frame (ASCII's temporal stability, #277) trusts it only when the
     /// last frame it drew is `frame - 1`, so a frame drawn without it (the
-    /// style switched off a while) starts it over.
+    /// style switched off a while) starts it over. Each view of the frame
+    /// (a comic panel) counts its own, with its own state from
+    /// [`StylePass::swap_view`] (#1913).
     pub frame: u64,
+    /// Every run of the post chain, whichever view's: what a ring of
+    /// uniform slots reset once a run keys on (the tear's blend and the
+    /// reveal, which each view draws again).
+    pub(crate) run: u64,
     /// Bumped by [`SceneRenderer::reset_style_history`](crate::SceneRenderer::reset_style_history)
-    /// (a new scene, a camera cut): history from another epoch is not
-    /// this picture's past.
+    /// (a new scene, a camera cut), for every view at once: history from
+    /// another epoch is not this picture's past.
     pub history_epoch: u64,
     /// Physical pixels per logical point of the window (the OS scale
     /// factor). A style sized in points multiplies by it, so its cells keep
