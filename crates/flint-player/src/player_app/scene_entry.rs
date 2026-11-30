@@ -156,6 +156,8 @@ impl PlayerApp {
                     &mut flint_package::bind::GroundCtx {
                         world: &mut self.core.world,
                         scope: &scope,
+                        // The scene's camera (#1889): the tiles near it
+                        focus: Some(self.camera.position.to_array()),
                     },
                 );
                 self.core.keep_scene_ground(ground);
@@ -213,6 +215,8 @@ impl PlayerApp {
                 },
                 world: &mut self.core.world,
                 bound: &mut bound,
+                // The scene's camera (#1889): the tiles near it
+                focus: Some(self.camera.position.to_array()),
             },
         );
         // The core's registry is the scene's (#742), and a game style an

@@ -41,6 +41,10 @@ pub enum TerrainSplat<'a> {
         width: u32,
         height: u32,
     },
+    /// A texture of that size with nothing in it yet (#1889): a streamed
+    /// tile's, whose pixels `TerrainFeature::stage_splat` writes a slice of
+    /// rows a frame before it is drawn.
+    Reserved { width: u32, height: u32 },
 }
 
 /// The texture cache's name for the terrain's splat map.
@@ -96,6 +100,64 @@ impl TextureNames {
 impl Default for TextureNames {
     fn default() -> Self {
         Self::of(0)
+    }
+}
+
+/// Layer textures and normal maps by the name each was loaded by, from the
+/// scene's folder (#1889; a scene's terrains all name theirs from there):
+/// a streamed tile takes its range's layers from here, so the frame it
+/// comes in decodes no image. Each is the cache's texture under a name of
+/// its own (`terrain_kept#n`), so it outlives the terrain that loaded it
+/// and is forgotten with the scene's terrains (`TerrainFeature::clear`).
+#[derive(Default)]
+pub(crate) struct KeptLayers {
+    /// (normal map, the name as the terrain wrote it) and the cache's name
+    /// for it.
+    kept: Vec<((bool, String), String)>,
+}
+
+impl KeptLayers {
+    /// Whether `name` was made the texture kept for `wrote` (`normal`: a
+    /// normal map, loaded linear and mipmapped, so never a colour layer's).
+    fn took(
+        kept: Option<&Self>,
+        tc: &mut TextureCache,
+        name: &str,
+        normal: bool,
+        wrote: &str,
+    ) -> bool {
+        let Some(kept) = kept else {
+            return false;
+        };
+        let key = (normal, wrote.to_string());
+        kept.kept
+            .iter()
+            .find(|(k, _)| *k == key)
+            .is_some_and(|(_, from)| tc.alias(name, from))
+    }
+
+    /// The texture just loaded as `name` for `wrote`, kept: in place of
+    /// the one kept for it before (a rebake that read it again).
+    fn keep(kept: Option<&mut Self>, tc: &mut TextureCache, name: &str, normal: bool, wrote: &str) {
+        let Some(kept) = kept else {
+            return;
+        };
+        let key = (normal, wrote.to_string());
+        let held = match kept.kept.iter().find(|(k, _)| *k == key) {
+            Some((_, held)) => held.clone(),
+            None => format!("terrain_kept#{}", kept.kept.len()),
+        };
+        tc.remove_texture(&held);
+        if tc.alias(&held, name) && !kept.kept.iter().any(|(k, _)| *k == key) {
+            kept.kept.push((key, held));
+        }
+    }
+
+    /// Every texture kept, dropped from `tc`.
+    pub(crate) fn forget(&mut self, tc: &mut TextureCache) {
+        for (_, name) in self.kept.drain(..) {
+            tc.remove_texture(&name);
+        }
     }
 }
 
@@ -190,6 +252,58 @@ impl TerrainRenderer {
         layer_paths: &[String; 4],
         surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
+        kept: Option<&mut KeptLayers>,
+    ) {
+        self.load_material(
+            device,
+            queue,
+            tp,
+            tc,
+            scope,
+            texture_tile,
+            metallic,
+            roughness,
+            splat,
+            layer_paths,
+            surfaces,
+            scene_dir,
+            kept,
+            false,
+        );
+        self.total_chunks = chunks.len() as u32;
+        self.upload_chunks(device, transform_layout, chunks, transform);
+
+        tracing::info!(
+            "Loaded {} terrain chunks ({} draw calls)",
+            chunks.len(),
+            self.draws.len()
+        );
+    }
+
+    /// The terrain's maps into the cache and its material made from them:
+    /// [`load_terrain`](Self::load_terrain) but the chunks. With `kept` (a
+    /// streamed tile, #1889), a layer or normal map some terrain of the
+    /// scene already loaded from the same file is that texture again (a
+    /// [`TextureCache::alias`]: no decode on the frame), and one loaded
+    /// now is kept there for the next; with `take` false (the scene's bind)
+    /// every map is loaded as before and only kept.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_material(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tp: &TerrainPipeline,
+        tc: &mut TextureCache,
+        scope: &AssetScope,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        splat: TerrainSplat<'_>,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        scene_dir: &Path,
+        mut kept: Option<&mut KeptLayers>,
+        take: bool,
     ) {
         // A terrain loaded again (its recipe rebaked, #1697, or another
         // scene's) takes its own maps, not the cache's last ones
@@ -225,39 +339,47 @@ impl TerrainRenderer {
                     tracing::warn!("terrain splat map: {e}");
                 }
             }
+            TerrainSplat::Reserved { width, height } => {
+                if let Err(e) = tc.reserve_rgba(device, &self.names.splat, width, height, false) {
+                    tracing::warn!("terrain splat map: {e}");
+                }
+            }
         }
         for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
-            if !layer_path.is_empty() {
-                if let Some(path) = find("terrain layer texture", layer_path) {
-                    let _ = if self.far {
-                        tc.load_file_mipmapped(device, queue, name, &path)
-                    } else {
-                        tc.load_file(device, queue, name, &path)
-                    };
+            if layer_path.is_empty()
+                || (take && KeptLayers::took(kept.as_deref(), tc, name, false, layer_path))
+            {
+                continue;
+            }
+            if let Some(path) = find("terrain layer texture", layer_path) {
+                // A far ring's colours with their mips (#1890): not the
+                // single level a near tile draws, so never kept for one
+                // (#1889)
+                if self.far {
+                    let _ = tc.load_file_mipmapped(device, queue, name, &path);
+                } else {
+                    let _ = tc.load_file(device, queue, name, &path);
+                    KeptLayers::keep(kept.as_deref_mut(), tc, name, false, layer_path);
                 }
             }
         }
         // The normal maps with their mips: ripples seen down a long slope
         // would sparkle from a single level
         for (name, surface) in self.names.normals.iter().zip(surfaces) {
-            if !surface.normal.is_empty() {
-                if let Some(path) = find("terrain layer normal map", &surface.normal) {
-                    if let Err(e) = tc.load_file_mipmapped(device, queue, name, &path) {
-                        tracing::warn!("terrain layer normal map: {e}");
-                    }
+            if surface.normal.is_empty()
+                || (take && KeptLayers::took(kept.as_deref(), tc, name, true, &surface.normal))
+            {
+                continue;
+            }
+            if let Some(path) = find("terrain layer normal map", &surface.normal) {
+                if let Err(e) = tc.load_file_mipmapped(device, queue, name, &path) {
+                    tracing::warn!("terrain layer normal map: {e}");
                 }
+                KeptLayers::keep(kept.as_deref_mut(), tc, name, true, &surface.normal);
             }
         }
 
         self.upload_material(device, tp, tc, texture_tile, metallic, roughness, surfaces);
-        self.total_chunks = chunks.len() as u32;
-        self.upload_chunks(device, transform_layout, chunks, transform);
-
-        tracing::info!(
-            "Loaded {} terrain chunks ({} draw calls)",
-            chunks.len(),
-            self.draws.len()
-        );
     }
 
     /// Load terrain from raw data (heightmap-generated chunks + raw splat RGBA).
@@ -434,6 +556,24 @@ impl TerrainRenderer {
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
     ) {
+        let grid = self.begin_chunks(chunks);
+        let lod = self.lod_distance > 0.0;
+        for chunk in chunks {
+            // With distance LOD, the chunk's levels and the skirts under
+            // its inner edges (#1822); without, its own mesh, as before
+            let levels = lod.then(|| crate::chunk::chunk_levels_beside(chunk, grid, self.beside));
+            self.upload_chunk(device, transform_layout, chunk, levels.as_ref(), transform);
+        }
+        self.end_chunks();
+    }
+
+    /// The draws emptied for `chunks`' grid, which it hands back: the first
+    /// of [`upload_chunks`](Self::upload_chunks)' three parts, which a
+    /// streamed tile (#1889) runs a share a frame.
+    pub(crate) fn begin_chunks(
+        &mut self,
+        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
+    ) -> (u32, u32) {
         // The old chunks' buffers go before the new ones are made.
         self.draws.clear();
         self.shapes.clear();
@@ -446,106 +586,118 @@ impl TerrainRenderer {
         };
         let grid = (extent(|p| p.0), extent(|p| p.1));
         self.grid = [grid.0 as f32, grid.1 as f32];
-        let lod = self.lod_distance > 0.0;
+        grid
+    }
 
+    /// One chunk's draw, placed by `transform`, its `levels` made already
+    /// (with distance LOD; `None` without): the second part.
+    pub(crate) fn upload_chunk(
+        &mut self,
+        device: &wgpu::Device,
+        transform_layout: &wgpu::BindGroupLayout,
+        chunk: &flint_geometry::terrain_chunk::TerrainChunk,
+        levels: Option<&crate::chunk::ChunkLevels>,
+        transform: &Transform,
+    ) {
         let model = transform.to_matrix();
         let model_inv_transpose = inverse_transpose(&model);
         let offset = [model[3][0], model[3][1], model[3][2]];
-
-        for chunk in chunks {
-            // With distance LOD, the chunk's levels and the skirts under
-            // its inner edges (#1822); without, its own mesh, as before
-            let levels = lod.then(|| crate::chunk::chunk_levels_beside(chunk, grid, self.beside));
-            let (positions, normals, uvs) = match &levels {
-                Some(l) => (&l.positions, &l.normals, &l.uvs),
-                None => (&chunk.positions, &chunk.normals, &chunk.uvs),
-            };
-            let vertices: Vec<Vertex> = (0..positions.len())
+        let (positions, normals, uvs) = match levels {
+            Some(l) => (&l.positions, &l.normals, &l.uvs),
+            None => (&chunk.positions, &chunk.normals, &chunk.uvs),
+        };
+        let vertices: Vec<Vertex> = {
+            flint_core::scope!("terrain::chunk::vertices");
+            (0..positions.len())
                 .map(|i| Vertex {
                     position: positions[i],
                     normal: normals[i],
                     color: [1.0, 1.0, 1.0, 1.0],
                     uv: uvs[i],
                 })
-                .collect();
+                .collect()
+        };
 
-            let vertex_buffer =
-                device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Terrain Chunk Vertex Buffer"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+        flint_core::scope!("terrain::chunk::buffers");
+        let vertex_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+            label: Some("Terrain Chunk Vertex Buffer"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
 
-            let levels = match &levels {
-                // A level's triangles are shared by every chunk with the
-                // same inner edges, so its buffer is made once a terrain
-                Some(l) => l
-                    .levels
-                    .iter()
-                    .enumerate()
-                    .map(|(n, tris)| {
-                        let shape = self.shape_keyed(device, (n, l.inner), tris);
-                        ChunkLevel {
-                            index_buffer: self.shapes[shape]
-                                .buffer
-                                .clone()
-                                .expect("a keyed shape has its buffer"),
-                            index_count: tris.len() as u32,
-                            shape,
-                        }
-                    })
-                    .collect(),
-                None => {
-                    let index_buffer =
-                        device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Terrain Chunk Index Buffer"),
-                            contents: bytemuck::cast_slice(&chunk.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                    vec![ChunkLevel {
-                        index_buffer: Arc::new(index_buffer),
-                        index_count: chunk.indices.len() as u32,
-                        shape: self.shape_of(&chunk.indices),
-                    }]
-                }
-            };
+        let levels = match levels {
+            // A level's triangles are shared by every chunk with the
+            // same inner edges, so its buffer is made once a terrain
+            Some(l) => l
+                .levels
+                .iter()
+                .enumerate()
+                .map(|(n, tris)| {
+                    let shape = self.shape_keyed(device, (n, l.inner), tris);
+                    ChunkLevel {
+                        index_buffer: self.shapes[shape]
+                            .buffer
+                            .clone()
+                            .expect("a keyed shape has its buffer"),
+                        index_count: tris.len() as u32,
+                        shape,
+                    }
+                })
+                .collect(),
+            None => {
+                let index_buffer =
+                    device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Terrain Chunk Index Buffer"),
+                        contents: bytemuck::cast_slice(&chunk.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                vec![ChunkLevel {
+                    index_buffer: Arc::new(index_buffer),
+                    index_count: chunk.indices.len() as u32,
+                    shape: self.shape_of(&chunk.indices),
+                }]
+            }
+        };
 
-            let transform_uniforms = TransformUniforms {
-                view_proj: [[0.0; 4]; 4], // Updated per frame
-                model,
-                model_inv_transpose,
-                camera_pos: [0.0; 3],
-                _pad: 0.0,
-            };
+        let transform_uniforms = TransformUniforms {
+            view_proj: [[0.0; 4]; 4], // Updated per frame
+            model,
+            model_inv_transpose,
+            camera_pos: [0.0; 3],
+            _pad: 0.0,
+        };
 
-            let transform_buffer =
-                device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Terrain Chunk Transform Buffer"),
-                    contents: bytemuck::cast_slice(&[transform_uniforms]),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                });
-
-            let transform_bind_group =
-                device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    layout: transform_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: transform_buffer.as_entire_binding(),
-                    }],
-                    label: Some("Terrain Chunk Transform Bind Group"),
-                });
-
-            self.draws.push(TerrainDrawCall {
-                vertex_buffer: Arc::new(vertex_buffer),
-                levels,
-                transform_buffer,
-                transform_bind_group: Arc::new(transform_bind_group),
-                model,
-                model_inv_transpose,
-                aabb_min: std::array::from_fn(|k| chunk.aabb_min[k] + offset[k]),
-                aabb_max: std::array::from_fn(|k| chunk.aabb_max[k] + offset[k]),
+        let transform_buffer =
+            device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                label: Some("Terrain Chunk Transform Buffer"),
+                contents: bytemuck::cast_slice(&[transform_uniforms]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-        }
+
+        let transform_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+            layout: transform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: transform_buffer.as_entire_binding(),
+            }],
+            label: Some("Terrain Chunk Transform Bind Group"),
+        });
+
+        self.draws.push(TerrainDrawCall {
+            vertex_buffer: Arc::new(vertex_buffer),
+            levels,
+            transform_buffer,
+            transform_bind_group: Arc::new(transform_bind_group),
+            model,
+            model_inv_transpose,
+            aabb_min: std::array::from_fn(|k| chunk.aabb_min[k] + offset[k]),
+            aabb_max: std::array::from_fn(|k| chunk.aabb_max[k] + offset[k]),
+        });
+    }
+
+    /// The draws' levels counted and the last frame's levels forgotten:
+    /// the third part.
+    pub(crate) fn end_chunks(&mut self) {
         self.stride = self.draws.iter().map(|d| d.levels.len()).max().unwrap_or(1) as u32;
         self.drawn = vec![None; self.draws.len()];
         self.held.clear();

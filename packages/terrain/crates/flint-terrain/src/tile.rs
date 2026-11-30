@@ -72,13 +72,14 @@ pub fn tile_samples(resolution: u32, tiles: u32) -> Result<u32, String> {
     Ok(quads / tiles + 1)
 }
 
-/// Tile `tile` of `maps` (the range's bake, `heights` its PNG-quantized
-/// heights) cut `tiles` x `tiles`: its heights, its window of the splat
-/// map, and its place in the range. `Err` when the range can't be cut so,
-/// or the tile is outside it.
+/// Tile `tile` of `maps` (the range's bake, `height(i)` its sample `i` as
+/// the terrain reads it: PNG-quantized) cut `tiles` x `tiles`: its
+/// heights, its window of the splat map, and its place in the range. `Err`
+/// when the range can't be cut so, or the tile is outside it. Only the
+/// tile's samples and its ring are read (#1889).
 pub fn cut(
     maps: &TerrainMaps,
-    heights: &[f32],
+    height: &dyn Fn(usize) -> f32,
     tiles: u32,
     tile: [u32; 2],
 ) -> Result<(Heightmap, SplatWeights, RangeTile), String> {
@@ -97,7 +98,7 @@ pub fn cut(
     // edge again, which is what a terrain of its own reads there
     let at = |c: i64, r: i64| {
         let last = range as i64 - 1;
-        heights[(r.clamp(0, last) * range as i64 + c.clamp(0, last)) as usize]
+        height((r.clamp(0, last) * range as i64 + c.clamp(0, last)) as usize)
     };
     let (c0, r0, n) = (c0 as i64, r0 as i64, n as i64);
     let mut own = Vec::with_capacity((n * n) as usize);
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn neighbours_share_their_edge_and_ring_each_other() {
         let maps = range(9);
-        let cut_at = |t| cut(&maps, &maps.heights, 2, t).unwrap();
+        let cut_at = |t| cut(&maps, &|i| maps.heights[i], 2, t).unwrap();
         let (a, _, ra) = cut_at([0, 0]);
         let (b, _, rb) = cut_at([1, 0]);
         let (above, _, _) = cut_at([0, 1]);
@@ -211,7 +212,7 @@ mod tests {
         let maps = range(17);
         let whole = SplatWeights::new(17, 17, maps.splat.clone()).unwrap();
         for tile in [[0, 0], [1, 0], [0, 1], [1, 1]] {
-            let (_, splat, range) = cut(&maps, &maps.heights, 2, tile).unwrap();
+            let (_, splat, range) = cut(&maps, &|i| maps.heights[i], 2, tile).unwrap();
             for step in 0..=32 {
                 let (u, v) = (step as f32 / 32.0, (32 - step) as f32 / 32.0);
                 let (wu, wv) = range.splat_uv(u, v);
@@ -230,14 +231,14 @@ mod tests {
     #[test]
     fn a_range_that_cant_share_its_edges_is_said() {
         let maps = range(10);
-        assert!(cut(&maps, &maps.heights, 2, [0, 0])
+        assert!(cut(&maps, &|i| maps.heights[i], 2, [0, 0])
             .unwrap_err()
             .contains("divide"));
         let maps = range(9);
-        assert!(cut(&maps, &maps.heights, 2, [2, 0])
+        assert!(cut(&maps, &|i| maps.heights[i], 2, [2, 0])
             .unwrap_err()
             .contains("outside"));
-        assert!(cut(&maps, &maps.heights, 1, [0, 0])
+        assert!(cut(&maps, &|i| maps.heights[i], 1, [0, 0])
             .unwrap_err()
             .contains("tiles"));
     }
@@ -365,22 +366,19 @@ mod tests {
         assert!(shared > 2 * 33, "{shared}");
 
         // The ground: one surface across the borders, the whole range's
-        let ground = flint_geometry::ground::SceneGround {
-            tiles: tiles
-                .iter()
-                .zip(&ids)
-                .map(|((terrain, offset, m), &id)| {
-                    let splat = m.splat.weights(&project, &dir).unwrap();
-                    terrain.ground(
-                        id,
-                        "tile",
-                        &m.config,
-                        [-128.0 + offset[0], 5.0, -128.0 + offset[1]],
-                        splat,
-                    )
-                })
-                .collect(),
-        };
+        let ground = flint_geometry::ground::SceneGround::new(tiles.iter().zip(&ids).map(
+            |((terrain, offset, m), &id)| {
+                let splat = m.splat.weights(&project, &dir).unwrap();
+                terrain.ground(
+                    id,
+                    "tile",
+                    &m.config,
+                    [-128.0 + offset[0], 5.0, -128.0 + offset[1]],
+                    splat,
+                )
+            },
+        ))
+        .unwrap();
         let whole = &made[4];
         let one = Terrain::generate(&whole.heightmap, &whole.config).ground(
             ids[4],
@@ -482,6 +480,92 @@ mod tests {
         let mut range: Vec<_> = whole.placements.iter().map(|p| p.name.clone()).collect();
         range.sort();
         assert_eq!(cells, range);
+    }
+
+    /// A streamed tile's work (#1889) makes the tile the bind makes, to the
+    /// bit: its chunks, its levels, its ground and its trees, whether it
+    /// runs at once (a thread, a capture) or a sliver a call (the web's
+    /// slices on the main thread).
+    #[test]
+    fn a_streamed_tiles_work_is_the_binds_tile_to_the_bit() {
+        use crate::stream::{TileOrder, TileWork};
+        let (dir, project, mut world, ids) = range_world(false);
+        let id = ids[3];
+        // Distance LOD on, so the levels are made too
+        let mut t = world
+            .get_component(id, flint_core::components::TERRAIN)
+            .unwrap()
+            .clone();
+        t.as_table_mut()
+            .unwrap()
+            .insert("lod_distance".into(), toml::Value::Float(40.0));
+        world
+            .set_component(id, flint_core::components::TERRAIN, t.clone())
+            .unwrap();
+        let m = made(&world, id, &project, &dir);
+        let range = m.tile.as_ref().map(|t| t.range.clone());
+        let beside = range.as_ref().map_or(0, |r| r.neighbours());
+        let whole = crate::Terrain::generate_tile(&m.heightmap, &m.config, range);
+        let order = TileOrder {
+            entity: id,
+            name: "ne".into(),
+            component: t,
+            position: [-128.0, 5.0, -128.0],
+            project: project.clone(),
+            scene_dir: dir.clone(),
+        };
+        let at_once = TileWork::run(order.clone()).unwrap();
+        let mut sliced = TileWork::new(order);
+        let mut calls = 0;
+        let sliced = loop {
+            calls += 1;
+            if let Some(done) = sliced.step(Some(0.0)) {
+                break done.unwrap();
+            }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        // One chunk a call, then the levels one a call, and the end
+        assert!(calls > whole.chunks.len(), "{calls}");
+        for bake in [&at_once, &sliced] {
+            assert_eq!(bake.terrain.chunks.len(), whole.chunks.len());
+            for (a, b) in bake.terrain.chunks.iter().zip(&whole.chunks) {
+                assert_eq!(a.grid_pos, b.grid_pos);
+                assert_eq!(a.positions, b.positions);
+                assert_eq!(a.normals, b.normals);
+                assert_eq!(a.uvs, b.uvs);
+                assert_eq!(a.indices, b.indices);
+            }
+            let grid = (whole.chunks_x, whole.chunks_z);
+            let levels = bake.levels.as_ref().expect("lod is on");
+            for (l, chunk) in levels.iter().zip(&whole.chunks) {
+                let want = crate::chunk::chunk_levels_beside(chunk, grid, beside);
+                assert_eq!(
+                    (&l.positions, &l.levels, l.inner),
+                    (&want.positions, &want.levels, want.inner)
+                );
+            }
+            assert_eq!(bake.position, [0.0, 5.0, 0.0]);
+            assert_eq!(bake.ground.grid.heights, whole.height_grid().heights);
+            let trees = &bake.scatter.as_ref().expect("the range has a rule").0;
+            assert_eq!(*trees, crate::scatter::placed(&m).unwrap());
+        }
+    }
+
+    /// The footprint streaming measures to (#1889) is where the tile is
+    /// made, read with nothing baked.
+    #[test]
+    fn a_tiles_footprint_is_where_it_stands() {
+        let (dir, project, world, ids) = range_world(false);
+        for (&id, want) in
+            ids.iter()
+                .zip([[-128.0, -128.0], [0.0, -128.0], [-128.0, 0.0], [0.0, 0.0]])
+        {
+            let view = world.view(id, flint_core::components::TERRAIN);
+            let f = crate::source::footprint(&view, &project, &dir, [-128.0, 5.0, -128.0]).unwrap();
+            assert_eq!(f.min, want);
+            assert_eq!(f.max, [want[0] + 128.0, want[1] + 128.0]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a tile can't be is said, and nothing is made of it.

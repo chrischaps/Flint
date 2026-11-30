@@ -728,6 +728,29 @@ impl PhysicsSystem {
         );
     }
 
+    /// [`register_static_heightfield`](Self::register_static_heightfield)
+    /// with its shape made already (#1889: [`sync::heightfield_shape`] on a
+    /// streamed tile's worker): only its body and collider are added.
+    pub fn register_static_heightfield_shape(
+        &mut self,
+        entity_id: EntityId,
+        shape: rapier3d::prelude::SharedShape,
+        size: [f32; 2],
+        origin: [f32; 3],
+        friction: f32,
+        restitution: f32,
+    ) {
+        self.sync.register_static_heightfield_shape(
+            entity_id,
+            &mut self.physics_world,
+            shape,
+            size,
+            origin,
+            friction,
+            restitution,
+        );
+    }
+
     /// Register a fixed heightfield collider (#1219): a terrain's. It takes
     /// its entity's `collider` layer at the next sync, as a trimesh does.
     pub fn register_static_heightfield(

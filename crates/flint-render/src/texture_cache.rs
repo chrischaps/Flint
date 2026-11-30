@@ -67,7 +67,9 @@ pub fn open_image(path: &Path) -> image::ImageResult<image::DynamicImage> {
     reader.decode()
 }
 
-/// A GPU-resident texture with its view and sampler
+/// A GPU-resident texture with its view and sampler (each a handle: a
+/// clone is the same texture, #1889)
+#[derive(Clone)]
 pub struct GpuTexture {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -92,6 +94,9 @@ pub struct TextureCache {
     /// The names whose texture is shared with other renderers on the device
     /// ([`texture_with_data`]): never written in place.
     kept: HashSet<String>,
+    /// The names [`alias`](Self::alias) made: another name's texture again,
+    /// which [`bytes`](Self::bytes) doesn't count twice.
+    aliases: HashSet<String>,
     /// 1x1 white texture (default base color)
     pub default_white: GpuTexture,
     /// 1x1 flat normal map (0.5, 0.5, 1.0) = straight up
@@ -106,8 +111,9 @@ impl TextureCache {
     pub fn bytes(&self) -> u64 {
         use crate::gpu_counts::bytes_of;
         self.textures
-            .values()
-            .map(|t| bytes_of(&t.texture))
+            .iter()
+            .filter(|(name, _)| !self.aliases.contains(*name))
+            .map(|(_, t)| bytes_of(&t.texture))
             .sum::<u64>()
             + bytes_of(&self.default_white.texture)
             + bytes_of(&self.default_normal.texture)
@@ -126,6 +132,7 @@ impl TextureCache {
         Self {
             textures: HashMap::new(),
             kept: HashSet::new(),
+            aliases: HashSet::new(),
             default_white,
             default_normal,
             default_metallic_roughness,
@@ -450,6 +457,118 @@ impl TextureCache {
         Ok(true)
     }
 
+    /// [`upload_rgba`](Self::upload_rgba)'s texture with nothing written in
+    /// it yet (#1889): filled by [`write_rgba_rows`](Self::write_rgba_rows)
+    /// a slice of rows at a time, so a terrain tile streaming in never
+    /// copies its whole splat map on one frame. One level, as `upload_rgba`
+    /// makes. `Ok(false)` when `name` is cached already (left as it is).
+    pub fn reserve_rgba(
+        &mut self,
+        device: &wgpu::Device,
+        name: &str,
+        width: u32,
+        height: u32,
+        is_normal_map: bool,
+    ) -> Result<bool, String> {
+        if self.textures.contains_key(name) {
+            return Ok(false);
+        }
+        if width == 0 || height == 0 {
+            return Err(format!("a {width}x{height} texture holds nothing"));
+        }
+        let format = if is_normal_map {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        };
+        let texture = device.create_texture_counted(&wgpu::TextureDescriptor {
+            label: Some(name),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(&format!("{} Sampler", name)),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
+        self.textures.insert(
+            name.to_string(),
+            GpuTexture {
+                texture,
+                view,
+                sampler,
+                width,
+                height,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Rows `y..y + rows` of a texture [`reserve_rgba`](Self::reserve_rgba)
+    /// made, from `data` (the whole image's RGBA8, row by row): what
+    /// `upload_rgba` would have put there.
+    pub fn write_rgba_rows(
+        &self,
+        queue: &wgpu::Queue,
+        name: &str,
+        y: u32,
+        rows: u32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let tex = self
+            .textures
+            .get(name)
+            .ok_or_else(|| format!("Texture '{}' not found in cache", name))?;
+        let (w, h) = (tex.width, tex.height);
+        let rows = rows.min(h.saturating_sub(y));
+        if rows == 0 {
+            return Ok(());
+        }
+        if data.len() != (w * h * 4) as usize {
+            return Err(format!(
+                "Data length {} doesn't match {w}x{h}x4 = {}",
+                data.len(),
+                w * h * 4
+            ));
+        }
+        let from = (y * w * 4) as usize;
+        let to = ((y + rows) * w * 4) as usize;
+        queue.write_texture_counted(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data[from..to],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(())
+    }
+
     /// Check if a texture is already cached by name.
     pub fn contains(&self, name: &str) -> bool {
         self.textures.contains_key(name)
@@ -539,11 +658,28 @@ impl TextureCache {
     pub fn remove_texture(&mut self, name: &str) {
         self.textures.remove(name);
         self.kept.remove(name);
+        self.aliases.remove(name);
+    }
+
+    /// Hold the texture cached as `from` under `name` too (#1889): the same
+    /// GPU texture, view and sampler, no copy and no decode, so a terrain
+    /// tile that streams in takes its range's layers from one already
+    /// loaded. Each name is removed on its own; the texture lives while
+    /// either holds it. Counted once in [`bytes`](Self::bytes). `false`
+    /// when nothing is cached as `from` (`name` is then left as it was).
+    pub fn alias(&mut self, name: &str, from: &str) -> bool {
+        let Some(texture) = self.textures.get(from).cloned() else {
+            return false;
+        };
+        self.textures.insert(name.to_string(), texture);
+        self.aliases.insert(name.to_string());
+        true
     }
 
     /// Clear all user-loaded textures (preserves built-in defaults)
     pub fn clear_user_textures(&mut self) {
         self.textures.clear();
         self.kept.clear();
+        self.aliases.clear();
     }
 }

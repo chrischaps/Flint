@@ -241,6 +241,7 @@ impl Stage {
             &scene_file,
             binding,
             packages.as_ref(),
+            camera.position.to_array(),
         );
 
         // Load models and textures from the scene

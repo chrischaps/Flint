@@ -15,6 +15,7 @@
 
 mod live;
 mod module;
+mod stream;
 mod watch;
 
 use crate::scene::bind_terrain;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 pub use crate::TerrainLiveFields;
 pub use live::live_fields;
 pub use module::{TerrainGround, TerrainModule, TERRAIN_MODULE};
+pub use stream::{Streamer, FRAME_BUDGET_MS};
 
 pub use crate::PACKAGE_NAME;
 
@@ -64,6 +66,7 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
         ctx.gpu.queue,
         ctx.world,
         ctx.bound,
+        ctx.focus,
     );
     crate::scene::ground_of(&loaded)
 }
@@ -72,7 +75,12 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
 /// host with no renderer (`flint playtest` without `--render`), so its
 /// player stands on the terrain and `terrain_height` answers as in a window.
 pub fn read_ground(ctx: &mut GroundCtx) -> Option<SceneGround> {
-    crate::scene::read_ground(ctx.world, &ctx.scope.project, &ctx.scope.scene_dir)
+    crate::scene::read_ground(
+        ctx.world,
+        &ctx.scope.project,
+        &ctx.scope.scene_dir,
+        ctx.focus,
+    )
 }
 
 /// What a scene with a terrain hears when the project's `[packages]` leaves
@@ -106,20 +114,27 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     } else {
         Vec::new()
     };
+    // A range's tiles that stream by distance (#1889)
+    let streamer = Streamer::of(ctx);
     Some(Box::new(TerrainSubsystem {
         live,
         watches,
+        streamer,
         scene_dir: scene_dir.to_path_buf(),
     }))
 }
 
 /// The scene's terrains, as its scripts read them (the `terrain` module)
 /// and change them: what they set on a material reaches the renderer at the
-/// frame's sync (#1698, [`live`]); and, in the player, the watch on each
-/// recipe, which rebakes its terrains when it is saved (#1697, [`watch`]).
+/// frame's sync (#1698, [`live`]); in the player, the watch on each
+/// recipe, which rebakes its terrains when it is saved (#1697, [`watch`]);
+/// and in every host, a range's tiles streamed in and out by the camera's
+/// distance (#1889, [`stream`]).
 pub struct TerrainSubsystem {
     live: Vec<live::LiveTerrain>,
     watches: Vec<watch::SpecWatch>,
+    /// The scene's streamed tiles (#1889), when it has any.
+    streamer: Option<Streamer>,
     scene_dir: PathBuf,
 }
 
@@ -139,6 +154,12 @@ impl Subsystem for TerrainSubsystem {
     /// to the renderer (#1698).
     fn update(&mut self, stage: Stage, ctx: &mut StageCtx) {
         if stage == Stage::PreScripts {
+            // Tiles in and out by the camera (#1889), before the scripts
+            // and physics' frame, which takes their ground the same frame
+            if let Some(streamer) = &mut self.streamer {
+                flint_core::scope!("terrain::stream");
+                streamer.frame(ctx);
+            }
             for watch in &mut self.watches {
                 let Some(recipe) = watch.poll(ctx) else {
                     continue;
@@ -166,5 +187,7 @@ impl Subsystem for TerrainSubsystem {
     fn scene_unloading(&mut self, ctx: &mut SceneCtx) {
         ctx.script.set_module_state(TerrainGround::default());
         self.watches.clear();
+        // A tile's work under way runs on and is dropped
+        self.streamer = None;
     }
 }

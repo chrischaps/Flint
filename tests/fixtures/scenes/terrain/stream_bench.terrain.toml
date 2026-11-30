@@ -1,0 +1,104 @@
+# The streaming bench (#1889): 6 km of snow country baked whole at 2 m
+# texels and cut 3 x 3 into 2048 m tiles of 1,025 samples (256 chunks
+# each), with the snow fixture's layers and a sparse wood whose trunks
+# stand. `stream_bench.scene.toml` flies a camera across it at 40 m/s,
+# back and forth, while the tiles stream in and out.
+#
+# The first load bakes the whole range (a minute or so in release; the
+# disk cache answers after).
+
+[meta]
+name = "stream_bench"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1889
+
+[geometry]
+width = 6144.0
+depth = 6144.0
+height_scale = 700.0
+resolution = 3073
+chunk_resolution = 64
+tiles = 3
+
+[textures]
+texture_tile = 14.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "snow/powder.png"
+normal = "snow/ripples_normal.png"
+roughness = 0.95
+
+[textures.layers.layer1]
+path = "snow/ice.png"
+roughness = 0.25
+
+[textures.layers.layer2]
+path = "snow/strata.png"
+triplanar = true
+
+[textures.layers.layer3]
+path = "snow/powder.png"
+
+[[height_layers]]
+op = "falloff"
+shape = "island"
+center = [0.5, 0.5]
+radius = 0.7
+blend = "add"
+amplitude = 0.5
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 6
+frequency = 3.5
+lacunarity = 2.05
+persistence = 0.5
+amplitude = 0.45
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 5
+frequency = 11.0
+persistence = 0.5
+amplitude = 0.06
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.7
+noise_amount = 0.2
+noise_scale = 5.0
+
+[[splat_rules]]
+layer = 1
+height_min = 0.2
+height_max = 1.0
+slope_min = 0.6
+slope_max = 1.05
+
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.95
+
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"
+density = 0.0004
+spacing = 20.0
+height_max = 0.55
+slope_max = 0.8
+scale = [0.8, 1.3]
+sink = 0.15
+collider = { radius = 0.3, height = 6.0 }

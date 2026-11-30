@@ -150,6 +150,7 @@ pub const LOD_STEPS: [u32; 3] = [1, 2, 4];
 /// whatever level its neighbour draws. A skirt lies under the ground, out
 /// of sight, wherever there is no slit to fill. The terrain's own border
 /// has none: nothing is beside it to part from.
+#[derive(Default)]
 pub struct ChunkLevels {
     /// The chunk's vertices, then the skirts' (each edge vertex again,
     /// `skirt` lower, with its normal and uv, so a slit's face shades as

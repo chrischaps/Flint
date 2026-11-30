@@ -80,7 +80,7 @@ impl Footprint {
             )
         };
         let (mut min, mut max) = corner(first);
-        for (lo, hi) in tiles.map(corner) {
+        for (lo, hi) in tiles.map(|t| corner(t)) {
             min = [min[0].min(lo[0]), min[1].min(lo[1])];
             max = [max[0].max(hi[0]), max[1].max(hi[1])];
         }

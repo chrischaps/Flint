@@ -88,6 +88,16 @@ pub struct TerrainFeature {
     textures: Option<TextureCache>,
     /// The loaded terrains, in the order they were put.
     terrains: Vec<TerrainRenderer>,
+    /// Terrains being uploaded a share a frame (#1889, a streamed tile):
+    /// drawn nowhere until [`commit`](Self::commit) puts each among the
+    /// rest, whole.
+    staging: Vec<TerrainRenderer>,
+    /// The layer textures and normal maps loaded for the scene, by file
+    /// (#1889): what a staged terrain takes its layers from.
+    kept: chunks::KeptLayers,
+    /// Terrains named so far: the next one's texture names (#1888's `#n`),
+    /// never two terrains' at once however they come and go.
+    named: u32,
     /// Distance LOD for the next terrain put or loaded (#1822).
     lod_distance: f32,
     /// Whether the next terrain put is a far ring (#1890, `set_far`).
@@ -144,9 +154,10 @@ impl TerrainFeature {
             Some(at) => at,
             None => {
                 self.terrains.push(TerrainRenderer {
-                    names: TextureNames::of(self.terrains.len() as u32),
+                    names: TextureNames::of(self.named),
                     ..Default::default()
                 });
+                self.named += 1;
                 self.terrains.len() - 1
             }
         };
@@ -170,9 +181,221 @@ impl TerrainFeature {
             layer_paths,
             surfaces,
             scene_dir,
+            // Its layers kept for the tiles that stream in after (#1889)
+            Some(&mut self.kept),
         );
         // A style_mask on the terrain entity masks its chunks (#310)
         terrain.entity = Some(entity);
+    }
+
+    /// Begin `entity`'s terrain where nothing draws it yet (#1889: a tile
+    /// streaming in): its material now (as [`put`](Self::put) makes it, its
+    /// layers and normal maps taken from the ones the scene already loaded
+    /// from the same files, so no image is decoded on the frame), its
+    /// chunks a share at a time by [`stage_chunks`](Self::stage_chunks),
+    /// and the whole drawn from the frame [`commit`](Self::commit) puts it.
+    /// `chunks` is its whole grid (the chunks to come), `lod_distance` its
+    /// distance LOD. Staging it again starts it over. `false` before the
+    /// renderer built its pipelines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scope: &AssetScope,
+        entity: EntityId,
+        chunks: &[TerrainChunk],
+        beside: u8,
+        lod_distance: f32,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        splat: TerrainSplat<'_>,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        scene_dir: &Path,
+    ) -> bool {
+        let Some(tp) = &self.pipeline else {
+            return false;
+        };
+        let tc = self
+            .textures
+            .get_or_insert_with(|| TextureCache::new(device, queue));
+        if let Some(at) = self.staging.iter().position(|t| t.entity == Some(entity)) {
+            let old = self.staging.remove(at);
+            for name in old.names.all() {
+                tc.remove_texture(name);
+            }
+        }
+        let mut terrain = TerrainRenderer {
+            names: TextureNames::of(self.named),
+            entity: Some(entity),
+            beside,
+            lod_distance: if lod_distance.is_finite() {
+                lod_distance.max(0.0)
+            } else {
+                0.0
+            },
+            ..Default::default()
+        };
+        self.named += 1;
+        terrain.load_material(
+            device,
+            queue,
+            tp,
+            tc,
+            scope,
+            texture_tile,
+            metallic,
+            roughness,
+            splat,
+            layer_paths,
+            surfaces,
+            scene_dir,
+            Some(&mut self.kept),
+            true,
+        );
+        terrain.total_chunks = chunks.len() as u32;
+        terrain.begin_chunks(chunks);
+        self.staging.push(terrain);
+        true
+    }
+
+    /// Upload `entity`'s staged chunks from `from` on (each with its levels,
+    /// made already, when it draws distance LOD), placed by `transform`,
+    /// until `budget_ms` has passed (`None`: all of them; one at least).
+    /// Each chunk (and its levels) is handed to `spent` once it is up, its
+    /// slot left empty: a tile's are tens of MB, whose frees stall every
+    /// thread (#1889), so the caller frees them where and when it likes.
+    /// The next chunk's index is returned: `chunks.len()` once every one is
+    /// up. `from` for an entity not staged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_chunks(
+        &mut self,
+        device: &wgpu::Device,
+        entity: EntityId,
+        chunks: &mut [TerrainChunk],
+        mut levels: Option<&mut [crate::chunk::ChunkLevels]>,
+        transform: &Transform,
+        from: usize,
+        budget_ms: Option<f64>,
+        spent: &mut dyn FnMut(TerrainChunk, Option<crate::chunk::ChunkLevels>),
+    ) -> usize {
+        let (Some(layout), Some(terrain)) = (
+            &self.transform_layout,
+            self.staging.iter_mut().find(|t| t.entity == Some(entity)),
+        ) else {
+            return from;
+        };
+        let start = web_time::Instant::now();
+        let mut next = from;
+        while next < chunks.len() {
+            let level = levels.as_deref_mut().and_then(|l| l.get_mut(next));
+            terrain.upload_chunk(device, layout, &chunks[next], level.as_deref(), transform);
+            // Up: the GPU's now, and the caller's to free
+            let chunk = &mut chunks[next];
+            let empty = TerrainChunk {
+                grid_pos: chunk.grid_pos,
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uvs: Vec::new(),
+                indices: Vec::new(),
+                aabb_min: chunk.aabb_min,
+                aabb_max: chunk.aabb_max,
+            };
+            spent(std::mem::replace(chunk, empty), level.map(std::mem::take));
+            next += 1;
+            if budget_ms.is_some_and(|b| start.elapsed().as_secs_f64() * 1000.0 >= b) {
+                break;
+            }
+        }
+        next
+    }
+
+    /// `entity`'s staged terrain drawn from the next frame on, in place of
+    /// the one it drew before (whose maps go), else beside the others.
+    /// `false` when none is staged.
+    pub fn commit(&mut self, entity: EntityId) -> bool {
+        let Some(at) = self.staging.iter().position(|t| t.entity == Some(entity)) else {
+            return false;
+        };
+        let mut terrain = self.staging.remove(at);
+        terrain.end_chunks();
+        match self.terrains.iter().position(|t| t.entity == Some(entity)) {
+            Some(old) => {
+                let old = std::mem::replace(&mut self.terrains[old], terrain);
+                self.forget_maps(&old);
+            }
+            None => self.terrains.push(terrain),
+        }
+        true
+    }
+
+    /// `entity`'s terrain gone (#1889: a tile past its unload radius), drawn
+    /// or staged, with its own maps; the layers kept for the scene stay.
+    /// `false` when it had none.
+    pub fn remove(&mut self, entity: EntityId) -> bool {
+        let mut gone = Vec::new();
+        for list in [&mut self.terrains, &mut self.staging] {
+            if let Some(at) = list.iter().position(|t| t.entity == Some(entity)) {
+                gone.push(list.remove(at));
+            }
+        }
+        for terrain in &gone {
+            self.forget_maps(terrain);
+        }
+        !gone.is_empty()
+    }
+
+    /// Whether `entity` has a terrain drawn.
+    pub fn has(&self, entity: EntityId) -> bool {
+        self.terrains.iter().any(|t| t.entity == Some(entity))
+    }
+
+    /// `terrain`'s own maps dropped from the cache.
+    fn forget_maps(&mut self, terrain: &TerrainRenderer) {
+        if let Some(tc) = &mut self.textures {
+            for name in terrain.names.all() {
+                tc.remove_texture(name);
+            }
+        }
+    }
+
+    /// Write `entity`'s staged splat map (`rgba`, the size it was staged
+    /// at: [`TerrainSplat::Reserved`]) from row `from` on, until
+    /// `budget_ms` has passed (`None`: all of it; a slice at least). The
+    /// next row is returned: the map's height once it is all written.
+    pub fn stage_splat(
+        &mut self,
+        queue: &wgpu::Queue,
+        entity: EntityId,
+        rgba: &[u8],
+        from: u32,
+        budget_ms: Option<f64>,
+    ) -> u32 {
+        const ROWS: u32 = 64;
+        let (Some(tc), Some(terrain)) = (
+            &self.textures,
+            self.staging.iter().find(|t| t.entity == Some(entity)),
+        ) else {
+            return from;
+        };
+        let Some((_, height)) = tc.get_dimensions(&terrain.names.splat) else {
+            return from;
+        };
+        let start = web_time::Instant::now();
+        let mut next = from;
+        while next < height {
+            if let Err(e) = tc.write_rgba_rows(queue, &terrain.names.splat, next, ROWS, rgba) {
+                tracing::warn!("terrain splat map: {e}");
+                return height;
+            }
+            next = (next + ROWS).min(height);
+            if budget_ms.is_some_and(|b| start.elapsed().as_secs_f64() * 1000.0 >= b) {
+                break;
+            }
+        }
+        next
     }
 
     /// The first terrain, made if there is none, the rest forgotten: what
@@ -181,6 +404,7 @@ impl TerrainFeature {
         self.terrains.truncate(1);
         if self.terrains.is_empty() {
             self.terrains.push(TerrainRenderer::default());
+            self.named = self.named.max(1);
         }
         &mut self.terrains[0]
     }
@@ -330,13 +554,16 @@ impl TerrainFeature {
     /// next bind).
     pub fn clear(&mut self) {
         if let Some(tc) = &mut self.textures {
-            for terrain in &self.terrains {
+            for terrain in self.terrains.iter().chain(&self.staging) {
                 for name in terrain.names.all() {
                     tc.remove_texture(name);
                 }
             }
+            self.kept.forget(tc);
         }
         self.terrains.clear();
+        self.staging.clear();
+        self.named = 0;
         self.lod_distance = 0.0;
     }
 

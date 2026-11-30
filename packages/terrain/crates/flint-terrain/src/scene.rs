@@ -68,9 +68,7 @@ impl LoadedTerrain {
 
 /// The ground of every terrain loaded, `None` for none.
 pub fn ground_of(loaded: &[LoadedTerrain]) -> Option<SceneGround> {
-    (!loaded.is_empty()).then(|| SceneGround {
-        tiles: loaded.iter().map(LoadedTerrain::ground).collect(),
-    })
+    SceneGround::new(loaded.iter().map(LoadedTerrain::ground))
 }
 
 /// The scene's terrains as [`bind_terrain`] finds them (every `terrain`
@@ -78,16 +76,28 @@ pub fn ground_of(loaded: &[LoadedTerrain]) -> Option<SceneGround> {
 /// cuts), made but not uploaded: each one's entity, name and what it is
 /// made of, in the world's order, and whether it is a far ring (#1890).
 /// Each one that doesn't make is warned and passed over, as the bind does.
+/// A terrain that streams (#1889: its `load_radius`) is made only when
+/// `focus` (where the host's camera stands) is within that of it, or when
+/// the host doesn't say ([`streams_in_at`]); the subsystem brings in the
+/// rest as the camera nears them.
 fn scene_terrains(
     world: &FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
 ) -> Vec<(EntityId, String, MadeTerrain, Option<FarRing>)> {
     let mut made = Vec::new();
     for entity in world.all_entities() {
         // Through the typed view (ADR 0115): a wrong type is reported once
         let view = world.view(entity.id, comp::TERRAIN);
         if !view.exists() {
+            continue;
+        }
+        if !streams_in_at(world, entity.id, project, scene_dir, focus) {
+            tracing::debug!(
+                "Terrain '{}': past its load radius, left to stream in",
+                entity.name
+            );
             continue;
         }
         let far = FarRing::of(&view);
@@ -97,6 +107,29 @@ fn scene_terrains(
         }
     }
     made
+}
+
+/// Whether `entity`'s terrain is made at the scene's bind (#1889): always,
+/// unless it streams and `focus` is past its load radius. One whose
+/// footprint doesn't read is made, so the bind says what is wrong with it.
+pub fn streams_in_at(
+    world: &FlintWorld,
+    entity: EntityId,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
+) -> bool {
+    let view = world.view(entity, comp::TERRAIN);
+    let (Some(radii), Some(focus)) = (crate::stream::Radii::of(&view), focus) else {
+        return true;
+    };
+    let position = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    match crate::source::footprint(&view, project, scene_dir, position) {
+        Ok(footprint) => radii.keeps(false, footprint.distance(focus[0], focus[2])),
+        Err(_) => true,
+    }
 }
 
 /// Where `made` stands for `entity`: its transform's position (a terrain is
@@ -119,10 +152,11 @@ pub fn read_ground(
     world: &mut FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
 ) -> Option<SceneGround> {
     flint_core::scope!("read_terrain_ground");
     let mut tiles = Vec::new();
-    for (entity, name, made, far) in scene_terrains(world, project, scene_dir) {
+    for (entity, name, made, far) in scene_terrains(world, project, scene_dir, focus) {
         // A far ring is nobody's ground (#1890)
         if far.is_some() {
             continue;
@@ -147,7 +181,7 @@ pub fn read_ground(
         });
         tiles.push(terrain.ground(entity, &name, &made.config, pos, splat));
     }
-    (!tiles.is_empty()).then_some(SceneGround { tiles })
+    SceneGround::new(tiles)
 }
 
 /// A terrain's `[[scatter]]` placed and spawned as its children
@@ -196,7 +230,8 @@ pub fn scatter(
 /// terrain that names its recipe (`spec`, #1697) is baked from it; a tile
 /// (#1888) is cut from its range's bake. Their grass grows on the ground
 /// [`ground_of`] makes of them (the grass package's, #1742). Empty in a
-/// scene with none.
+/// scene with none. A terrain that streams is built only near `focus`
+/// (#1889, [`streams_in_at`]).
 ///
 /// A far ring (`far = true`, #1890) is built after the rest, around them
 /// ([`build_far`]), and isn't in what this returns: it is drawn, and is
@@ -207,12 +242,14 @@ pub fn bind_terrain(
     queue: &wgpu::Queue,
     world: &mut FlintWorld,
     _bound: &mut BoundScene,
+    focus: Option<[f32; 3]>,
 ) -> Vec<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let mut loaded = Vec::new();
     let mut rings = Vec::new();
-    for (entity, name, made, far) in scene_terrains(world, &scope.project, &scope.scene_dir) {
+    for (entity, name, made, far) in scene_terrains(world, &scope.project, &scope.scene_dir, focus)
+    {
         if let Some(far) = far {
             rings.push((entity, name, made, far));
             continue;
@@ -330,7 +367,7 @@ pub fn build_far(
 }
 
 /// The splat map as the feature takes it: none, a file, or pixels.
-fn splat_arg(splat: &SplatMap) -> TerrainSplat<'_> {
+pub(crate) fn splat_arg(splat: &SplatMap) -> TerrainSplat<'_> {
     match splat {
         SplatMap::None => TerrainSplat::None,
         SplatMap::File(name) => TerrainSplat::File(name),

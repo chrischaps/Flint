@@ -880,7 +880,7 @@ impl GameCore {
                     ground
                         .tiles
                         .iter()
-                        .map(super::scene_loading::terrain_surface),
+                        .map(|t| super::scene_loading::terrain_surface(t)),
                 );
                 self.resources.insert(ground);
             }

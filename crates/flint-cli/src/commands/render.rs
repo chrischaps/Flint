@@ -749,6 +749,7 @@ fn bind_capture_scene(
     scene_file: &flint_scene::SceneFile,
     binding: &flint_render::SceneBinding,
     packages: Option<&flint_core::package::InUse>,
+    focus: [f32; 3],
 ) -> Option<flint_package::bind::SceneGround> {
     let binding = binding
         .clone()
@@ -767,6 +768,9 @@ fn bind_capture_scene(
             },
             world,
             bound: &mut bound,
+            // The capture's camera (#1889): every streamed tile it needs
+            // before the first frame
+            focus: Some(focus),
         },
     );
     if let Some(terrain) = &terrain {

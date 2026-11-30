@@ -85,6 +85,9 @@ impl Package for PhysicsPackage {
 fn put(resources: &mut Resources) {
     resources.insert(PhysicsSystem::new());
     resources.insert(Colliders::default());
+    // A grid's heightfield made where its grid is made (#1889: a streamed
+    // terrain tile's worker thread), not on the frame
+    resources.insert(flint_package::surfaces::ShapeMaker(subsystem::grid_shape));
 }
 
 /// What a scene with bodies hears when the project's `[packages]` leaves

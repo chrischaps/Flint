@@ -1,0 +1,682 @@
+//! A range's tiles streamed in and out as the camera moves (#1889).
+//!
+//! The subsystem keeps a [`Streamer`] for the scene's terrains that say
+//! `load_radius` (the bind built the ones near the camera, and left the
+//! rest). Each frame, at `Stage::PreScripts`, with the camera where the
+//! last frame left it:
+//!
+//! 1. **Decide**: a tile within its load radius of the camera that isn't
+//!    in is wanted; one past its unload radius goes ([`Radii::keeps`]).
+//! 2. **Bake**: the nearest wanted tile's work ([`TileWork`]: the recipe
+//!    baked or the cache's answer, the tile cut, its chunks, their levels,
+//!    its ground and its scatter placed) runs on a thread of its own, one
+//!    tile at a time, so two tiles never bake one range twice. On the web,
+//!    where threads aren't assumed, it runs a slice a frame here.
+//! 3. **Arrive**: its ground first (the `SceneGround` tile, its
+//!    heightfield through the kernel's `Surfaces`, the `terrain` module's
+//!    heights), then its chunks staged into the renderer a share a frame
+//!    and drawn from the frame the last is up (`TerrainFeature::commit`),
+//!    then its trees spawned a share a frame, whose bodies physics makes at
+//!    its next sync.
+//! 4. **Leave**: its chunks and maps out of the renderer, its ground and
+//!    heightfield gone, its trees despawned a share a frame (their bodies
+//!    named in `Surfaces::gone`).
+//!
+//! Steps 2 to 4 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
+//! budget: the tile the camera stands on, which is finished in the frame
+//! it is needed (a cold start, a cut to another valley: a hitch once,
+//! never ground missing underfoot), and a host that must be the same every
+//! run, a capture or a stepped clock (`flint playtest`, `--frame-step`),
+//! where every tile is baked, uploaded and spawned in the frame it is
+//! decided, so a run is the same bytes twice.
+
+use crate::player::TerrainGround;
+use crate::render::{TerrainFeature, TerrainSplat};
+use crate::stream::{Footprint, Radii, TileBake, TileOrder, TileWork};
+use flint_core::components as comp;
+use flint_core::{EntityId, Transform, Vec3};
+use flint_package::bind::SceneGround;
+use flint_package::surfaces::{ShapeMaker, SurfaceGrid, Surfaces};
+use flint_package::{SceneCtx, StageCtx};
+use std::path::{Path, PathBuf};
+
+/// Milliseconds a frame streaming may spend on the main thread: uploads,
+/// spawns and despawns. A tile of 1,024 chunks comes up in a few dozen
+/// frames, well inside the time a camera takes to cross the band between
+/// its load and its unload radius.
+pub const FRAME_BUDGET_MS: f64 = 0.5;
+
+/// Trees spawned a frame while a tile comes in: a 1,500-tree tile in about
+/// 24 frames. What they cost is mostly the next frame's (the renderer's
+/// first look at each entity, physics' new bodies), which the budget's
+/// clock doesn't see.
+pub const TREES_PER_FRAME: usize = 64;
+
+/// A tile streams this way: where it lies, how near it must be, and where
+/// it is in coming and going.
+struct Streamed {
+    entity: EntityId,
+    name: String,
+    radii: Radii,
+    footprint: Footprint,
+    state: State,
+}
+
+enum State {
+    /// Not in, and not wanted.
+    Out,
+    /// Within its load radius, waiting for the one worker.
+    Wanted,
+    Baking(Job),
+    Arriving(Box<Arrival>),
+    /// Drawn, stood on, and its trees spawned.
+    In {
+        trees: Vec<EntityId>,
+    },
+    /// Its work failed (said once): nothing of it is in, and it isn't
+    /// tried again until it leaves and is wanted again.
+    Failed,
+}
+
+impl State {
+    /// Whether it counts as in for the radii: anything but out, and
+    /// wanted only while it waits.
+    fn resident(&self) -> bool {
+        !matches!(self, State::Out | State::Wanted)
+    }
+}
+
+/// A tile made, and its heightfield's grid for physics: made beside it
+/// on the worker, a copy of its heights the frame never makes.
+type Made = Result<(TileBake, SurfaceGrid), String>;
+
+/// A tile's work with its grid, and the grid's collider shape when
+/// physics lent its `ShapeMaker`.
+fn made(order: TileOrder, shaper: Option<ShapeMaker>) -> Made {
+    TileWork::run(order).map(|bake| with_grid(bake, shaper))
+}
+
+fn with_grid(bake: TileBake, shaper: Option<ShapeMaker>) -> (TileBake, SurfaceGrid) {
+    let mut grid = SurfaceGrid::of_ground(&bake.ground);
+    grid.shape = shaper.and_then(|make| (make.0)(&grid));
+    (bake, grid)
+}
+
+enum Job {
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread(std::thread::JoinHandle<Made>),
+    /// On the web (or with no thread to be had): the work a slice a frame.
+    Slices(Box<TileWork>, Option<ShapeMaker>),
+}
+
+impl Job {
+    /// Its tile, waiting for it to be done.
+    fn finish(self) -> Made {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Job::Thread(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err("the tile's work panicked".into())),
+            Job::Slices(mut work, shaper) => loop {
+                if let Some(done) = work.step(None) {
+                    return done.map(|bake| with_grid(bake, shaper));
+                }
+            },
+        }
+    }
+}
+
+/// A tile on its way in: its ground is in, its chunks and trees come.
+struct Arrival {
+    bake: TileBake,
+    /// Its material made and its splat and chunks being staged into the
+    /// renderer, the splat's rows first.
+    staged: bool,
+    next_row: u32,
+    next_chunk: usize,
+    /// Drawn (or there is no renderer to draw it).
+    committed: bool,
+    next_tree: usize,
+    trees: Vec<EntityId>,
+}
+
+/// The scene's streamed terrains, and the trees of those that left, still
+/// to despawn.
+pub struct Streamer {
+    tiles: Vec<Streamed>,
+    /// Everything in the frame it is decided: a capture.
+    lockstep: bool,
+    scene_dir: PathBuf,
+    leaving: Vec<EntityId>,
+    /// Where what a tile no longer needs is freed.
+    retire: Retire,
+}
+
+impl Streamer {
+    /// The scene's terrains that stream (their `load_radius`), each in or
+    /// out as the bind left it: in when it is a tile of the ground the host
+    /// kept. `None` for a scene with none.
+    pub fn of(ctx: &SceneCtx) -> Option<Self> {
+        let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
+        let ground = ctx.resources.get::<SceneGround>();
+        let mut tiles = Vec::new();
+        for entity in ctx.world.all_entities() {
+            let view = ctx.world.view(entity.id, comp::TERRAIN);
+            let Some(radii) = view.exists().then(|| Radii::of(&view)).flatten() else {
+                continue;
+            };
+            let position = ctx
+                .world
+                .view(entity.id, comp::TRANSFORM)
+                .vec3("position", [0.0; 3]);
+            let footprint = match crate::source::footprint(&view, ctx.project, scene_dir, position)
+            {
+                Ok(footprint) => footprint,
+                // Said by the bind, which made it to say so
+                Err(_) => continue,
+            };
+            let state = if ground.is_some_and(|g| g.tile_of(entity.id).is_some()) {
+                State::In {
+                    trees: crate::scatter::scattered_children(ctx.world, entity.id, &entity.name),
+                }
+            } else {
+                State::Out
+            };
+            tiles.push(Streamed {
+                entity: entity.id,
+                name: entity.name.clone(),
+                radii,
+                footprint,
+                state,
+            });
+        }
+        (!tiles.is_empty()).then(|| Self {
+            tiles,
+            lockstep: ctx.capture.is_some(),
+            scene_dir: scene_dir.to_path_buf(),
+            leaving: Vec::new(),
+            retire: Retire::new(),
+        })
+    }
+
+    /// The tiles in now, by entity: what a test reads.
+    pub fn resident(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.tiles
+            .iter()
+            .filter(|t| matches!(t.state, State::In { .. }))
+            .map(|t| t.entity)
+    }
+
+    /// One frame's streaming, with the camera where the last frame left it.
+    pub fn frame(&mut self, ctx: &mut StageCtx) {
+        let start = web_time::Instant::now();
+        let lockstep = self.lockstep || ctx.clock.frame_step.is_some();
+        let budget = |start: &web_time::Instant| {
+            (!lockstep).then(|| (FRAME_BUDGET_MS - elapsed_ms(start)).max(0.0))
+        };
+        let eye = ctx.camera.position;
+        let mut ground_moved = false;
+
+        // 1. What comes and what goes: one tile a frame goes (a going tile
+        // can wait; two at once, a column's north and south tiles, were
+        // twice the frame's share and physics removing two heightfields)
+        let mut left = false;
+        for i in 0..self.tiles.len() {
+            let tile = &mut self.tiles[i];
+            let distance = tile.footprint.distance(eye.x, eye.z);
+            let present = !matches!(tile.state, State::Out);
+            match (present, tile.radii.keeps(tile.state.resident(), distance)) {
+                (false, true) => tile.state = State::Wanted,
+                (true, false) if lockstep || !left || !tile.state.resident() => {
+                    left |= tile.state.resident();
+                    ground_moved |= self.leave(i, ctx);
+                }
+                _ => {}
+            }
+        }
+
+        // 2. The work: the nearest wanted tile to the one worker, the one
+        // underfoot now, or every one now in a lockstep host
+        let mut working = self
+            .tiles
+            .iter()
+            .any(|t| matches!(t.state, State::Baking(_)));
+        let mut wanted: Vec<usize> = (0..self.tiles.len())
+            .filter(|&i| matches!(self.tiles[i].state, State::Wanted))
+            .collect();
+        wanted.sort_by(|&a, &b| {
+            let d = |i: usize| self.tiles[i].footprint.distance(eye.x, eye.z);
+            d(a).total_cmp(&d(b))
+        });
+        let underfoot = |t: &Streamed| t.footprint.holds(eye.x, eye.z);
+        // Tiles whose ground came in this frame: their upload waits for the
+        // next, unless they can't wait
+        let mut fresh = Vec::new();
+        for i in wanted {
+            let shaper = ctx.resources.get::<ShapeMaker>().copied();
+            if lockstep || underfoot(&self.tiles[i]) {
+                let done = made(self.order(i, ctx), shaper);
+                ground_moved |= self.baked(i, done, ctx);
+                fresh.push(i);
+            } else if !working {
+                let order = self.order(i, ctx);
+                self.tiles[i].state = State::Baking(start_job(order, shaper));
+                working = true;
+            }
+        }
+
+        // 3. Work that finished (or the web's slice), and arrivals
+        let mut arrived = false;
+        for i in 0..self.tiles.len() {
+            let urgent = lockstep || underfoot(&self.tiles[i]);
+            let mut done = None;
+            let finished = match &mut self.tiles[i].state {
+                State::Baking(_) if urgent => true,
+                #[cfg(not(target_arch = "wasm32"))]
+                State::Baking(Job::Thread(handle)) => handle.is_finished(),
+                State::Baking(Job::Slices(work, shaper)) => {
+                    let shaper = *shaper;
+                    done = work
+                        .step(budget(&start))
+                        .map(|d| d.map(|bake| with_grid(bake, shaper)));
+                    false
+                }
+                _ => false,
+            };
+            if finished {
+                if let State::Baking(job) = std::mem::replace(&mut self.tiles[i].state, State::Out)
+                {
+                    done = Some(job.finish());
+                }
+            }
+            if let Some(done) = done {
+                ground_moved |= self.baked(i, done, ctx);
+                fresh.push(i);
+            }
+            if matches!(self.tiles[i].state, State::Arriving(_)) {
+                let budget = if urgent { None } else { budget(&start) };
+                if urgent || (!arrived && budget != Some(0.0) && !fresh.contains(&i)) {
+                    self.arrive(i, budget, ctx);
+                    // One tile's upload a frame: two shared the budget
+                    // badly, each taking its first step whatever was left
+                    arrived = !urgent;
+                }
+            }
+        }
+
+        // 4. The trees of tiles that left
+        self.despawn(budget(&start), ctx);
+
+        if ground_moved {
+            let ground = ctx.resources.get::<SceneGround>();
+            ctx.script.set_module_state(TerrainGround::of(ground));
+        }
+    }
+
+    /// What tile `i`'s work is handed: its component as it is now.
+    fn order(&self, i: usize, ctx: &StageCtx) -> TileOrder {
+        let tile = &self.tiles[i];
+        TileOrder {
+            entity: tile.entity,
+            name: tile.name.clone(),
+            component: ctx
+                .world
+                .get_component(tile.entity, comp::TERRAIN)
+                .cloned()
+                .unwrap_or_else(|| toml::Value::Table(Default::default())),
+            position: ctx
+                .world
+                .view(tile.entity, comp::TRANSFORM)
+                .vec3("position", [0.0; 3]),
+            project: ctx.project.clone(),
+            scene_dir: self.scene_dir.clone(),
+        }
+    }
+
+    /// Tile `i`'s work came back: its ground in at once, the rest to come
+    /// (or said, when it failed). Whether the ground moved.
+    fn baked(&mut self, i: usize, done: Made, ctx: &mut StageCtx) -> bool {
+        flint_core::scope!("terrain::stream::ground");
+        let tile = &mut self.tiles[i];
+        let (bake, grid) = match done {
+            Ok(made) => made,
+            Err(e) => {
+                tracing::warn!("Terrain '{}': {e}; it doesn't stream in", tile.name);
+                tile.state = State::Failed;
+                return false;
+            }
+        };
+        let surfaces = ctx.resources.get_or_insert_with(Surfaces::default);
+        surfaces.grids.retain(|g| g.entity != grid.entity);
+        surfaces.grids.push(grid);
+        match ctx.resources.get_mut::<SceneGround>() {
+            Some(ground) => ground.put(bake.ground.clone()),
+            None => {
+                ctx.resources.insert(SceneGround {
+                    tiles: vec![bake.ground.clone()],
+                });
+            }
+        }
+        tile.state = State::Arriving(Box::new(Arrival {
+            bake,
+            staged: false,
+            next_row: 0,
+            next_chunk: 0,
+            committed: false,
+            next_tree: 0,
+            trees: Vec::new(),
+        }));
+        true
+    }
+
+    /// Tile `i`'s arrival, within `budget_ms` (`None`: all of it): its
+    /// chunks into the renderer, then its trees.
+    fn arrive(&mut self, i: usize, budget_ms: Option<f64>, ctx: &mut StageCtx) {
+        let start = web_time::Instant::now();
+        let left = |start: &web_time::Instant| budget_ms.map(|b| (b - elapsed_ms(start)).max(0.0));
+        // A despawn still owed under this tile's names goes first, so its
+        // trees come back under them
+        if !self.leaving.is_empty() {
+            self.despawn(None, ctx);
+        }
+        let tile = &mut self.tiles[i];
+        let State::Arriving(arrival) = &mut tile.state else {
+            return;
+        };
+        if !arrival.committed {
+            arrival.committed = upload(arrival, left(&start), ctx, &self.retire);
+            if arrival.committed {
+                let bake = &arrival.bake;
+                let from = bake
+                    .made
+                    .recipe
+                    .as_ref()
+                    .map(|r| format!(" from {}", r.words()))
+                    .unwrap_or_default();
+                tracing::info!(
+                    "Terrain '{}' streamed in{from}: {} chunks, made in {:.0} ms",
+                    tile.name,
+                    bake.terrain.chunks.len(),
+                    bake.ms
+                );
+            }
+        }
+        if !arrival.committed {
+            return;
+        }
+        if let Some((scattered, models)) = &arrival.bake.scatter {
+            let spec = &arrival
+                .bake
+                .made
+                .recipe
+                .as_ref()
+                .expect("a scatter is a recipe's")
+                .source
+                .spec;
+            let placements = &scattered.placements;
+            flint_core::scope!("terrain::stream::trees");
+            while arrival.next_tree < placements.len() {
+                // A row of trees a frame: what the frame after pays for them
+                // (the renderer's first look at each, physics' new bodies)
+                // is past the budget's clock
+                let end = (arrival.next_tree + TREES_PER_FRAME).min(placements.len());
+                let spawned = crate::scatter::spawn(
+                    ctx.world,
+                    tile.entity,
+                    &tile.name,
+                    spec,
+                    &placements[arrival.next_tree..end],
+                    models,
+                );
+                arrival.trees.extend(spawned.ids);
+                arrival.next_tree = end;
+                if budget_ms.is_some() && arrival.next_tree < placements.len() {
+                    return;
+                }
+            }
+        }
+        let trees = std::mem::take(&mut arrival.trees);
+        let State::Arriving(arrival) = std::mem::replace(&mut tile.state, State::In { trees })
+        else {
+            unreachable!("arriving above");
+        };
+        // Its chunks and levels went as they were uploaded; what is left is
+        // a few maps
+        self.retire.send(arrival);
+    }
+
+    /// Tile `i` goes: out of the renderer, off the ground, its trees to
+    /// despawn. Whether the ground moved.
+    fn leave(&mut self, i: usize, ctx: &mut StageCtx) -> bool {
+        flint_core::scope!("terrain::stream::leave");
+        let tile = &mut self.tiles[i];
+        let state = std::mem::replace(&mut tile.state, State::Out);
+        let trees = match state {
+            State::Out | State::Wanted | State::Failed => return false,
+            // A thread's work runs on and is dropped
+            State::Baking(_) => return false,
+            State::Arriving(mut arrival) => {
+                let trees = std::mem::take(&mut arrival.trees);
+                self.retire.send(arrival);
+                trees
+            }
+            State::In { trees } => trees,
+        };
+        if let Some(feature) = ctx
+            .renderer
+            .as_deref_mut()
+            .and_then(|r| r.feature_mut::<TerrainFeature>())
+        {
+            feature.remove(tile.entity);
+        }
+        let empty = match ctx.resources.get_mut::<SceneGround>() {
+            Some(ground) => {
+                if let Some(gone) = ground.take(tile.entity) {
+                    self.retire.send(Box::new(gone));
+                }
+                ground.tiles.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            ctx.resources.remove::<SceneGround>();
+        }
+        let surfaces = ctx.resources.get_or_insert_with(Surfaces::default);
+        surfaces.grids.retain(|g| g.entity != tile.entity);
+        surfaces.gone.push(tile.entity);
+        self.leaving.extend(trees);
+        tracing::info!("Terrain '{}' streamed out", tile.name);
+        true
+    }
+
+    /// The trees of tiles that left despawned, within `budget_ms` (`None`:
+    /// all), their bodies named for physics to remove.
+    fn despawn(&mut self, budget_ms: Option<f64>, ctx: &mut StageCtx) {
+        if self.leaving.is_empty() {
+            return;
+        }
+        flint_core::scope!("terrain::stream::despawn");
+        let start = web_time::Instant::now();
+        let mut gone = Vec::new();
+        let mut taken = 0;
+        // A row a frame, and never past the budget: physics removes their
+        // bodies on the same frame
+        while let Some(id) = self.leaving.pop() {
+            gone.extend(ctx.world.despawn(id).unwrap_or_default());
+            taken += 1;
+            let full =
+                taken >= TREES_PER_FRAME || elapsed_ms(&start) >= budget_ms.unwrap_or(f64::MAX);
+            if budget_ms.is_some() && full {
+                break;
+            }
+        }
+        ctx.resources
+            .get_or_insert_with(Surfaces::default)
+            .gone
+            .extend(gone);
+    }
+}
+
+/// `arrival`'s chunks staged into the renderer within `budget_ms` and
+/// committed once all are up. Whether it is drawn now (with no renderer,
+/// at once: nothing draws it).
+fn upload(
+    arrival: &mut Arrival,
+    budget_ms: Option<f64>,
+    ctx: &mut StageCtx,
+    retire: &Retire,
+) -> bool {
+    flint_core::scope!("terrain::stream::upload");
+    let start = web_time::Instant::now();
+    let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) else {
+        return true;
+    };
+    let scope = renderer.asset_scope();
+    let Some(feature) = renderer.feature_mut::<TerrainFeature>() else {
+        return true;
+    };
+    let bake = &arrival.bake;
+    let entity = bake.entity;
+    let config = &bake.made.config;
+    if !arrival.staged {
+        let beside = bake.terrain.range.as_ref().map_or(0, |r| r.neighbours());
+        // A window cut from the range's map goes up a slice of rows a frame
+        let splat = match crate::scene::splat_arg(&bake.made.splat) {
+            TerrainSplat::Pixels { width, height, .. } => TerrainSplat::Reserved { width, height },
+            other => other,
+        };
+        flint_core::scope!("terrain::stream::stage");
+        arrival.staged = feature.stage(
+            device,
+            queue,
+            &scope,
+            entity,
+            &bake.terrain.chunks,
+            beside,
+            config.lod_distance,
+            config.texture_tile,
+            config.metallic,
+            config.roughness,
+            splat,
+            &config.layer_textures,
+            &config.layer_surfaces,
+            &scope.scene_dir,
+        );
+        if !arrival.staged {
+            // No pipelines yet: the next frame
+            return false;
+        }
+    }
+    let spent = |start: &web_time::Instant| budget_ms.is_some_and(|b| elapsed_ms(start) >= b);
+    let left = |start: &web_time::Instant| budget_ms.map(|b| (b - elapsed_ms(start)).max(0.0));
+    if let TerrainSplat::Pixels { rgba, height, .. } = crate::scene::splat_arg(&bake.made.splat) {
+        if arrival.next_row < height {
+            if spent(&start) {
+                return false;
+            }
+            flint_core::scope!("terrain::stream::splat");
+            arrival.next_row =
+                feature.stage_splat(queue, entity, rgba, arrival.next_row, left(&start));
+            if arrival.next_row < height {
+                return false;
+            }
+        }
+    }
+    let p = bake.position;
+    let transform = Transform {
+        position: Vec3::new(p[0], p[1], p[2]),
+        ..Default::default()
+    };
+    let count = bake.terrain.chunks.len();
+    if arrival.next_chunk < count && spent(&start) {
+        return false;
+    }
+    flint_core::scope!("terrain::stream::chunks");
+    let from = arrival.next_chunk;
+    // Each chunk retired once it is up, freed off the frame and slowly
+    let bake = &mut arrival.bake;
+    arrival.next_chunk = feature.stage_chunks(
+        device,
+        entity,
+        &mut bake.terrain.chunks,
+        bake.levels.as_deref_mut(),
+        &transform,
+        from,
+        left(&start),
+        &mut |chunk, levels| retire.send(Box::new((chunk, levels))),
+    );
+    arrival.next_chunk >= count && feature.commit(entity)
+}
+
+/// The work of `order` begun where no frame waits on it: a thread, or on
+/// the web the frames' slices.
+fn start_job(order: TileOrder, shaper: Option<ShapeMaker>) -> Job {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let name = format!("terrain tile {}", order.name);
+        let here = order.clone();
+        match std::thread::Builder::new()
+            .name(name)
+            .spawn(move || made(order, shaper))
+        {
+            Ok(handle) => Job::Thread(handle),
+            // No thread to be had: the frames' slices, as on the web
+            Err(_) => Job::Slices(Box::new(TileWork::new(here)), shaper),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Job::Slices(Box::new(TileWork::new(order)), shaper)
+    }
+}
+
+/// What a tile no longer needs, freed off the frame and slowly (#1889): a
+/// streamed tile's chunks once they are up, the rest of its bake once it
+/// is in, the ground of one that left. Freed on the frame, a chunk's few
+/// blocks now and then cost 2 ms, and a whole bake at once (on any thread)
+/// 16-20 ms: Windows hands a free block back to the system, which stalls
+/// every thread. A thread of its own frees one thing a millisecond. On the
+/// web, where threads aren't assumed, `send` frees at once.
+pub(super) struct Retire {
+    #[cfg(not(target_arch = "wasm32"))]
+    to: Option<std::sync::mpsc::Sender<Box<dyn Send>>>,
+}
+
+impl Retire {
+    fn new() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (to, from) = std::sync::mpsc::channel::<Box<dyn Send>>();
+            let started = std::thread::Builder::new()
+                .name("terrain retire".into())
+                .spawn(move || {
+                    // Ends when the streamer (and its sender) goes
+                    while let Ok(what) = from.recv() {
+                        drop(what);
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                })
+                .is_ok();
+            Self {
+                to: started.then_some(to),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        Self {}
+    }
+
+    /// `what` to be freed: off the frame, or here when there is no thread.
+    fn send(&self, what: Box<dyn Send>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(to) = &self.to {
+            // A closed channel hands it back, freed here
+            let _ = to.send(what);
+            return;
+        }
+        drop(what);
+    }
+}
+
+fn elapsed_ms(start: &web_time::Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}

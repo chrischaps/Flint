@@ -391,6 +391,8 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `height_scale` | f32 | 50.0 | Maximum height in world units |
 | `chunk_resolution` | i32 | 64 | Vertices per chunk edge (higher = more detail) |
 | `lod_distance` | f32 | 0.0 | Metres within which a chunk draws every vertex; coarser past it ([Distance LOD](#distance-lod)). 0 draws every chunk whole |
+| `load_radius` | f32 | 0.0 | Metres from the camera within which a streamed terrain is in ([Tiles That Stream](#tiles-that-stream)). 0 keeps it in always |
+| `unload_radius` | f32 | 1.25 x `load_radius` | Metres past which a streamed terrain goes; never less than `load_radius` |
 | `texture_tile` | f32 | 16.0 | Texture tiling factor per 100 world units |
 | `splat_map` | string | the bake's | Path to RGBA splat map PNG |
 | `layer0_texture` | string | none | Layer 0 texture (splat R channel) |
@@ -717,7 +719,39 @@ A tile stands where its entity's transform puts the range's corner, plus its col
 
 **The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
 
-**Not yet:** tiles stream in and out by distance (Flint#1889). Grass, one field a scene, grows on the first tile.
+**Not yet:** grass, one field a scene, grows on the first tile.
+
+## Tiles That Stream
+
+A range's tiles can't all be in memory at once: at 1 m texels a 2048 m tile is about 4.2 million heights, plus its splat map, its collider and its forest. A skier crossing into the next valley should find it already there, and the frame should never stall while it comes (Flint#1889).
+
+A tile streams when it says how near the camera must be:
+
+```toml
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]
+load_radius = 1200.0     # in while the camera is within 1200 m of the ground it covers
+# unload_radius = 1500.0 # out past this; 1.25 times load_radius when left out
+```
+
+The distance is to the nearest point of the ground the tile covers, measured flat. Between the two radii a tile stays as it is, so a camera that wanders along the edge doesn't load and drop it every frame.
+
+**What happens as the camera moves.** The scene's load builds only the streamed tiles near where the camera starts. As the camera nears another, its work goes to a thread of its own, one tile at a time: the recipe's bake (from the bake cache, which the first tile filled), the tile cut from it, its chunks and their levels of detail, its ground and what its scatter rules place. Its collider's shape is made there too. The frame then puts its ground in (the collider, `terrain_height` and the other `terrain_*` calls), and from the next frame uploads the rest in slices of half a millisecond: its splat map a band of rows at a time, its chunks one by one. It draws from the frame its last chunk is up, whole, and its trees come 64 a frame after it. A tile past its unload radius goes the same way, one a frame: out of the renderer, off the ground, its trees despawned 64 a frame. What a tile no longer needs is freed on a thread of its own, slowly, since freeing tens of megabytes at once stalls every thread. Its layer textures stay, so the next tile that uses them decodes no image.
+
+**Two things don't wait.** The tile the camera stands on is finished in the frame it is needed: a cut to another valley costs one long frame, never a fall through missing ground. And a host that must be the same every run loads each tile in the frame it decides to: `flint render` and `flint capture` load every tile their camera needs before the first frame, and `flint playtest` (or any player run on `--frame-step`) streams in lockstep with its clock, so two runs write the same report byte for byte. On the web, where threads aren't assumed, the work runs in slices on the main thread instead.
+
+```bash
+flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine tiles, a camera across three of them
+```
+
+![A 6 km range from above: only the middle tile and the four beside it are drawn, a cross, the corner tiles left out](../images/terrain-stream-above.jpg)
+
+*Flint's streaming bench (`tests/fixtures/scenes/terrain/stream_bench.scene.toml`): nine 2048 m tiles that each stream in within 1,200 m of the camera. From above the middle of the range the camera is 1,024 m from the four side tiles and 1,448 m from the corners, so `flint render` builds five of the nine. No seam shows between them.*
+
+**What it costs.** On the bench, a camera flown across the range at 40 m/s (release, a discrete laptop GPU, vsync off), the frame's own time spent streaming was under 0.2 ms in 99 frames of 100, and 4.9 ms at worst, over a pass with twelve tiles coming and going. The frame's median was 5.9 ms with streaming, against 16.6 ms with all nine tiles drawn at once.
+
+**Not yet:** a tile that isn't in yet draws nothing, so a load radius should reach past where the camera can see a gap. A [far ring](#a-far-ring) cuts its hole round the tiles the scene's load built, so it doesn't yet follow the tiles as they come and go (Flint#1945). Grass grows on the first tile the scene's load built.
 
 ## A Far Ring
 
@@ -798,7 +832,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **Every tile loaded at once** --- a range's tiles are all built at the scene's load; streaming them by distance is Flint#1889
+- **A tile not yet in draws nothing** --- a streamed tile is invisible until it is up, and a far ring's hole is cut round the tiles the scene's load built (Flint#1945)
 - **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with, and saving its recipe while the game runs doesn't rebake it
 - **One grass field a scene** --- of several terrains, grass grows on the first
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop

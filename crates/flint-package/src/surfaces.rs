@@ -43,7 +43,38 @@ pub struct SurfaceGrid {
     pub origin: [f32; 3],
     pub friction: f32,
     pub restitution: f32,
+    /// Its collider's shape, made already (#1889: a streamed tile's, on its
+    /// worker thread, by the [`ShapeMaker`] physics lends): the package
+    /// standing things on it takes it instead of making it on the frame.
+    /// `None`: it makes it itself.
+    pub shape: Option<MadeShape>,
 }
+
+/// A grid's collider shape made ahead of the frame (#1889): the physics
+/// package's own (its heightfield), held here without being read. Two are
+/// equal when they are the one shape.
+#[derive(Clone)]
+pub struct MadeShape(pub Arc<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for MadeShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MadeShape")
+    }
+}
+
+impl PartialEq for MadeShape {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// How a grid's shape is made, lent in the run's resources by the package
+/// that makes colliders of grids (physics), so a package that makes a grid
+/// off the frame thread (the terrain's streamed tiles, #1889) makes its
+/// shape there too: building a heightfield of a million cells was 7 ms of
+/// a frame. A plain function, so it goes to any thread.
+#[derive(Clone, Copy)]
+pub struct ShapeMaker(pub fn(&SurfaceGrid) -> Option<MadeShape>);
 
 impl SurfaceGrid {
     /// The surface of a tile of the ground a scene binder made (the terrain
@@ -62,6 +93,7 @@ impl SurfaceGrid {
             origin: ground.origin,
             friction: 0.8,
             restitution: 0.1,
+            shape: None,
         }
     }
 }

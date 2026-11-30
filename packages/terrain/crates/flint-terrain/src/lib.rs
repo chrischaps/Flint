@@ -38,6 +38,7 @@ pub mod scene;
 pub mod source;
 pub mod spec;
 pub mod splatgen;
+pub mod stream;
 pub mod terrain;
 pub mod tile;
 
@@ -115,6 +116,8 @@ mod tests {
                 "roughness" => float(config.roughness),
                 k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
                 "lod_distance" => float(config.lod_distance),
+                // Read by `stream::Radii`, not the config (#1889)
+                "load_radius" => float(0.0),
                 // A far ring's (#1890), read by `far::FarRing::of`
                 "far" => Some(toml::Value::Boolean(false)),
                 "far_blend" => float(far::DEFAULT_BLEND),

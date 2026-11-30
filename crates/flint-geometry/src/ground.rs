@@ -162,8 +162,10 @@ impl GroundField {
 /// own copy.
 #[derive(Debug, Clone)]
 pub struct SceneGround {
-    /// Its terrains, in the order the scene names them; never empty.
-    pub tiles: Vec<GroundTile>,
+    /// Its terrains, in the order the scene names them (a streamed range,
+    /// #1889: in the order they came in); never empty. Each is shared, so a
+    /// copy of the ground (the `terrain` module's) costs no heights.
+    pub tiles: Vec<std::sync::Arc<GroundTile>>,
 }
 
 /// One terrain of a scene's ground: its heights, where it lies, and what
@@ -313,7 +315,37 @@ pub fn dominant(weights: &[f32; 4]) -> usize {
 impl SceneGround {
     /// A ground of one terrain.
     pub fn one(tile: GroundTile) -> Self {
-        Self { tiles: vec![tile] }
+        Self::of(std::iter::once(tile))
+    }
+
+    /// A ground of `tiles`, in their order: `None` for none.
+    pub fn new(tiles: impl IntoIterator<Item = GroundTile>) -> Option<Self> {
+        let ground = Self::of(tiles);
+        (!ground.tiles.is_empty()).then_some(ground)
+    }
+
+    fn of(tiles: impl IntoIterator<Item = GroundTile>) -> Self {
+        Self {
+            tiles: tiles.into_iter().map(std::sync::Arc::new).collect(),
+        }
+    }
+
+    /// `tile` in place of the one of its entity, else after the others
+    /// (#1889: a tile streamed in, or rebuilt).
+    pub fn put(&mut self, tile: impl Into<std::sync::Arc<GroundTile>>) {
+        let tile = tile.into();
+        match self.tiles.iter_mut().find(|t| t.entity == tile.entity) {
+            Some(old) => *old = tile,
+            None => self.tiles.push(tile),
+        }
+    }
+
+    /// The tile of `entity` taken out (#1889: streamed out), handed back
+    /// for the caller to free where it likes. A ground with none left is
+    /// the caller's to drop.
+    pub fn take(&mut self, entity: EntityId) -> Option<std::sync::Arc<GroundTile>> {
+        let at = self.tiles.iter().position(|t| t.entity == entity)?;
+        Some(self.tiles.remove(at))
     }
 
     /// Its first terrain: the scene's only one, unless it lays a range.
@@ -323,7 +355,7 @@ impl SceneGround {
 
     /// The tile of `entity`, if it is one.
     pub fn tile_of(&self, entity: EntityId) -> Option<&GroundTile> {
-        self.tiles.iter().find(|t| t.entity == entity)
+        self.tiles.iter().find(|t| t.entity == entity).map(|t| &**t)
     }
 
     /// The tile world (x, z) is on: the first whose map holds it (two that

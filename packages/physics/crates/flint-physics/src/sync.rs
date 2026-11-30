@@ -1971,37 +1971,40 @@ impl PhysicsSync {
         friction: f32,
         restitution: f32,
     ) {
-        let crate::StaticHeightfield {
-            columns,
-            rows,
-            ref heights,
-            width,
-            depth,
-            origin,
-        } = *field;
-        if columns < 2 || rows < 2 || heights.len() != columns * rows {
-            tracing::warn!(
-                "heightfield for entity {entity_id:?}: {columns} x {rows} samples \
-                 ({} heights) make no collider",
-                heights.len()
-            );
+        let Some(shape) = heightfield_shape(entity_id, field) else {
             return;
-        }
-        let matrix = na::DMatrix::from_fn(rows, columns, |i, j| heights[i * columns + j]);
-        let mut shape = rapier3d::parry::shape::HeightField::with_flags(
-            matrix,
-            vector![width, 1.0, depth],
-            rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES,
+        };
+        self.register_static_heightfield_shape(
+            entity_id,
+            physics,
+            shape,
+            [field.width, field.depth],
+            field.origin,
+            friction,
+            restitution,
         );
-        shape
-            .cells_statuses_mut()
-            .fill(rapier3d::parry::shape::HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+    }
 
+    /// [`register_static_heightfield`](Self::register_static_heightfield)
+    /// with its shape made already ([`heightfield_shape`], #1889: on a
+    /// streamed tile's worker), `size` its width and depth.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_static_heightfield_shape(
+        &mut self,
+        entity_id: EntityId,
+        physics: &mut PhysicsWorld,
+        shape: SharedShape,
+        size: [f32; 2],
+        origin: [f32; 3],
+        friction: f32,
+        restitution: f32,
+    ) {
+        let [width, depth] = size;
         let body_handle = physics.insert_rigid_body(RigidBodyBuilder::fixed().build());
         self.body_map.insert(entity_id, body_handle);
         // Parry centres a heightfield on its origin; the terrain's grid
         // starts at `origin`
-        let collider = ColliderBuilder::new(SharedShape::new(shape))
+        let collider = ColliderBuilder::new(shape)
             .translation(vector![
                 origin[0] + width * 0.5,
                 origin[1],
@@ -2412,6 +2415,42 @@ fn compute_bounds_center(bounds: &ComponentView) -> Option<[f32; 3]> {
         (min[1] + max[1]) / 2.0,
         (min[2] + max[2]) / 2.0,
     ])
+}
+
+/// A terrain's heightfield shape (#1219): every cell split as the chunk
+/// mesh is, its internal edges fixed. `None` (warned) for a grid that makes
+/// none. It needs no world, so a streamed tile's is made on its worker
+/// thread (#1889).
+pub fn heightfield_shape(
+    entity_id: EntityId,
+    field: &crate::StaticHeightfield,
+) -> Option<SharedShape> {
+    let crate::StaticHeightfield {
+        columns,
+        rows,
+        ref heights,
+        width,
+        depth,
+        origin: _,
+    } = *field;
+    if columns < 2 || rows < 2 || heights.len() != columns * rows {
+        tracing::warn!(
+            "heightfield for entity {entity_id:?}: {columns} x {rows} samples \
+                 ({} heights) make no collider",
+            heights.len()
+        );
+        return None;
+    }
+    let matrix = na::DMatrix::from_fn(rows, columns, |i, j| heights[i * columns + j]);
+    let mut shape = rapier3d::parry::shape::HeightField::with_flags(
+        matrix,
+        vector![width, 1.0, depth],
+        rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES,
+    );
+    shape
+        .cells_statuses_mut()
+        .fill(rapier3d::parry::shape::HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+    Some(SharedShape::new(shape))
 }
 
 #[cfg(test)]
