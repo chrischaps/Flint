@@ -46,6 +46,15 @@ pub const BUILTIN_PALETTES: &[&str] = &[
     "cga", "cga-warm", "cga16", "phosphor", "amber", "mono", "paper",
 ];
 
+/// The palettes a style's `palette` option offers (#322): the built-ins,
+/// then every palette the scene can see (`palettes/*.palette.toml`, by the
+/// project's search). The frame's (#1916, ADR 0143 decision 1): ASCII and
+/// the palette-style package both offer it, as their option's
+/// `discovered` list.
+pub fn palette_choices(scope: &crate::stylize::ChoiceScope<'_>) -> Vec<String> {
+    crate::stylize::choices_with(BUILTIN_PALETTES, scope.files(AssetKind::Palettes))
+}
+
 /// How a palette's ink is chosen for a colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]

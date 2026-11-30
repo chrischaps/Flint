@@ -37,6 +37,7 @@
     ["grass", "standard"],
     ["invert", "standard"],
     ["ocean", "standard"],
+    ["palette-style", "standard"],
     ["panels", "standard"],
     ["particles", "standard"],
     ["physics", "standard"],

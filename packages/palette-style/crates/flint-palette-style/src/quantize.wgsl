@@ -1,9 +1,10 @@
 // Palette quantize (#324): the finished picture in a palette's colours and
 // nothing else. No glyphs: each block of `block` pixels takes the average
 // of its pixels and is matched against the palette's table, ground
-// included. A nearest palette goes through the shared matcher
-// (src/palette.wgsl, concatenated before this file: `pal_pick` in OKLab,
-// as ASCII matches); a ladder is climbed here by the block's luminance.
+// included. A nearest palette goes through the frame's matcher (the
+// kernel's palette.wgsl, `prelude::PALETTE`, composed after this file:
+// `pal_pick` in OKLab, as ASCII matches); a ladder is climbed here by the
+// block's luminance. The palette-style package's own file (#1916).
 // The ordered dither is fixed to the block grid, so a still camera gives a
 // still pattern.
 

@@ -9,24 +9,48 @@
 //! pixel = 4         # block size in points: 1 = per pixel, more = chunky
 //! ```
 //!
-//! It reads the same [`Palette`](crate::palette::Palette) files the ASCII
-//! style does and picks with the same matcher, `pal_pick` in
-//! `palette.wgsl` ([`PALETTE_WGSL`](crate::palette::PALETTE_WGSL)), so a palette means one thing
+//! It reads the kernel's [`Palette`] files, the ones the ASCII style reads,
+//! and picks with the frame's matcher, `pal_pick` in the kernel's
+//! `palette.wgsl` ([`prelude::PALETTE`]), so a palette means one thing
 //! everywhere. One difference is deliberate: ASCII's glyph density carries
 //! a cell's brightness, so its ground is never an ink, but here there is
 //! nothing else to carry it, so the ground joins the inks
-//! ([`Palette::table`](crate::palette::Palette::table)): CGA's black, or
-//! paper's cream as the lightest rung.
+//! ([`Palette::table`]): CGA's black, or paper's cream as the lightest
+//! rung.
+//!
+//! A style in a package of its own (#1916, ADR 0143): its shader is the
+//! frame's public prelude, its own `quantize.wgsl` and the frame's matcher
+//! ([`Wgsl::compose`]), its chain place the index it had as a built-in
+//! ([`STYLE`]'s `default_order`), and it is registered on the Package API
+//! (`player::PACKAGE`), so the kernel names it nowhere.
 
-use crate::gpu_counts::CountedQueue;
-use super::kit;
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam,
-    StylePass, StyleStage,
-};
-use crate::palette::{oklab, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::CountedQueue;
+use flint_render::palette::{
+    oklab, palette_choices, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS,
+};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam, StylePass,
+    StyleStage,
+};
 use std::sync::{Arc, Mutex};
+
+/// The package's name, as its manifest's `[package] name`. The style
+/// keeps its own name, `palette`, so `[post_process.styles.palette]` and
+/// `--style palette:..` are what they were: the kernel keeps palettes, and
+/// a package called `palette` would read as its whole palette module (ADR
+/// 0143).
+pub const PACKAGE_NAME: &str = "palette-style";
+
+/// Its own WGSL: the quantize pass, between the prelude and the matcher.
+const OWN: Piece = Piece::own(PACKAGE_NAME, "quantize.wgsl", include_str!("quantize.wgsl"));
+
+/// Where it ran in the display chain as a built-in: registration index 4,
+/// after pencil (3) and before display bloom (5). A scene's `order` counts
+/// against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 4.0;
 
 /// The palette the style draws in when the scene names none.
 pub const DEFAULT_PALETTE: &str = "cga";
@@ -50,15 +74,17 @@ const PARAMS: &[StyleParam] = &[
 const OPTIONS: &[StyleOption] = &[
     // The scene's own palettes too, as ASCII offers them (#322)
     StyleOption::new("palette", DEFAULT_PALETTE, BUILTIN_PALETTES)
-        .discovered(super::ascii::palette_choices)
+        .discovered(palette_choices)
         .label("Palette")
         .help("A built-in, or palettes/<name>.palette.toml beside the scene"),
 ];
 
-pub(super) static STYLE: StyleDescriptor =
+/// The palette style.
+pub static STYLE: StyleDescriptor =
     StyleDescriptor::new("palette", "Palette", StyleStage::Display, create)
         .params(PARAMS)
-        .options(OPTIONS);
+        .options(OPTIONS)
+        .default_order(ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;
@@ -68,7 +94,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         pipeline: kit::fullscreen_pipeline(
             device,
             "Palette Pipeline",
-            &kit::shader(device, "Palette Shader", SHADER),
+            &kit::shader(device, "Palette Shader", shader()),
             &[&uniform_bgl, &input_bgl],
             d.format,
         ),
@@ -79,12 +105,13 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     })
 }
 
-/// The style's shader: its own code, then the shared matcher.
-pub const SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "palette.wgsl",
-    "../palette.wgsl"
-);
+/// The style's shader: the prelude's colour helpers, its own pass, then
+/// the frame's matcher, in the built-in's order
+/// (`wgsl!("prelude_core.wgsl", "palette.wgsl", "../palette.wgsl")`): the
+/// same code, its own file's header comment aside.
+pub fn shader() -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, OWN, prelude::PALETTE])
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -215,11 +242,28 @@ impl StylePass for PaletteStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::PALETTE_WGSL;
+    use flint_render::palette::PALETTE_WGSL;
 
+    /// The composed shader is the bytes the built-in's `wgsl!` made, named
+    /// so hot reload reads the package's own file from its folder, and its
+    /// uniforms match the Rust struct.
     #[test]
     fn the_shader_validates_and_its_uniforms_match_rust() {
-        let module = naga::front::wgsl::parse_str(SHADER.text).expect("palette shader parses");
+        let wgsl = shader();
+        let own = include_str!("quantize.wgsl");
+        assert_eq!(
+            wgsl.text,
+            format!("{}{own}{PALETTE_WGSL}", prelude::CORE.text)
+        );
+        assert_eq!(
+            wgsl.files,
+            [
+                "prelude_core.wgsl",
+                "palette-style:quantize.wgsl",
+                "../palette.wgsl"
+            ]
+        );
+        let module = naga::front::wgsl::parse_str(wgsl.text).expect("palette shader parses");
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::default(),
@@ -235,7 +279,26 @@ mod tests {
             module.types[u.ty].inner.size(module.to_ctx()) as usize,
             std::mem::size_of::<PaletteUniforms>()
         );
-        assert!(include_str!("palette.wgsl").contains(&format!("array<vec4<f32>, {TABLE_SLOTS}>")));
+        assert!(own.contains(&format!("array<vec4<f32>, {TABLE_SLOTS}>")));
+    }
+
+    /// The frame's matcher once and whole (ADR 0143 decision 1: that ASCII
+    /// and this style compile one matcher is the frame's test now, and each
+    /// shader that matches holds `PALETTE_WGSL` once).
+    #[test]
+    fn the_shader_holds_the_frames_matcher_once() {
+        assert_eq!(shader().text.matches(PALETTE_WGSL).count(), 1);
+        assert!(!include_str!("quantize.wgsl").contains("fn pal_pick"));
+    }
+
+    /// It keeps the chain place it had as a built-in, and the name its
+    /// scenes' tables use.
+    #[test]
+    fn it_keeps_its_name_and_its_place() {
+        assert_eq!(STYLE.name, "palette");
+        assert_eq!(STYLE.default_order, Some(4.0));
+        assert_eq!(STYLE.params.len(), 3);
+        assert_eq!(STYLE.options[0].name, "palette");
     }
 
     #[test]
@@ -254,13 +317,6 @@ mod tests {
         // Black quantizes to CGA's black ground, white to its white ink
         assert_eq!(cga.quantize([0.02; 3], 1.0, 0.0, [0, 0]), [0.0; 3]);
         assert_eq!(cga.quantize([1.0; 3], 1.0, 0.0, [0, 0]), [1.0; 3]);
-    }
-
-    #[test]
-    fn ascii_and_palette_compile_one_matcher() {
-        // Not a copy: both shaders hold the same file
-        assert!(SHADER.text.contains(PALETTE_WGSL));
-        assert!(super::super::ascii::GLYPH_SHADER.text.contains(PALETTE_WGSL));
     }
 
     #[test]

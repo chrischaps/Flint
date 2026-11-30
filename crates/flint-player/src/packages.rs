@@ -756,6 +756,7 @@ mod tests {
             "invert",
             // Its own package since #1739
             "ocean",
+            "palette-style",
             "panels",
             "particles",
             "physics",
@@ -793,6 +794,7 @@ mod tests {
             "grass",
             "invert",
             "ocean",
+            "palette-style",
             "panels",
             "particles",
             "physics",
@@ -818,6 +820,7 @@ mod tests {
             "grass",
             "invert",
             "ocean",
+            "palette-style",
             "panels",
             "particles",
             "physics",

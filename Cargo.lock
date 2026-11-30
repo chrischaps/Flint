@@ -2073,6 +2073,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-palette-style"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "naga",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-panels"
 version = "0.1.0"
 dependencies = [
@@ -2179,6 +2194,7 @@ dependencies = [
  "flint-music",
  "flint-ocean",
  "flint-package",
+ "flint-palette-style",
  "flint-panels",
  "flint-particles",
  "flint-physics",
