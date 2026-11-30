@@ -87,9 +87,9 @@ pub use player_app::web_pacing::coarse_pointer as web_coarse_pointer;
 #[cfg(target_arch = "wasm32")]
 pub use player_app::web_page::begin as web_begin;
 #[cfg(target_arch = "wasm32")]
-pub use player_app::web_startup::WEB_CANVAS_ID;
-#[cfg(target_arch = "wasm32")]
 pub use player_app::web_startup::when_first_frames_shown as web_when_first_frames_shown;
+#[cfg(target_arch = "wasm32")]
+pub use player_app::web_startup::WEB_CANVAS_ID;
 #[cfg(not(target_arch = "wasm32"))]
 pub use player_app::world_dump::WorldDump;
 pub use player_app::ProcGenMode;
