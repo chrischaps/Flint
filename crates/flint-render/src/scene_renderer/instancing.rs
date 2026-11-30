@@ -5,17 +5,20 @@
 //! had a draw an entity: a thousand trees were thousands of draws in the
 //! scene pass and as many again in each shadow view, and their recording
 //! and submission were most of the frame. Now, after each extraction,
-//! [`Instancing::group`] finds the opaque statics of a `model` that share
-//! a vertex buffer, an index buffer and a material bind group (the mesh
-//! cache and `SharedMaterial` already share them) and cull the same faces,
-//! and makes each set of [`MIN_BATCH`] or more a [`Batch`].
+//! [`Instancing::group`] finds the opaque statics (a `model`'s meshes and
+//! procedural `bounds` boxes) that share a vertex buffer, an index buffer
+//! and a material bind group (the mesh cache, the box cache and
+//! `SharedMaterial` already share them) and cull the same faces, and makes
+//! each set of [`MIN_BATCH`] or more a [`Batch`].
 //!
 //! A batch changes the order copies of different meshes draw in (all of a
 //! batch at its first), which only exactly equal depths can see: drawn copy
 //! by copy in list order through the instanced pipeline, the frame is the
-//! per-entity frame byte for byte. Procedural `bounds` boxes draw alone for
-//! that reason: blockout lies flush (a kerb on a road), and one pixel of a
-//! golden's kerb seam went the other way when they batched.
+//! per-entity frame byte for byte. A tie between faces of two batches is
+//! no promise (#1833): under a `Less` test it goes to whichever draws
+//! first, which was the extraction walk's order and is now the batches'
+//! (the same every run). Blockout lies flush (a kerb on a road): batching
+//! boxes moved one pixel of one golden's kerb seam, re-blessed.
 //!
 //! The items stay in the list, each answering every pass as itself: the
 //! style mask, the selection outline, the veils, the frame's description,
@@ -80,15 +83,16 @@ struct Key {
     double_sided: bool,
 }
 
-/// An item's key, when it may join a batch: an opaque static mesh of a
-/// `model` through the plain vertex stage. A procedural box (`DrawCall::
-/// model_mesh`), a woozy draw and a blended one draw as themselves.
+/// An item's key, when it may join a batch: an opaque, solid static mesh
+/// (a `model`'s, or a procedural `bounds` box, #1833) through the plain
+/// vertex stage. A wireframe box, a woozy draw and a blended one draw as
+/// themselves.
 fn key_of(item: &DrawItem) -> Option<Key> {
     if item.blend != Blend::Opaque || !matches!(item.vertex, VertexStage::Plain) {
         return None;
     }
     match &item.draw {
-        Draw::Static(d) if d.model_mesh && !d.is_wireframe => Some(Key {
+        Draw::Static(d) if !d.is_wireframe => Some(Key {
             vertex: Arc::as_ptr(&d.vertex_buffer) as usize,
             index: Arc::as_ptr(&d.index_buffer) as usize,
             index_count: d.index_count,

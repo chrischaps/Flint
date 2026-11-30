@@ -125,11 +125,6 @@ pub(super) struct DrawCall {
     /// Drawn with no face culled, in the scene and shadow passes: its
     /// material is glTF `doubleSided` (#623).
     double_sided: bool,
-    /// One of a `model`'s meshes (imported, made by a spec, or a runtime
-    /// mesh): what may join an instanced batch (#1824). A procedural box
-    /// draws alone: blockout boxes lie flush on each other (a kerb on a
-    /// road), and a batch would change which wins their depth ties.
-    model_mesh: bool,
 }
 
 /// A draw's level of detail in world space: the band of camera distances it
