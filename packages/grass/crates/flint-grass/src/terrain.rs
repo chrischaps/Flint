@@ -24,7 +24,7 @@ use flint_core::components as comp;
 use flint_core::project::Project;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_package::bind::{BindCtx, SceneGround};
+use flint_package::bind::{BindCtx, GroundTile, SceneGround};
 use flint_render::SceneRenderer;
 use flint_terrain::source::{spec_path, SpecSource};
 use std::path::Path;
@@ -69,8 +69,11 @@ fn base_of(
 }
 
 /// The ground grower: the terrain's grass on the ground its binder made,
-/// when it's on and no `grass_ground` holds the scene's grass.
+/// when it's on and no `grass_ground` holds the scene's grass. One grass
+/// field a scene (ADR 0089): of a scene's several terrains (#1888), the
+/// first's.
 pub fn grow(ctx: &mut BindCtx, ground: &SceneGround) {
+    let ground = ground.first();
     let renderer = &mut *ctx.gpu.renderer;
     let scope = renderer.asset_scope();
     if !ctx.world.view(ground.entity, comp::TERRAIN).exists() {
@@ -108,7 +111,7 @@ fn grow_on(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     grass: &GrassConfig,
-    ground: &SceneGround,
+    ground: &GroundTile,
 ) -> bool {
     let Some(splat) = &ground.splat else {
         tracing::warn!("Grass enabled but the terrain has no splat map");
@@ -169,7 +172,7 @@ pub(crate) struct LiveGrass {
 }
 
 /// Which ground this is, by where its heights are.
-fn ground_id(ground: &SceneGround) -> usize {
+fn ground_id(ground: &GroundTile) -> usize {
     ground.heightmap.heights().as_ptr() as usize
 }
 
@@ -182,6 +185,7 @@ impl LiveGrass {
         scene_dir: &Path,
         ground: Option<&SceneGround>,
     ) -> Option<Self> {
+        let ground = ground.map(SceneGround::first);
         let entity = match ground {
             Some(ground) => ground.entity,
             None => world.all_entities().into_iter().find_map(|e| {
@@ -224,7 +228,8 @@ impl LiveGrass {
             return;
         };
         // A rebake (#1697): the new recipe's grass, grown on the new ground
-        if let Some(ground) = ground.filter(|g| g.entity == self.entity) {
+        let ground = ground.and_then(|g| g.tile_of(self.entity));
+        if let Some(ground) = ground {
             if ground_id(ground) != self.ground_at {
                 self.ground_at = ground_id(ground);
                 self.base_grass = base_of(world, self.entity, project, scene_dir);
@@ -257,7 +262,7 @@ impl LiveGrass {
         } else if grass.enabled {
             // Turned on after a bind that grew none (#1698): on the ground
             // the host kept
-            if let Some(ground) = ground.filter(|g| g.entity == self.entity) {
+            if let Some(ground) = ground {
                 grow_on(feature, device, queue, &grass, ground);
             }
         }

@@ -1,0 +1,79 @@
+# A range in tiles (#1888): one recipe (`range.terrain.toml`, 4 km cut
+# 2 x 2) laid as four terrains that meet without a seam. Every tile names
+# the same transform, the range's first corner; each stands its column's
+# and its row's 2048 m from it, so the four meet at the world's origin.
+# The terrain package's goldens `terrain-range-above` and
+# `terrain-range-skier` look at that corner from the air and from a
+# skier's height.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/range.scene.toml --output range.png --no-grid
+
+[scene]
+name = "The Range"
+version = "1.0"
+description = "Four terrain tiles cut from one 4 km range, meeting at the origin (#1888)"
+
+# Over the corner where the four tiles meet, looking down across it
+[camera]
+position = [-700.0, 1500.0, 900.0]
+target = [0.0, 300.0, 0.0]
+fov = 50.0
+far = 9000.0
+
+[post_process]
+exposure = 0.9
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00005
+bloom_enabled = true
+bloom_intensity = 0.03
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+
+# Low from the side, so every ridge throws a shadow across a border
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.8, 0.35, 0.45]
+color = [1.0, 0.92, 0.80]
+intensity = 3.2
+
+[entities.range_sw]
+archetype = "terrain"
+[entities.range_sw.transform]
+position = [-2048, 0, -2048]
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]
+lod_distance = 160.0
+
+[entities.range_se]
+archetype = "terrain"
+[entities.range_se.transform]
+position = [-2048, 0, -2048]
+[entities.range_se.terrain]
+spec = "range.terrain.toml"
+tile = [1, 0]
+lod_distance = 160.0
+
+[entities.range_nw]
+archetype = "terrain"
+[entities.range_nw.transform]
+position = [-2048, 0, -2048]
+[entities.range_nw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 1]
+lod_distance = 160.0
+
+[entities.range_ne]
+archetype = "terrain"
+[entities.range_ne.transform]
+position = [-2048, 0, -2048]
+[entities.range_ne.terrain]
+spec = "range.terrain.toml"
+tile = [1, 1]
+lod_distance = 160.0

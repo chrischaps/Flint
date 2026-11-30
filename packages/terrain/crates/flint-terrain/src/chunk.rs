@@ -2,6 +2,7 @@
 
 use crate::heightmap::Heightmap;
 use crate::terrain::TerrainConfig;
+use flint_geometry::ground::RangeTile;
 
 /// The chunk's mesh data: plain data in flint-geometry, which the renderer
 /// takes as a slice without linking this crate (#1615).
@@ -20,6 +21,28 @@ pub fn generate_chunk(
     resolution: u32,
     chunks_x: u32,
     chunks_z: u32,
+) -> TerrainChunk {
+    generate_tile_chunk(
+        heightmap, config, col, row, resolution, chunks_x, chunks_z, None,
+    )
+}
+
+/// [`generate_chunk`] of a tile cut from a range (#1888), `range` its place
+/// there: its normals read the ring of its neighbours' samples past its
+/// edge ([`Heightmap::ringed_normal`]), so two tiles that share an edge
+/// shade it alike, and its uvs are its splat map's window of the range's,
+/// so the blend runs on across the seam. `None` is a terrain of its own,
+/// byte for byte the chunk it always was.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_tile_chunk(
+    heightmap: &Heightmap,
+    config: &TerrainConfig,
+    col: u32,
+    row: u32,
+    resolution: u32,
+    chunks_x: u32,
+    chunks_z: u32,
+    range: Option<&RangeTile>,
 ) -> TerrainChunk {
     let verts_per_edge = resolution + 1;
     let vert_count = (verts_per_edge * verts_per_edge) as usize;
@@ -41,8 +64,23 @@ pub fn generate_chunk(
             let world_z = v * config.depth;
             let height = heightmap.sample(u, v) * config.height_scale;
 
-            let normal =
-                heightmap.compute_normal(u, v, config.width, config.depth, config.height_scale);
+            let (normal, uv) = match range {
+                Some(range) => (
+                    heightmap.ringed_normal(
+                        &range.ring,
+                        u,
+                        v,
+                        config.width,
+                        config.depth,
+                        config.height_scale,
+                    ),
+                    range.splat_uv(u, v).into(),
+                ),
+                None => (
+                    heightmap.compute_normal(u, v, config.width, config.depth, config.height_scale),
+                    [u, v],
+                ),
+            };
 
             let pos = [world_x, height, world_z];
 
@@ -54,7 +92,7 @@ pub fn generate_chunk(
 
             positions.push(pos);
             normals.push(normal);
-            uvs.push([u, v]);
+            uvs.push(uv);
         }
     }
 
@@ -133,6 +171,16 @@ pub struct ChunkLevels {
 /// `grid` chunks across x and z: what [`ChunkLevels`] says. A chunk whose
 /// grid can't be halved has one level, its own triangles, and no skirt.
 pub fn chunk_levels(chunk: &TerrainChunk, grid: (u32, u32)) -> ChunkLevels {
+    chunk_levels_beside(chunk, grid, 0)
+}
+
+/// [`chunk_levels`] of a tile's chunk (#1888): `beside` says which of the
+/// tile's own edges another tile of its range lies beyond (a bit each, in
+/// [`ChunkLevels::inner`]'s order: -z, +z, -x, +x, as
+/// [`RangeTile::neighbours`] gives them). A chunk on such an edge hangs a
+/// skirt there as under an edge it shares with a chunk of its own terrain,
+/// so the neighbour tile may draw any level beside it.
+pub fn chunk_levels_beside(chunk: &TerrainChunk, grid: (u32, u32), beside: u8) -> ChunkLevels {
     let edge = (chunk.positions.len() as f64).sqrt().round() as u32;
     let res = edge.saturating_sub(1);
     let steps: Vec<u32> = LOD_STEPS
@@ -160,18 +208,25 @@ pub fn chunk_levels(chunk: &TerrainChunk, grid: (u32, u32)) -> ChunkLevels {
     // chunk is beside it
     let (col, row) = chunk.grid_pos;
     let last = edge - 1;
+    let tile = |bit: u8| beside & (1 << bit) != 0;
     let edges: [(Vec<u32>, bool); 4] = [
         // -z, toward row - 1: along +x
-        ((0..edge).map(|x| at(x, 0)).collect(), row > 0),
+        ((0..edge).map(|x| at(x, 0)).collect(), row > 0 || tile(0)),
         // +z, toward row + 1: along -x
         (
             (0..edge).rev().map(|x| at(x, last)).collect(),
-            row + 1 < grid.1,
+            row + 1 < grid.1 || tile(1),
         ),
         // -x, toward col - 1: along -z
-        ((0..edge).rev().map(|z| at(0, z)).collect(), col > 0),
+        (
+            (0..edge).rev().map(|z| at(0, z)).collect(),
+            col > 0 || tile(2),
+        ),
         // +x, toward col + 1: along +z
-        ((0..edge).map(|z| at(last, z)).collect(), col + 1 < grid.0),
+        (
+            (0..edge).map(|z| at(last, z)).collect(),
+            col + 1 < grid.0 || tile(3),
+        ),
     ];
 
     out.inner = edges

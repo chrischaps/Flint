@@ -38,6 +38,7 @@ pub mod source;
 pub mod spec;
 pub mod splatgen;
 pub mod terrain;
+pub mod tile;
 
 pub use bake::{bake, encode_heightmap_png, encode_splat_png, height_samples, TerrainMaps};
 pub use brush::{

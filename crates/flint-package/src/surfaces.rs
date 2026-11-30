@@ -46,11 +46,11 @@ pub struct SurfaceGrid {
 }
 
 impl SurfaceGrid {
-    /// The surface of the ground a scene binder made (the terrain
-    /// package's): its drawn vertex grid where its transform puts it, the
+    /// The surface of a tile of the ground a scene binder made (the terrain
+    /// package's, one a terrain, #1888): its drawn vertex grid where its transform puts it, the
     /// same surface as the chunks' triangles with no seams. The one place
     /// a terrain's friction and bounce are set.
-    pub fn of_ground(ground: &flint_geometry::ground::SceneGround) -> Self {
+    pub fn of_ground(ground: &flint_geometry::ground::GroundTile) -> Self {
         let grid = &ground.grid;
         Self {
             entity: ground.entity,

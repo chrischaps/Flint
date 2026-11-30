@@ -41,14 +41,28 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for entity in world.all_entities() {
         let view = world.view(entity.id, comp::TERRAIN);
-        let Some(Ok(path)) = spec_path(&view, at.project, scene_dir) else {
-            continue;
-        };
         let on_terrain = |d: Diagnostic, field: &str| {
             d.file(at.scene)
                 .entity(entity.name.clone())
                 .component(comp::TERRAIN)
                 .field(field.to_string())
+        };
+        let spec = spec_path(&view, at.project, scene_dir);
+        // A tile with no recipe to be cut from (#1888)
+        if spec.is_none() && view.has("tile") {
+            out.push(
+                on_terrain(
+                    Diagnostic::error(
+                        codes::BAD_TERRAIN_SPEC,
+                        "names a `tile` but no `spec`: a tile is cut from its recipe's range",
+                    ),
+                    "tile",
+                )
+                .hint("the terrain isn't drawn"),
+            );
+        }
+        let Some(Ok(path)) = spec else {
+            continue;
         };
         let source = match SpecSource::read(&path) {
             Ok(source) => source,
@@ -72,6 +86,10 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                     )),
             );
         }
+        out.extend(tile_problems(&view, &source).into_iter().map(|e| {
+            on_terrain(Diagnostic::error(codes::BAD_TERRAIN_SPEC, e), "tile")
+                .hint("the terrain isn't drawn")
+        }));
         out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
         out.extend(grass_keys(&source, at.registry).into_iter().map(|d| {
             // A near name the schema found says more than whose recipe
@@ -141,6 +159,38 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
 /// (#1825, #1880: [`MODEL_LOOKUP`]): a `missing-asset` error on the recipe,
 /// at the rule, with the paths tried. Each name once, however many rules
 /// name it.
+/// What keeps a `tile` from being cut from its recipe's range (#1888), as
+/// `source::made_from` would refuse it, with no bake: the key's form, a
+/// recipe that isn't a range or can't share its edges, a tile outside it, a
+/// map of its own beside it.
+fn tile_problems(view: &ComponentView<'_>, source: &SpecSource) -> Vec<String> {
+    let Some(tile) = crate::tile::tile_key(view) else {
+        return Vec::new();
+    };
+    let [c, r] = match tile {
+        Ok(tile) => tile,
+        Err(e) => return vec![e],
+    };
+    let mut out = Vec::new();
+    let tiles = source.spec.geometry.tiles();
+    if let Err(e) = crate::tile::tile_samples(crate::bake::map_resolution(&source.spec), tiles) {
+        out.push(format!("tile [{c}, {r}]: {e}"));
+    } else if c >= tiles || r >= tiles {
+        out.push(format!(
+            "tile [{c}, {r}] is outside its range of {tiles} x {tiles} (columns and rows from 0 to {})",
+            tiles - 1
+        ));
+    }
+    for key in ["heightmap", "splat_map"] {
+        if !view.str(key, "").is_empty() {
+            out.push(format!(
+                "a tile is cut from its recipe's bake: it takes no `{key}`"
+            ));
+        }
+    }
+    out
+}
+
 fn missing_models(
     source: &SpecSource,
     recipe: &Path,
