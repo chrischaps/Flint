@@ -3,6 +3,7 @@
 //! boil's, shallow wooze's and the beat at the viewer (woozy grass's), as the living subsystem keeps
 //! them, registered as `flint_viewer::field_clocks::SceneFields`.
 
+use crate::WoozeTable;
 use flint_core::field_frame::{BoilFrame, ShallowWoozeDraw};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -13,7 +14,7 @@ use flint_wooze::{BoilClock, WoozeField};
 /// The point living fills.
 pub fn fields() -> SceneFields {
     SceneFields {
-        settle: flint_procgen::settle_scene,
+        settle: crate::settle_scene,
         field_of,
         clocks: || Box::<FieldClocks>::default(),
     }

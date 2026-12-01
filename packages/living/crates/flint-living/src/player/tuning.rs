@@ -11,10 +11,10 @@
 //! while frozen, and glide and drift arrive on each part's next beat, as they do
 //! at speed.
 
-use crate::{LivingLayer, LivingLayers, LivingPropId, ResolvedProp};
+use crate::{wooze_knobs_of, LivingLayer, LivingLayers, LivingPropId, ResolvedProp, SampleKnob};
 use flint_procgen::{
-    commit_look, read_preset, species_keys, wooze_knobs_of, BoilDef, KnobValue, LivingDef,
-    LivingKnob, LivingSpeciesDef, WoozeKnobs, WoozePreset,
+    commit_look, read_preset, species_keys, BoilDef, KnobValue, LivingDef, LivingKnob,
+    LivingSpeciesDef, WoozeKnobs, WoozePreset,
 };
 use flint_wooze::{preset as builtin_preset, WoozeField, WoozeSample, PRESETS};
 use std::collections::BTreeMap;

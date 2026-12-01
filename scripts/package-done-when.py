@@ -54,8 +54,8 @@ lineage_seed = 3
 # The components the epic's box names. They are also read off the
 # manifests; these are held to be among what that reading finds.
 NAMED = ["living_prop", "shallow_wooze", "music_session"]
-# No exception: since #1516 flint-procgen links flint-wooze only with its
-# `living` feature, so a build that leaves living out links none of
+# No exception: flint-procgen hasn't named flint-wooze since #1659 (before,
+# since #1516, only with its `living` feature), so a build that leaves living out links none of
 # living's crates, and since #1543 flint-cli and flint-viewer link
 # flint-procgen only with procgen (and living), so package-check.sh has no
 # exception left either.

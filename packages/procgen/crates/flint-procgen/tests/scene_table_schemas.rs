@@ -86,9 +86,7 @@ fn living_and_wooze_schemas_declare_only_what_is_read() {
     let FieldType::Fields { fields } = &**element else {
         panic!("a zone is a table with fields");
     };
-    let mut declared: Vec<&str> = fields.keys().map(String::as_str).collect();
-    declared.sort_unstable();
-    let mut keys = flint_wooze::ZONE_KEYS.to_vec();
-    keys.sort_unstable();
-    assert_eq!(declared, keys);
+    // ...which flint-living's `field::tests` holds to the field's own keys,
+    // the field being the living package's (#1659)
+    assert!(fields.contains_key("shape") && fields.contains_key("falloff"));
 }

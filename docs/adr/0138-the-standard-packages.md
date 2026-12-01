@@ -393,7 +393,8 @@ two cases #1624's done-when names fail under rules 1 and 2:
 on rhythm's crate.
 
 **Exceptions this record grants.** There is one, flint-procgen → flint-wooze,
-until #1659 moves the part into living. Every other edge in the Context's
+until #1659 moves the part into living (it did: "As built: the one exception
+ends"). Every other edge in the Context's
 table ends with its own ticket, and the check lands last (#1624), so none
 of them needs an exception. A move that can't finish its edge adds an
 exception with its issue in the same PR.
@@ -931,3 +932,33 @@ recommended: five `= false` lines in the template, and sizes as context.
   player and 18 for the CLI. Built with no device option, the player's tree
   is 298 crates with no package, 356 with the standard tier and 364 with
   all.
+
+## As built: the one exception ends (#1659)
+
+Decision 7's exception, flint-procgen → flint-wooze, is gone, and
+`EXCEPTIONS` in `scripts/package-deps-check.py` is empty.
+
+- **The field's half moved into living.** `WoozeDef::field`,
+  `LivingKnob::in_sample` and `wooze_knobs_of` are flint-living's
+  (`field.rs`: the `WoozeTable` and `SampleKnob` traits, so a call site
+  reads as it did with the trait in scope), and procgen's `living` feature
+  and its optional flint-wooze are gone. `cargo tree -p flint-procgen -e
+  normal --all-features` holds neither flint-wooze nor flint-living.
+- **What procgen's readers asked the field, they now take.** The preset
+  fill (`apply_preset_file`, `settle_scene`) and a preset's and species'
+  `problems` take a `&dyn FieldRules` (built-in names, a clock knob's
+  range). flint-living's `WoozeRules` answers from flint-wooze, and
+  procgen's `NoField` is what a build without the feature said before.
+  Every caller that needs the field was already living's: its player and
+  viewer settle steps register `flint_living::settle_scene`, and `flint
+  check`'s table check calls its `apply_preset_file` and
+  `WoozeTable::check`. So the issue's "register on a procgen point" needed
+  no new point: the points were living's already. `WoozeDef::check` is
+  `check_with(schemas, field_issues)`, the schema's half over what the
+  field said.
+- **The same diagnostics.** The tests that read the field moved with it
+  (flint-living's `field::tests`, 19 of them, their words unchanged);
+  procgen keeps the file and schema tests and its no-field ones, which now
+  run in every build.
+- **The self-test** plants the old edge (failing with no exception, passing
+  under one) and an exception for the two exception cases: 22 cases.

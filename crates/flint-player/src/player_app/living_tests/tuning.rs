@@ -7,11 +7,11 @@ use flint_ecs::FlintWorld;
 use flint_living::player::subsystem::{props, props_mut, LivingSubsystem};
 use flint_living::player::tuning::*;
 use flint_living::LivingPropRequest;
-use flint_living::{LivingLayer, LivingLayers, LivingPropId, ResolvedProp};
+use flint_living::{LivingLayer, LivingLayers, LivingPropId, ResolvedProp, WoozeTable};
 use flint_package::StageCtx;
 use flint_procgen::{
-    commit_look, read_preset, species_keys, wooze_knobs_of, BoilDef, KnobValue, LivingDef,
-    LivingSpeciesDef, WoozeKnobs, WoozePreset,
+    commit_look, read_preset, species_keys, BoilDef, KnobValue, LivingDef, LivingSpeciesDef,
+    WoozeKnobs, WoozePreset,
 };
 use flint_procgen::{
     EchoConfig, LivingEchoesDef, LivingKnob, LivingVarianceDef, ProcGenSpec, Stagger,
