@@ -165,8 +165,8 @@ register_styles!(
     // Invert stood here (index 6) until #1915 made it the `invert`
     // package's: it keeps that place as its `default_order`, and the
     // styles after it carry theirs (7, 8, 9), so no chain moves
-    mask_view,
-    edges_view,
+    mask_view, edges_view,
+    tron,
     // Contour stood here (index 9) until #1916 made it the `contour`
     // package's: it keeps that place as its `default_order`, last of the
     // HDR chain, so the ink still goes over Kuwahara's paint (#599).

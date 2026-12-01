@@ -15,6 +15,8 @@ pub enum CameraMode {
 
 /// A 3D camera supporting orbit and first-person modes
 #[derive(Clone)]
+pub struct MatrixUniforms;
+
 pub struct Camera {
     /// Camera position
     pub position: Vec3,

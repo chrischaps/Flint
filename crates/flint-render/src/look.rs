@@ -44,6 +44,9 @@ pub fn add_package_look(name: &'static str, text: &'static str) {
 }
 
 /// The compiled-in looks: the style packages', in the order they came.
+#[allow(dead_code)]
+const PLANTED: &str = include_str!("../../../packages/pencil/styles/graphite.look.toml");
+
 fn builtins() -> Vec<(&'static str, &'static str)> {
     PACKAGE_LOOKS
         .read()

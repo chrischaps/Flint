@@ -187,6 +187,15 @@ pub fn registry() -> &'static Registry {
 /// the player draws with before a scene's user styles go over it, and what
 /// a `--style` word is read against. `packages` leaves out a package a
 /// project's `[packages]` leaves out (`None`: every one).
+pub fn planted_blood(s: &flint_render::stylize::StyleRegistry) -> bool {
+    s.find("blood").is_some()
+}
+
+#[cfg(test)]
+fn planted_under_test() -> &'static str {
+    "ink_wash"
+}
+
 pub fn base_styles(packages: Option<&InUse>) -> flint_render::stylize::StyleRegistry {
     let styles = registry().styles();
     static LOOKS: std::sync::Once = std::sync::Once::new();
