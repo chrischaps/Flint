@@ -311,6 +311,9 @@ impl PlayerApp {
         if let Some(in_use) = self.schema_dirs.packages.as_ref() {
             self.core.styles.leave_out_packages(|p| !in_use.is_on(p));
         }
+        // and its looks leave the look search, so `set_look` or a scene's
+        // `look` naming one says whose it is (#2017)
+        crate::packages::leave_out_looks(Path::new(&self.core.scene_path), &self.schema_dirs);
         let binding =
             flint_render::SceneBinding::over(scope, &self.core.styles).with_environment(env);
         for message in binding.style_messages() {
@@ -664,6 +667,9 @@ impl PlayerApp {
             registry.set_packages(dirs.packages.clone());
         }
         self.schemas.set(registry, &dirs.dirs);
+        // A host hands the list over after the first scene's settings: a
+        // script's `set_look` from `on_init` on hears it (#2017)
+        crate::packages::leave_out_looks(Path::new(&self.core.scene_path), &dirs);
         self.schema_dirs = dirs;
     }
 

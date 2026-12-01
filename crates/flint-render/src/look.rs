@@ -18,7 +18,7 @@
 //! Every read goes through `flint_core::vfs`, so a game bundle's looks work
 //! on the web; the engine's own looks are compiled in.
 
-use flint_core::project::{shown, AssetKind, AssetScope, OrderChange};
+use flint_core::project::{shown, AssetKind, AssetScope, OrderChange, Project};
 use flint_core::vfs;
 use flint_scene::PostProcessDef;
 use std::path::{Path, PathBuf};
@@ -30,25 +30,153 @@ use std::path::{Path, PathBuf};
 /// (packages/<p>/styles/<name>.look.toml, `Registry::look`), and
 /// `scripts/package-names-check.py` fails an `include_str!` of a
 /// `.look.toml` in any kernel crate.
-static PACKAGE_LOOKS: std::sync::RwLock<Vec<(&'static str, &'static str)>> =
+static PACKAGE_LOOKS: std::sync::RwLock<Vec<PackageLook>> = std::sync::RwLock::new(Vec::new());
+
+/// A look a style package brought: whose it is, its name and its text.
+#[derive(Clone, Copy)]
+struct PackageLook {
+    package: &'static str,
+    name: &'static str,
+    text: &'static str,
+}
+
+/// The packages whose looks a project leaves out (its `[packages]`,
+/// [`leave_out_package_looks`], #2017), by the project: its root and its
+/// list as written. Their looks stay registered but a scope in that
+/// project doesn't find them, and asking for one names its package. Kept
+/// by project, not for the process, since what a list leaves out is the
+/// list's alone: two projects in one process (`flint goldens`' cases, a
+/// test binary's games) each see their own.
+type LeftOut = (PathBuf, flint_core::package::PackageList, Vec<&'static str>);
+static LEFT_OUT: std::sync::RwLock<Vec<LeftOut>> = std::sync::RwLock::new(Vec::new());
+
+/// Looks this build has none of, each with its package and why
+/// ([`note_missing_look`], #2017): a package compiled out of the build.
+static MISSING: std::sync::RwLock<Vec<(String, String, String)>> =
     std::sync::RwLock::new(Vec::new());
 
-/// Add a look a style package brings (`Registry::look`), from the run's
-/// launch: found by name before any file is searched. The same name again
-/// keeps the first.
-pub fn add_package_look(name: &'static str, text: &'static str) {
+/// Add package `package`'s look (`Registry::look`), from the run's launch:
+/// found by name before any file is searched. The same name again keeps
+/// the first.
+pub fn add_package_look(package: &'static str, name: &'static str, text: &'static str) {
     let mut looks = PACKAGE_LOOKS.write().unwrap_or_else(|e| e.into_inner());
-    if !looks.iter().any(|(n, _)| *n == name) {
-        looks.push((name, text));
+    if !looks.iter().any(|l| l.name == name) {
+        looks.push(PackageLook {
+            package,
+            name,
+            text,
+        });
     }
 }
 
-/// The compiled-in looks: the style packages', in the order they came.
+/// Leave out of `project`'s look search the looks of each package
+/// `left_out` names (its `[packages]` leaving it out, #2017), as
+/// `StyleRegistry::leave_out_packages` does their styles: a scope in that
+/// project no longer finds one by name, and a scene's `look`, `--look` or
+/// `set_look` naming it hears whose it is. A host calls it where it reads
+/// the list against the manifests (`InUse`), with the looks already added
+/// ([`add_package_look`]). A project with no `[packages]` leaves nothing
+/// out, and is never asked about.
+pub fn leave_out_package_looks(project: &Project, left_out: impl Fn(&str) -> bool) {
+    let Some(list) = &project.packages else {
+        return;
+    };
+    let mut gone: Vec<&'static str> = Vec::new();
+    for look in PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+    {
+        if left_out(look.package) && !gone.contains(&look.package) {
+            gone.push(look.package);
+        }
+    }
+    let mut record = LEFT_OUT.write().unwrap_or_else(|e| e.into_inner());
+    record.retain(|(root, l, _)| !(*root == project.root && l == list));
+    if !gone.is_empty() {
+        record.push((project.root.clone(), list.clone(), gone));
+    }
+}
+
+/// The packages whose looks `project` leaves out
+/// ([`leave_out_package_looks`]), none for a project nobody said of.
+fn left_out_of(project: &Project) -> Vec<&'static str> {
+    let Some(list) = &project.packages else {
+        return Vec::new();
+    };
+    LEFT_OUT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(root, l, _)| *root == project.root && l == list)
+        .map(|(_, _, gone)| gone.clone())
+        .unwrap_or_default()
+}
+
+/// Note that look `name` is package `package`'s and this build has none
+/// of it, `why` (`this build has none of it`, #2017): asking for it says
+/// so ([`missing_look`]). A look the build has, or one noted already, is
+/// passed over.
+pub fn note_missing_look(name: &str, package: &str, why: &str) {
+    let found = PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|l| l.name == name);
+    let mut missing = MISSING.write().unwrap_or_else(|e| e.into_inner());
+    if found || missing.iter().any(|(n, _, _)| n == name) {
+        return;
+    }
+    missing.push((name.to_string(), package.to_string(), why.to_string()));
+}
+
+/// Why look `name` isn't found by name from `scope`, when its project
+/// leaves its package out ([`leave_out_package_looks`]) or this build
+/// lacks it ([`note_missing_look`]): `the `pencil` package's look, and
+/// [packages] in flint.toml leaves it out`. The look's counterpart of
+/// `StyleRegistry::missing`.
+pub fn missing_look(name: &str, scope: &AssetScope) -> Option<String> {
+    let left_out = left_out_of(&scope.project);
+    let package = PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|l| l.name == name && left_out.contains(&l.package))
+        .map(|l| l.package);
+    if let Some(package) = package {
+        return Some(format!(
+            "the `{package}` package's look, and [packages] in flint.toml leaves it out"
+        ));
+    }
+    MISSING
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(n, _, _)| n == name)
+        .map(|(_, package, why)| format!("the `{package}` package's look, and {why}"))
+}
+
+/// Every compiled-in look: the style packages', in the order they came.
 fn builtins() -> Vec<(&'static str, &'static str)> {
     PACKAGE_LOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+        .iter()
+        .map(|l| (l.name, l.text))
+        .collect()
+}
+
+/// The compiled-in looks `scope` finds by name: [`builtins`] less those of
+/// a package its project leaves out (#2017).
+fn builtins_in(scope: &AssetScope) -> Vec<(&'static str, &'static str)> {
+    let left_out = left_out_of(&scope.project);
+    PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|l| !left_out.contains(&l.package))
+        .map(|l| (l.name, l.text))
+        .collect()
 }
 
 /// The names of the looks compiled in, the style packages' after the
@@ -444,15 +572,29 @@ pub fn find_in(name_or_path: &str, scope: &AssetScope) -> Result<Look, String> {
             .map_err(|e| format!("reading look {}: {e}", path.display()))?;
         return Look::parse(&file_stem(path), &text, &shown(path));
     }
-    if let Some((name, text)) = builtins().into_iter().find(|(n, _)| *n == name_or_path) {
+    if let Some((name, text)) = builtins_in(scope)
+        .into_iter()
+        .find(|(n, _)| *n == name_or_path)
+    {
         return Look::parse(name, text, "built-in");
     }
     let names: Vec<String> = list_in(scope).into_iter().map(|l| l.name).collect();
-    let mut message = format!(
-        "unknown look '{name_or_path}'; known: {} (`flint render --look help` describes \
-         them). Not built in, and no file. Tried:",
-        names.join(", ")
-    );
+    // A left-out package's look says whose it is (#2017), as an unknown
+    // style does (`StyleRegistry::missing_clause`), not that it's a typo
+    let (whose, files) = match missing_look(name_or_path, scope) {
+        Some(why) => (format!(" ({why})"), "No file of that name either"),
+        None => (String::new(), "Not built in, and no file"),
+    };
+    // A game that leaves every style package out knows no look at all
+    let known = if names.is_empty() {
+        "no look is known here".to_string()
+    } else {
+        format!(
+            "known: {} (`flint render --look help` describes them)",
+            names.join(", ")
+        )
+    };
+    let mut message = format!("unknown look '{name_or_path}'{whose}; {known}. {files}. Tried:");
     for path in &answer.tried {
         message.push_str("\n  ");
         message.push_str(&shown(path));
@@ -498,7 +640,7 @@ pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
             Err(e) => skipped.push(format!("skipping {}: {e}", shown(&path))),
         }
     }
-    for (name, text) in builtins() {
+    for (name, text) in builtins_in(scope) {
         if !looks.iter().any(|l| l.name == name) {
             if let Ok(look) = Look::parse(name, text, "built-in") {
                 looks.push(look);
@@ -687,8 +829,92 @@ mod tests {
         "[post_process]\nbloom_intensity = 0.2\n[post_process.styles.style_swatch]\namount = 0.7\n";
 
     fn package_looks() {
-        add_package_look("swatch_wash", SWATCH_WASH);
-        add_package_look("swatch_glaze", SWATCH_GLAZE);
+        add_package_look("style_swatch", "swatch_wash", SWATCH_WASH);
+        add_package_look("style_swatch", "swatch_glaze", SWATCH_GLAZE);
+    }
+
+    /// #2017: a look whose package the project leaves out, or this build
+    /// lacks, isn't found by name, and asking for it says whose it is
+    /// rather than reading as a typo or a missing file. What a project
+    /// leaves out is its own: another project in the process (and one
+    /// with no `[packages]`) still finds the look.
+    #[test]
+    fn a_left_out_packages_look_names_its_package() {
+        add_package_look("swatch-sketch", "swatch_smudge", SWATCH_GLAZE);
+        let mut files = MemorySource::new();
+        files.insert("plain/flint.toml", "");
+        files.insert("sketchy/flint.toml", "[packages]\nswatch-sketch = false\n");
+        flint_core::vfs::scoped(Arc::new(files), || {
+            let plain = AssetScope::for_scene(Path::new("plain/scenes/a.scene.toml"));
+            let sketchy = AssetScope::for_scene(Path::new("sketchy/scenes/a.scene.toml"));
+            assert!(sketchy.project.packages.is_some(), "the list reads");
+            assert!(
+                find_in("swatch_smudge", &sketchy).is_ok(),
+                "until a host says"
+            );
+
+            leave_out_package_looks(&sketchy.project, |p| p == "swatch-sketch");
+            let e = find_in("swatch_smudge", &sketchy).unwrap_err();
+            assert!(
+                e.starts_with(
+                    "unknown look 'swatch_smudge' (the `swatch-sketch` package's look, and \
+                     [packages] in flint.toml leaves it out); known: "
+                ),
+                "{e}"
+            );
+            assert!(e.contains("No file of that name either. Tried:"), "{e}");
+            assert!(!e.contains("Not built in"), "{e}");
+            assert!(
+                !list_in(&sketchy).iter().any(|l| l.name == "swatch_smudge"),
+                "a left-out look isn't listed (F4, `--look help`, scripts' list)"
+            );
+            assert!(
+                find_in("swatch_smudge", &plain).is_ok(),
+                "another project's"
+            );
+            assert!(list_in(&plain).iter().any(|l| l.name == "swatch_smudge"));
+            // A project with no list is never asked about
+            leave_out_package_looks(&plain.project, |_| true);
+            assert!(find_in("swatch_smudge", &plain).is_ok(), "no [packages]");
+
+            leave_out_package_looks(&sketchy.project, |_| false);
+            assert!(
+                find_in("swatch_smudge", &sketchy).is_ok(),
+                "back when let in"
+            );
+
+            // A package the build compiled out: only its manifest knows the look
+            note_missing_look(
+                "swatch_charcoal",
+                "swatch-sketch",
+                "this build has none of it (`flint build` makes one that does)",
+            );
+            let e = find_in("swatch_charcoal", &plain).unwrap_err();
+            assert!(
+                e.contains(
+                    "(the `swatch-sketch` package's look, and this build has none of it \
+                     (`flint build` makes one that does)); known: "
+                ),
+                "{e}"
+            );
+            // A look the build has is never noted missing
+            note_missing_look("swatch_smudge", "swatch-sketch", "gone");
+            assert_eq!(missing_look("swatch_smudge", &plain), None);
+
+            // A plain misspelling keeps the old words
+            let e = find_in("swatch_smuge", &plain).unwrap_err();
+            assert!(e.contains("Not built in, and no file. Tried:"), "{e}");
+
+            // A project that leaves every style package out knows no look,
+            // and says so rather than listing nothing
+            leave_out_package_looks(&sketchy.project, |_| true);
+            let e = find_in("swatch_smudge", &sketchy).unwrap_err();
+            assert!(
+                e.contains("leaves it out); no look is known here. No file"),
+                "{e}"
+            );
+            leave_out_package_looks(&sketchy.project, |_| false);
+        });
     }
 
     fn authored(text: &str) -> PostProcessDef {
