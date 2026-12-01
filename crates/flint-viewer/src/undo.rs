@@ -126,10 +126,9 @@ fn carry(stack: &mut Vec<UndoCommand>, old: &FlintWorld, new: &FlintWorld, side:
                 action.component.clone(),
                 action.field.clone(),
             );
+            // The parent too: the step of a drag in the scene tree (#1360)
             let there = expected.entry(key).or_insert_with(|| {
-                new.get_components(id)
-                    .and_then(|c| c.get_field(&action.component, &action.field))
-                    .cloned()
+                crate::edits::field_value(new, id, &action.component, &action.field)
             });
             let (left, before) = match side {
                 Side::Undo => (&action.new_value, &action.old_value),
