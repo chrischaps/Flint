@@ -35,7 +35,38 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         ctx.world,
         &mut say,
     );
+    // The sheets the kinds' clips name, beside the scene's textures (which
+    // the host loaded before this builder ran): a clip on a sheet of its
+    // own draws from it on its first frame (#1657)
+    if let (Some(renderer), Some((device, queue)), Some(config)) =
+        (ctx.renderer.as_deref_mut(), ctx.gpu, ctx.model_config)
+    {
+        load_textures(&animation.system, renderer, device, queue, config);
+    }
     Some(Box::new(animation))
+}
+
+/// Every texture the kinds' clips draw from, to the renderer, found as the
+/// scene's own textures are: the player's load and a capture's first
+/// upload. One already uploaded is skipped.
+pub(super) fn load_textures(
+    system: &AnimationSystem,
+    renderer: &mut flint_render::SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    config: &flint_render::model_loader::ModelLoadConfig,
+) {
+    let names = system.textures();
+    if names.is_empty() {
+        return;
+    }
+    flint_render::model_loader::load_textures_named(
+        names.iter().map(String::as_str),
+        renderer,
+        device,
+        queue,
+        config,
+    );
 }
 
 /// A scene's animation: the clips and their playback, and the scripts'

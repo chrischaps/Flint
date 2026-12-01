@@ -131,6 +131,14 @@ pub trait ClipKind: Send + std::any::Any {
     /// default.
     fn skins(&self, _each: &mut EachSkin) {}
 
+    /// Every texture its clips draw an entity from, once each: what the
+    /// host loads with the scene's own (a flipbook clip's sheet, which it
+    /// puts on the sprite when the clip starts, #1657), so a clip's first
+    /// frame draws from the sheet it names. None, by default.
+    fn textures(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// An entity's playback, if this kind plays it.
     fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState>;
 

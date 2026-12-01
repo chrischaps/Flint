@@ -109,6 +109,15 @@ impl AnimationSystem {
         }
     }
 
+    /// Every texture the kinds' clips draw from (a flipbook's sheets,
+    /// #1657), sorted, each once: what a host loads with the scene's.
+    pub fn textures(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.kinds.iter().flat_map(|k| k.textures()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     // ── Sequences (timestamped animator events) ──
 
     /// Register a sequence by name

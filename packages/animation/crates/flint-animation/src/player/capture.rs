@@ -26,9 +26,10 @@ use flint_core::project::Project;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_package::PoseReport;
-use flint_render::model_loader::ModelLoadResult;
+use flint_render::model_loader::{ModelLoadConfig, ModelLoadResult};
 use flint_render::SceneRenderer;
 use flint_runtime::RuntimeSystem;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A scene's animation, run on a clock someone else keeps.
 pub struct HeadlessAnimation {
@@ -41,6 +42,10 @@ pub struct HeadlessAnimation {
     unheard: usize,
     /// Where the kinds' skins go (#1744).
     writers: Vec<super::WriteSkin>,
+    /// Where the kinds' textures are found (the scene's search), and
+    /// whether the first upload has loaded them (#1657)
+    textures: ModelLoadConfig,
+    textures_loaded: AtomicBool,
 }
 
 impl HeadlessAnimation {
@@ -65,6 +70,8 @@ impl HeadlessAnimation {
             loaded,
             unheard: 0,
             writers: kinds.map(ClipKinds::writers).unwrap_or_default(),
+            textures: ModelLoadConfig::in_project(project.clone(), scene_path),
+            textures_loaded: AtomicBool::new(false),
         }
     }
 
@@ -87,8 +94,14 @@ impl HeadlessAnimation {
         self.step(world, 0.0);
     }
 
-    /// Give the renderer every skinned entity's bones as they stand.
+    /// Give the renderer every skinned entity's bones as they stand, and,
+    /// the first time, every texture the kinds' clips draw from (a
+    /// flipbook's sheets, #1657): the capture's first moment with a
+    /// renderer, before anything is drawn.
     pub fn upload(&self, renderer: &mut SceneRenderer, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.textures_loaded.swap(true, Ordering::Relaxed) {
+            super::subsystem::load_textures(&self.system, renderer, device, queue, &self.textures);
+        }
         super::subsystem::upload(&self.system, &self.writers, renderer, device, queue);
     }
 
