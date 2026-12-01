@@ -182,6 +182,49 @@ fn imports_are_followed_and_their_functions_checked() {
     assert!(!told.iter().any(|t| t.contains("unknown-callback")));
 }
 
+/// #2018: a literal passed where a declared function takes a style or a
+/// look is named, with its function; a variable, a blank look and another
+/// string argument are not.
+#[test]
+fn styles_and_looks_named_by_literals_are_listed() {
+    let dir = std::env::temp_dir().join(format!("flint-check-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("styled.rhai");
+    std::fs::write(
+        &file,
+        "fn on_init() {\n    \
+         let e = self_entity();\n    \
+         set_entity_style(e, \"ascii\");\n    \
+         set_post_style(\" pencil \", true);\n    \
+         set_post_style_param(\"invert\", \"strength\", 0.5);\n    \
+         set_look(\"graphite\");\n    \
+         set_look(\"matrix\", 2.0);\n    \
+         set_look(\"\");\n    \
+         let s = \"kuwahara\";\n    \
+         set_entity_style(e, s);\n    \
+         set_style_param(e, \"cell\", 8);\n}\n",
+    )
+    .unwrap();
+    let checked = checker().check(vec![ScriptFile::found(file)]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let names: Vec<(NameKind, &str, &str)> = checked
+        .names
+        .values()
+        .flatten()
+        .map(|n| (n.kind, n.name.as_str(), n.function.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (NameKind::Style, "ascii", "set_entity_style"),
+            (NameKind::Style, "invert", "set_post_style_param"),
+            (NameKind::Style, "pencil", "set_post_style"),
+            (NameKind::Look, "graphite", "set_look"),
+            (NameKind::Look, "matrix", "set_look"),
+        ]
+    );
+}
+
 #[test]
 fn a_callback_at_the_wrong_arity_and_near_misses() {
     let c = checker();
