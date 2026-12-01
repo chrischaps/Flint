@@ -855,6 +855,9 @@ mod tests {
     /// with no `[packages]`) still finds the look.
     #[test]
     fn a_left_out_packages_look_names_its_package() {
+        // The kernel's swatch looks are what "known" lists: registered
+        // here, so the words hold run alone as in any order (#2028)
+        package_looks();
         add_package_look("swatch-sketch", "swatch_smudge", SWATCH_GLAZE);
         let mut files = MemorySource::new();
         files.insert("plain/flint.toml", "");
