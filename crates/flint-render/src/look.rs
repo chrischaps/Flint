@@ -643,6 +643,9 @@ pub fn list_checked(scene_path: impl AsRef<Path>) -> (Vec<Look>, Vec<String>) {
 /// file hides a farther one of its name), then the built-ins no file
 /// shadows.
 pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
+    // Every look read and parsed: a load report's own row (#1576), which
+    // a scene's entry pays twice (list_looks() and F4's picker)
+    let _span = flint_core::load_report::span(flint_core::load_report::Stage::Looks, String::new);
     let mut looks: Vec<Look> = Vec::new();
     let mut skipped = Vec::new();
     for listed in scope.list(AssetKind::Looks) {
