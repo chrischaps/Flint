@@ -3,8 +3,8 @@
 //! - `flint check <dir>` lists every problem in one run, as text grouped by
 //!   file and as one JSON document, with a non-zero exit: a scene that does
 //!   not parse, an unknown archetype, an unknown component, a `joint.parent`
-//!   that names no entity, a missing model (with the paths tried), a file a
-//!   script names that isn't there, a constraint the scene breaks and a
+//!   that names no entity, a missing model (with the paths tried), a sound a
+//!   script names that no scene finds (#975), a constraint the scene breaks and a
 //!   constraint whose query does not parse. The same project with those
 //!   mended exits 0.
 //! - `flint validate` on a project with no constraint files still loads and
@@ -232,7 +232,7 @@ fn every_problem_of_a_project_is_listed_in_one_run() {
         "warning[constraint] entity 'lantern': Lamp 'lantern' is too bright (constraint `lamps_are_not_blinding`)",
         "error[toml-parse]: TOML parse error at line 4",
         "error[bad-constraint] field 'query': constraint `lit_props_have_a_place`: `entities where archetype == 'prop' and lamp.brightness > 0` can't be evaluated",
-        "error[missing-file]: a string in this script names `audio/creak.ogg`",
+        "error[missing-file]: a string in this script names the sound `audio/creak.ogg`, which no scene finds",
     ] {
         assert!(out.contains(line), "no `{line}` in\n{out}");
     }
@@ -240,6 +240,12 @@ fn every_problem_of_a_project_is_listed_in_one_run() {
     assert!(out.contains("      hint: did you mean `prop`?"), "{out}");
     assert!(
         out.contains("      tried:\n        scenes/models/boat.glb\n        scenes/models/boat.gltf\n        models/boat.glb\n        models/boat.gltf\n"),
+        "{out}"
+    );
+    // and for the script's sound: the player's search from the scene's
+    // folder (#975), not every asset folder from the script's
+    assert!(
+        out.contains("      tried:\n        scenes/audio/creak.ogg\n        scenes/audio/audio/creak.ogg\n        audio/creak.ogg\n        audio/audio/creak.ogg\n"),
         "{out}"
     );
     assert!(
@@ -352,7 +358,9 @@ fn the_same_list_is_one_json_document() {
         .iter()
         .map(|p| p.as_str().unwrap())
         .collect();
-    assert_eq!(tried[0], "scripts/audio/creak.ogg");
+    // The sound is looked for as the player looks: from the scene's folder
+    // up (#975), so the first path is the scene's, not the script's
+    assert_eq!(tried[0], "scenes/audio/creak.ogg");
     assert!(tried.contains(&"audio/creak.ogg"), "{tried:?}");
 
     let broken = diagnostic(&doc, "constraint", Some("lantern"));
