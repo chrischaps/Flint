@@ -433,6 +433,18 @@ vars! {
         Kind::PathOrOff,
         default "<OS cache dir>/flint/dxil-cache",
         "Where DX12 keeps the DXIL its linked DXC compiled, so a later launch skips DXC; 0 compiles every shader each launch";
+    DRIVER_CACHE = "FLINT_DRIVER_CACHE", Render,
+        Kind::PathOrOff,
+        default "none (Android: the app's files/driver-cache)",
+        "Keep the Vulkan driver's built pipelines in this folder (wgpu's PipelineCache), so a later launch builds from them; 0 builds every pipeline from nothing";
+    DONT_CARE_LOADS = "FLINT_DONT_CARE_LOADS", Render,
+        Kind::Flag,
+        default "off",
+        "Full-screen post passes neither load nor clear the target they overwrite (LoadOp::DontCare), sparing a tiled GPU the bandwidth; never on the web";
+    TRANSIENT_MSAA = "FLINT_TRANSIENT_MSAA", Render,
+        Kind::Flag,
+        default "off",
+        "4x MSAA colour stays in tile memory and is never written out (TRANSIENT_ATTACHMENT, StoreOp::Discard) on frames drawn in one scene pass; never on the web";
     GPU_LABELS = "FLINT_GPU_LABELS", Render,
         Kind::Choice(&["0", "off", "groups", "1", "on", "draws"]),
         default "draws under a capture tool, else groups",

@@ -289,7 +289,16 @@ impl CountedDevice for wgpu::Device {
         desc: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
         add(PIPELINES, 1);
-        let pipeline = self.create_render_pipeline(desc);
+        // The driver's pipeline cache, where the device keeps one (#1358);
+        // none, one relaxed load and the descriptor as written
+        let pipeline = match crate::driver_cache::for_build(self) {
+            Some(cache) if desc.cache.is_none() => {
+                let mut cached = desc.clone();
+                cached.cache = Some(&cache);
+                self.create_render_pipeline(&cached)
+            }
+            _ => self.create_render_pipeline(desc),
+        };
         // A replay's overdraw view builds twins from it (#1203); off, one load
         crate::pipeline_twins::note(desc, &pipeline);
         pipeline
@@ -302,7 +311,14 @@ impl CountedDevice for wgpu::Device {
         desc: &wgpu::ComputePipelineDescriptor<'_>,
     ) -> wgpu::ComputePipeline {
         add(PIPELINES, 1);
-        self.create_compute_pipeline(desc)
+        match crate::driver_cache::for_build(self) {
+            Some(cache) if desc.cache.is_none() => {
+                let mut cached = desc.clone();
+                cached.cache = Some(&cache);
+                self.create_compute_pipeline(&cached)
+            }
+            _ => self.create_compute_pipeline(desc),
+        }
     }
 }
 

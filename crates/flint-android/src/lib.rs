@@ -95,6 +95,17 @@ fn android_main(app: AndroidApp) {
     // the engine looks for them.
     let profile = DevProfile::load(&data_dir);
 
+    // The Vulkan driver's built pipelines kept beside the game (#1358): an
+    // Android driver is where an app is expected to keep its own
+    // VkPipelineCache, so the second launch builds from the first's. A dev
+    // profile's FLINT_DRIVER_CACHE wins (`0`: build from nothing, the A/B).
+    if !flint_core::env::DRIVER_CACHE.is_set() {
+        std::env::set_var(
+            flint_core::env::DRIVER_CACHE.name,
+            data_dir.join("driver-cache"),
+        );
+    }
+
     // Find the scene file: the dev profile's, then android.toml's, then
     // discover
     let scene_path = profile

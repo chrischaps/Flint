@@ -296,6 +296,11 @@ impl PlayerApp {
                 context.queue.submit(std::iter::once(encoder.finish()));
             }
             renderer.frame_submitted();
+            // The driver's pipeline cache written once the builds go quiet
+            // (#1358): a phone's app is killed, not exited. With no cache,
+            // one relaxed load
+            #[cfg(not(target_arch = "wasm32"))]
+            flint_render::driver_cache::save_when_quiet();
             // Its map asked for, and earlier ones polled, never waited on
             #[cfg(not(target_arch = "wasm32"))]
             if grab.is_some() {

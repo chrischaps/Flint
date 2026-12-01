@@ -25,6 +25,7 @@ mod cache_stamp;
 mod camera;
 mod context;
 mod debug;
+pub mod driver_cache;
 pub mod dxil_cache;
 pub mod entity_style;
 pub mod feature;
@@ -82,6 +83,7 @@ pub mod style_swatch;
 pub mod stylize;
 mod surface_frame;
 mod texture_cache;
+pub mod tiler;
 mod trusted_shader;
 pub mod view_composer;
 pub mod wgsl;
@@ -146,6 +148,19 @@ pub use wooze_pipeline::{drift_words, ShallowWoozeDraw, WAVELENGTH_MIN};
 /// their distance (ADR 0083), so a line or text lying on a surface
 /// doesn't fight it for depth. The player's world text uses it too.
 pub use world_line_pipeline::DEPTH_SLACK as WORLD_LINE_DEPTH_SLACK;
+
+/// What a host does with a device it just made, before anything is built
+/// on it (#1358): open the driver's pipeline cache where one is kept, and
+/// choose what a tiled GPU is spared. Says either at info when it's on.
+pub(crate) fn device_start(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
+    let opened = driver_cache::open(device, info);
+    if opened != driver_cache::Opened::Off {
+        tracing::info!("{}", opened.line());
+    }
+    if let Some(line) = tiler::summary(tiler::configure(info)) {
+        tracing::info!("{line}");
+    }
+}
 
 #[cfg(test)]
 mod tests {

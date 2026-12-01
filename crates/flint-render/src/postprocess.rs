@@ -2643,11 +2643,42 @@ pub struct VolumetricShadow<'a> {
 
 /// Record one full-screen triangle into `target`, cleared to `clear` first
 /// or blended over what's there, with `groups` bound in order.
+///
+/// A `clear` is a pass that covers its target whole, so on a tiler it may
+/// skip the clear (`tiler::fresh`, #1358): its pipeline must write every
+/// pixel, with no blend and no `discard`. One that may not keeps its clear
+/// through [`fullscreen_pass_cleared`].
 pub(crate) fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
     target: &wgpu::TextureView,
     clear: Option<wgpu::Color>,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    let load = clear.map_or(wgpu::LoadOp::Load, crate::tiler::fresh);
+    fullscreen_pass_with(encoder, label, target, load, pipeline, groups);
+}
+
+/// [`fullscreen_pass`] cleared to `clear` whatever the tiler says: a
+/// pipeline that may leave a pixel unwritten (a user style's WGSL).
+pub(crate) fn fullscreen_pass_cleared(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    clear: wgpu::Color,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    let load = wgpu::LoadOp::Clear(clear);
+    fullscreen_pass_with(encoder, label, target, load, pipeline, groups);
+}
+
+fn fullscreen_pass_with(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
     pipeline: &wgpu::RenderPipeline,
     groups: &[&wgpu::BindGroup],
 ) {
@@ -2658,7 +2689,7 @@ pub(crate) fn fullscreen_pass(
             resolve_target: None,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                load,
                 store: wgpu::StoreOp::Store,
             },
         })],

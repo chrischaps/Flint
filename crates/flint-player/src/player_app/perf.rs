@@ -1307,25 +1307,65 @@ impl super::PlayerApp {
             context.gpu_calls = self.window_gpu_calls();
             // A window that began before the first readout is short; skip it.
             if summary.secs >= WINDOW_SECS * 0.9 {
-                let line = summary_line(&summary, &context);
-                // Android has no stderr: the line goes to logcat, and to
-                // FLINT_PERF_LOG if set, since a device's log can drop it.
-                #[cfg(target_os = "android")]
-                log::info!("{line}");
-                if let Some(path) = flint_core::env::PERF_LOG.path() {
-                    use std::io::Write;
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                    {
-                        let _ = writeln!(f, "{line}");
-                    }
+                // The launch's pipeline builds, once, with the first line
+                // (#1358: a phone's second launch with and without the
+                // driver's cache)
+                static BUILDS_SAID: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !BUILDS_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let cached = self
+                        .render_context
+                        .as_ref()
+                        .is_some_and(|c| flint_render::driver_cache::is_on(&c.device));
+                    emit_perf_line(&builds_line(
+                        flint_render::pipeline_cache::thread_build_time(),
+                        cached,
+                        flint_render::tiler::current(),
+                    ));
                 }
-                tracing::info!(target: "perf", "{line}");
+                emit_perf_line(&summary_line(&summary, &context));
             }
         }
     }
+}
+
+/// A perf line out. Android has no stderr: the line goes to logcat, and to
+/// FLINT_PERF_LOG if set, since a device's log can drop it.
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_perf_line(line: &str) {
+    #[cfg(target_os = "android")]
+    log::info!("{line}");
+    if let Some(path) = flint_core::env::PERF_LOG.path() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    tracing::info!(target: "perf", "{line}");
+}
+
+/// `[perf] pipeline builds: 812.4 ms, driver cache on, tiler: DontCare
+/// loads`: what this launch spent building pipelines on the frame thread,
+/// and what the device was spared (#1358).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn builds_line(
+    built: std::time::Duration,
+    driver_cache: bool,
+    tiler: flint_render::tiler::TilerChoice,
+) -> String {
+    let mut line = format!(
+        "[perf] pipeline builds: {:.1} ms, driver cache {}",
+        built.as_secs_f64() * 1000.0,
+        if driver_cache { "on" } else { "off" }
+    );
+    if let Some(spared) = flint_render::tiler::summary(tiler) {
+        line.push_str(&format!(", {spared}"));
+    }
+    line
 }
 
 /// `scripts/biolum.rhai:on_update` -> `biolum.rhai:on_update`: the file
@@ -1447,6 +1487,26 @@ mod tests {
             rec.mark_at(Phase::Scripts, *t + ms(0.5 + scripts_ms));
             *t += ms(frame_ms);
         }
+    }
+
+    #[test]
+    fn the_builds_line_says_the_time_the_cache_and_what_is_spared() {
+        use flint_render::tiler::TilerChoice;
+        assert_eq!(
+            builds_line(ms(812.44), false, TilerChoice::default()),
+            "[perf] pipeline builds: 812.4 ms, driver cache off"
+        );
+        assert_eq!(
+            builds_line(
+                ms(40.0),
+                true,
+                TilerChoice {
+                    dont_care: true,
+                    transient_msaa: true
+                }
+            ),
+            "[perf] pipeline builds: 40.0 ms, driver cache on, tiler: DontCare loads, transient MSAA"
+        );
     }
 
     #[test]

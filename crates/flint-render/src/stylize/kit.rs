@@ -412,6 +412,12 @@ pub fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
 
 /// Draw one full-screen triangle into `target`, cleared to black first,
 /// with `groups` bound in order.
+///
+/// The pipeline must write every pixel of `target` (no blending, no
+/// `discard`): on a tiled GPU the clear may be skipped (`LoadOp::DontCare`,
+/// `FLINT_DONT_CARE_LOADS`, #1358), and a pixel left unwritten would show
+/// whatever the tile held. A pipeline that may leave one takes
+/// [`fullscreen_pass_cleared`].
 pub fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
@@ -424,6 +430,26 @@ pub fn fullscreen_pass(
         label,
         target,
         Some(wgpu::Color::BLACK),
+        pipeline,
+        groups,
+    );
+}
+
+/// [`fullscreen_pass`] cleared to black whatever the GPU, for a pipeline
+/// that may leave a pixel unwritten: a user style's WGSL, which may
+/// `discard` (#1358).
+pub fn fullscreen_pass_cleared(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    crate::postprocess::fullscreen_pass_cleared(
+        encoder,
+        label,
+        target,
+        wgpu::Color::BLACK,
         pipeline,
         groups,
     );
