@@ -364,6 +364,7 @@ mod tests {
         fields: &["post_process.styles.glyphs"],
         does: Some("draws as the plain scene"),
         policies: &[],
+        looks: &[],
     };
 
     /// #2016: a `style_mask` naming the package's style is a use, found

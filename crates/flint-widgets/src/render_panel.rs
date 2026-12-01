@@ -960,8 +960,14 @@ mod tests {
         // Pencil's looks and ASCII's, their packages' since #1980 and
         // #1982, handed to the look search as every host that lists the
         // packages hands them
-        for (name, text) in flint_pencil::LOOKS.iter().chain(flint_ascii::LOOKS.iter()) {
-            flint_render::look::add_package_look(name, text);
+        let pencil = flint_pencil::LOOKS
+            .iter()
+            .map(|l| (flint_pencil::PACKAGE_NAME, l));
+        let ascii = flint_ascii::LOOKS
+            .iter()
+            .map(|l| (flint_ascii::PACKAGE_NAME, l));
+        for (package, (name, text)) in pencil.chain(ascii) {
+            flint_render::look::add_package_look(package, name, text);
         }
         let mut panel = RenderDebugPanel::new(true);
         let looks = flint_render::look::list("nowhere/a.scene.toml");
