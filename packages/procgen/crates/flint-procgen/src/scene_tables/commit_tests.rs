@@ -214,6 +214,9 @@ fn a_cleared_echo_field_takes_its_inline_table_with_it_once_empty() {
 
 #[test]
 fn global_values_land_in_wooze_and_living_and_the_boil_in_post_process() {
+    // `boil("kuwahara")` reads the flat key only once it's registered: left
+    // to the test that registers it, this one failed whenever it ran first
+    register_flat_boils();
     let mut now = grove_look();
     now.living.stagger = Some("per_level".into());
     now.living.echoes = Some(LivingEchoesDef {

@@ -13,17 +13,15 @@ use flint_ecs::FlintWorld;
 use flint_runtime::RuntimeSystem;
 
 fn clip(name: &str, duration: f64, events: &[(f64, &str)]) -> AnimationClip {
-    let key = |time, y| Key::new(time, [0.0, y, 0.0]);
+    let keys = vec![
+        Key::new(0.0, [0.0, 0.0, 0.0]),
+        Key::new(duration, [0.0, 1.0, 0.0]),
+    ];
+    let curve = Curve::Vec3(Track::new(Interpolation::Linear, keys));
     AnimationClip {
         name: name.into(),
         duration,
-        tracks: vec![AnimationTrack {
-            target: TrackTarget::Position,
-            curve: Curve::Vec3(Track::new(
-                Interpolation::Linear,
-                vec![key(0.0, 0.0), key(duration, 1.0)],
-            )),
-        }],
+        tracks: vec![AnimationTrack::new(TrackTarget::Position, curve).unwrap()],
         events: events
             .iter()
             .map(|&(time, n)| AnimationEvent {
