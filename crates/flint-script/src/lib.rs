@@ -707,6 +707,17 @@ impl ScriptSystem {
         self.engine.call_animation_ends(world, ends);
     }
 
+    /// Call `on_animation_event(clip, event)` on each entity's script, for
+    /// each `(entity, clip, event)` a playing clip passed (the animation
+    /// package's, of any kind of clip; #1656)
+    pub fn call_animation_events(
+        &mut self,
+        world: &mut FlintWorld,
+        events: &[(EntityId, String, String)],
+    ) {
+        self.engine.call_animation_events(world, events);
+    }
+
     /// Call `on_sequence_cue(sequence, cue)` on each entity's script, for
     /// each `(entity, sequence, cue)` an animation sequence passed
     pub fn call_sequence_cues(

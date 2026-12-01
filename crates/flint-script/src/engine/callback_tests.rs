@@ -140,6 +140,29 @@ fn an_animation_end_reaches_its_entitys_script_with_the_clip() {
     assert_eq!(probe_float(&world, id, "lx"), 3.0);
 }
 
+/// A clip's event reaches the entity's own script as
+/// `on_animation_event(clip, event)` (#1656), and never another entity's.
+#[test]
+fn an_animation_event_reaches_its_entitys_script_with_clip_and_event() {
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let (id, log) = load(
+        &mut engine,
+        &mut world,
+        r#"fn on_animation_event(clip, event) {
+            if clip == "walk" && event == "footstep" { set_field(self_entity(), "probe", "lx", 4.0); }
+        }"#,
+    );
+    assert!(!log.contains("warning"), "{log}");
+    assert!(engine.scripts[&id].defines(Callback::AnimationEvent));
+    let other = world.spawn("bystander").unwrap();
+    let heard = |e| (e, "walk".to_string(), "footstep".to_string());
+    engine.call_animation_events(&mut world, &[heard(other)]);
+    assert_eq!(probe_float(&world, id, "lx"), -1.0, "not another entity's");
+    engine.call_animation_events(&mut world, &[heard(id)]);
+    assert_eq!(probe_float(&world, id, "lx"), 4.0);
+}
+
 #[test]
 fn an_update_with_a_parameter_is_not_called_every_frame() {
     let mut engine = ScriptEngine::new();
