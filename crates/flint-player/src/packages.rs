@@ -72,6 +72,9 @@ pub struct Without {
     pub does: Option<&'static str>,
     /// `[without] policies`: names a game state may give in every build.
     pub policies: &'static [&'static str],
+    /// Its looks (`styles/<name>.look.toml` in its folder, #2017): what a
+    /// build without it names as its when a script or scene asks for one.
+    pub looks: &'static [&'static str],
 }
 
 /// [`Without`] of every package in [`PLAYER_PACKAGES`], in that order.
@@ -199,24 +202,43 @@ pub fn base_styles(packages: Option<&InUse>) -> flint_render::stylize::StyleRegi
 /// Note in `styles` each style a package this run lacks brings (its
 /// manifest's `[provides] fields` under `post_process.styles`, #1915), so
 /// a scene's table or a `--style` naming one is told which package it is
-/// and to build one with it, rather than that the style is unknown.
+/// and to build one with it, rather than that the style is unknown. Its
+/// looks likewise go to the look search (`look::note_missing_look`, #2017),
+/// so a `set_look`, `--look` or scene `look` naming one says whose it is.
 pub fn note_unbuilt_styles(styles: &mut flint_render::stylize::StyleRegistry) {
+    const WHY: &str = "this build has none of it (`flint build` makes one that does)";
     for without in WITHOUT {
         if registry().has(without.package) {
             continue;
         }
+        for look in without.looks {
+            flint_render::look::note_missing_look(look, without.package, WHY);
+        }
         for field in without.fields {
             if let Some(style) = field.strip_prefix(STYLE_FIELDS) {
                 if !style.contains('*') {
-                    styles.note_missing(
-                        style,
-                        without.package,
-                        "this build has none of it (`flint build` makes one that does)",
-                    );
+                    styles.note_missing(style, without.package, WHY);
                 }
             }
         }
     }
+}
+
+/// Leave out of the look search of the scene at `scene`'s project the
+/// looks of each package its `[packages]` leaves out (`dirs.packages`,
+/// #2017), so a `set_look`, `--look` or scene `look` naming one says
+/// whose it is rather than that no file was found. Called wherever a host
+/// learns the list (`prepare`, a playtest, `set_schemas`, a transition's
+/// settings): what a list leaves out is the list's alone, so asking twice
+/// changes nothing.
+pub fn leave_out_looks(scene: &std::path::Path, dirs: &flint_core::project::SchemaDirs) {
+    let Some(in_use) = dirs.packages.as_ref() else {
+        return;
+    };
+    let Ok(project) = flint_core::project::Project::for_path(scene) else {
+        return;
+    };
+    flint_render::look::leave_out_package_looks(&project, |p| !in_use.is_on(p));
 }
 
 /// Where a style package's `[provides] fields` name its styles' tables:

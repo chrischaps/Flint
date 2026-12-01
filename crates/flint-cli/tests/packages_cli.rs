@@ -1086,3 +1086,89 @@ fn a_terrains_grass_is_a_use_of_grass_that_check_and_used_both_see() {
     ));
     assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
 }
+
+/// #2018's steps: a 2d game with every style package in, whose script asks
+/// for a style and a look by name and uses nothing else of them. `package
+/// used` counts both as uses (it advised `ascii = false` before), and once
+/// `ascii = false` is written `flint check` says so at the call.
+#[test]
+fn a_style_and_a_look_a_script_names_are_uses_and_leaving_one_out_is_checked() {
+    let dir = scratch("script_styles");
+    let o = flint(&dir, &["init", "game", "--template", "2d"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("game");
+    let file = game.join("flint.toml");
+    let all_in: String = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("pencil = false") && !l.starts_with("ascii = false"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&file, &all_in).unwrap();
+    std::fs::write(
+        game.join("scripts/styled.rhai"),
+        "fn on_init() {\n    set_entity_style(self_entity(), \"ascii\");\n    \
+         set_look(\"graphite\");\n}\n",
+    )
+    .unwrap();
+
+    let doc = json(&flint(&game, &["package", "used", "--json"]));
+    let names = used_names(&doc);
+    assert!(names.contains(&"ascii".to_string()), "{doc:#}");
+    assert!(names.contains(&"pencil".to_string()), "{doc:#}");
+    let leave_out: Vec<&str> = doc["leave_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert!(!leave_out.contains(&"ascii"), "{doc:#}");
+    assert!(!leave_out.contains(&"pencil"), "{doc:#}");
+    let text = stdout(&flint(&game, &["package", "used"]));
+    assert!(
+        text.contains("style set_entity_style(\"ascii\") in scripts/styled.rhai"),
+        "{text}"
+    );
+    assert!(
+        text.contains("look set_look(\"graphite\") in scripts/styled.rhai"),
+        "{text}"
+    );
+    assert!(!text.contains("ascii = false"), "{text}");
+
+    // All in, the check is clean
+    let o = flint(&game, &["check", "--json"]);
+    assert!(o.status.success(), "{}", said(&o));
+
+    // Leaving each out is named at its call, with the line to take out
+    for (package, line, what) in [
+        ("ascii", 2, "style `ascii`"),
+        ("pencil", 3, "look `graphite`"),
+    ] {
+        std::fs::write(
+            &file,
+            all_in.replace("[packages]\n", &format!("[packages]\n{package} = false\n")),
+        )
+        .unwrap();
+        let o = flint(&game, &["check", "--json"]);
+        assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+        let doc = json(&o);
+        let unlisted = with_code(&doc, "unlisted-package");
+        assert_eq!(unlisted.len(), 1, "{doc:#}");
+        let d = unlisted[0];
+        assert_eq!(d["file"], "scripts/styled.rhai");
+        assert_eq!(d["line"], line);
+        let message = d["message"].as_str().unwrap();
+        assert!(message.contains(what), "{message}");
+        assert!(
+            message.contains(&format!("the `{package}` package's")),
+            "{message}"
+        );
+        assert!(
+            d["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("remove `{package} = false` from [packages]")),
+            "{doc:#}"
+        );
+    }
+}

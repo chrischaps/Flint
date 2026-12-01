@@ -132,9 +132,13 @@ mod platform {
             let dir = log.parent().filter(|p| !p.as_os_str().is_empty());
             let dir = dir.unwrap_or(Path::new("."));
             let path = dir.join(format!("marker-{}.txt", std::process::id()));
-            // `wall_time` 0 on the monotonic clock: now, less the time since
+            // `wall_time` 0 on the monotonic clock: now, less the time since.
+            // The monotonic clock first: read second, the gap between the
+            // two reads put the zero tens of ns after the real one (CI's
+            // unit job, #1520); read first, it can only be that much before
+            let now_ns = monotonic_ns();
             let since = Instant::now().saturating_duration_since(zero);
-            let zero_ns = monotonic_ns().saturating_sub(since.as_nanos() as u64);
+            let zero_ns = now_ns.saturating_sub(since.as_nanos() as u64);
             // Readable too: a mapping needs a descriptor open for reading
             // (`File::create` alone is write-only, and mmap says EACCES)
             #[allow(clippy::disallowed_methods)] // a write: the run's output, beside the log

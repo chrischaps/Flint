@@ -275,10 +275,99 @@ struct PackageSchemas {
     in_use: Option<flint_core::package::InUse>,
 }
 
+/// A game's listed schema layers as bundle paths (#1521). One in the game's
+/// tree is its own path. One outside it (`../schemas`, an absolute path) is
+/// read from the disk, from the game's root, and packed where
+/// `flint bundle <scene>` would pack it: inside a mount that holds it
+/// (`../schemas/examples` at `engine/schemas/examples`, once `../schemas`
+/// is at `engine/schemas`), else at `engine/schemas` when the game has none
+/// of its own, else at `external/N`. A layer is placed after every layer
+/// that holds it, so it lands inside theirs whatever order the list gives;
+/// the list keeps its order. A layer outside the game that isn't a folder
+/// refuses the bundle, as it refuses every other command.
+fn place_outside_layers(
+    root: &Path,
+    listed: Vec<String>,
+    mounts: &mut BTreeMap<String, PathBuf>,
+) -> Result<Vec<String>> {
+    let outside = |s: &str| s.starts_with("..") || Path::new(s).is_absolute();
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    for (i, s) in listed.iter().enumerate().filter(|(_, s)| outside(s)) {
+        let dir = root.join(s);
+        let real = std::fs::canonicalize(&dir)
+            .ok()
+            .filter(|d| d.is_dir())
+            .with_context(|| {
+                format!(
+                    "schema directory not found: {s} (listed for {})",
+                    root.display()
+                )
+            })?;
+        found.push((i, real));
+    }
+    // List order, but each layer's holders (outermost first) before it
+    let mut order: Vec<usize> = Vec::new();
+    for (i, real) in &found {
+        let mut holders: Vec<&(usize, PathBuf)> = found
+            .iter()
+            .filter(|(_, other)| other != real && real.starts_with(other))
+            .collect();
+        holders.sort_by_key(|(_, other)| other.components().count());
+        for j in holders.into_iter().map(|(j, _)| *j).chain([*i]) {
+            if !order.contains(&j) {
+                order.push(j);
+            }
+        }
+    }
+    let mut placed = listed;
+    for i in order {
+        let real = &found.iter().find(|(j, _)| *j == i).unwrap().1;
+        let inside = inside_a_mount(real, mounts);
+        let at = match inside {
+            Some(key) => key,
+            None => {
+                let at = if !mounts.contains_key("engine/schemas")
+                    && !root.join("engine/schemas").is_dir()
+                {
+                    "engine/schemas".to_string()
+                } else {
+                    (1..)
+                        .map(|n| format!("external/{n}"))
+                        .find(|at| !mounts.contains_key(at) && !root.join(at).exists())
+                        .unwrap()
+                };
+                mounts.insert(at.clone(), root.join(&placed[i]));
+                at
+            }
+        };
+        crate::output::say!("schemas {} packed at {at}", placed[i]);
+        placed[i] = at;
+    }
+    Ok(placed)
+}
+
+/// The bundle path of `dir` (a canonical path) when a mount holds it: under
+/// the nearest such mount, by what is left below it (`engine/schemas` for
+/// the mounted folder itself, `engine/schemas/examples` inside it).
+fn inside_a_mount(dir: &Path, mounts: &BTreeMap<String, PathBuf>) -> Option<String> {
+    mounts
+        .iter()
+        .filter_map(|(at, from)| {
+            let rel = dir.strip_prefix(std::fs::canonicalize(from).ok()?).ok()?;
+            let key = match normalize(rel) {
+                rel if rel.is_empty() => at.clone(),
+                rel => join_key(at, &rel),
+            };
+            Some((rel.components().count(), key))
+        })
+        .min_by_key(|(depth, _)| *depth)
+        .map(|(_, key)| key)
+}
+
 /// Mounts the packages' schemas beside every engine schema directory a game
 /// packs: a mount's, or one of `listed` in the game's own tree (a subtree's
-/// `engine/schemas`). A listed path outside the game (`../schemas`) isn't
-/// packed, so it brings nothing either. With a `[packages]` list (`list`)
+/// `engine/schemas`). A listed layer outside the game (`../schemas`) has a
+/// mount by now ([`place_outside_layers`]), so it brings its packages. With a `[packages]` list (`list`)
 /// only the packages it lets in come (#1529), as `flint check` and the
 /// player read the same project; its mistakes refuse the bundle.
 fn mount_package_schemas(
@@ -686,17 +775,8 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
         .iter()
         .map(|(at, from)| (normalize(Path::new(at)), root.join(from)))
         .collect();
-    if !mounts.contains_key("engine/schemas") && !root.join("engine/schemas").is_dir() {
-        if let Some(dir) = engine_schemas() {
-            crate::output::say!(
-                "no engine/schemas in the game: packing the engine's, from {}",
-                dir.display()
-            );
-            mounts.insert("engine/schemas".into(), dir);
-        }
-    }
     // bundle.toml's list, else the project manifest's (ADR 0114), else the
-    // game-repo layout, as bundle paths
+    // game-repo layout
     let manifest_schemas: Option<Vec<String>> = (!project.schemas.is_empty()).then(|| {
         project
             .schemas
@@ -711,6 +791,18 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
     .into_iter()
     .map(|s| normalize(Path::new(&s)))
     .collect();
+    // ... as bundle paths: a layer outside the game is packed and listed
+    // where its mount puts it (#1521)
+    let listed = place_outside_layers(root, listed, &mut mounts)?;
+    if !mounts.contains_key("engine/schemas") && !root.join("engine/schemas").is_dir() {
+        if let Some(dir) = engine_schemas() {
+            crate::output::say!(
+                "no engine/schemas in the game: packing the engine's, from {}",
+                dir.display()
+            );
+            mounts.insert("engine/schemas".into(), dir);
+        }
+    }
     // An engine schema directory brings its packages' schemas (#1332): each
     // is packed beside it, where the engine's tree keeps it, and listed
     // after it; only those `[packages]` lets in (#1529)
@@ -883,9 +975,14 @@ fn gather_scene(args: &BundleArgs) -> Result<Gathered> {
                         same_dir(&root.join(from), dir).then(|| normalize(Path::new(at)))
                     })
                 });
-                let at = mounted.unwrap_or_else(|| match mounts.contains_key("engine/schemas") {
-                    false => "engine/schemas".into(),
-                    true => format!("external/{}", mounts.len()),
+                // A layer inside a folder packed already goes inside it
+                // (#1521: grass's `with/terrain`, inside grass's schemas)
+                let inside = || inside_a_mount(&std::fs::canonicalize(dir).ok()?, &mounts);
+                let at = mounted.or_else(inside).unwrap_or_else(|| {
+                    match mounts.contains_key("engine/schemas") {
+                        false => "engine/schemas".into(),
+                        true => format!("external/{}", mounts.len()),
+                    }
                 });
                 mounts.insert(at.clone(), dir.clone());
                 at
