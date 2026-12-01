@@ -143,8 +143,8 @@ impl SceneRenderer {
     /// A draw call over cached geometry and cached binds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_from_cache(
-        vertex_buffer: &Arc<wgpu::Buffer>,
-        index_buffer: &Arc<wgpu::Buffer>,
+        vertex_buffer: &Arc<CountedBuffer>,
+        index_buffer: &Arc<CountedBuffer>,
         index_count: u32,
         is_wireframe: bool,
         binds: &CachedDrawBinds,
@@ -303,7 +303,7 @@ impl SceneRenderer {
         device: &wgpu::Device,
         layouts: &SceneLayouts,
         uniforms: &TransformUniforms,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Transform Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),
@@ -327,7 +327,7 @@ impl SceneRenderer {
         layouts: &SceneLayouts,
         uniforms: &MaterialUniforms,
         texture_cache: &TextureCache,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         Self::create_material_bind_with_textures(
             device,
             layouts,
@@ -347,7 +347,7 @@ impl SceneRenderer {
         normal_view: &wgpu::TextureView,
         mr_view: &wgpu::TextureView,
         emissive_view: &wgpu::TextureView,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Material Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),

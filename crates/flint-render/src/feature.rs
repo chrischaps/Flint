@@ -640,8 +640,8 @@ pub type Aabb = ([f32; 3], [f32; 3]);
 /// [`Vertex`], its indices `u32`.
 #[derive(Clone)]
 pub struct MeshRef {
-    pub vertex: Arc<wgpu::Buffer>,
-    pub index: Arc<wgpu::Buffer>,
+    pub vertex: Arc<crate::gpu_counts::CountedBuffer>,
+    pub index: Arc<crate::gpu_counts::CountedBuffer>,
     pub index_count: u32,
     /// Its model matrix: the shadow pass writes it into its own slots.
     pub model: [[f32; 4]; 4],

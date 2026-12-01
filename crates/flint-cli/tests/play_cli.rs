@@ -305,15 +305,23 @@ fn a_perf_report_holds_the_numbers_the_lines_print() {
     let mem = &r["gpu_memory"];
     let mb = |k: &str| format!("{:.1}", mem[k].as_f64().unwrap());
     let mut words = format!(
-        "[perf] GPU memory at exit: textures {} MB (scene {} style {} shadow {} model {} glyph {}) meshes {} MB",
+        "[perf] GPU memory at exit: textures {} MB (scene {} style {} shadow {} model {} glyph {}) buffers {} MB (geometry {} storage {} uniform {} staging {} other {}) meshes {} MB",
         mb("textures_mb"),
         mb("scene_targets_mb"),
         mb("style_targets_mb"),
         mb("shadow_maps_mb"),
         mb("model_textures_mb"),
         mb("glyph_atlases_mb"),
+        mb("buffers_mb"),
+        mb("geometry_buffers_mb"),
+        mb("storage_buffers_mb"),
+        mb("uniform_buffers_mb"),
+        mb("staging_buffers_mb"),
+        mb("other_buffers_mb"),
         mb("meshes_mb")
     );
+    // The renderer's buffers are live (#1403): a scene draws from some
+    assert!(mem["buffers_mb"].as_f64().unwrap() > 0.0, "{mem}");
     if mem["device_buffers_mb"].is_number() {
         words.push_str(&format!(
             " device {}/{} MB",

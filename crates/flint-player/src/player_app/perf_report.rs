@@ -287,10 +287,12 @@ pub(crate) struct GpuObjects {
 }
 
 /// The GPU memory the renderer holds, in MB (2^20 bytes), by the classes
-/// `flint_render::gpu_counts::GpuMemory` walks, and the device's own
-/// totals where wgpu tracks them (Vulkan, DX12; not the web). The exit
-/// line, `--perf`'s `gpu mem` part and the report's `gpu_memory` are all
-/// [`GpuMemory::words`] of one of these, so they say one thing (#1429).
+/// `flint_render::gpu_counts::GpuMemory` walks and its live buffer totals
+/// by class (#1403: every buffer flint-render and its packages hold, the
+/// web's too), and the device's own totals where wgpu tracks them (Vulkan,
+/// DX12; not the web). The exit line, `--perf`'s `gpu mem` part and the
+/// report's `gpu_memory` are all [`GpuMemory::words`] of one of these, so
+/// they say one thing (#1429).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub(crate) struct GpuMemory {
     /// Every texture class together
@@ -300,6 +302,16 @@ pub(crate) struct GpuMemory {
     pub shadow_maps_mb: f64,
     pub model_textures_mb: f64,
     pub glyph_atlases_mb: f64,
+    /// Every buffer flint-render holds (#1403), then by class: vertex and
+    /// index data, storage, uniforms, staging (mappable), the rest
+    pub buffers_mb: f64,
+    pub geometry_buffers_mb: f64,
+    pub storage_buffers_mb: f64,
+    pub uniform_buffers_mb: f64,
+    pub staging_buffers_mb: f64,
+    pub other_buffers_mb: f64,
+    /// The meshes' vertex, index and bone buffers, walked: part of
+    /// `geometry_buffers_mb`
     pub meshes_mb: f64,
     /// wgpu-hal's live buffer and texture memory, `None` where it has none
     pub device_buffers_mb: Option<f64>,
@@ -316,6 +328,12 @@ impl GpuMemory {
             shadow_maps_mb: mb(m.shadow_maps),
             model_textures_mb: mb(m.model_textures),
             glyph_atlases_mb: mb(m.glyph_atlases),
+            buffers_mb: mb(m.buffers.total()),
+            geometry_buffers_mb: mb(m.buffers.geometry),
+            storage_buffers_mb: mb(m.buffers.storage),
+            uniform_buffers_mb: mb(m.buffers.uniform),
+            staging_buffers_mb: mb(m.buffers.staging),
+            other_buffers_mb: mb(m.buffers.other),
             meshes_mb: mb(m.mesh_buffers),
             device_buffers_mb: device.map(|(b, _)| mb(b)),
             device_textures_mb: device.map(|(_, t)| mb(t)),
@@ -323,16 +341,25 @@ impl GpuMemory {
     }
 
     /// `textures 84.2 MB (scene 40.1 style 8.0 shadow 16.0 model 20.1
-    /// glyph 0.0) meshes 3.1 MB device 12.0/96.3 MB`
+    /// glyph 0.0) buffers 9.1 MB (geometry 6.2 storage 0.5 uniform 0.4
+    /// staging 0.0 other 0.0) meshes 3.1 MB device 12.0/96.3 MB`
     pub(crate) fn words(&self) -> String {
         let mut words = format!(
-            "textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB",
+            "textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) \
+             buffers {:.1} MB (geometry {:.1} storage {:.1} uniform {:.1} staging {:.1} other {:.1}) \
+             meshes {:.1} MB",
             self.textures_mb,
             self.scene_targets_mb,
             self.style_targets_mb,
             self.shadow_maps_mb,
             self.model_textures_mb,
             self.glyph_atlases_mb,
+            self.buffers_mb,
+            self.geometry_buffers_mb,
+            self.storage_buffers_mb,
+            self.uniform_buffers_mb,
+            self.staging_buffers_mb,
+            self.other_buffers_mb,
             self.meshes_mb
         );
         if let (Some(buffers), Some(textures)) = (self.device_buffers_mb, self.device_textures_mb) {
@@ -857,6 +884,10 @@ mod tests {
                 scene_targets_mb: 22.9,
                 shadow_maps_mb: 64.0,
                 model_textures_mb: 27.04,
+                buffers_mb: 8.6,
+                geometry_buffers_mb: 7.0,
+                storage_buffers_mb: 0.6,
+                uniform_buffers_mb: 1.0,
                 meshes_mb: 5.6,
                 device_buffers_mb: Some(9.1),
                 device_textures_mb: Some(125.3),
@@ -1002,6 +1033,12 @@ mod tests {
             "gpu_memory.shadow_maps_mb",
             "gpu_memory.model_textures_mb",
             "gpu_memory.glyph_atlases_mb",
+            "gpu_memory.buffers_mb",
+            "gpu_memory.geometry_buffers_mb",
+            "gpu_memory.storage_buffers_mb",
+            "gpu_memory.uniform_buffers_mb",
+            "gpu_memory.staging_buffers_mb",
+            "gpu_memory.other_buffers_mb",
             "gpu_memory.meshes_mb",
             "gpu_memory.device_buffers_mb",
             "gpu_memory.device_textures_mb",
@@ -1131,13 +1168,19 @@ mod tests {
         assert_eq!(
             lines[5],
             format!(
-                "[perf] GPU memory at exit: textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB device {:.1}/{:.1} MB",
+                "[perf] GPU memory at exit: textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) buffers {:.1} MB (geometry {:.1} storage {:.1} uniform {:.1} staging {:.1} other {:.1}) meshes {:.1} MB device {:.1}/{:.1} MB",
                 f("textures_mb"),
                 f("scene_targets_mb"),
                 f("style_targets_mb"),
                 f("shadow_maps_mb"),
                 f("model_textures_mb"),
                 f("glyph_atlases_mb"),
+                f("buffers_mb"),
+                f("geometry_buffers_mb"),
+                f("storage_buffers_mb"),
+                f("uniform_buffers_mb"),
+                f("staging_buffers_mb"),
+                f("other_buffers_mb"),
                 f("meshes_mb"),
                 f("device_buffers_mb"),
                 f("device_textures_mb")
@@ -1145,7 +1188,7 @@ mod tests {
         );
         assert_eq!(
             lines[5],
-            "[perf] GPU memory at exit: textures 113.9 MB (scene 22.9 style 0.0 shadow 64.0 model 27.0 glyph 0.0) meshes 5.6 MB device 9.1/125.3 MB"
+            "[perf] GPU memory at exit: textures 113.9 MB (scene 22.9 style 0.0 shadow 64.0 model 27.0 glyph 0.0) buffers 8.6 MB (geometry 7.0 storage 0.6 uniform 1.0 staging 0.0 other 0.0) meshes 5.6 MB device 9.1/125.3 MB"
         );
     }
 

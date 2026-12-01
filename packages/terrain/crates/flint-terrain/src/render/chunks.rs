@@ -19,7 +19,7 @@ use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
 use flint_render::feature::{inverse_transpose, TransformUniforms, Vertex};
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 use flint_render::{MapKind, TextureCache};
 use std::path::Path;
 use std::sync::Arc;
@@ -178,7 +178,7 @@ pub(crate) struct TerrainRenderer {
     /// for every chunk. The two full loaders write it, through
     /// `upload_material`; a geometry reload keeps it.
     pub(crate) material_bind_group: Option<wgpu::BindGroup>,
-    pub(crate) material_buffer: Option<wgpu::Buffer>,
+    pub(crate) material_buffer: Option<CountedBuffer>,
     /// Chunks the last full load made, for stats (a frame's drawn ones are
     /// its `Terrain` kind's row of `RenderStats::kinds`).
     pub(crate) total_chunks: u32,
@@ -227,10 +227,10 @@ pub(crate) struct ChunkShape {
     /// A distance-LOD level's key (#1822), and the index buffer every
     /// chunk drawing the level shares.
     key: Option<(usize, u8)>,
-    buffer: Option<Arc<wgpu::Buffer>>,
+    buffer: Option<Arc<CountedBuffer>>,
     /// The triangles' edges, each once, as a line list: made the first
     /// frame a wireframe view draws the terrain (`ensure_wires`).
-    pub(crate) wire: Option<(wgpu::Buffer, u32)>,
+    pub(crate) wire: Option<(CountedBuffer, u32)>,
 }
 
 impl TerrainRenderer {
@@ -770,7 +770,7 @@ impl TerrainRenderer {
     /// A chunk level's edges, once a wireframe view has made them.
     pub(crate) fn wire_of(&self, level: &ChunkLevel) -> Option<(&wgpu::Buffer, u32)> {
         let (buffer, count) = self.shapes.get(level.shape)?.wire.as_ref()?;
-        Some((buffer, *count))
+        Some((&**buffer, *count))
     }
 }
 

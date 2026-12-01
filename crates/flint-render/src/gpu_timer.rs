@@ -18,7 +18,7 @@
 //! scopes its own phases; hosts add theirs through
 //! [`SceneRenderer::gpu_timer_mut`](crate::SceneRenderer::gpu_timer_mut).
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -249,7 +249,7 @@ struct Scope {
 }
 
 struct Readback {
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     labels: Vec<&'static str>,
     /// Queries copied in.
     count: u32,
@@ -272,7 +272,7 @@ struct Readback {
 /// Brackets a frame's work with GPU timestamps; see the module docs.
 pub struct GpuTimer {
     query_set: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
+    resolve: CountedBuffer,
     readbacks: Vec<Readback>,
     /// Nanoseconds per timestamp tick.
     period_ns: f32,

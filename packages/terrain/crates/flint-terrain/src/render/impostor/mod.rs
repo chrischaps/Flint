@@ -38,7 +38,7 @@ pub mod bake;
 use bytemuck::{Pod, Zeroable};
 use flint_ecs::FlintWorld;
 use flint_render::feature::*;
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::TrustedShader;
 use std::sync::Arc;
 
@@ -279,7 +279,7 @@ struct GpuKind {
     bind: wgpu::BindGroup,
     // Kept alive for the bind group
     _textures: [wgpu::Texture; 2],
-    _buffers: [wgpu::Buffer; 2],
+    _buffers: [CountedBuffer; 2],
 }
 
 /// The scene and shadow pipelines and the kinds' group layout.
@@ -446,12 +446,12 @@ pub struct ImpostorFeature {
     transform_layout: Option<wgpu::BindGroupLayout>,
     kinds: Vec<GpuKind>,
     /// The frame's eye and light, shared by every kind's group.
-    frame: Option<wgpu::Buffer>,
+    frame: Option<CountedBuffer>,
     frame_now: FrameUniforms,
     /// The camera's view (group 0 of the scene draw).
-    view: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    view: Option<(CountedBuffer, wgpu::BindGroup)>,
     /// Each shadow layer's view, made as layers are met.
-    shadow_views: Vec<Option<(wgpu::Buffer, wgpu::BindGroup)>>,
+    shadow_views: Vec<Option<(CountedBuffer, wgpu::BindGroup)>>,
 }
 
 impl ImpostorFeature {
@@ -526,7 +526,7 @@ impl ImpostorFeature {
         &self,
         device: &wgpu::Device,
         label: &str,
-    ) -> Option<(wgpu::Buffer, wgpu::BindGroup)> {
+    ) -> Option<(CountedBuffer, wgpu::BindGroup)> {
         let layout = self.transform_layout.as_ref()?;
         let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: Some(label),

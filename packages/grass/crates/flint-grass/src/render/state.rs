@@ -15,38 +15,38 @@ use super::pipeline::{
 };
 use super::*;
 use flint_render::feature::TransformUniforms;
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::Camera;
 
 /// What the grass draws from: every field the renderer had as `grass_*`.
 #[derive(Default)]
 pub(crate) struct GrassRenderer {
-    pub(crate) instance_buffer: Option<wgpu::Buffer>,
+    pub(crate) instance_buffer: Option<CountedBuffer>,
     /// Blades drawn, for stats: read back without waiting, so a frame or
     /// more behind (ADR 0092). The draws themselves read the GPU's count.
     pub(crate) instance_count: u32,
     /// The grass compute ran for this render_to, so the draws have arguments
     pub(crate) drawing: bool,
     pub(crate) max_instances: u32,
-    pub(crate) draw_args_buffer: Option<wgpu::Buffer>,
+    pub(crate) draw_args_buffer: Option<CountedBuffer>,
     pub(crate) count_readback: Option<GrassCountReadback>,
     /// The frame being encoded dispatched the grass: read its count back
     /// once it is submitted (`frame_submitted`).
     pub(crate) readback_due: bool,
     /// The grass's view of each shadow cascade it casts into: a buffer and
     /// its bind group, kept across frames (#139).
-    pub(crate) shadow_binds: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
-    pub(crate) compute_uniform_buffer: Option<wgpu::Buffer>,
+    pub(crate) shadow_binds: Vec<(CountedBuffer, wgpu::BindGroup)>,
+    pub(crate) compute_uniform_buffer: Option<CountedBuffer>,
     pub(crate) compute_uniform_bind_group: Option<wgpu::BindGroup>,
     pub(crate) compute_texture_bind_group: Option<wgpu::BindGroup>,
     pub(crate) compute_storage_bind_group: Option<wgpu::BindGroup>,
     /// Each placement workgroup's blade count, then its first slot, and how
     /// many workgroups it holds (#341). Grown by the dispatch that needs more.
-    pub(crate) group_slots: Option<(wgpu::Buffer, u32)>,
-    pub(crate) render_uniform_buffer: Option<wgpu::Buffer>,
+    pub(crate) group_slots: Option<(CountedBuffer, u32)>,
+    pub(crate) render_uniform_buffer: Option<CountedBuffer>,
     pub(crate) render_uniform_bind_group: Option<wgpu::BindGroup>,
     pub(crate) render_instance_bind_group: Option<wgpu::BindGroup>,
-    pub(crate) entity_buffer: Option<wgpu::Buffer>,
+    pub(crate) entity_buffer: Option<CountedBuffer>,
     pub(crate) entity_count: u32,
     pub(crate) config: Option<crate::config::GrassConfig>,
     pub(crate) terrain_offset: [f32; 3],
@@ -63,7 +63,7 @@ pub(crate) struct GrassRenderer {
     /// The config grew past the instance buffer; reallocate before the next dispatch.
     pub(crate) needs_realloc: bool,
     /// The grass draw's own view uniforms, so it needs no terrain to borrow them from.
-    pub(crate) transform_buffer: Option<wgpu::Buffer>,
+    pub(crate) transform_buffer: Option<CountedBuffer>,
     pub(crate) transform_bind_group: Option<wgpu::BindGroup>,
 }
 
@@ -912,7 +912,7 @@ impl GrassFeature {
 /// The grass draws' indirect arguments (ADR 0092), the main pass's and then
 /// the shadow cascades' (#1788): the compute pass writes the instance count
 /// into both, and the draws read the buffer as `INDIRECT`.
-fn create_grass_draw_args_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+fn create_grass_draw_args_buffer(device: &wgpu::Device) -> CountedBuffer {
     device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
         label: Some("Grass Draw Args"),
         contents: bytemuck::bytes_of(&GrassDrawArgsPair::reset(1)),

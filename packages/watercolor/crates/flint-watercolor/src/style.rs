@@ -72,7 +72,7 @@
 //! package's too (`packages/watercolor/schemas/components/`).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::stylize::images::{
     self, ImageStack, ImageUse, LayerInfo, StackedImages, MAX_LAYERS,
 };
@@ -252,9 +252,9 @@ struct Watercolor {
     paint_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
     entity_bgl: wgpu::BindGroupLayout,
-    wash_h: wgpu::Buffer,
-    wash_v: wgpu::Buffer,
-    uniforms: wgpu::Buffer,
+    wash_h: CountedBuffer,
+    wash_v: CountedBuffer,
+    uniforms: CountedBuffer,
     _no_mask: wgpu::Texture,
     no_mask_view: wgpu::TextureView,
     /// The variant table (#740): grows with the frame.

@@ -6,7 +6,7 @@
 
 use super::helpers::identity_matrix;
 use crate::camera::{mat4_inverse, mat4_mul, Camera};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::pipeline::{DirectionalLight, LightUniforms};
 use crate::sky_pipeline::{SkyParams, SkyPipeline, SkyUniformsGpu};
 use crate::skybox_pipeline::{SkyboxPipeline, SkyboxUniforms};
@@ -19,7 +19,7 @@ use std::path::Path;
 /// texture skybox's binds when one is loaded.
 pub(crate) struct SkyRenderer {
     // Procedural sky (replaces the texture skybox when a `sky` component exists)
-    uniform_buffer: Option<wgpu::Buffer>,
+    uniform_buffer: Option<CountedBuffer>,
     uniform_bind_group: Option<wgpu::BindGroup>,
     params: SkyParams,
     active: bool,
@@ -28,7 +28,7 @@ pub(crate) struct SkyRenderer {
 
 /// A loaded panorama's uniform buffer and bind groups.
 struct Skybox {
-    uniform_buffer: wgpu::Buffer,
+    uniform_buffer: CountedBuffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
 }

@@ -2,7 +2,7 @@
 //! `custom.rs`, #742).
 
 use super::*;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 
 // ---------------------------------------------------------------------------
 // The pass
@@ -101,7 +101,7 @@ pub(super) struct PassGpu {
     pub(super) layout: wgpu::PipelineLayout,
     /// Its own frame uniform: `pass_size` and `pass_index` differ by pass,
     /// and a buffer holds one value a frame.
-    pub(super) frame_buffer: wgpu::Buffer,
+    pub(super) frame_buffer: CountedBuffer,
     pub(super) build: Mutex<Build>,
     pub(super) error: Mutex<Option<String>>,
 }

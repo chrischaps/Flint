@@ -14,7 +14,7 @@
 use crate::look::OCEAN_GRID_CELLS;
 use bytemuck::{Pod, Zeroable};
 use flint_geometry::ocean::MAX_WAVES;
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 use flint_render::TrustedShader;
 
 /// The ocean's module: the core's lighting prelude (the scene's lights,
@@ -201,8 +201,8 @@ pub struct OceanPipeline {
     pub grab_bind_group_layout: wgpu::BindGroupLayout,
     pub blit_pipeline: wgpu::RenderPipeline,
     pub blit_bind_group_layout: wgpu::BindGroupLayout,
-    pub grid_vertex_buffer: wgpu::Buffer,
-    pub grid_index_buffer: wgpu::Buffer,
+    pub grid_vertex_buffer: CountedBuffer,
+    pub grid_index_buffer: CountedBuffer,
     pub grid_index_count: u32,
 }
 

@@ -27,6 +27,15 @@
 //! [`device_memory`] the device's own totals where wgpu tracks them
 //! (wgpu's `counters` feature; Vulkan and DX12 natively, nothing on the
 //! web), which shows what the walk doesn't know.
+//!
+//! Buffers are not walked but kept as live totals (#1403): every counted
+//! `create_buffer_*` returns a [`CountedBuffer`], which adds its size to
+//! its [`BufferClass`]'s total and takes it off again when it drops, so
+//! [`live_buffers`] is every buffer flint-render and its packages hold,
+//! the web's too, where no device total exists. Natively it reads the
+//! device's buffer total less what wgpu-core makes for itself (its 512 KB
+//! zero buffer; 2 MB of indirect-draw validation once a draw is indirect)
+//! and less other crates' (egui's).
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -202,14 +211,136 @@ fn desc_bytes(desc: &wgpu::TextureDescriptor<'_>) -> u64 {
     )
 }
 
+/// What a buffer is for, by its usage (#1403): the classes
+/// [`BufferMemory`] totals. A buffer with several usages is the first of
+/// these it has: a mappable one is staging, then vertex or index data,
+/// storage, uniforms, and the rest (indirect arguments, query resolves,
+/// copies) other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferClass {
+    /// Vertex and index data, instance data among it.
+    Geometry = 0,
+    Storage = 1,
+    Uniform = 2,
+    /// `MAP_READ` / `MAP_WRITE`: read-backs and uploads.
+    Staging = 3,
+    Other = 4,
+}
+
+impl BufferClass {
+    /// The class of a buffer made for `usage`.
+    pub fn of(usage: wgpu::BufferUsages) -> Self {
+        use wgpu::BufferUsages as U;
+        if usage.intersects(U::MAP_READ | U::MAP_WRITE) {
+            Self::Staging
+        } else if usage.intersects(U::VERTEX | U::INDEX) {
+            Self::Geometry
+        } else if usage.contains(U::STORAGE) {
+            Self::Storage
+        } else if usage.contains(U::UNIFORM) {
+            Self::Uniform
+        } else {
+            Self::Other
+        }
+    }
+}
+
+const CLASSES: usize = 5;
+/// Live bytes a class.
+static LIVE: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+
+/// The live bytes of every [`CountedBuffer`] in the process, by class
+/// (#1403). Five relaxed loads: no lock, no allocation.
+pub fn live_buffers() -> BufferMemory {
+    let l = |c: BufferClass| LIVE[c as usize].load(Relaxed);
+    BufferMemory {
+        geometry: l(BufferClass::Geometry),
+        storage: l(BufferClass::Storage),
+        uniform: l(BufferClass::Uniform),
+        staging: l(BufferClass::Staging),
+        other: l(BufferClass::Other),
+    }
+}
+
+/// Live buffer memory by [`BufferClass`], bytes ([`live_buffers`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BufferMemory {
+    pub geometry: u64,
+    pub storage: u64,
+    pub uniform: u64,
+    pub staging: u64,
+    pub other: u64,
+}
+
+impl BufferMemory {
+    /// Every class together.
+    pub fn total(&self) -> u64 {
+        self.geometry + self.storage + self.uniform + self.staging + self.other
+    }
+}
+
+/// A buffer made by a counted call (#1403): the `wgpu::Buffer` (it derefs
+/// to it), whose size is in [`live_buffers`] until this drops. Not
+/// `Clone`: a `.clone()` is the plain `wgpu::Buffer`'s, a handle that
+/// doesn't count, so the size comes off once, when the owner lets go.
+/// Share one through an `Arc`.
+pub struct CountedBuffer {
+    buffer: wgpu::Buffer,
+    class: BufferClass,
+}
+
+impl CountedBuffer {
+    fn new(buffer: wgpu::Buffer, usage: wgpu::BufferUsages) -> Self {
+        let class = BufferClass::of(usage);
+        LIVE[class as usize].fetch_add(buffer.size(), Relaxed);
+        Self { buffer, class }
+    }
+
+    /// The class its bytes are counted in.
+    pub fn class(&self) -> BufferClass {
+        self.class
+    }
+}
+
+impl std::ops::Deref for CountedBuffer {
+    type Target = wgpu::Buffer;
+
+    #[inline]
+    fn deref(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+}
+
+impl AsRef<wgpu::Buffer> for CountedBuffer {
+    fn as_ref(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+}
+
+impl Drop for CountedBuffer {
+    fn drop(&mut self) {
+        LIVE[self.class as usize].fetch_sub(self.buffer.size(), Relaxed);
+    }
+}
+
+impl std::fmt::Debug for CountedBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CountedBuffer")
+            .field("buffer", &self.buffer)
+            .field("class", &self.class)
+            .finish()
+    }
+}
+
 /// The device's calls that make GPU objects, counted (#1091). The bare
 /// `wgpu::Device` methods are refused in this crate by its `clippy.toml`.
 pub trait CountedDevice {
-    fn create_buffer_counted(&self, desc: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer;
+    fn create_buffer_counted(&self, desc: &wgpu::BufferDescriptor<'_>) -> CountedBuffer;
     fn create_buffer_init_counted(
         &self,
         desc: &wgpu::util::BufferInitDescriptor<'_>,
-    ) -> wgpu::Buffer;
+    ) -> CountedBuffer;
     fn create_bind_group_counted(&self, desc: &wgpu::BindGroupDescriptor<'_>) -> wgpu::BindGroup;
     fn create_texture_counted(&self, desc: &wgpu::TextureDescriptor<'_>) -> wgpu::Texture;
     fn create_texture_with_data_counted(
@@ -232,10 +363,10 @@ pub trait CountedDevice {
 impl CountedDevice for wgpu::Device {
     #[inline]
     #[allow(clippy::disallowed_methods)] // the counted call
-    fn create_buffer_counted(&self, desc: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
+    fn create_buffer_counted(&self, desc: &wgpu::BufferDescriptor<'_>) -> CountedBuffer {
         add(BUFFERS, 1);
         add(BUFFER_BYTES, desc.size);
-        self.create_buffer(desc)
+        CountedBuffer::new(self.create_buffer(desc), desc.usage)
     }
 
     #[inline]
@@ -243,11 +374,13 @@ impl CountedDevice for wgpu::Device {
     fn create_buffer_init_counted(
         &self,
         desc: &wgpu::util::BufferInitDescriptor<'_>,
-    ) -> wgpu::Buffer {
+    ) -> CountedBuffer {
         use wgpu::util::DeviceExt;
         add(BUFFERS, 1);
         add(BUFFER_BYTES, desc.contents.len() as u64);
-        self.create_buffer_init(desc)
+        // Counted at the size wgpu made it (padded to 4 bytes), the size
+        // its drop takes off
+        CountedBuffer::new(self.create_buffer_init(desc), desc.usage)
     }
 
     #[inline]
@@ -352,6 +485,10 @@ impl CountedQueue for wgpu::Queue {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GpuMemory {
+    /// Every buffer flint-render and its packages hold, by class (#1403):
+    /// [`live_buffers`], the process's, of which
+    /// [`mesh_buffers`](Self::mesh_buffers) is part.
+    pub buffers: BufferMemory,
     /// The frame's own targets: HDR, depth copies, SSAO, volumetrics,
     /// bloom, MSAA, render scale, water, panels, the style albedo's MSAA.
     pub scene_targets: u64,
@@ -365,8 +502,7 @@ pub struct GpuMemory {
     pub glyph_atlases: u64,
     /// Mesh buffers the renderer holds: vertex and index buffers of loaded
     /// models (static and skinned), their bone buffers, and procedural
-    /// boxes. The rest of its buffers (uniforms, the transform arena,
-    /// particles) are in the device's total ([`device_memory`]).
+    /// boxes: walked, and part of [`buffers`](Self::buffers)' geometry.
     pub mesh_buffers: u64,
 }
 
@@ -466,6 +602,22 @@ mod tests {
             texture_bytes(wgpu::TextureFormat::Rgba16Float, size(2, 2, 1), d2, 1, 1),
             32
         );
+    }
+
+    #[test]
+    fn a_buffer_is_the_first_class_its_usage_has() {
+        use wgpu::BufferUsages as U;
+        let of = BufferClass::of;
+        assert_eq!(of(U::MAP_READ | U::COPY_DST), BufferClass::Staging);
+        assert_eq!(of(U::MAP_WRITE | U::VERTEX), BufferClass::Staging);
+        assert_eq!(of(U::VERTEX), BufferClass::Geometry);
+        assert_eq!(of(U::INDEX | U::COPY_DST), BufferClass::Geometry);
+        // Instances a compute pass writes are drawn from: geometry
+        assert_eq!(of(U::STORAGE | U::VERTEX), BufferClass::Geometry);
+        assert_eq!(of(U::STORAGE | U::UNIFORM), BufferClass::Storage);
+        assert_eq!(of(U::UNIFORM | U::COPY_DST), BufferClass::Uniform);
+        assert_eq!(of(U::INDIRECT | U::COPY_DST), BufferClass::Other);
+        assert_eq!(of(U::QUERY_RESOLVE | U::COPY_SRC), BufferClass::Other);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Scene renderer - converts FlintWorld entities to GPU meshes
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 mod answers;
 mod assets;
 mod binding;
@@ -105,8 +105,8 @@ pub(super) struct DrawCall {
     // reference counts (the handle's and its map context's) where an `Arc`
     // is one, while a `BindGroup` clone is one either way. They aren't keys
     // (`BindCache` keys on the handles themselves), so nothing is gained.
-    vertex_buffer: Arc<wgpu::Buffer>,
-    index_buffer: Arc<wgpu::Buffer>,
+    vertex_buffer: Arc<CountedBuffer>,
+    index_buffer: Arc<CountedBuffer>,
     index_count: u32,
     is_wireframe: bool,
     transform: TransformTarget,
@@ -290,7 +290,7 @@ impl DrawBindCache {
 pub(crate) enum TransformTarget {
     /// A buffer of the draw's own: draws made fresh each frame (the grid,
     /// debug overlays).
-    Own(Arc<wgpu::Buffer>),
+    Own(Arc<CountedBuffer>),
     /// A slot in the draw bind cache's arena, uploaded a page at a time
     /// instead of a write per draw (#139).
     Slot(ArenaSlot),
@@ -332,14 +332,14 @@ impl TransformTarget {
 /// or the HDR chain does, so they're written then and not every frame
 /// (#139).
 pub(crate) struct MaterialBuffer {
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     /// `debug_mode << 32 | enable_tonemapping` as last written; `u64::MAX`
     /// before the first frame.
     flags: std::sync::atomic::AtomicU64,
 }
 
 impl MaterialBuffer {
-    fn new(buffer: wgpu::Buffer) -> Self {
+    fn new(buffer: CountedBuffer) -> Self {
         Self {
             buffer,
             flags: std::sync::atomic::AtomicU64::new(u64::MAX),
@@ -372,8 +372,8 @@ impl std::ops::Deref for MaterialBuffer {
 /// One uploaded procedural box, shared by every `bounds` entity with the
 /// same size/colour/wireframe (a tiled park is mostly identical boxes).
 pub(super) struct CachedBoxMesh {
-    pub vertex_buffer: Arc<wgpu::Buffer>,
-    pub index_buffer: Arc<wgpu::Buffer>,
+    pub vertex_buffer: Arc<CountedBuffer>,
+    pub index_buffer: Arc<CountedBuffer>,
     pub index_count: u32,
 }
 
