@@ -12,7 +12,7 @@ use flint_runtime::RuntimeSystem;
 fn clip(name: &str, loop_mode: LoopMode, durations: &[u32]) -> SpriteAnimClip {
     SpriteAnimClip {
         name: name.to_string(),
-        texture: "sheet.png".to_string(),
+        texture: Some("sheet.png".to_string()),
         frame_width: 32,
         frame_height: 32,
         frames: durations
@@ -264,4 +264,84 @@ fn a_retired_sprite_animator_still_plays() {
         world.view(id, comp::SPRITE_ANIMATOR).bool("playing", true),
         false
     );
+}
+
+/// A clip on `sheet`, or on the sprite's own sheet with `None`.
+fn clip_on(name: &str, sheet: Option<&str>) -> SpriteAnimClip {
+    SpriteAnimClip {
+        texture: sheet.map(str::to_string),
+        ..clip(name, LoopMode::Loop, &[100, 100])
+    }
+}
+
+/// The sheet the sprite draws from.
+fn worn(world: &FlintWorld, id: EntityId) -> String {
+    world.view(id, comp::SPRITE).str("texture", "").to_string()
+}
+
+/// A clip on a second sheet draws from it (#1657): its sheet goes on the
+/// sprite when it starts and again when the sprite switches back to it; a
+/// clip that names no sheet leaves the sprite's own, a palette swap
+/// included, and so does a clip whose sheet the sprite already wears.
+#[test]
+fn a_clip_on_a_second_sheet_puts_it_on_the_sprite_when_it_starts() {
+    let mut world = FlintWorld::new();
+    let id = sprite(&mut world, "walk");
+    world
+        .get_components_mut(id)
+        .unwrap()
+        .set_field(comp::SPRITE, "texture", "walk.png".into());
+    let mut system = system_with(vec![
+        clip_on("walk", Some("walk.png")),
+        clip_on("attack", Some("attack.png")),
+        clip_on("wave", None),
+    ]);
+    system.initialize(&mut world).unwrap();
+    let mark = world.write_mark();
+    system.update(&mut world, 0.0).unwrap();
+    assert_eq!(worn(&world, id), "walk.png", "the sheet it wore already");
+    // The first frame wrote the rectangle, and no texture it had
+    assert_eq!(world.written_since(mark).unwrap().count(), 1);
+
+    let play = |world: &mut FlintWorld, clip: &str| {
+        let mut comps = world.get_components_mut(id).unwrap();
+        animator::write(&mut comps).clip(clip);
+    };
+    play(&mut world, "attack");
+    system.update(&mut world, 0.05).unwrap();
+    assert_eq!(worn(&world, id), "attack.png", "the attack's own sheet");
+    assert_eq!(shown(&world, id), Some(0), "from its first frame");
+
+    // A palette swap mid-clip holds: the clip has started already
+    world.get_components_mut(id).unwrap().set_field(
+        comp::SPRITE,
+        "texture",
+        "attack_red.png".into(),
+    );
+    system.update(&mut world, 0.1).unwrap();
+    assert_eq!(shown(&world, id), Some(1));
+    assert_eq!(worn(&world, id), "attack_red.png");
+
+    // A clip with no sheet of its own draws on what the sprite wears
+    play(&mut world, "wave");
+    system.update(&mut world, 0.05).unwrap();
+    assert_eq!(worn(&world, id), "attack_red.png");
+
+    play(&mut world, "walk");
+    system.update(&mut world, 0.05).unwrap();
+    assert_eq!(worn(&world, id), "walk.png", "back to the walk's sheet");
+}
+
+/// The sheets the clips name are the kind's textures, each once, which
+/// the animation package loads with the scene's.
+#[test]
+fn the_kinds_textures_are_its_clips_sheets() {
+    let system = system_with(vec![
+        clip_on("walk", Some("hero.png")),
+        clip_on("run", Some("hero.png")),
+        clip_on("attack", Some("attack.png")),
+        clip_on("wave", None),
+    ]);
+    assert_eq!(system.textures(), ["attack.png", "hero.png"]);
+    assert!(FlipbookKind::new().textures().is_empty());
 }

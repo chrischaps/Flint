@@ -154,6 +154,15 @@ loop_mode = "once"
 
 Each frame specifies a column and row in the sprite sheet, plus a duration in milliseconds. A single file can contain multiple named clips.
 
+### Which Sheet a Clip Draws From
+
+A clip's `texture` names the sheet its frames are cut from, found as a sprite's `texture` is. It is optional (#1657):
+
+- **A clip that names a sheet draws from it.** When the clip starts (the sprite's first clip, or a switch to it), the flipbook puts that sheet on the sprite's `texture`, unless the sprite has it already. So a character can keep each move on a sheet of its own (an attack too big for the walk's sheet), and the sprite shows the right image whatever its own `texture` said. The sheets every clip names are loaded with the scene's textures, so a clip's first frame never draws blank.
+- **A clip with no `texture` (or `texture = ""`) draws from the sprite's own**, whatever it is when the clip plays. Leave it out for clips that share one layout across sheets: a palette swap sets `sprite.texture` from a script and keeps every clip.
+
+A sprite that names the same sheet as its clips, as in the example above, draws exactly as before. Until #1657 a clip's `texture` was required and never read, so a clip on another sheet drew rectangles of the sprite's image.
+
 ### Loop Modes
 
 | Mode | Behavior |
@@ -198,7 +207,7 @@ The flipbook is a clip kind on the animation package's clock, at the end of the 
 
 1. **Follow the animator** --- a new clip cuts to its start, `playing` is live (a pause holds the frame and resumes there), a finished one-shot replays from its start
 2. **Step the frames** --- each frame's `duration_ms` at `speed`, landing on the same frames as before the package
-3. **Write back** --- computes the source rectangle from the frame's col/row and writes `sprite.source_rect` when the frame changes, and tells the animator when a one-shot ends
+3. **Write back** --- computes the source rectangle from the frame's col/row and writes `sprite.source_rect` when the frame changes (and, when a clip that names a sheet starts, `sprite.texture`), and tells the animator when a one-shot ends
 
 The source rectangle tells the GPU which portion of the sprite sheet to display. This happens automatically --- scripts only need to set the clip name and playing state.
 

@@ -22,6 +22,14 @@
 //!   a sequence's `blend` step) switches clip when the crossfade would start.
 //! - **It writes only on change**: `sprite.source_rect` when the frame shown
 //!   changes, so a still sprite causes no change-detection churn.
+//! - **A clip draws from its own sheet** (#1657): one that names a
+//!   `texture` puts it on `sprite.texture` when it starts (the sprite's
+//!   first clip, or a switch), unless the sprite has it already, so its
+//!   rectangles are cut from the image they were measured on. One that
+//!   names none leaves the sprite's own, and a script's swap of it (a
+//!   palette) holds until a clip with a sheet starts. The sheets are the
+//!   kind's [`textures`](ClipKind::textures), which the animation package
+//!   loads with the scene's.
 
 use crate::clip::{LoopMode, SpriteAnimClip};
 use flint_animation::animator::{self, Animator};
@@ -181,6 +189,16 @@ impl ClipKind for FlipbookKind {
         self.books.contains_key(clip)
     }
 
+    /// The sheets the clips name, each once.
+    fn textures(&self) -> Vec<String> {
+        let sheets: BTreeSet<&str> = self
+            .books
+            .values()
+            .filter_map(|b| b.clip.texture.as_deref())
+            .collect();
+        sheets.into_iter().map(str::to_string).collect()
+    }
+
     /// Every sprite with an animator (or, for one release, the retired
     /// `sprite_animator`, which `Animator::of` reads as one) whose clip is a
     /// flipbook.
@@ -310,6 +328,16 @@ impl ClipKind for FlipbookKind {
                 continue;
             };
             if changed {
+                // A clip that starts puts its sheet on the sprite (#1657)
+                let started = p.shown.as_ref().is_none_or(|(c, _)| *c != shown.0);
+                if let Some(sheet) = book.clip.texture.as_deref().filter(|_| started) {
+                    let worn = comps
+                        .get_field(comp::SPRITE, "texture")
+                        .and_then(|t| t.as_str());
+                    if worn != Some(sheet) {
+                        comps.set_field(comp::SPRITE, "texture", toml::Value::from(sheet));
+                    }
+                }
                 comps.set_field(comp::SPRITE, "source_rect", book.rect(p.step));
                 p.shown = Some(shown);
             }
