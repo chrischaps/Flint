@@ -243,8 +243,17 @@ impl FlintWorld {
     /// despawned entity) goes last, by id.
     pub fn in_name_order(&self, ids: impl IntoIterator<Item = EntityId>) -> Vec<EntityId> {
         let mut ids: Vec<EntityId> = ids.into_iter().collect();
-        ids.sort_unstable_by(|a, b| self.name_order(*a, *b));
+        self.sort_by_name(&mut ids);
         ids
+    }
+
+    /// The sort itself, kept out of the generic `in_name_order` and never
+    /// inlined (#1526): generic, it was built again in each caller's crate,
+    /// and one built at `opt-level = 3` for the web unrolled to 131 KB of
+    /// wasm around the name lookups. Here it is one copy at its crate's level.
+    #[inline(never)]
+    fn sort_by_name(&self, ids: &mut [EntityId]) {
+        ids.sort_unstable_by(|a, b| self.name_order(*a, *b));
     }
 
     /// Name order between two entities: by name, then by id, an entity with

@@ -1,0 +1,4 @@
+### The web player is 0.73 MB smaller gzipped: no WebGL2 backend in the wasm (#1526)
+**Package.** engine
+**What changed.** Since egui 0.36, egui-wgpu's default features had turned on wgpu's WebGL2 backend, so every game's web build carried wgpu-core, naga and glow, a second WebGPU for browsers the page never plays in. The workspace's `egui-wgpu` is now `default-features = false`, and the default web player goes from 7.30 to 6.56 MB gzipped (19.19 to 17.16 MB). Desktop builds keep every backend. `scripts/wasm-check.sh` now fails if wgpu-core comes back into the wasm.
+**What to do.** Nothing, unless your game's own Cargo.toml asks for `egui-wgpu` with its default features: that turns WebGL2 back on for your web build. Ask for `default-features = false, features = ["fragile-send-sync-non-atomic-wasm"]`, as the engine does.
