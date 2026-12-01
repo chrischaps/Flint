@@ -12,7 +12,7 @@
 //! FXAA. Colours are display-space (sRGB), as the HUD's are, so a ring keeps
 //! the colour it had as a HUD line. Fog, bloom and tonemapping don't touch it.
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 use flint_core::world_line::WorldLine;
@@ -189,7 +189,7 @@ fn srgb_to_linear(c: f32) -> f32 {
 /// The pipeline and a vertex buffer that grows to the busiest frame.
 pub struct WorldLinePipeline {
     pipeline: wgpu::RenderPipeline,
-    buffer: Option<wgpu::Buffer>,
+    buffer: Option<CountedBuffer>,
     capacity: usize,
     vertices: Vec<WorldLineVertex>,
 }

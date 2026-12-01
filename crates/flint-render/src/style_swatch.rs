@@ -229,7 +229,7 @@ struct SwatchUniforms {
 
 struct Swatch {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: crate::gpu_counts::CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
 }

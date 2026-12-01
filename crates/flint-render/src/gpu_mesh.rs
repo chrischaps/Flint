@@ -1,6 +1,6 @@
 //! GPU mesh cache — uploads imported meshes to GPU buffers
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use crate::pipeline::MAX_BONES;
 use crate::primitives::{SkinnedVertex, Vertex};
 use flint_import::{ImportResult, ImportedMaterial};
@@ -22,7 +22,7 @@ fn geometry_buffer(
     label: &str,
     contents: &[u8],
     usage: wgpu::BufferUsages,
-) -> Arc<wgpu::Buffer> {
+) -> Arc<CountedBuffer> {
     debug_assert!(
         (wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX).contains(usage),
         "only geometry nothing writes is kept: {usage:?}"
@@ -46,8 +46,8 @@ pub struct GpuMesh {
     /// Shared with every draw call that renders this mesh: static geometry
     /// is never written after upload, so entities hold `Arc` clones instead
     /// of re-uploading a private copy every frame.
-    pub vertex_buffer: Arc<wgpu::Buffer>,
-    pub index_buffer: Arc<wgpu::Buffer>,
+    pub vertex_buffer: Arc<CountedBuffer>,
+    pub index_buffer: Arc<CountedBuffer>,
     pub index_count: u32,
     pub material: ImportedMaterial,
     /// Local-space bounds of the vertices, for frustum culling.
@@ -90,7 +90,7 @@ fn bounds_of(positions: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) 
 
 impl GpuMesh {
     /// Create a copy of the vertex buffer for a new draw call
-    pub fn create_vertex_buffer_copy(&self, device: &wgpu::Device) -> wgpu::Buffer {
+    pub fn create_vertex_buffer_copy(&self, device: &wgpu::Device) -> CountedBuffer {
         device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Imported Vertex Buffer Copy"),
             contents: &self.vertex_data,
@@ -99,7 +99,7 @@ impl GpuMesh {
     }
 
     /// Create a copy of the index buffer for a new draw call
-    pub fn create_index_buffer_copy(&self, device: &wgpu::Device) -> wgpu::Buffer {
+    pub fn create_index_buffer_copy(&self, device: &wgpu::Device) -> CountedBuffer {
         device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Imported Index Buffer Copy"),
             contents: &self.index_data,
@@ -122,14 +122,14 @@ impl GpuMesh {
 pub struct GpuSkinnedMesh {
     /// Shared by every draw of the mesh: skinning happens in the vertex
     /// shader, so no draw needs geometry of its own (#121).
-    pub vertex_buffer: Arc<wgpu::Buffer>,
-    pub index_buffer: Arc<wgpu::Buffer>,
+    pub vertex_buffer: Arc<CountedBuffer>,
+    pub index_buffer: Arc<CountedBuffer>,
     pub index_count: u32,
     pub material: ImportedMaterial,
     /// The asset's bone matrices, one buffer for all its sub-meshes: they
     /// were always written alike, and Float's body was 72 writes a frame
     /// (#139).
-    pub bone_buffer: Arc<wgpu::Buffer>,
+    pub bone_buffer: Arc<CountedBuffer>,
     pub bone_bind_group: wgpu::BindGroup,
     pub skin_index: usize,
     /// The bind-pose positions' bounds, in the mesh's own space.

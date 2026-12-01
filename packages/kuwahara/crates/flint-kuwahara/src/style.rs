@@ -18,7 +18,7 @@
 //! chain, so contour's ink still goes over its paint).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::CountedQueue;
+use flint_render::gpu_counts::{CountedBuffer, CountedQueue};
 use flint_render::postprocess::HDR_FORMAT;
 use flint_render::stylize::kit::{self, Wgsl};
 use flint_render::stylize::prelude::{self, Piece};
@@ -147,11 +147,11 @@ struct Kuwahara {
     uniform_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
     tensor_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    tensor_uniforms: wgpu::Buffer,
+    tensor_uniforms: CountedBuffer,
     blur_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    blur_uniforms: wgpu::Buffer,
+    blur_uniforms: CountedBuffer,
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
 }
 
 impl Kuwahara {

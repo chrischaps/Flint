@@ -25,7 +25,7 @@
 //! (`player::PACKAGE`), so the kernel names it nowhere.
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::CountedQueue;
+use flint_render::gpu_counts::{CountedBuffer, CountedQueue};
 use flint_render::palette::{
     oklab, palette_choices, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS,
 };
@@ -177,7 +177,7 @@ pub fn block_pixels(pixel: f32, pixels_per_point: f32) -> u32 {
 
 struct PaletteStyle {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     /// The palettes, found from the frame's project and scene folder

@@ -4,7 +4,7 @@
 //! the lighting levers a scene's `[environment]` sets (ambient, diffuse
 //! wrap, Oren-Nayar, sheen, shadows, default lights).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::motion_hold::MotionHold;
 use crate::pipeline::{
     DirectionalLight, LightUniforms, PointLight, SceneLayouts, SpotLight, MAX_DIRECTIONAL_LIGHTS,
@@ -38,7 +38,7 @@ pub struct LightingLevers {
 /// The light uniforms, their GPU binding, and the scene's lighting levers.
 pub(crate) struct LightState {
     /// The uniforms' buffer, written once a frame by [`Self::upload`].
-    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) buffer: CountedBuffer,
     /// Group 2 of every lit pipeline: the uniforms, the shadow maps and
     /// their sampler, and the material sampler.
     pub(crate) bind_group: wgpu::BindGroup,
@@ -175,7 +175,7 @@ impl LightState {
         layouts: &SceneLayouts,
         uniforms: &LightUniforms,
         shadow_pass: &ShadowPass,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Light Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),

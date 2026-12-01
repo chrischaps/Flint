@@ -33,7 +33,7 @@
 //! [`PanelComposer`](crate::PanelComposer) for the views.
 
 use flint_core::Vec3;
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::{Camera, TrustedShader};
 
 /// The most panels a page draws; more are left out with a warning.
@@ -440,7 +440,7 @@ pub(crate) struct PanelCompositor {
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
-    uniform_buffer: wgpu::Buffer,
+    uniform_buffer: CountedBuffer,
     uniform_bind: wgpu::BindGroup,
 }
 

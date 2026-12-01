@@ -622,8 +622,16 @@ fn gpu_calls_part(g: &GpuCallsPerFrame) -> String {
     )
 }
 
+/// Which buffers the buffer figures count (#1403), said where no device
+/// total stands beside them (the web): every buffer flint-render and its
+/// packages make, not the HUD's (egui's) or the GPU's own (wgpu-core's
+/// zero and validation buffers natively, the browser's on the web).
+pub(crate) const BUFFERS_COUNTED: &str =
+    "buffers are flint-render's and its packages', not egui's or the GPU's own";
+
 /// `gpu mem textures 84.2 MB (scene 40.1 style 8.0 shadow 16.0 model 20.1
-/// glyph 0.0) meshes 3.1 MB device 12.0/96.3 MB`.
+/// glyph 0.0) buffers 9.1 MB (geometry 6.2 storage 0.5 uniform 0.4 staging
+/// 0.0 other 0.0) meshes 3.1 MB device 12.0/96.3 MB`.
 pub(crate) fn gpu_memory_part(
     m: &flint_render::gpu_counts::GpuMemory,
     device: Option<(u64, u64)>,
@@ -940,15 +948,31 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
             mb(m.model_textures),
             mb(m.glyph_atlases)
         ));
-        let mut meshes = format!("       {:.1} MB meshes", mb(m.mesh_buffers));
-        if let Some((buffers, textures)) = device {
-            meshes.push_str(&format!(
-                "; device {:.1} MB buffers, {:.1} MB textures",
+        // Every buffer flint-render holds, by class (#1403); the meshes are
+        // part of the geometry
+        let b = &m.buffers;
+        line(format!(
+            "       {:.1} MB buffers: geometry {:.1} (meshes {:.1}), storage {:.1}, uniform {:.1}, staging {:.1}, other {:.1}",
+            mb(b.total()),
+            mb(b.geometry),
+            mb(m.mesh_buffers),
+            mb(b.storage),
+            mb(b.uniform),
+            mb(b.staging),
+            mb(b.other)
+        ));
+        line(match device {
+            // What of the device's buffers isn't flint-render's: wgpu's own
+            // (its zero buffer, indirect validation a frame in flight), egui's
+            Some((buffers, textures)) => format!(
+                "       device {:.1} MB buffers ({:.1} not flint-render's), {:.1} MB textures",
                 mb(*buffers),
+                mb(buffers.saturating_sub(b.total())),
                 mb(*textures)
-            ));
-        }
-        line(meshes);
+            ),
+            // The web has no device total: say what the buffers are
+            None => format!("       {BUFFERS_COUNTED}; no device total here"),
+        });
     }
     line(match c.audio {
         Some((late, buffers, buffer_ms, mix_ms)) => format!(
@@ -1563,6 +1587,12 @@ mod tests {
                     model_textures: 20 << 20,
                     glyph_atlases: 0,
                     mesh_buffers: 3 << 20,
+                    buffers: flint_render::gpu_counts::BufferMemory {
+                        geometry: 7 << 20,
+                        storage: 1 << 20,
+                        uniform: 2 << 20,
+                        ..Default::default()
+                    },
                 },
                 Some((12 << 20, 96 << 20)),
             )),
@@ -1686,7 +1716,7 @@ mod tests {
         );
         assert!(
             line.contains(
-                " | gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) meshes 3.0 MB device 12.0/96.0 MB | "
+                " | gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) buffers 10.0 MB (geometry 7.0 storage 1.0 uniform 2.0 staging 0.0 other 0.0) meshes 3.0 MB device 12.0/96.0 MB | "
             ),
             "{line}"
         );
@@ -1700,7 +1730,35 @@ mod tests {
             "{rows}"
         );
         assert!(
-            rows.contains("; device 12.0 MB buffers, 96.0 MB textures"),
+            rows.contains(
+                "10.0 MB buffers: geometry 7.0 (meshes 3.0), storage 1.0, uniform 2.0, staging 0.0, other 0.0"
+            ),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("device 12.0 MB buffers (2.0 not flint-render's), 96.0 MB textures"),
+            "{rows}"
+        );
+    }
+
+    /// #1403: with no device total (the web) the buffers still read by
+    /// class, and the readout says which buffers they are.
+    #[test]
+    fn the_web_readout_says_which_buffers_it_counts() {
+        let (s, mut c) = sample();
+        if let Some((_, device)) = &mut c.gpu_memory {
+            *device = None;
+        }
+        let line = summary_line(&s, &c);
+        assert!(
+            line.contains(" buffers 10.0 MB (geometry 7.0 storage 1.0 uniform 2.0"),
+            "{line}"
+        );
+        assert!(!line.contains("device"), "{line}");
+        let rows = readout(&s, &c);
+        assert!(rows.contains("10.0 MB buffers: geometry 7.0"), "{rows}");
+        assert!(
+            rows.contains(&format!("{BUFFERS_COUNTED}; no device total here")),
             "{rows}"
         );
     }

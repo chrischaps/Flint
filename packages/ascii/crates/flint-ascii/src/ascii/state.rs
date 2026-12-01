@@ -2,7 +2,7 @@
 //! variant's row (moved from `ascii.rs`, #742).
 
 use super::*;
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 
 /// Up to [`MAX_RAMP`] steps of `ramp`, evenly resampled when longer: each
 /// step's atlas index and its `ramp_tone` entry (#281), the least tone it
@@ -99,7 +99,7 @@ pub(super) struct Ascii {
     pub(super) stats_rows: Mutex<Option<Owned>>,
     pub(super) stats: Mutex<Option<Owned>>,
     pub(super) pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    pub(super) uniforms: wgpu::Buffer,
+    pub(super) uniforms: CountedBuffer,
     pub(super) uniform_bgl: wgpu::BindGroupLayout,
     /// The uniform and the variant table (#336), and the edge cell pass's
     /// and edge view's uniform with the slots.
@@ -127,11 +127,11 @@ pub(super) struct Ascii {
     /// (`ascii_edge_source.wgsl`: the shared edges and the mask's outlines,
     /// #743) over each glyph cell.
     pub(super) edge_cell_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    pub(super) edge_cell_uniforms: wgpu::Buffer,
+    pub(super) edge_cell_uniforms: CountedBuffer,
     /// The edge debug view (#349), drawn instead of the glyphs under
     /// `DebugMode::StyleEdges`.
     pub(super) edge_view_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    pub(super) edge_view_uniforms: wgpu::Buffer,
+    pub(super) edge_view_uniforms: CountedBuffer,
     pub(super) edge_view_cells_bgl: wgpu::BindGroupLayout,
     /// Each edge cell's glyph, decided once per cell (#910): the thin pass
     /// (`ascii_edge_thin.wgsl`, into `edge_thin`, [`EDGE_THIN_PAD`] bigger
@@ -161,7 +161,7 @@ pub(super) struct Ascii {
     /// The textures above as a frame capture reads them (#1161), noted
     /// after the pass that writes each.
     pub(super) held: flint_render::stylize::HeldTargets,
-    pub(super) edge_thin_uniforms: wgpu::Buffer,
+    pub(super) edge_thin_uniforms: CountedBuffer,
     /// The glyph grid as text (#317): `fs_text` in ascii.wgsl, drawn only
     /// while `capture` is on, into `text` and copied to its read-back.
     pub(super) text_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
@@ -220,7 +220,7 @@ pub(super) const TEXT_TEXEL_BYTES: u32 = 16;
 pub(super) struct TextCapture {
     pub(super) texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
-    pub(super) buffer: wgpu::Buffer,
+    pub(super) buffer: CountedBuffer,
     pub(super) grid: [u32; 2],
     /// Bytes a row of the read-back, padded to wgpu's copy alignment.
     pub(super) row_bytes: u32,

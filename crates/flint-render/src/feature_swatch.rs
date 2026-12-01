@@ -9,9 +9,9 @@
 #![allow(clippy::disallowed_methods)] // a test helper's own few objects, made once a renderer (#1091)
 
 use crate::feature::*;
+use crate::gpu_counts::CountedDevice;
 use flint_ecs::FlintWorld;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// The swatch's colour, linear: unlit, so it reaches the picture magenta.
 pub const MAGENTA: [f32; 3] = [1.0, 0.0, 1.0];
@@ -140,12 +140,12 @@ impl RenderFeature for Swatch {
             };
             let vertices = [v(-h, -h), v(-h, h), v(h, h), v(h, -h)];
             let indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2];
-            let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let vertex = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                 label: Some("Swatch vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let index = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                 label: Some("Swatch indices"),
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,

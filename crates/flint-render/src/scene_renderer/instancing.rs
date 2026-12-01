@@ -42,7 +42,7 @@
 //! aren't built: then every member draws as itself, as before.
 
 use super::draw_list::{Blend, Draw, DrawItem, DrawList, Layer, VertexStage};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::pipeline::TransformUniforms;
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
@@ -110,8 +110,8 @@ fn key_of(item: &DrawItem) -> Option<Key> {
 
 /// One mesh under one material, and its members.
 pub(super) struct Batch {
-    pub vertex_buffer: Arc<wgpu::Buffer>,
-    pub index_buffer: Arc<wgpu::Buffer>,
+    pub vertex_buffer: Arc<CountedBuffer>,
+    pub index_buffer: Arc<CountedBuffer>,
     pub index_count: u32,
     pub material_bind_group: Arc<wgpu::BindGroup>,
     pub double_sided: bool,
@@ -139,7 +139,7 @@ pub(super) struct ShadowRun {
 /// A buffer of `T`s that grows by doubling, made again only then.
 #[derive(Default)]
 struct Grown {
-    buffer: Option<wgpu::Buffer>,
+    buffer: Option<CountedBuffer>,
     /// In elements.
     capacity: u64,
 }
@@ -187,7 +187,7 @@ pub(super) struct Instancing {
     instances: Grown,
     /// The camera's uniforms an instanced scene draw reads (its `model`
     /// unread): written each camera.
-    view: Option<wgpu::Buffer>,
+    view: Option<CountedBuffer>,
     /// Group 0 of the scene pass's instanced draws: `view`, `instances`.
     scene_bind: Option<wgpu::BindGroup>,
     /// Group 0 of the shadow views' instanced draws, and the shadow draw

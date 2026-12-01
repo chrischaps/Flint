@@ -12,7 +12,7 @@
 //! through the kernel's counted calls (#1091).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::TrustedShader;
 use std::sync::Arc;
 
@@ -67,10 +67,10 @@ pub(crate) struct ParticlePipeline {
 /// instance buffer all emitters are packed into (ADR 0068). It outlives an
 /// MSAA change, so instances uploaded before one still draw after it.
 pub(crate) struct ParticleBuffers {
-    pub quad_index_buffer: wgpu::Buffer,
-    pub uniform_buffer: wgpu::Buffer,
+    pub quad_index_buffer: CountedBuffer,
+    pub uniform_buffer: CountedBuffer,
     pub uniform_bind_group: wgpu::BindGroup,
-    instance_buffer: wgpu::Buffer,
+    instance_buffer: CountedBuffer,
     instance_capacity: u32,
     instance_bind_group: wgpu::BindGroup,
 }
@@ -295,7 +295,7 @@ impl ParticleBuffers {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         capacity: u32,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: Some("Particle Instance Buffer"),
             size: capacity as u64 * std::mem::size_of::<ParticleInstance>() as u64,

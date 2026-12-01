@@ -36,7 +36,7 @@
 //! edge.
 
 use super::{kit, StyleFrame, StyleInput, StyleStage};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use std::sync::{Mutex, OnceLock};
 
 /// What shape the revealed region grows in.
@@ -544,7 +544,7 @@ const BIND: &str = "style reveal input";
 struct Shared {
     module: kit::Shader,
     input_layout: wgpu::BindGroupLayout,
-    uniform: wgpu::Buffer,
+    uniform: CountedBuffer,
     uniform_group: wgpu::BindGroup,
     uniform_layout: wgpu::BindGroupLayout,
 }

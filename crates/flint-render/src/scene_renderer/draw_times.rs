@@ -21,7 +21,7 @@
 //! No frame a game draws names any, and then nothing here runs but one
 //! `Option` check a pass.
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -34,8 +34,8 @@ pub const FEATURES: wgpu::Features =
 
 struct Timer {
     queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    resolve: CountedBuffer,
+    readback: CountedBuffer,
 }
 
 /// What the last timed frame left, once read.
