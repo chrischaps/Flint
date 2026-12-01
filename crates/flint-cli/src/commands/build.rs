@@ -902,17 +902,25 @@ fn leave_out_options(
         }
         let named = where_named(w);
         let listed = format!("the build options are {}", options.join(", "));
-        if packages.get(&w.name).is_some() {
-            // `audio` was the sound device's option until audio was a
-            // package (#1707)
-            let sound = if w.name == "audio" && options.contains(&"sound") {
-                " (the sound device alone is the `sound` option)"
-            } else {
-                ""
+        if let Some(p) = packages.get(&w.name) {
+            // The options its devices are, by its manifest's `[rust.devices]`
+            // (the audio package's sound card is `sound`, #1707)
+            let devices: Vec<String> = options
+                .iter()
+                .filter(|o| p.devices.contains_key(**o))
+                .map(|o| format!("`{o}`"))
+                .collect();
+            let devices = match devices.len() {
+                0 => String::new(),
+                1 => format!(" (its device alone is the {} option)", devices[0]),
+                _ => format!(
+                    " (its devices alone are the {} options)",
+                    devices.join(" and ")
+                ),
             };
             bail!(
                 "{named}: `{}` is a package, not a build option: leave it out with \
-                 `{} = false` under [packages] in flint.toml{sound}; {listed}",
+                 `{} = false` under [packages] in flint.toml{devices}; {listed}",
                 w.name,
                 w.name
             );
@@ -1615,7 +1623,12 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("`audio = false` under [packages]"), "{e}");
-        assert!(e.contains("the `sound` option"), "{e}");
+        assert!(e.contains("its device alone is the `sound` option"), "{e}");
+        let e = refused(&["rhythm"]);
+        assert!(
+            e.contains("its devices alone are the `sound` and `gamepad` options"),
+            "{e}"
+        );
         let e = refused(&["living"]);
         assert!(
             e.contains("`living = false`") && !e.contains("`sound` option"),
