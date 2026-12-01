@@ -137,6 +137,18 @@ impl ScriptSystem {
             .is_some()
     }
 
+    /// Whether the script on `entity` may call the function `name`: a call
+    /// or the name as a string anywhere in it, function bodies and closures
+    /// included (its AST, so a comment doesn't count; an `import` doesn't
+    /// either). False for an entity with no script loaded. A playtest asks
+    /// whether a `--test-script` calls `test_pass()` (#1663). Once a load.
+    pub fn may_call(&self, entity: flint_core::EntityId, name: &str) -> bool {
+        self.engine
+            .scripts
+            .get(&entity)
+            .is_some_and(|script| engine::instance::may_call(&script.ast, name, false))
+    }
+
     /// Which of the actions `names` the loaded scripts read: an action a
     /// script spells as a string literal (`is_action_pressed("move_left")`,
     /// `if action == "jump"` in `on_action`), read from its AST so a comment
