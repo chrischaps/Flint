@@ -2071,6 +2071,29 @@ the "4 MB gzip line" above. A second `wasm-opt -Oz` pass over it saves 0.2%,
 so it was optimized. What grew between #754 and now is not measured here
 (#1526).
 
+### A game's list (#1537)
+
+`flint build --web` builds the web player from a project's `[packages]`
+(`flint export web` without `--player` builds the same for the games of
+its folder). Measured on 2026-12-01 at `63ffb6ec` plus #1537's branch, the
+same machine and tools as #1336's table (rustc 1.99.1, trunk 0.21.14 with its
+wasm-opt `-Oz`, gzip -9 of the `.wasm`), each a `flint build --web` in a
+scratch project with that list:
+
+| List | Packages left out of the player | `.wasm` | gzip -9 |
+|---|---|---|---|
+| none (every package): `target/web-player` | none | 19.19 MB | **7.30 MB** |
+| `procgen = false` (Float's and Kandinski's) | procgen, living, music, rhythm, vehicle | 17.73 MB | **6.77 MB** (-0.53 MB, -7.3%) |
+| `procgen = false`, `vehicle = "*"` (Flint Kart's) | procgen, living, music, rhythm | 17.80 MB | **6.80 MB** (-0.50 MB, -6.9%) |
+
+Each took about 5 minutes, warm. One player for the three games is Kart's
+list, since the union keeps `vehicle`, which costs 0.03 MB gzipped. The
+every-package build is 0.46 MB gzipped over #1336's 6.84 MB of a week
+before; what grew is not measured here (#1526 again). Only Flint
+Kart's pin on play.chaps.dev carries a list today, and seven of its ten games
+(Sun Prints and the six flint-demos) list none, so they need every package.
+The site keeps one player for all, and its `games.toml` header says why.
+
 The **size probe** is a throwaway bin, not committed. It builds a
 `PlayerApp` from a `black_box` world and passes opaque bytes to
 `rhai::Engine::eval`, `image::load_from_memory`, `toml::from_str` and
