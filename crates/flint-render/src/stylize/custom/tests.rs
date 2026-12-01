@@ -77,8 +77,9 @@ fn descriptions_are_checked() {
     assert!(source(up, file).unwrap_err().contains("beside it"));
     let v2 = "version = 2\nname = \"x\"\nshader = \"x.wgsl\"\n";
     assert!(source(v2, file).unwrap_err().contains("version"));
-    let builtin = "version = 1\nname = \"ascii\"\nshader = \"x.wgsl\"\n";
-    assert!(source(builtin, "styles/ascii.shader.toml")
+    // (a built-in is one of the frame's own views since #1982)
+    let builtin = "version = 1\nname = \"mask_view\"\nshader = \"x.wgsl\"\n";
+    assert!(source(builtin, "styles/mask_view.shader.toml")
         .unwrap_err()
         .contains("built-in"));
 }
@@ -2227,10 +2228,12 @@ fn templates_check_for_every_stage_and_input() {
         .contains("utest_disk.wgsl"));
     let _ = std::fs::remove_dir_all(&dir);
     // A built-in's name is refused before anything is written
-    let t = template("ascii", StyleStage::Display, Inputs::default());
-    assert!(parse_source(&t.toml, Path::new("styles/ascii.shader.toml"))
-        .unwrap_err()
-        .contains("built-in"));
+    let t = template("mask_view", StyleStage::Display, Inputs::default());
+    assert!(
+        parse_source(&t.toml, Path::new("styles/mask_view.shader.toml"))
+            .unwrap_err()
+            .contains("built-in")
+    );
 }
 
 /// #567: what `locate` writes, taken apart by `error_parts`: the place,

@@ -1,0 +1,39 @@
+# The ascii package's goldens (#1982, ADR 0143): cases that were the terrain package's list's,
+# their goldens moved byte for byte. A case draws ASCII by a scene's
+# `[post_process.styles.ascii]`, an `ascii_style` component or a
+# `style_mask` naming ascii (a prefab override's too), its own
+# `--style ascii`, or a look the package ships (`--look ascii_noir`,
+# `--look matrix`: `golden_lists::arg_uses`), so a build without the
+# package skips it.
+#
+# Their scene is the terrain's own (this folder's, which flint-viewer's
+# tests load too), so the cases stay beside it, in a list that needs ASCII.
+#
+#   cargo run --bin flint -- goldens packages/terrain/goldens/terrain-with-ascii.goldens.toml
+
+[suite]
+name = "terrain-with-ascii"
+package = "terrain"
+with = ["ascii"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Terrain and styled transparents in the mask (#310): ASCII hills cut
+# around smooth props, and a styled glass pane drawing what's behind it in
+# glyphs; then the mask itself
+[[case]]
+name = "style-terrain"
+scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
+args = ["--no-grid"]
+
+[[case]]
+name = "style-terrain-mask"
+scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
+args = ["--no-grid", "--debug-mode", "style"]

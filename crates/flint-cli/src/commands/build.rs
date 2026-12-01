@@ -1338,6 +1338,7 @@ mod tests {
             player,
             [
                 "animation",
+                "ascii",
                 "audio",
                 "contour",
                 "debug-hud",
@@ -1372,6 +1373,7 @@ mod tests {
             [
                 "ai",
                 "animation",
+                "ascii",
                 "audio",
                 "contour",
                 "debug-hud",

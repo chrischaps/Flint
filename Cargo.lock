@@ -1677,6 +1677,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-ascii"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "flint-schema",
+ "naga",
+ "pollster",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-asset"
 version = "0.1.0"
 dependencies = [
@@ -2242,6 +2262,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "flint-animation",
+ "flint-ascii",
  "flint-asset",
  "flint-audio",
  "flint-audio-worklet",
@@ -2412,6 +2433,7 @@ dependencies = [
  "dirs",
  "epaint_default_fonts",
  "exr",
+ "flint-ascii",
  "flint-asset",
  "flint-contour",
  "flint-core",
@@ -2655,6 +2677,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "flint-ascii",
  "flint-constraint",
  "flint-core",
  "flint-ecs",
@@ -2702,6 +2725,7 @@ name = "flint-widgets"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "flint-ascii",
  "flint-core",
  "flint-package",
  "flint-pencil",

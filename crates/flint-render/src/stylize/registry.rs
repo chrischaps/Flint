@@ -426,6 +426,23 @@ impl StyleRegistry {
             .map(|(_, package, why)| format!("the `{package}` package's style, and {why}"))
     }
 
+    /// The style that draws debug view `mode` ([`StyleDescriptor::debug_view`],
+    /// #1982), the first registered, with its view; `None` when no style
+    /// this registry holds draws it.
+    pub fn debug_view(
+        &self,
+        mode: crate::DebugMode,
+    ) -> Option<(&StyleDescriptor, super::DebugView)> {
+        self.iter()
+            .find_map(|d| d.debug_view.filter(|v| v.mode == mode).map(|v| (d, v)))
+    }
+
+    /// The styles that keep their glyph grid as text
+    /// ([`StyleDescriptor::keeps_text`], #1982), in registration order.
+    pub fn text_styles(&self) -> impl Iterator<Item = &StyleDescriptor> {
+        self.iter().filter(|d| d.keeps_text)
+    }
+
     /// The package whose style `name` is, when a package registered it
     /// ([`register_from`](Self::register_from)).
     pub fn package_of(&self, name: &str) -> Option<&'static str> {

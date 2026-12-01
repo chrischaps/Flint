@@ -12,9 +12,13 @@
 # textures/): the same bytes twice is a duplicate scripts/size-check.py
 # refuses.
 
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
 [suite]
 name = "sprite"
 package = "sprite"
+with = ["ascii"]
 root = "../../.."
 width = 640
 height = 360

@@ -280,6 +280,9 @@ flint-watercolor = { path = "packages/watercolor/crates/flint-watercolor", defau
 # The pencil package (#1980, ADR 0143): the pencil style, its pencil_style
 # component and its five looks; `player` registers them
 flint-pencil = { path = "packages/pencil/crates/flint-pencil", default-features = false }
+# The ascii package (#1982, ADR 0143): the ASCII style, its ascii_style
+# component and its two looks; `player` registers them
+flint-ascii = { path = "packages/ascii/crates/flint-ascii", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

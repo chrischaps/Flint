@@ -95,15 +95,33 @@ impl SceneRenderer {
         } else if std::mem::take(&mut self.mask_view_forced) {
             styles.set_enabled("mask_view", false);
         }
-        // The `edges` view (#349) is drawn by the ASCII style itself, so a
-        // scene without it gets it, at its defaults, for the view
+        // The `edges` view (#349) is drawn by the style that answers it
+        // (`StyleDescriptor::debug_view`: ASCII's, #1982), so a scene
+        // without it gets it, at its defaults, for the view. With no such
+        // style the view is unavailable, and says so once
+        let drawer = self
+            .styles
+            .debug_view(DebugMode::StyleEdges)
+            .map(|(d, _)| d.name);
         if self.debug_state.mode == DebugMode::StyleEdges {
-            if !styles.is_enabled("ascii") {
-                styles.set_enabled("ascii", true);
-                self.ascii_forced = true;
+            match drawer {
+                Some(name) => {
+                    if !styles.is_enabled(name) {
+                        styles.set_enabled(name, true);
+                        self.debug_view_forced = Some(name);
+                    }
+                }
+                None if !self.debug_view_missing_said => {
+                    self.debug_view_missing_said = true;
+                    tracing::warn!(
+                        "the `edges` debug view is drawn by a style, and none this scene can \
+                         see draws it: the frame is the plain scene"
+                    );
+                }
+                None => {}
             }
-        } else if std::mem::take(&mut self.ascii_forced) {
-            styles.set_enabled("ascii", false);
+        } else if let Some(name) = self.debug_view_forced.take() {
+            styles.set_enabled(name, false);
         }
     }
 
@@ -482,6 +500,15 @@ impl SceneRenderer {
         name: &str,
     ) -> Option<crate::stylize::GlyphText> {
         self.style_frame.set.read_text(name, device)
+    }
+
+    /// The character grid the last frame drew, of the first style that
+    /// keeps one (`StyleDescriptor::keeps_text`, #1982) and drew it: what
+    /// `--ascii-text`, flip counts and look measures read, naming no style.
+    pub fn drawn_text(&self, device: &wgpu::Device) -> Option<crate::stylize::GlyphText> {
+        self.styles
+            .text_styles()
+            .find_map(|d| self.style_frame.set.read_text(d.name, device))
     }
 
     pub fn style_edge_runs(&self) -> u64 {

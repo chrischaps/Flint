@@ -10,10 +10,13 @@
 #
 #   cargo run --bin flint -- goldens packages/display-bloom/goldens/display-bloom-with-rig.goldens.toml
 
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
 [suite]
 name = "display-bloom-with-rig"
 package = "display-bloom"
-with = ["rig"]
+with = ["rig", "ascii"]
 root = "../../.."
 width = 640
 height = 360

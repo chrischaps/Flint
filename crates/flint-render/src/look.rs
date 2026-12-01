@@ -26,15 +26,11 @@ use std::path::{Path, PathBuf};
 /// The engine's looks, compiled in so a look works from a game repo, an
 /// installed binary or the web as well as from the engine checkout.
 const BUILTIN: &[(&str, &str)] = &[
-    (
-        "ascii_noir",
-        include_str!("../../../styles/ascii_noir.look.toml"),
-    ),
-    ("matrix", include_str!("../../../styles/matrix.look.toml")),
-    // ink_wash is the kuwahara package's since #1957, watercolor the
-    // watercolor package's since #1973, and graphite, coloured_pencil,
-    // blueprint, charcoal and rotoscope the pencil package's since #1980
-    // (packages/<p>/styles/<name>.look.toml, `Registry::look`)
+    // None since #1982: each look is its family's package's
+    // (packages/<p>/styles/<name>.look.toml, `Registry::look`): ink_wash
+    // kuwahara's (#1957), watercolor watercolor's (#1973), graphite,
+    // coloured_pencil, blueprint, charcoal and rotoscope pencil's (#1980),
+    // ascii_noir and matrix ascii's (#1982)
 ];
 
 /// The looks style packages brought (ADR 0143 decision 4, #1915), each
@@ -649,7 +645,7 @@ mod tests {
         )
         .unwrap();
         let def = look.apply(None).unwrap();
-        let styles = crate::stylize::StyleRegistry::new();
+        let styles = crate::style_swatch::registry();
         let tables = def.style_tables();
         let (_, warnings) = crate::stylize::StyleSettings::from_tables(&tables, &styles);
         assert!(
@@ -658,8 +654,11 @@ mod tests {
                 .any(|w| w.contains("unknown style 'watercolour'")),
             "{warnings:?}"
         );
-        let err = Look::parse("t", "[post_process.styles.ascii]\ncell = 400", "test").unwrap_err();
-        assert!(err.contains("cell=400"), "{err}");
+        // A built-in's (the frame's own `mask_view`, the one left with
+        // params since #1982) is checked at parse
+        let err =
+            Look::parse("t", "[post_process.styles.mask_view]\noutline = 40", "test").unwrap_err();
+        assert!(err.contains("outline=40"), "{err}");
     }
 
     /// #1272: what a registry says of a look's tables for styles that
@@ -685,8 +684,12 @@ mod tests {
         // No registry at all: both named (the swatch is no built-in)
         assert_eq!(look.style_warnings(&[]).len(), 2);
         // A look naming built-ins alone has nothing to say
-        let plain =
-            Look::parse("p", "[post_process.styles.ascii]\nenabled = true", "test").unwrap();
+        let plain = Look::parse(
+            "p",
+            "[post_process.styles.glyph_swatch]\nenabled = true",
+            "test",
+        )
+        .unwrap();
         assert!(plain.style_warnings(&[&styles]).is_empty());
     }
 
@@ -766,15 +769,16 @@ mod tests {
     #[test]
     fn resolving_again_starts_from_the_scene() {
         package_looks();
-        let scene = authored("look = \"matrix\"\nexposure = 1.2");
-        let matrix = resolve(&scene, Some("matrix"), "x.scene.toml").unwrap();
+        // (the glaze: ASCII's `matrix` stood here until #1982)
+        let scene = authored("look = \"swatch_glaze\"\nexposure = 1.2");
+        let matrix = resolve(&scene, Some("swatch_glaze"), "x.scene.toml").unwrap();
         // (a package's look: pencil's graphite stood here until #1980)
         let ink = resolve(&matrix, Some("swatch_wash"), "x.scene.toml").unwrap();
         let ink_direct = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
         assert_eq!(
             toml::Table::try_from(&ink).unwrap(),
             toml::Table::try_from(&ink_direct).unwrap(),
-            "matrix leaves nothing behind"
+            "the glaze leaves nothing behind"
         );
         let none = resolve(&ink, None, "x.scene.toml").unwrap();
         assert!(none.styles.is_empty(), "no look: the scene's keys alone");

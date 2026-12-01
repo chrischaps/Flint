@@ -345,12 +345,12 @@ mod tests {
     #[test]
     fn a_colour_is_listed_once_by_its_key() {
         let ascii = listing(
-            &crate::stylize::StyleRegistry::new(),
-            super::super::builtin("ascii").unwrap(),
+            &crate::style_swatch::registry(),
+            &crate::style_swatch::GLYPH,
         );
-        // The tint, and the edge ink's colour (#351)
-        assert_eq!(ascii.colors.len(), 2);
-        assert_eq!(ascii.colors[1].key, "edge_color");
+        // The tint (ASCII's edge ink colour beside it, #351, is its
+        // package's to list since #1982)
+        assert_eq!(ascii.colors.len(), 1);
         let tint = &ascii.colors[0];
         assert_eq!(tint.key, "tint");
         assert_eq!(tint.default, [0.35, 1.0, 0.45]);
@@ -360,7 +360,7 @@ mod tests {
         );
         let g = ascii.params.iter().find(|p| p.name == "tint_g").unwrap();
         assert_eq!(g.color.as_deref(), Some("tint"));
-        let text = catalog_text(&crate::stylize::StyleRegistry::new());
+        let text = catalog_text(&crate::style_swatch::registry());
         assert!(text.contains("[0.35, 1, 0.45]  colour"), "{text}");
         assert!(!text.contains("  tint_r "), "{text}");
     }

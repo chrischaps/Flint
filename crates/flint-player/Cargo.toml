@@ -43,7 +43,7 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 # between the markers: add or delete a package folder and run the script.
 # package-sync:features
 packages = [
-    "animation", "audio", "contour", "debug-hud", "display-bloom", "first-person",
+    "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
     "panels", "particles", "pencil", "physics", "procgen", "reality", "rhythm", "rig",
     "sprite", "terrain", "vehicle", "watercolor",
@@ -51,6 +51,7 @@ packages = [
 packages-gamepad = ["flint-rhythm-game?/gamepad"]
 packages-sound = ["flint-audio?/device", "flint-music?/device", "flint-rhythm-game?/device"]
 animation = ["dep:flint-animation", "flint-animation?/player"]
+ascii = ["dep:flint-ascii", "flint-ascii?/player"]
 audio = ["dep:flint-audio", "flint-audio?/player"]
 contour = ["dep:flint-contour", "flint-contour?/player"]
 debug-hud = [
@@ -151,6 +152,7 @@ tracing-subscriber = { workspace = true }
 # (#1560, #1568)
 # package-sync:dependencies
 flint-animation = { workspace = true, optional = true }
+flint-ascii = { workspace = true, optional = true }
 flint-audio = { workspace = true, optional = true }
 flint-contour = { workspace = true, optional = true }
 flint-debug-ui = { workspace = true, optional = true }

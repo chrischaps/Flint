@@ -318,12 +318,7 @@ mod tests {
     fn config(line: &str) -> String {
         format!(
             "{:?}",
-            post_process_config(
-                &args(line),
-                None,
-                &flint_render::stylize::StyleRegistry::new()
-            )
-            .unwrap()
+            post_process_config(&args(line), None, &crate::base_styles()).unwrap()
         )
     }
 
@@ -344,25 +339,22 @@ mod tests {
         // A style key waits for the registry: a user style may be named
         let s = parse_set("my_style.glow=2").unwrap();
         assert!(
-            s.check(&flint_render::stylize::StyleRegistry::new())
-                .is_err(),
+            s.check(&crate::base_styles()).is_err(),
             "an unknown style fails its check"
         );
         assert!(parse_set("ascii.cel=3")
             .unwrap()
-            .check(&flint_render::stylize::StyleRegistry::new())
+            .check(&crate::base_styles())
             .is_err());
         assert!(parse_set("ascii.cell=12")
             .unwrap()
-            .check(&flint_render::stylize::StyleRegistry::new())
+            .check(&crate::base_styles())
             .is_ok());
         // An entity's field waits for the world (#1699), and draws no post
         let s = parse_set("sun.light.direction=0.8,0.1,-0.3").unwrap();
         assert!(matches!(&s.key, SetKey::Entity(f) if f.field == "direction"));
         assert_eq!(s.name(), "sun.light.direction");
-        assert!(s
-            .check(&flint_render::stylize::StyleRegistry::new())
-            .is_ok());
+        assert!(s.check(&crate::base_styles()).is_ok());
         assert_eq!(
             config("--set island.terrain.grass.density=60"),
             config(""),
@@ -372,17 +364,13 @@ mod tests {
 
     #[test]
     fn a_style_key_tunes_without_turning_the_style_on() {
-        let c = post_process_config(
-            &args("--set ascii.cell=12"),
-            None,
-            &flint_render::stylize::StyleRegistry::new(),
-        )
-        .unwrap();
+        let c =
+            post_process_config(&args("--set ascii.cell=12"), None, &crate::base_styles()).unwrap();
         assert!(!c.styles.is_enabled("ascii"));
         let on = post_process_config(
             &args("--set ascii.cell=12 --style ascii"),
             None,
-            &flint_render::stylize::StyleRegistry::new(),
+            &crate::base_styles(),
         )
         .unwrap();
         assert!(on.styles.is_enabled("ascii"));
@@ -410,13 +398,13 @@ mod tests {
     fn a_set_of_a_swept_key_is_refused() {
         let e = check(
             &args("--set post.exposure=2 --sweep post.exposure=1,2"),
-            &flint_render::stylize::StyleRegistry::new(),
+            &crate::base_styles(),
         )
         .unwrap_err();
         assert!(e.to_string().contains("drop the --set"), "{e}");
         assert!(check(
             &args("--set post.exposure=2 --sweep post.desaturate=0,1"),
-            &flint_render::stylize::StyleRegistry::new()
+            &crate::base_styles()
         )
         .is_ok());
     }

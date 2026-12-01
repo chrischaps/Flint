@@ -657,7 +657,10 @@ mod tests {
         let base = styles.base(None);
         assert_eq!(base.package_of("utest_pkg_style"), Some("toy"));
         assert!(base.is_game_style("utest_pkg_style"));
-        assert!(base.find("ascii").is_some(), "the kernel's styles under it");
+        assert!(
+            base.find("mask_view").is_some(),
+            "the kernel's styles under it"
+        );
 
         let mut points = crate::cli::Points::new();
         points.insert(registry.styles());

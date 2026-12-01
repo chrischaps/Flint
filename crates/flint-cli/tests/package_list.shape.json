@@ -30,6 +30,7 @@
   "packages": [
     ["engine", "kernel"],
     ["animation", "standard"],
+    ["ascii", "standard"],
     ["audio", "standard"],
     ["contour", "standard"],
     ["debug-hud", "standard"],

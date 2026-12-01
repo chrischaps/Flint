@@ -60,43 +60,6 @@ mean = 3.0
 
 # --- per-entity ASCII -----------------------------------------------------
 
-# The entity style mask (#263) the per-entity styles read: one hue a style
-[[case]]
-name = "style-mask"
-scene = "tests/fixtures/scenes/stylize_props.scene.toml"
-args = ["--no-grid", "--debug-mode", "style"]
-
-# Under MSAA 4 the mask is drawn 4x against the scene's samples and
-# resolved, any styled sample winning (#306), so thin edges keep their ids
-[[case]]
-name = "style-mask-msaa4"
-scene = "tests/fixtures/scenes/stylize_props.scene.toml"
-args = ["--no-grid", "--debug-mode", "style", "--msaa", "4"]
-
-# Two styles in one frame, as the mixed bench authors them: the barrel and
-# YBot in glyphs, the cask and crate sketched, the tag on the crate plain.
-# Each style leaves the other's pixels alone. The one props case that moves
-# with both ASCII and pencil, on purpose (#386)
-[[case]]
-name = "styles-mixed"
-scene = "tests/fixtures/scenes/stylize_props.scene.toml"
-args = ["--no-grid"]
-
-# Each pixel one style's (#384): whole-frame ASCII leaves the pencil cask,
-# crate and lid sketched (pencil draws them from the scene, not from the
-# glyphs); the tag, opted out of pencil, is ASCII's
-[[case]]
-name = "ascii-full-yields-to-pencil"
-scene = "tests/fixtures/scenes/stylize_props.scene.toml"
-args = ["--no-grid", "--style", "ascii"]
-
-# The same cut snapped to the glyph cells (#534): under `silhouette = "cell"`
-# each cell along the pencil cask and crate is all glyph, or all pencil and
-# plain scene, never a glyph cut through
-[[case]]
-name = "ascii-cell-yields-to-pencil"
-scene = "tests/fixtures/scenes/stylize_props.scene.toml"
-args = ["--no-grid", "--style", "ascii:silhouette=cell"]
 
 # --- pencil sketch (#273) ---------------------------------------------------
 #
@@ -316,3 +279,6 @@ args = ["--no-grid", "--look", "rotoscope"]
 name = "look-rotoscope-dark-sky-picture"
 scene = "tests/fixtures/scenes/pencil_dark_sky.scene.toml"
 args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:tone=picture"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-pencil-rig.goldens.toml

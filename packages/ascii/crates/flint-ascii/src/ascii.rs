@@ -161,32 +161,139 @@
 //! framework the whole frame's grid, and the ownership cut gives each cell
 //! along a pencil prop wholly to the glyph (at least `cell_share` of it
 //! not the prop's) or wholly to the prop (its scene pixels plain). See
-//! [`super::ownership`].
+//! [`flint_render::stylize::ownership`].
 
-use crate::gpu_counts::CountedDevice;
-use super::kit;
-use super::variant_table::{report_drop, storage_entry, VariantTable};
-use super::text::{self, GlyphCell, GlyphText};
-use super::{
-    choices_with, ChoiceScope, MaskUse, StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam, StylePass, StyleStage, StyleTexture,
-};
-use crate::glyph_atlas::{
-    calibrated_bounds, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphStack, RampMap, BUILTIN_SET,
-};
-use crate::palette::{palette_choices, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS};
 use bytemuck::{Pod, Zeroable};
 use flint_core::project::AssetKind;
+use flint_render::glyph_atlas::{
+    calibrated_bounds, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphStack, RampMap, BUILTIN_SET,
+};
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::palette::{palette_choices, Palette, PaletteCache, BUILTIN_PALETTES, MAX_COLORS};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::text::{self, GlyphCell, GlyphText};
+use flint_render::stylize::variant_table::{report_drop, storage_entry, VariantTable};
+use flint_render::stylize::{
+    choices_with, ChoiceScope, MaskUse, StyleDescriptor, StyleDevice, StyleFrame, StyleInput,
+    StyleOption, StyleParam, StylePass, StyleStage, StyleTexture,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-mod uniforms;
+/// The package's name, as its manifest's `[package] name`: the style's
+/// own.
+pub const PACKAGE_NAME: &str = "ascii";
+
+/// The component an entity draws itself in glyphs with (#266), the
+/// package's schema's (`schemas/components/ascii_style.toml`).
+pub const COMPONENT: &str = "ascii_style";
+
+/// Where it ran in the display chain as a built-in: registration index 2.
+/// A scene's `order` counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 2.0;
+
+/// Its two looks (#279, #306), registered with the style (`Registry::look`).
+pub const LOOKS: [(&str, &str); 2] = [
+    (
+        "ascii_noir",
+        include_str!("../../../styles/ascii_noir.look.toml"),
+    ),
+    ("matrix", include_str!("../../../styles/matrix.look.toml")),
+];
+
+// Its own WGSL, one piece a file (ADR 0143: the frame's prelude is
+// `prelude`'s, these are the package's)
+const ASCII: Piece = Piece::own(PACKAGE_NAME, "ascii.wgsl", include_str!("ascii.wgsl"));
+const ASCII_CELLS: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_cells.wgsl",
+    include_str!("ascii_cells.wgsl"),
+);
+const ASCII_COMMON: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_common.wgsl",
+    include_str!("ascii_common.wgsl"),
+);
+const ASCII_DISSOLVE: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_dissolve.wgsl",
+    include_str!("ascii_dissolve.wgsl"),
+);
+const ASCII_DISSOLVE_ORDER: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_dissolve_order.wgsl",
+    include_str!("ascii_dissolve_order.wgsl"),
+);
+const ASCII_DISSOLVE_RANK: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_dissolve_rank.wgsl",
+    include_str!("ascii_dissolve_rank.wgsl"),
+);
+const ASCII_EDGE_CELLS: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_cells.wgsl",
+    include_str!("ascii_edge_cells.wgsl"),
+);
+const ASCII_EDGE_CORNERS: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_corners.wgsl",
+    include_str!("ascii_edge_corners.wgsl"),
+);
+const ASCII_EDGE_OUTLINE: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_outline.wgsl",
+    include_str!("ascii_edge_outline.wgsl"),
+);
+const ASCII_EDGE_SLOT: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_slot.wgsl",
+    include_str!("ascii_edge_slot.wgsl"),
+);
+const ASCII_EDGE_SOURCE: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_source.wgsl",
+    include_str!("ascii_edge_source.wgsl"),
+);
+const ASCII_EDGE_THIN: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_thin.wgsl",
+    include_str!("ascii_edge_thin.wgsl"),
+);
+const ASCII_EDGE_VIEW: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_edge_view.wgsl",
+    include_str!("ascii_edge_view.wgsl"),
+);
+const ASCII_SNAP_OWNER: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_snap_owner.wgsl",
+    include_str!("ascii_snap_owner.wgsl"),
+);
+const ASCII_STATS: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_stats.wgsl",
+    include_str!("ascii_stats.wgsl"),
+);
+const ASCII_STATS_RESOLVE: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_stats_resolve.wgsl",
+    include_str!("ascii_stats_resolve.wgsl"),
+);
+const ASCII_VARIANT_CELLS: Piece = Piece::own(
+    PACKAGE_NAME,
+    "ascii_variant_cells.wgsl",
+    include_str!("ascii_variant_cells.wgsl"),
+);
+
 mod cells;
-mod state;
 mod pass;
-pub use uniforms::*;
+mod state;
+mod uniforms;
 pub use cells::*;
-pub use state::*;
 use pass::*;
+pub use state::*;
+pub use uniforms::*;
 
 /// Ramp steps the uniform holds; a longer ramp is resampled to this many.
 pub const MAX_RAMP: usize = 128;
@@ -384,8 +491,10 @@ const OPTIONS: &[StyleOption] = &[
         .help("pixel cuts the glyphs at the entity's exact edge; cell draws each edge cell whole or not at all, by how much of it the entity covers. For the whole frame, cell also snaps the edge of another style's entity (a pencil prop) to whole glyphs"),
 ];
 
-pub(super) static STYLE: StyleDescriptor =
-    StyleDescriptor::new("ascii", "ASCII", StyleStage::Display, create)
+/// The ASCII style (`--style ascii`, `[post_process.styles.ascii]`, an
+/// `ascii_style` entity).
+pub static STYLE: StyleDescriptor =
+    StyleDescriptor::new(PACKAGE_NAME, "ASCII", StyleStage::Display, create)
         .params(PARAMS)
         .options(OPTIONS)
         // The mask gives styled entities their outlines (#267), so only while
@@ -394,12 +503,20 @@ pub(super) static STYLE: StyleDescriptor =
         // Its line glyphs are drawn from the shared edges (#743), so only
         // while edges are on or the edge view shows them
         .needs_edges_when(needs_edges)
-        .component("ascii_style")
+        .component(COMPONENT)
         // Its fade mixes in display space and its dissolve turns whole cells (#278)
         .blends_itself()
         // Its chain place since it was registered, kept as Kuwahara before
         // it left the kernel (#1957, ADR 0143 decision 4)
-        .default_order(2.0);
+        .default_order(ORDER)
+        // It draws the `edges` debug view (#349) and keeps its glyph grid as
+        // text (#317): what the kernel asked of it by name until #1982
+        .debug_view(flint_render::stylize::DebugView {
+            mode: flint_render::DebugMode::StyleEdges,
+            legend: EDGE_VIEW_LEGEND,
+            thresholds: edge_view_thresholds,
+        })
+        .keeps_text();
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;
@@ -566,7 +683,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: crate::style_mask::STYLE_MASK_FORMAT,
+        format: flint_render::style_mask::STYLE_MASK_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -583,7 +700,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: super::edges::EDGE_FORMAT,
+        format: flint_render::stylize::edges::EDGE_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -601,7 +718,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let cells_pipeline = kit::fullscreen_pipeline_targets(
         device,
         "ASCII Cells Pipeline",
-        &kit::shader(device, "ASCII Cells Shader", CELLS_SHADER),
+        &kit::shader(device, "ASCII Cells Shader", cells_shader()),
         &[&table_bgl, &input_bgl, &history_bgl, &edges_in_bgl],
         &[CELL_FORMAT, CELL_DEPTH_FORMAT],
     );
@@ -609,7 +726,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let stats_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Stats Pipeline",
-        &kit::shader(device, "ASCII Stats Shader", STATS_SHADER),
+        &kit::shader(device, "ASCII Stats Shader", stats_shader()),
         &[&table_bgl, &stats_in_bgl],
         STATS_FORMAT,
     );
@@ -618,7 +735,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let variant_cells_pipeline = kit::fullscreen_pipeline_targets(
         device,
         "ASCII Variant Cells Pipeline",
-        &kit::shader(device, "ASCII Variant Cells Shader", VARIANT_CELLS_SHADER),
+        &kit::shader(device, "ASCII Variant Cells Shader", variant_cells_shader()),
         &[&table_bgl, &stats_in_bgl],
         &[VARIANT_CELL_FORMAT; 2],
     );
@@ -628,7 +745,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let snap_owner_pipeline = kit::fullscreen_pipeline_vertex(
         device,
         "ASCII Snap Owner Pipeline",
-        &kit::shader(device, "ASCII Snap Owner Shader", SNAP_OWNER_SHADER),
+        &kit::shader(device, "ASCII Snap Owner Shader", snap_owner_shader()),
         "vs_owner",
         &[&table_bgl, &stats_in_bgl],
         SNAP_OWNER_FORMAT,
@@ -637,19 +754,23 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let dissolve_order_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Dissolve Order Pipeline",
-        &kit::shader(device, "ASCII Dissolve Order Shader", DISSOLVE_ORDER_SHADER),
+        &kit::shader(
+            device,
+            "ASCII Dissolve Order Shader",
+            dissolve_order_shader(),
+        ),
         &[&table_bgl, &stats_in_bgl],
         DISSOLVE_FORMAT,
     );
     let dissolve_rank_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Dissolve Rank Pipeline",
-        &kit::shader(device, "ASCII Dissolve Rank Shader", DISSOLVE_RANK_SHADER),
+        &kit::shader(device, "ASCII Dissolve Rank Shader", dissolve_rank_shader()),
         &[&table_bgl, &edges_in_bgl],
         DISSOLVE_FORMAT,
     );
     let stats_resolve_module =
-        kit::shader(device, "ASCII Stats Resolve Shader", STATS_RESOLVE_SHADER);
+        kit::shader(device, "ASCII Stats Resolve Shader", stats_resolve_shader());
     let stats_resolve_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Stats Resolve Pipeline",
@@ -667,7 +788,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         STATS_FORMAT,
         None,
     );
-    let glyph_module = kit::shader(device, "ASCII Shader", GLYPH_SHADER);
+    let glyph_module = kit::shader(device, "ASCII Shader", glyph_shader());
     // The edge view's last group (#349, #910): the edge cells and their
     // decided slots
     let edge_view_cells_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -692,7 +813,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let edge_view_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Edge View Pipeline",
-        &kit::shader(device, "ASCII Edge View Shader", EDGE_VIEW_SHADER),
+        &kit::shader(device, "ASCII Edge View Shader", edge_view_shader()),
         // The edge pixels' table and inputs first, as the cell pass's
         &[&edge_bgl, &source_bgl, &input_bgl, &edge_view_cells_bgl],
         d.format,
@@ -711,7 +832,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let edge_thin_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Edge Thin Pipeline",
-        &kit::shader(device, "ASCII Edge Thin Shader", EDGE_THIN_SHADER),
+        &kit::shader(device, "ASCII Edge Thin Shader", edge_thin_shader()),
         // The variant table, the edge cells, its uniform, then last
         // frame's edge slots (#477) and the mask (#493)
         &[&table_bgl, &edges_in_bgl, &uniform_bgl, &thin_in_bgl],
@@ -720,7 +841,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let edge_corner_pipeline = kit::fullscreen_pipeline(
         device,
         "ASCII Edge Corner Pipeline",
-        &kit::shader(device, "ASCII Edge Corner Shader", EDGE_CORNER_SHADER),
+        &kit::shader(device, "ASCII Edge Corner Shader", edge_corner_shader()),
         // The thin pass's uniform and last frame's slots (#477)
         &[&cells_bgl, &edges_in_bgl, &uniform_bgl, &cells_bgl],
         EDGE_SLOT_FORMAT,
@@ -730,20 +851,16 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         outline_pipeline: kit::fullscreen_pipeline(
             device,
             "ASCII Edge Outline Pipeline",
-            &kit::shader(device, "ASCII Edge Outline Shader", EDGE_OUTLINE_SHADER),
+            &kit::shader(device, "ASCII Edge Outline Shader", edge_outline_shader()),
             // The edge cell pass's table (its uniform starts with the edge
             // source) and the edge pixels' inputs
             &[&edge_bgl, &source_bgl],
-            super::edges::EDGE_FORMAT,
+            flint_render::stylize::edges::EDGE_FORMAT,
         ),
         edge_cell_pipeline: kit::fullscreen_pipeline(
             device,
             "ASCII Edge Cell Pipeline",
-            &kit::shader(
-                device,
-                "ASCII Edge Cell Shader",
-                EDGE_CELLS_SHADER,
-            ),
+            &kit::shader(device, "ASCII Edge Cell Shader", edge_cells_shader()),
             // The edge table and the edge pixels' inputs (#743), the picture
             // (#351: the near side's hue), last frame's edge cells (#477) and
             // the outlines
@@ -818,7 +935,11 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         uniform_bgl,
         table_bgl,
         edge_bgl,
-        table: Mutex::new(VariantTable::new(device, "ASCII", std::mem::size_of::<VariantUniform>())),
+        table: Mutex::new(VariantTable::new(
+            device,
+            "ASCII",
+            std::mem::size_of::<VariantUniform>(),
+        )),
         input_bgl,
         cells_bgl,
         history_bgl,
@@ -857,105 +978,185 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
     }
 }
 
-const CELLS_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_cells.wgsl"
-);
-pub(crate) const GLYPH_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "noise.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "../palette.wgsl",
-    "ascii_dissolve.wgsl",
-    "ascii.wgsl",
-    "ascii_edge_slot.wgsl"
-);
-const EDGE_OUTLINE_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_edge_source.wgsl",
-    "ascii_edge_outline.wgsl"
-);
-const EDGE_CELLS_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_edge_source.wgsl",
-    "ascii_edge_cells.wgsl"
-);
-const EDGE_VIEW_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_edge_source.wgsl",
-    "ascii_edge_view.wgsl",
-    "ascii_edge_slot.wgsl"
-);
-const EDGE_THIN_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_edge_slot.wgsl",
-    "ascii_edge_thin.wgsl"
-);
-const EDGE_CORNER_SHADER: kit::Wgsl = kit::wgsl!(
-    "ascii_edge_slot.wgsl",
-    "ascii_edge_corners.wgsl"
-);
-const DISSOLVE_ORDER_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "noise.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_dissolve.wgsl",
-    "ascii_dissolve_order.wgsl"
-);
-const DISSOLVE_RANK_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "noise.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_dissolve.wgsl",
-    "ascii_dissolve_rank.wgsl"
-);
-const VARIANT_CELLS_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_variant_cells.wgsl"
-);
-const SNAP_OWNER_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_snap_owner.wgsl"
-);
-const STATS_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_stats.wgsl"
-);
-const STATS_RESOLVE_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "mask_slot.wgsl",
-    "ascii_common.wgsl",
-    "ascii_stats_resolve.wgsl"
-);
+pub fn cells_shader() -> Wgsl {
+    Wgsl::compose(&[prelude::CORE, prelude::MASK_SLOT, ASCII_COMMON, ASCII_CELLS])
+}
+pub fn glyph_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::NOISE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        prelude::PALETTE,
+        ASCII_DISSOLVE,
+        ASCII,
+        ASCII_EDGE_SLOT,
+    ])
+}
+pub fn edge_outline_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_EDGE_SOURCE,
+        ASCII_EDGE_OUTLINE,
+    ])
+}
+pub fn edge_cells_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_EDGE_SOURCE,
+        ASCII_EDGE_CELLS,
+    ])
+}
+pub fn edge_view_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_EDGE_SOURCE,
+        ASCII_EDGE_VIEW,
+        ASCII_EDGE_SLOT,
+    ])
+}
+pub fn edge_thin_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_EDGE_SLOT,
+        ASCII_EDGE_THIN,
+    ])
+}
+pub fn edge_corner_shader() -> Wgsl {
+    Wgsl::compose(&[ASCII_EDGE_SLOT, ASCII_EDGE_CORNERS])
+}
+pub fn dissolve_order_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::NOISE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_DISSOLVE,
+        ASCII_DISSOLVE_ORDER,
+    ])
+}
+pub fn dissolve_rank_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::NOISE,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_DISSOLVE,
+        ASCII_DISSOLVE_RANK,
+    ])
+}
+pub fn variant_cells_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_VARIANT_CELLS,
+    ])
+}
+pub fn snap_owner_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_SNAP_OWNER,
+    ])
+}
+pub fn stats_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_STATS,
+    ])
+}
+pub fn stats_resolve_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::MASK_SLOT,
+        ASCII_COMMON,
+        ASCII_STATS_RESOLVE,
+    ])
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #365 (the kernel's test until #1982): ASCII's tint and palette settings say they're unused outside
+    /// their colour modes, and background outside the grounds and the
+    /// colour mode that read it.
+    #[test]
+    fn hints_say_when_a_setting_is_unused() {
+        let ascii = &STYLE;
+        let mut pp = flint_render::postprocess::PostProcessConfig::default();
+        pp.styles.set_enabled("ascii", true);
+        // Default colour mode is source: neither tint nor palette is read
+        let tint = ascii
+            .unused_reason(&pp, "tint")
+            .expect("tint unused in source");
+        assert!(tint.contains("Colour mode is source"), "{tint}");
+        assert!(tint.contains("only tint reads it"), "{tint}");
+        for name in ["palette", "chroma", "palette_dither"] {
+            assert!(ascii.unused_reason(&pp, name).is_some(), "{name}");
+        }
+        // Settings without conditions are always read
+        for name in ["cell", "glow", "color", "ground", "font"] {
+            assert_eq!(ascii.unused_reason(&pp, name), None, "{name}");
+        }
+        assert_eq!(ascii.unused_reason(&pp, "background"), None);
+
+        pp.styles.set_option("ascii", "color", "tint");
+        assert_eq!(ascii.unused_reason(&pp, "tint"), None);
+        assert!(ascii.unused_reason(&pp, "palette").is_some());
+
+        pp.styles.set_option("ascii", "color", "palette");
+        assert!(ascii.unused_reason(&pp, "tint").is_some());
+        for name in ["palette", "chroma", "palette_dither"] {
+            assert_eq!(ascii.unused_reason(&pp, name), None, "{name}");
+        }
+        // The palette brings its own ground colour
+        let bg = ascii
+            .unused_reason(&pp, "background")
+            .expect("palette ground");
+        assert_eq!(bg, "Unused while Colour mode is palette");
+
+        pp.styles.set_option("ascii", "color", "mono");
+        pp.styles.set_option("ascii", "ground", "black");
+        assert!(ascii.unused_reason(&pp, "background").is_some());
+        pp.styles.set_option("ascii", "ground", "inverse");
+        assert_eq!(ascii.unused_reason(&pp, "background"), None);
+    }
+
+    /// The frame's palette matcher (#320, `prelude::PALETTE`) is in the
+    /// glyph shader once and whole: the kernel's
+    /// `the_palette_matcher_is_written_once` held it until #1982.
+    #[test]
+    fn the_glyph_shader_holds_the_palette_matcher_once() {
+        let palette = flint_render::stylize::prelude::PALETTE.text;
+        assert_eq!(glyph_shader().text.matches(palette).count(), 1);
+    }
+
+    /// The kernel's styles and this one, as every host that lists the
+    /// package registers them.
+    fn registry() -> flint_render::stylize::StyleRegistry {
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.register_from(PACKAGE_NAME, &STYLE).unwrap();
+        styles
+    }
     use flint_core::project::AssetScope;
     use std::path::Path;
 
@@ -1051,10 +1252,7 @@ mod tests {
                         let (ty0, ty1) = span(bounds.y, bounds.height, cell[1], origin[1], grid[1]);
                         let e = r.edge_cells;
                         assert!(
-                            e.x <= tx0
-                                && e.x + e.width > tx1
-                                && e.y <= ty0
-                                && e.y + e.height > ty1,
+                            e.x <= tx0 && e.x + e.width > tx1 && e.y <= ty0 && e.y + e.height > ty1,
                             "{size:?}, cell {cell:?}, bounds {bounds:?}: the corners read \
                              texels {tx0}..={tx1} x {ty0}..={ty1}, the edge cell pass writes {e:?}"
                         );
@@ -1131,12 +1329,12 @@ mod tests {
         for (name, src, size) in [
             (
                 "ascii_edge_cells.wgsl",
-                EDGE_CELLS_SHADER.text,
+                edge_cells_shader().text,
                 std::mem::size_of::<EdgeCellUniforms>(),
             ),
             (
                 "ascii_edge_view.wgsl",
-                EDGE_VIEW_SHADER.text,
+                edge_view_shader().text,
                 std::mem::size_of::<EdgeViewUniforms>(),
             ),
         ] {
@@ -1168,8 +1366,8 @@ mod tests {
     #[test]
     fn edge_glyphs_are_decided_once_per_cell() {
         for (name, src) in [
-            ("ascii_edge_thin.wgsl", EDGE_THIN_SHADER.text),
-            ("ascii_edge_corners.wgsl", EDGE_CORNER_SHADER.text),
+            ("ascii_edge_thin.wgsl", edge_thin_shader().text),
+            ("ascii_edge_corners.wgsl", edge_corner_shader().text),
         ] {
             let module = naga::front::wgsl::parse_str(src).expect(name);
             naga::valid::Validator::new(
@@ -1191,8 +1389,8 @@ mod tests {
             );
         }
         for (name, src) in [
-            ("glyph", GLYPH_SHADER.text),
-            ("edge view", EDGE_VIEW_SHADER.text),
+            ("glyph", glyph_shader().text),
+            ("edge view", edge_view_shader().text),
         ] {
             for decision in ["fn thinned_slot", "fn cornered_slot"] {
                 assert!(!src.contains(decision), "the {name} shader has {decision}");
@@ -1203,7 +1401,7 @@ mod tests {
     #[test]
     fn the_variant_table_grows_to_the_next_power_of_two_and_keeps_it() {
         // Starts at MIN_ENTRIES, doubles past it, never shrinks (#336)
-        use super::super::variant_table::{grown_capacity, MIN_ENTRIES};
+        use flint_render::stylize::variant_table::{grown_capacity, MIN_ENTRIES};
         assert_eq!(grown_capacity(MIN_ENTRIES, 501), 512);
         assert_eq!(grown_capacity(512, 3), 512);
         assert_eq!(grown_capacity(512, 513), 1024);
@@ -1452,9 +1650,19 @@ mod tests {
     #[test]
     fn found_options_stay_open_to_the_command_line() {
         // `--style ascii:palette=tidepool` names a file the style resolves
-        let mut config = crate::PostProcessConfig::default();
-        assert!(super::super::apply_style_spec(&mut config, "ascii:palette=tidepool", &crate::stylize::StyleRegistry::new()).is_ok());
-        assert!(super::super::apply_style_spec(&mut config, "ascii:color=plaid", &crate::stylize::StyleRegistry::new()).is_err());
+        let mut config = flint_render::PostProcessConfig::default();
+        assert!(flint_render::stylize::apply_style_spec(
+            &mut config,
+            "ascii:palette=tidepool",
+            &registry()
+        )
+        .is_ok());
+        assert!(flint_render::stylize::apply_style_spec(
+            &mut config,
+            "ascii:color=plaid",
+            &registry()
+        )
+        .is_err());
     }
 
     #[test]
@@ -1514,7 +1722,7 @@ mod tests {
     }
     #[test]
     fn the_shader_validates_and_its_uniforms_match_rust() {
-        let module = naga::front::wgsl::parse_str(GLYPH_SHADER.text).expect("parse");
+        let module = naga::front::wgsl::parse_str(glyph_shader().text).expect("parse");
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::default(),
@@ -1533,13 +1741,13 @@ mod tests {
     #[test]
     fn the_cell_and_tone_stat_shaders_validate() {
         for (name, src) in [
-            ("ascii_cells.wgsl", CELLS_SHADER),
-            ("ascii_stats.wgsl", STATS_SHADER),
-            ("ascii_stats_resolve.wgsl", STATS_RESOLVE_SHADER),
-            ("ascii_variant_cells.wgsl", VARIANT_CELLS_SHADER),
-            ("ascii_snap_owner.wgsl", SNAP_OWNER_SHADER),
-            ("ascii_dissolve_order.wgsl", DISSOLVE_ORDER_SHADER),
-            ("ascii_dissolve_rank.wgsl", DISSOLVE_RANK_SHADER),
+            ("ascii_cells.wgsl", cells_shader()),
+            ("ascii_stats.wgsl", stats_shader()),
+            ("ascii_stats_resolve.wgsl", stats_resolve_shader()),
+            ("ascii_variant_cells.wgsl", variant_cells_shader()),
+            ("ascii_snap_owner.wgsl", snap_owner_shader()),
+            ("ascii_dissolve_order.wgsl", dissolve_order_shader()),
+            ("ascii_dissolve_rank.wgsl", dissolve_rank_shader()),
         ] {
             let module = naga::front::wgsl::parse_str(src.text).expect(name);
             naga::valid::Validator::new(
@@ -1633,7 +1841,10 @@ mod tests {
         assert_eq!(bands[1].slot, 5);
         assert_eq!(bands[1].row, 12);
         assert_eq!(bands[1].first, [58, 58]);
-        assert_eq!(rows[5].owner, [58, 58, 13, (bands[1].cols | bands[1].rows << 16) as i32]);
+        assert_eq!(
+            rows[5].owner,
+            [58, 58, 13, (bands[1].cols | bands[1].rows << 16) as i32]
+        );
         assert_eq!(rows[6].owner, [0; 4]);
         // Every pixel of a variant's bounds lands in its band, as the
         // shader finds its cell
@@ -1642,7 +1853,8 @@ mod tests {
             let b = bands[band];
             let [x0, y0, x1, y1] = r.bounds;
             for p in [[x0 + 0.5, y0 + 0.5], [x1 - 0.5, y1 - 0.5]] {
-                let c = [0, 1].map(|i| ((p[i] - r.origin[i]) / r.cell[i]).floor() as i32 - b.first[i]);
+                let c =
+                    [0, 1].map(|i| ((p[i] - r.origin[i]) / r.cell[i]).floor() as i32 - b.first[i]);
                 assert!(c[0] >= 1 && (c[0] as u32) < b.cols - 1, "{row}: {c:?}");
                 assert!(c[1] >= 1 && (c[1] as u32) < b.rows - 1, "{row}: {c:?}");
             }
@@ -1654,7 +1866,10 @@ mod tests {
         assert_eq!(held[1], bands[1].packed());
         // The third grid is off screen: no band
         assert_eq!(held[2], [0; 4]);
-        assert_eq!(owner_texture_size(&bands, None), [29.max(bands[1].cols), 12 + bands[1].rows]);
+        assert_eq!(
+            owner_texture_size(&bands, None),
+            [29.max(bands[1].cols), 12 + bands[1].rows]
+        );
         assert_eq!(owner_texture_size(&[], Some([40, 30])), [40, 30]);
     }
 
@@ -1664,7 +1879,10 @@ mod tests {
         // more each side), so the twelfth passes 8192 rows
         let size = [1000, 720];
         let mut rows: Vec<_> = std::iter::once(VariantUniform::zeroed())
-            .chain((0..12).map(|i| snapping_row(1.0, [i as f32 * 0.01, 0.0], [0.0, 0.0, 1000.0, 720.0])))
+            .chain(
+                (0..12)
+                    .map(|i| snapping_row(1.0, [i as f32 * 0.01, 0.0], [0.0, 0.0, 1000.0, 720.0])),
+            )
             .collect();
         let bands = assign_owner_bands(&mut rows, size);
         assert_eq!(bands.len(), 11);
@@ -1841,7 +2059,10 @@ mod tests {
     #[test]
     fn a_footprint_of_one_takes_a_band_only_when_the_ids_have_bounds() {
         let size = [1280, 720];
-        let mut rows = vec![VariantUniform::zeroed(), variant_row(8.0, [0.0, 0.0], 1.0, 0)];
+        let mut rows = vec![
+            VariantUniform::zeroed(),
+            variant_row(8.0, [0.0, 0.0], 1.0, 0),
+        ];
         assert!(assign_bands(&mut rows, size, MIN_BAND_FOOTPRINT).is_empty());
         assert_eq!(rows[1].cell_row, 0);
         let bands = assign_bands(&mut rows, size, MIN_BAND_FOOTPRINT_BOUNDED);
@@ -1870,9 +2091,24 @@ mod tests {
                 cols: grid[0],
             };
             let rects = [
-                kit::PixelRect { x: 0, y: 0, width: 7, height: 5 },
-                kit::PixelRect { x: 300, y: 200, width: 41, height: 63 },
-                kit::PixelRect { x: 1270, y: 715, width: 10, height: 5 },
+                kit::PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 7,
+                    height: 5,
+                },
+                kit::PixelRect {
+                    x: 300,
+                    y: 200,
+                    width: 41,
+                    height: 63,
+                },
+                kit::PixelRect {
+                    x: 1270,
+                    y: 715,
+                    width: 10,
+                    height: 5,
+                },
                 kit::PixelRect::full(size[0], size[1]),
             ];
             for rect in rects {

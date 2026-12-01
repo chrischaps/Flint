@@ -230,9 +230,10 @@ fn style_flag_rejects_what_it_cannot_do() {
 #[test]
 fn a_sequence_case_fails_when_the_history_stops_holding() {
     // The grass package's since #1742 (the bench has a `grass_ground`), in
-    // its list with the rig since #1811 (and a skinned YBot)
+    // its list with the rig since #1811 (and a skinned YBot), and ASCII's
+    // with both since #1982
     let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/grass/goldens/grass-with-rig.goldens.toml");
+        .join("../../packages/ascii/goldens/ascii-with-grass-rig.goldens.toml");
     let manifest: toml::Table =
         toml::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
     let mut case = manifest["case"]
@@ -240,7 +241,7 @@ fn a_sequence_case_fails_when_the_history_stops_holding() {
         .unwrap()
         .iter()
         .find(|c| c["name"].as_str() == Some("ascii-motion-tone"))
-        .expect("the grass-with-rig suite's ascii-motion-tone case")
+        .expect("the ascii-with-grass-rig suite's ascii-motion-tone case")
         .as_table()
         .unwrap()
         .clone();

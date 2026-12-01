@@ -91,10 +91,10 @@ impl GlyphText {
 }
 
 /// The text texel's "no glyph" code (`TEXT_NONE` in ascii.wgsl).
-pub(crate) const TEXT_NONE: u32 = u32::MAX;
+pub const TEXT_NONE: u32 = u32::MAX;
 
 /// Unpack an 8-bit RGB the text pass packed (`pack_rgb`).
-pub(crate) fn unpack_rgb(v: u32) -> [u8; 3] {
+pub fn unpack_rgb(v: u32) -> [u8; 3] {
     [v as u8, (v >> 8) as u8, (v >> 16) as u8]
 }
 

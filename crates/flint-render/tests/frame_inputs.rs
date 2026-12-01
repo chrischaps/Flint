@@ -15,6 +15,17 @@ use flint_ecs::FlintWorld;
 use flint_render::{Camera, FrameInputs, RendererConfig, SceneBinding, SceneRenderer};
 use std::path::PathBuf;
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -76,6 +87,7 @@ impl Gpu {
             SIZE,
             RendererConfig {
                 features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+                styles: Some(ascii_styles()),
                 ..Default::default()
             },
         )
@@ -218,7 +230,10 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     };
     use flint_render::entity_style::set_entity_style;
     let (mut world, ground) = terrain_world();
-    let binding = SceneBinding::for_scene(&fixture_scene());
+    let binding = SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(&fixture_scene()),
+        &ascii_styles(),
+    );
     let mut renderer = gpu.renderer();
     // The terrain package builds the terrain after the bind (#1615), as
     // every host does
@@ -238,13 +253,7 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     assert_eq!(terrain.heightmap_size, (257, 257));
     let plain = gpu.frame(&mut renderer, &world, &FrameInputs::default());
 
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        ground,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &ascii_styles(), ground, "ascii").unwrap();
     let styled = gpu.frame(&mut renderer, &world, &FrameInputs::default());
     // The bottom rows are all ground: glyphs there, since the binding named
     // the terrain's entity for the mask

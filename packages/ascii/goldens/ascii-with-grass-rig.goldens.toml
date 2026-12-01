@@ -1,0 +1,54 @@
+# The ascii package's goldens (#1982, ADR 0143): cases that were the grass package's list with the rig's,
+# their goldens moved byte for byte. A case draws ASCII by a scene's
+# `[post_process.styles.ascii]`, an `ascii_style` component or a
+# `style_mask` naming ascii (a prefab override's too), its own
+# `--style ascii`, or a look the package ships (`--look ascii_noir`,
+# `--look matrix`: `golden_lists::arg_uses`), so a build without the
+# package skips it.
+#
+# Their scenes grow grass (the grass package's) beside the YBot (the
+# rig's), so the list runs only in a build with all three.
+#
+#   cargo run --bin flint -- goldens packages/ascii/goldens/ascii-with-grass-rig.goldens.toml
+
+[suite]
+name = "ascii-with-grass-rig"
+package = "ascii"
+with = ["grass", "rig"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# The tone glyphs alone (#277): the history removes their shimmer completely
+[[case]]
+name = "ascii-motion-tone"
+scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
+args = ["--no-grid", "--style", "ascii:edges=0"]
+frames = 30
+orbit = 6.8755
+max_reversals = 0.5
+max_flips = 15.0
+
+# With the edge glyphs, which keep a history of their own since #477
+# (38.2 reversals a frame before it, at 1280x720)
+[[case]]
+name = "ascii-motion-edges"
+scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
+args = ["--no-grid"]
+frames = 30
+orbit = 6.8755
+max_reversals = 1.0
+max_flips = 30.0
+
+# Whole-cell silhouettes (#338): every edge cell of the glyph props is drawn
+# whole or shows the scene, on the screen grid and on object grids
+[[case]]
+name = "ascii-silhouette-cell"
+scene = "tests/fixtures/scenes/ascii_entities.scene.toml"
+args = ["--no-grid", "--style", "ascii:silhouette=cell"]

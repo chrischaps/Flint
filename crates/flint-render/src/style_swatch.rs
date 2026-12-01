@@ -35,9 +35,9 @@ pub const PAST: &str = "style_swatch.past";
 
 const MODES: &[&str] = &["mix", "add"];
 
-/// The kernel's styles with the swatch and its HDR sibling ([`HDR`])
-/// registered after them, as a game's styles: what a frame test reads a
-/// style's table against.
+/// The kernel's styles with the swatch and its HDR and glyph siblings
+/// ([`HDR`], [`GLYPH`]) registered after them, as a game's styles: what a
+/// frame test reads a style's table against.
 pub fn registry() -> crate::stylize::StyleRegistry {
     let mut styles = crate::stylize::StyleRegistry::new();
     styles.register(&STYLE).expect("the swatch's name is free");
@@ -45,6 +45,94 @@ pub fn registry() -> crate::stylize::StyleRegistry {
         .register(&HDR)
         .expect("the HDR swatch's name is free");
     styles
+        .register(&GLYPH)
+        .expect("the glyph swatch's name is free");
+    styles
+}
+
+/// The glyph swatch's name: a per-entity display style with a glyph
+/// style's settings, as ASCII was for these tests until it left for its
+/// package (#1982).
+pub const GLYPH_NAME: &str = "glyph_swatch";
+
+/// The glyph swatch (#1982): ASCII's settings the frame's tests read (a
+/// whole-number `cell`, a `tint` colour, `glow`, `edges`, `ink`, and the
+/// `font`, `ramp`, `color`, `palette`, `ground`, `scope` and `grid`
+/// options, with ASCII's ranges and choices), a per-entity component
+/// (`glyph_swatch_style`), ASCII's mask rule (only while `edges` are on or
+/// another style's entity is styled), and its own blend. It draws with the
+/// swatch's pass: the frame's tests read its settings, not its pixels.
+pub static GLYPH: StyleDescriptor =
+    StyleDescriptor::new(GLYPH_NAME, "Glyph swatch", StyleStage::Display, create)
+        .params(&[
+            StyleParam::new("cell", 8.0, 4.0..=32.0)
+                .label("Cell size (pt)")
+                .help("Cell width in points")
+                .integer(),
+            StyleParam::new("ink", 1.0, 0.0..=2.0)
+                .label("Ink")
+                .help("Multiplies the glyph colour"),
+            StyleParam::new("tint_r", 0.35, 0.0..=1.0)
+                .label("Tint")
+                .help("The ink for colour mode tint")
+                .when("color", &["tint"]),
+            StyleParam::new("tint_g", 1.0, 0.0..=1.0),
+            StyleParam::new("tint_b", 0.45, 0.0..=1.0),
+            StyleParam::new("glow", 0.0, 0.0..=2.0)
+                .label("Glow")
+                .help("A halo around bright glyphs"),
+            StyleParam::new("edges", 1.0, 0.0..=1.0)
+                .label("Edges")
+                .help("Line glyphs along silhouettes and styled outlines; 0 = off"),
+        ])
+        .options(&[
+            StyleOption::new("font", "builtin", &[])
+                .label("Font")
+                .help("builtin, or a glyph set"),
+            StyleOption::new("ramp", "", &[])
+                .label("Ramp")
+                .help("The font's ramp"),
+            StyleOption::new(
+                "color",
+                "source",
+                &["source", "tint", "raw", "mono", "palette"],
+            )
+            .label("Colour mode")
+            .help("source, tint, raw, mono or palette"),
+            StyleOption::new("palette", "phosphor", crate::palette::BUILTIN_PALETTES)
+                .discovered(crate::palette::palette_choices)
+                .label("Palette")
+                .help("For colour mode palette")
+                .when("color", &["palette"]),
+            StyleOption::new("ground", "dim", &["dim", "black", "inverse"])
+                .label("Ground")
+                .help("Behind the glyphs"),
+            StyleOption::new("scope", "screen", &["screen", "entities"])
+                .label("Scope")
+                .help("screen: the whole frame; entities: only glyph_swatch_style entities"),
+            StyleOption::new("grid", "screen", &["screen", "object"])
+                .label("Grid")
+                .help("screen: one grid; object: cells pinned to each styled entity"),
+        ])
+        .uses_mask(crate::stylize::MaskUse::When(glyph_reads_mask))
+        .component(GLYPH_COMPONENT)
+        .blends_itself()
+        .default_order(2.0);
+
+/// The glyph swatch's component.
+pub const GLYPH_COMPONENT: &str = "glyph_swatch_style";
+
+/// ASCII's mask rule (#350): its outlines need the mask while `edges` are
+/// on, and the cut against another style's entity always does.
+fn glyph_reads_mask(
+    config: &crate::postprocess::PostProcessConfig,
+    ids: &crate::style_mask::StyleIds,
+) -> bool {
+    !ids.is_empty()
+        && (GLYPH.param(config, "edges") > 0.0
+            || ids
+                .iter()
+                .any(|(id, _)| ids.variant(id).is_some_and(|v| v.style != GLYPH.name)))
 }
 
 /// The HDR swatch's name: a whole-frame style of the HDR stage, with no

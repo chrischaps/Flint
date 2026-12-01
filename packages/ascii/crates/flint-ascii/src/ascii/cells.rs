@@ -57,13 +57,16 @@ pub(super) struct Band {
 /// share one, so their cells are summed in one pass. Narrower variants,
 /// variants past [`MAX_BANDS`] grids or [`MAX_BAND_SLOT`] and ones past the
 /// texture's size get none and sample in the glyph pass.
-pub(super) fn assign_bands(rows: &mut [VariantUniform], size: [u32; 2], min_footprint: f32) -> Vec<Band> {
+pub(super) fn assign_bands(
+    rows: &mut [VariantUniform],
+    size: [u32; 2],
+    min_footprint: f32,
+) -> Vec<Band> {
     let mut bands: Vec<Band> = Vec::new();
     let mut next = 0u32;
     for (slot, row) in rows.iter_mut().enumerate().skip(1) {
         row.cell_row = 0;
-        if row.flags & PASS_THROUGH != 0 || row.footprint < min_footprint || slot > MAX_BAND_SLOT
-        {
+        if row.flags & PASS_THROUGH != 0 || row.footprint < min_footprint || slot > MAX_BAND_SLOT {
             continue;
         }
         let same = |b: &&Band| {
@@ -355,7 +358,12 @@ pub(super) fn assign_owner_bands(rows: &mut [VariantUniform], size: [u32; 2]) ->
         let grid = grid_bits(row.cell, row.origin);
         match grids.iter_mut().find(|(b, _)| b.grid() == grid) {
             Some((_, span)) => {
-                *span = [span[0].min(cx0), span[1].min(cy0), span[2].max(cx1), span[3].max(cy1)];
+                *span = [
+                    span[0].min(cx0),
+                    span[1].min(cy0),
+                    span[2].max(cx1),
+                    span[3].max(cy1),
+                ];
             }
             None => grids.push((
                 OwnerBand {
@@ -641,7 +649,11 @@ impl History {
     /// Take this frame's textures; true when they're not last frame's
     /// (made again on a resize or cell change), so nothing in them is
     /// history.
-    pub(super) fn adopt(&mut self, textures: [Arc<StyleTexture>; 2], depths: [Arc<StyleTexture>; 2]) -> bool {
+    pub(super) fn adopt(
+        &mut self,
+        textures: [Arc<StyleTexture>; 2],
+        depths: [Arc<StyleTexture>; 2],
+    ) -> bool {
         let both = |a: &[Arc<StyleTexture>; 2], b: &[Arc<StyleTexture>; 2]| {
             Arc::ptr_eq(&a[0], &b[0]) && Arc::ptr_eq(&a[1], &b[1])
         };
@@ -721,7 +733,7 @@ impl EdgePast {
 /// averaged over 16 samples does; at the tone's weight the motion bench
 /// kept 1.2 reversals a frame, at this 0.9.
 pub(super) fn edge_smoothing(smoothing: f32, dt: f32) -> f32 {
-    super::super::per_60hz(smoothing.clamp(0.0, 0.99), dt)
+    flint_render::stylize::per_60hz(smoothing.clamp(0.0, 0.99), dt)
         .sqrt()
         .min(SMOOTHING_MAX)
 }

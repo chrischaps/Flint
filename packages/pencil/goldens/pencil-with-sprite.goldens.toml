@@ -11,10 +11,13 @@
 #
 #   cargo run --bin flint -- goldens packages/pencil/goldens/pencil-with-sprite.goldens.toml
 
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
 [suite]
 name = "pencil-with-sprite"
 package = "pencil"
-with = ["sprite"]
+with = ["sprite", "ascii"]
 root = "../../.."
 width = 640
 height = 360

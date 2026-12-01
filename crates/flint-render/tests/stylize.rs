@@ -45,6 +45,12 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
     styles
         .register_from(flint_pencil::PACKAGE_NAME, &flint_pencil::STYLE)
         .unwrap();
+    // And ASCII, which most of the frame's GPU tests draw (its glyph grid,
+    // its edge passes, its history beside the frame's), its package's
+    // since #1982
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
     styles
 }
 
@@ -388,16 +394,10 @@ fn a_style_registered_from_another_crate_draws_its_two_passes() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     registry.register(&game_style::TWO_PASS).unwrap();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let world = FlintWorld::new();
     let plain = gpu.frame(&mut renderer, &world);
@@ -460,16 +460,10 @@ fn a_game_style_that_panics_building_is_switched_off() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     registry.register(&BROKEN_GAME_STYLE).unwrap();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry);
     let world = FlintWorld::new();
     let plain = gpu.frame(&mut renderer, &world);
@@ -634,16 +628,8 @@ fn fxaa_set_by_the_config_alone_is_drawn() {
     let world = box_world();
     // How many bytes two frames differ in
     let differ = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
-    let renderer = || {
-        SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        )
-    };
+    let renderer =
+        || SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let with_fxaa = |renderer: &mut SceneRenderer, on: bool| {
         let mut config = renderer.post_process_config().clone();
         config.fxaa = on;
@@ -737,14 +723,8 @@ fn ascii_draws_one_glyph_per_cell_on_one_grid() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let world = FlintWorld::new();
     let plain = gpu.frame(&mut renderer, &world);
     // An empty world is one flat sky colour, so every cell is the same glyph
@@ -838,14 +818,8 @@ fn a_calibrated_ramp_draws_the_glyph_its_cpu_pick_names() {
     );
     vfs::scoped(std::sync::Arc::new(src), || {
         let world = FlintWorld::new();
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let mut config = renderer.post_process_config().clone();
         config.styles.set_enabled("ascii", true);
         for (k, v) in [
@@ -921,14 +895,8 @@ fn ascii_palette_modes_draw_only_the_palettes_colours() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let world = FlintWorld::new();
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("ascii", true);
@@ -1200,14 +1168,8 @@ fn ascii_holds_its_glyphs_still_under_a_wobbling_camera() {
     world.set_component(cube, "bounds", bounds.into()).unwrap();
 
     let run = |temporal: &str| -> Vec<Vec<u8>> {
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let mut config = renderer.post_process_config().clone();
         config.styles.set_enabled("ascii", true);
         config.styles.set_option("ascii", "temporal", temporal);
@@ -1517,14 +1479,8 @@ fn reprojected_history_reads_the_past_of_the_surface_now_in_the_cell() {
     // every cell's surface last frame was in another cell, and the cell
     // itself last showed the other colour
     let run = |temporal: &str| -> Vec<Vec<u8>> {
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let mut config = renderer.post_process_config().clone();
         config.styles.set_enabled("ascii", true);
         config.styles.set_option("ascii", "temporal", temporal);
@@ -1630,22 +1586,11 @@ fn the_callers_depth_view_makes_no_bind_groups_a_frame() {
     bounds.insert("max".into(), vec3([1.0, 1.0, 1.0]));
     world.set_component(cube, "bounds", bounds.into()).unwrap();
     // The cube in glyphs, outlined: the style mask runs (#350)
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &invert_styles(), cube, "ascii")
+        .unwrap();
 
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = renderer.post_process_config().clone();
     config.ssao_enabled = true;
     renderer.set_post_process_config(config);
@@ -1762,7 +1707,7 @@ fn a_grown_mask_buffer_leaves_no_bind_group_behind() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let styles = flint_render::stylize::StyleRegistry::new();
+    let styles = invert_styles();
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());
     let mut world = FlintWorld::new();
     let spawn = |world: &mut FlintWorld, i: usize| {
@@ -1780,14 +1725,8 @@ fn a_grown_mask_buffer_leaves_no_bind_group_behind() {
         world.set_component(cube, "bounds", bounds.into()).unwrap();
         flint_render::entity_style::set_entity_style(world, &styles, cube, "ascii").unwrap();
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let frame = |renderer: &mut SceneRenderer, world: &FlintWorld| {
         renderer.prepare(
             gpu.device,
@@ -1850,24 +1789,13 @@ fn a_script_set_style_animates_without_allocating_and_clears_exactly() {
     bounds.insert("max".into(), vec3([1.0, 1.0, 1.0]));
     world.set_component(cube, "bounds", bounds.into()).unwrap();
 
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = gpu.frame(&mut renderer, &world);
 
     // What set_entity_style does: the cube, and only the cube, in glyphs
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &invert_styles(), cube, "ascii")
+        .unwrap();
     let styled = gpu.frame(&mut renderer, &world);
     assert_ne!(styled, plain, "the style drew nothing");
     assert_eq!(
@@ -1882,7 +1810,7 @@ fn a_script_set_style_animates_without_allocating_and_clears_exactly() {
         let t = i as f64 / 24.0;
         flint_render::entity_style::set_style_param(
             world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &invert_styles(),
             cube,
             "cell",
             (6.0 + 6.0 * t).into(),
@@ -1890,7 +1818,7 @@ fn a_script_set_style_animates_without_allocating_and_clears_exactly() {
         .unwrap();
         flint_render::entity_style::set_style_param(
             world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &invert_styles(),
             cube,
             "glow",
             t.into(),
@@ -1925,7 +1853,7 @@ fn a_script_set_style_animates_without_allocating_and_clears_exactly() {
     // What clear_entity_style does: the plain frame, byte for byte
     assert!(flint_render::entity_style::clear_entity_style(
         &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
+        &invert_styles(),
         cube,
     ));
     assert_eq!(gpu.frame(&mut renderer, &world), plain);
@@ -1950,43 +1878,17 @@ fn a_blend_fades_and_dissolves_an_entity_into_ascii() {
     bounds.insert("min".into(), vec3([-2.5, -2.5, -2.5]));
     bounds.insert("max".into(), vec3([2.5, 2.5, 2.5]));
     world.set_component(cube, "bounds", bounds.into()).unwrap();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = gpu.frame(&mut renderer, &world);
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &invert_styles(), cube, "ascii").unwrap();
     // Small cells, so a 64-pixel cube holds enough of them to dissolve
-    set_style_param(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "cell",
-        4.0.into(),
-    )
-    .unwrap();
+    set_style_param(&mut world, &invert_styles(), cube, "cell", 4.0.into()).unwrap();
     let full = gpu.frame(&mut renderer, &world);
     assert_ne!(full, plain);
 
     let at = |renderer: &mut SceneRenderer, world: &mut FlintWorld, b: f64| {
-        set_style_param(
-            world,
-            &flint_render::stylize::StyleRegistry::new(),
-            cube,
-            "blend",
-            b.into(),
-        )
-        .unwrap();
+        set_style_param(world, &invert_styles(), cube, "blend", b.into()).unwrap();
         gpu.frame(renderer, world)
     };
     assert_eq!(
@@ -2027,7 +1929,7 @@ fn a_blend_fades_and_dissolves_an_entity_into_ascii() {
     // turn as the blend rises
     set_style_param(
         &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
+        &invert_styles(),
         cube,
         "transition",
         "dissolve".into(),
@@ -2266,14 +2168,8 @@ fn dissolve_shares(gpu: &Gpu, bench: &DissolveBench) -> Vec<(usize, usize)> {
     use flint_render::entity_style::{set_entity_style, set_style_param};
     let cell_px = bench.cell;
     let vec3 = |v: [f64; 3]| toml::Value::Array(v.iter().map(|&x| x.into()).collect());
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let mut shares = Vec::new();
     let mut binds = None;
     for step in 0..bench.steps {
@@ -2305,16 +2201,10 @@ fn dissolve_shares(gpu: &Gpu, bench: &DissolveBench) -> Vec<(usize, usize)> {
         bounds.insert("max".into(), vec3([hx, hy, hz]));
         world.set_component(prop, "bounds", bounds.into()).unwrap();
         let plain = gpu.frame(&mut renderer, &world);
-        set_entity_style(
-            &mut world,
-            &flint_render::stylize::StyleRegistry::new(),
-            prop,
-            "ascii",
-        )
-        .unwrap();
+        set_entity_style(&mut world, &invert_styles(), prop, "ascii").unwrap();
         set_style_param(
             &mut world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &invert_styles(),
             prop,
             "cell",
             (cell_px as f64).into(),
@@ -2323,20 +2213,13 @@ fn dissolve_shares(gpu: &Gpu, bench: &DissolveBench) -> Vec<(usize, usize)> {
         let full = gpu.frame(&mut renderer, &world);
         set_style_param(
             &mut world,
-            &flint_render::stylize::StyleRegistry::new(),
+            &invert_styles(),
             prop,
             "transition",
             "dissolve".into(),
         )
         .unwrap();
-        set_style_param(
-            &mut world,
-            &flint_render::stylize::StyleRegistry::new(),
-            prop,
-            "blend",
-            0.5.into(),
-        )
-        .unwrap();
+        set_style_param(&mut world, &invert_styles(), prop, "blend", 0.5.into()).unwrap();
         let half = gpu.frame(&mut renderer, &world);
         // 64 / 4 or 64 / 8: the grid starts at the frame's corner
         let cells = SIZE as usize / cell_px;
@@ -2423,72 +2306,25 @@ fn two_entities_draw_in_two_glyph_sets_in_one_frame() {
             world
                 .set_component(id, "transform", transform.into())
                 .unwrap();
-            set_entity_style(
-                &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
-                id,
-                "ascii",
-            )
-            .unwrap();
+            set_entity_style(&mut world, &invert_styles(), id, "ascii").unwrap();
+            set_style_param(&mut world, &invert_styles(), id, "cell", 4.0.into()).unwrap();
+            set_style_param(&mut world, &invert_styles(), id, "color", "tint".into()).unwrap();
             set_style_param(
                 &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
-                id,
-                "cell",
-                4.0.into(),
-            )
-            .unwrap();
-            set_style_param(
-                &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
-                id,
-                "color",
-                "tint".into(),
-            )
-            .unwrap();
-            set_style_param(
-                &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
+                &invert_styles(),
                 id,
                 "tint",
                 vec3([1.0, 0.0, 0.0]),
             )
             .unwrap();
-            set_style_param(
-                &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
-                id,
-                "outline",
-                0.0.into(),
-            )
-            .unwrap();
-            set_style_param(
-                &mut world,
-                &flint_render::stylize::StyleRegistry::new(),
-                id,
-                "min_coverage",
-                0.0.into(),
-            )
-            .unwrap();
+            set_style_param(&mut world, &invert_styles(), id, "outline", 0.0.into()).unwrap();
+            set_style_param(&mut world, &invert_styles(), id, "min_coverage", 0.0.into()).unwrap();
         }
-        let mut renderer = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         let letters = gpu.frame(&mut renderer, &world);
         let right = world.get_id("right").unwrap();
-        set_style_param(
-            &mut world,
-            &flint_render::stylize::StyleRegistry::new(),
-            right,
-            "font",
-            "solid".into(),
-        )
-        .unwrap();
+        set_style_param(&mut world, &invert_styles(), right, "font", "solid".into()).unwrap();
         let fonts = gpu.frame(&mut renderer, &world);
         assert_eq!(renderer.style_ids().len(), 2, "one id each");
 
@@ -2584,37 +2420,18 @@ fn a_cell_silhouette_draws_every_edge_cell_whole_or_not_at_all() {
         return;
     };
     use flint_render::entity_style::{set_entity_style, set_style_param};
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let empty = gpu.frame(&mut renderer, &FlintWorld::new());
     let mut world = box_world();
     let plain = gpu.frame(&mut renderer, &world);
     let cube = world.get_id("cube").unwrap();
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "ascii",
-    )
-    .unwrap();
-    set_style_param(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        cube,
-        "cell",
-        8.0.into(),
-    )
-    .unwrap();
+    set_entity_style(&mut world, &invert_styles(), cube, "ascii").unwrap();
+    set_style_param(&mut world, &invert_styles(), cube, "cell", 8.0.into()).unwrap();
     let pixel = gpu.frame(&mut renderer, &world);
     set_style_param(
         &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
+        &invert_styles(),
         cube,
         "silhouette",
         "cell".into(),
@@ -2838,7 +2655,7 @@ fn a_crease_in_the_shared_edges_is_two_pixels_wide() {
          return vec4<f32>(select(0.0, 1.0, e.r >= 1.0), select(0.0, 1.0, e.g >= 1.0), 0.0, 1.0);\n}\n",
     )
     .unwrap();
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
 
@@ -2861,14 +2678,8 @@ fn a_crease_in_the_shared_edges_is_two_pixels_wide() {
         ..Camera::default()
     };
 
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry);
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("utest_crease_ink", true);
@@ -3087,19 +2898,13 @@ fn a_hundred_user_style_saves_keep_the_bind_cache_level() {
         toml
     };
     let (dark, light) = (toml_in("a", 0.25), toml_in("b", 0.75));
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&root.join("a"));
     assert!(messages.is_empty(), "{messages:?}");
 
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("utest_saves", true);
@@ -3157,18 +2962,12 @@ fn a_saved_wgsl_draws_at_the_frame_after_poll_files_now() {
         )
     };
     let dir = user_styles("poll-432", &["utest_poll"], &grey(0.25));
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let all = ["utest_poll"];
     let level = |frame: &[u8]| frame[0];
@@ -3215,7 +3014,7 @@ fn a_user_style_takes_settings_per_entity() {
          return vec4<f32>(params.glow, 1.0, 0.0, 1.0);\n}\n",
     )
     .unwrap();
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
     let glow = registry
@@ -3241,14 +3040,8 @@ fn a_user_style_takes_settings_per_entity() {
         world.set_component(e, "bounds", bounds.into()).unwrap();
         boxes.push(e);
     }
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let plain = gpu.frame(&mut renderer, &world);
     let painted = |f: &[u8]| f.chunks(4).filter(|p| p[1] == 255 && p[2] == 0).count();
@@ -3351,14 +3144,8 @@ fn the_edges_debug_view_shows_sources_and_cells_and_lets_go() {
         return;
     };
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = gpu.frame(&mut renderer, &world);
     assert!(!renderer
         .effective_post_process_config()
@@ -3374,7 +3161,13 @@ fn the_edges_debug_view_shows_sources_and_cells_and_lets_go() {
             .is_enabled("ascii"),
         "the view switched ASCII on"
     );
-    let legend = flint_render::stylize::EDGE_VIEW_LEGEND;
+    // The legend of the style that draws the view (#1982)
+    let legend = renderer
+        .styles()
+        .debug_view(flint_render::DebugMode::StyleEdges)
+        .expect("a style draws the edges view")
+        .1
+        .legend;
     let colour = |name: &str| legend.iter().find(|(_, n)| n.starts_with(name)).unwrap().0;
     let depth = near(&viewed, colour("depth"));
     let crease = near(&viewed, colour("crease"));
@@ -3434,33 +3227,14 @@ fn glass_in_front_of_a_styled_entity_unmasks_it_by_its_coverage() {
             .set_component(glass, "material", material.into())
             .unwrap();
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let styled = |renderer: &mut SceneRenderer, world: &mut FlintWorld, on: bool| {
         if on {
-            set_entity_style(
-                world,
-                &flint_render::stylize::StyleRegistry::new(),
-                cube,
-                "ascii",
-            )
-            .unwrap();
-            set_style_param(
-                world,
-                &flint_render::stylize::StyleRegistry::new(),
-                cube,
-                "cell",
-                4.0.into(),
-            )
-            .unwrap();
+            set_entity_style(world, &invert_styles(), cube, "ascii").unwrap();
+            set_style_param(world, &invert_styles(), cube, "cell", 4.0.into()).unwrap();
         } else {
-            clear_entity_style(world, &flint_render::stylize::StyleRegistry::new(), cube);
+            clear_entity_style(world, &invert_styles(), cube);
         }
         gpu.frame(renderer, world)
     };
@@ -3487,13 +3261,7 @@ fn glass_in_front_of_a_styled_entity_unmasks_it_by_its_coverage() {
     // Styled glass is no veil: behind it the cube is wholly glyphs. Since
     // #310 a styled transparent is a lens, so they are the glass's glyphs,
     // measured against the frame with nothing styled (the `plain` above)
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        glass,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &invert_styles(), glass, "ascii").unwrap();
     let full = styled(&mut renderer, &mut world, true);
     let strong = weight(&plain, &full);
     eprintln!("half-clear glass: style weight {weak}; styled glass: {strong}");
@@ -3724,7 +3492,7 @@ fn a_moving_ascii_crate_draws_the_same_scissored_as_full_frame_after_frame() {
         .chain((0..3).map(|i| [0.9 - 0.3 * i as f64, 0.0, -0.6 + 0.3 * i as f64]))
         .collect();
 
-    let styles = flint_render::stylize::StyleRegistry::new();
+    let styles = invert_styles();
     for cell in [8.0, 4.0] {
         let mut world = FlintWorld::new();
         boxed(&mut world, "floor", 30.0, -30.0, None);
@@ -3747,14 +3515,8 @@ fn a_moving_ascii_crate_draws_the_same_scissored_as_full_frame_after_frame() {
         set_entity_style(&mut world, &styles, crate_id, "ascii").unwrap();
 
         let make = |scissor: bool| {
-            let mut renderer = SceneRenderer::new_headless(
-                gpu.device,
-                gpu.queue,
-                FORMAT,
-                BIG,
-                BIG,
-                RendererConfig::default(),
-            );
+            let mut renderer =
+                SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, BIG, BIG, with_invert());
             renderer.set_style_scissor(scissor);
             // The screen grid's cell, which the edge cells are on (a crate
             // with a cell of its own keeps tone glyphs): a table presetting
@@ -3899,14 +3661,8 @@ fn per_entity_watercolor_and_a_user_style_with_a_reach_draw_the_same_bytes_sciss
         bounds.insert("max".into(), vec3([0.6; 3]));
         world.set_component(id, "bounds", bounds.into()).unwrap();
     }
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let plain = gpu.frame(&mut renderer, &world);
     let (wash, rim) = (world.get_id("wash").unwrap(), world.get_id("rim").unwrap());
@@ -3974,6 +3730,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
         SIZE,
         RendererConfig {
             features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+            styles: Some(invert_styles()),
             ..Default::default()
         },
     );
@@ -3983,7 +3740,11 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
     // the terrain package's goldens, #1745)
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/scenes/terrain_grass.scene.toml");
-    let binding = flint_render::SceneBinding::for_scene(&fixtures);
+    // Over the test's styles, ASCII's package's among them (#1982)
+    let binding = flint_render::SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(&fixtures),
+        &invert_styles(),
+    );
     let mut bound = renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
     let terrain = flint_terrain::scene::bind_terrain(
         &mut renderer,
@@ -3996,13 +3757,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
     assert_eq!(terrain.first().map(|t| t.entity), Some(ground));
     let plain = gpu.frame(&mut renderer, &world);
 
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        ground,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &invert_styles(), ground, "ascii").unwrap();
     let styled = gpu.frame(&mut renderer, &world);
     // The bottom rows are all ground: glyphs there
     let bottom = (SIZE as usize - 8) * SIZE as usize * 4;
@@ -4022,7 +3777,7 @@ fn a_styled_terrain_is_masked_around_the_props_on_it() {
     // Its style off again, the frame is the plain one
     assert!(flint_render::entity_style::clear_entity_style(
         &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
+        &invert_styles(),
         ground,
     ));
     assert_eq!(gpu.frame(&mut renderer, &world), plain);
@@ -4039,22 +3794,10 @@ fn a_styled_transparent_styles_what_is_seen_through_it() {
     boxed(&mut world, "floor", 30.0, -30.0, None);
     boxed(&mut world, "glass", 2.5, 2.5, Some(0.4));
     let glass = world.get_id("glass").unwrap();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = gpu.frame(&mut renderer, &world);
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        glass,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &invert_styles(), glass, "ascii").unwrap();
     let styled = gpu.frame(&mut renderer, &world);
     let changed = plain
         .chunks(4)
@@ -4071,11 +3814,7 @@ fn a_styled_transparent_styles_what_is_seen_through_it() {
             "the floor at ({x},{y}) was styled"
         );
     }
-    clear_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        glass,
-    );
+    clear_entity_style(&mut world, &invert_styles(), glass);
     assert_eq!(gpu.frame(&mut renderer, &world), plain);
 }
 
@@ -4092,14 +3831,8 @@ fn the_mask_buffer_fits_the_scene_and_masks_every_styled_draw() {
         t.insert("enabled".into(), on.into());
         toml::Value::Table(t)
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_debug_mode(flint_render::DebugMode::StyleMask);
 
     // One styled box: the buffer stays at its 4 KB start (#311; it was 1 MB)
@@ -4309,14 +4042,8 @@ fn five_hundred_anchored_props_each_draw_on_their_own_grid() {
         world.set_component(e, "bounds", bounds.into()).unwrap();
         props.push(e);
     }
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     let empty = gpu.frame(&mut renderer, &FlintWorld::new());
     let plain = gpu.frame(&mut renderer, &world);
     for &e in &props {
@@ -4620,14 +4347,8 @@ fn a_cap_names_the_first_entity_it_leaves_out() {
         .unwrap();
         world.set_component(e, "ascii_style", ascii.into()).unwrap();
     }
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     forget_dropped();
     gpu.frame(&mut renderer, &world);
     gpu.frame(&mut renderer, &world);
@@ -4682,14 +4403,8 @@ fn ascii_smoothing_settles_in_the_same_time_at_any_frame_rate() {
         rgb.map(|&b| b as f64).sum::<f64>() / (pixels.len() / 4 * 3) as f64
     };
     let renderer = || {
-        let mut r = SceneRenderer::new_headless(
-            gpu.device,
-            gpu.queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            RendererConfig::default(),
-        );
+        let mut r =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
         r.ensure_style_resources(gpu.device);
         r
     };
@@ -4922,20 +4637,14 @@ fn a_loop_that_never_ends_draws_a_frame() {
                 loop {\n        n = n + 1u;\n    }\n    \
                 return vec4<f32>(vec3<f32>(f32(n) / 4096.0), 1.0);\n}\n";
     let dir = user_styles("loop-411", &["utest_forever"], wgsl);
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
     assert_eq!(custom::LOOP_LIMIT, 4096);
 
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let all = ["utest_forever"];
     with_styles(&gpu, &mut renderer, &world, &all, &[]);
@@ -4991,21 +4700,15 @@ fn a_bounded_loop_draws_the_same_guarded() {
     let guarded_dir = user_styles("blur-guarded-411", &all[1..], wgsl);
     // The raw one is checked and built with the guard off (on this thread)
     custom::set_loop_guard(false);
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&raw_dir);
     assert!(
         messages.len() == 1 && messages[0].contains("loop guard is off"),
         "{messages:?}"
     );
     let world = box_world();
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(registry.clone());
     let plain = with_styles(&gpu, &mut renderer, &world, &all[..1], &[]);
     let raw = with_styles(&gpu, &mut renderer, &world, &all[..1], &all[..1]);
@@ -5036,21 +4739,15 @@ fn user_style(
     for (name, text) in files {
         std::fs::write(styles.join(name), text).unwrap();
     }
-    let mut registry = flint_render::stylize::StyleRegistry::new();
+    let mut registry = invert_styles();
     let messages = registry.load_dir(&dir);
     assert!(messages.is_empty(), "{messages:?}");
     (dir, registry)
 }
 
 fn style_on(gpu: &Gpu, styles: &flint_render::stylize::StyleRegistry, name: &str) -> SceneRenderer {
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_styles(styles.clone());
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled(name, true);
@@ -5357,14 +5054,8 @@ fn a_box_following_the_field_is_styled_exactly_where_the_field_is() {
         t.insert("blend_source".into(), source.into());
         world.set_component(e, "style_mask", t.into()).unwrap();
     };
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
     renderer.set_debug_mode(flint_render::DebugMode::StyleMask);
     let with_field = |renderer: &mut SceneRenderer, world: &FlintWorld, shapes: &[FieldShape]| {
         gpu.frame_with(

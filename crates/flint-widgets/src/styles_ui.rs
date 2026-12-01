@@ -1242,12 +1242,15 @@ mod tests {
     }
 
     /// The kernel's styles and the packages' these tests draw (watercolor
-    /// since #1973, pencil since #1980), registered as every host registers
-    /// them.
+    /// since #1973, ASCII since #1982, pencil since #1980), registered as
+    /// every host registers them: by place, so the chain reads as before.
     fn test_styles() -> StyleRegistry {
         let mut styles = StyleRegistry::new();
         styles
             .register_from(flint_watercolor::PACKAGE_NAME, &flint_watercolor::STYLE)
+            .unwrap();
+        styles
+            .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
             .unwrap();
         styles
             .register_from(flint_pencil::PACKAGE_NAME, &flint_pencil::STYLE)
@@ -1455,7 +1458,7 @@ mod tests {
             "[ramps.dots]\nglyphs = \" .:\"\n",
         );
         flint_core::vfs::scoped(std::sync::Arc::new(src), || {
-            let ascii = stylize::builtin("ascii").unwrap();
+            let ascii = &flint_ascii::STYLE;
             let option = |name: &str| ascii.options.iter().find(|o| o.name == name).unwrap();
             let mut editor = editor();
             let mut pp = all_on();
@@ -1555,7 +1558,7 @@ mod tests {
             ..Default::default()
         };
         // Tuned in F4: a new cell and ramp, glow back at its default, a tint
-        let ascii = stylize::builtin("ascii").unwrap();
+        let ascii = &flint_ascii::STYLE;
         pp.styles.set_param("ascii", "cell", 9.0);
         pp.styles.set_option("ascii", "ramp", "blocks");
         let glow = ascii.params.iter().find(|p| p.name == "glow").unwrap();

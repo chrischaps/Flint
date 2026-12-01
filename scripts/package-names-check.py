@@ -96,6 +96,10 @@ EXCEPTIONS = {
     "retired `--contour*` flags' table (#1144), each old flag with the `--style contour:..` "
     "words it is now: a retired flag is a message naming its replacement, kept as it is "
     "(ADR 0143 decision 4), for as long as the message is",
+    ("flint-cli", "string", "ascii", "crates/flint-cli/src/commands/render_retired.rs"): "the "
+    "retired `--ascii-*` flags' table (#1144), each old flag with the `--style ascii:..` "
+    "words it is now: a retired flag is a message naming its replacement, kept as it is "
+    "(ADR 0143 decision 4), for as long as the message is",
     ("flint-cli", "string", "kuwahara", "crates/flint-cli/src/commands/render_retired.rs"): "the "
     "retired `--kuwahara-*` flags' table (#1144), each old flag with the `--style "
     "kuwahara:..` words it is now, kept as contour's are (ADR 0143 decision 4, #1957)",
@@ -280,6 +284,17 @@ RENDERER_WORDS = {
     ("crates/flint-render/src/frame_replay.rs", "particles"): ({"particles"}, _LEGACY),
     # The invert package (#1915, ADR 0143 decision 2): the word is the
     # frame's too, for two things that are not the style
+    # The ascii package (#1982, ADR 0143 decision 2): the character range a
+    # TTF atlas takes, the printable ASCII, is the glyph atlas's (ASCII's and
+    # the sprite package's text's), not the style
+    ("crates/flint-render/src/glyph_atlas/mod.rs", "ascii"): (
+        {"printable_ascii"},
+        "the printable ASCII range a TTF glyph atlas takes (#935), not the ASCII style",
+    ),
+    ("crates/flint-render/src/glyph_atlas/set.rs", "ascii"): (
+        {"printable_ascii"},
+        "the printable ASCII range a TTF glyph atlas takes (#935), not the ASCII style",
+    ),
     ("crates/flint-render/src/glyph_atlas/mod.rs", "invert"): (
         {"invert"},
         "a grid image's coverage read inverted (`invert: bool`, dark glyphs on a light "
@@ -508,6 +523,20 @@ def package_in(ident, forms, seen={}):
 
 IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
+# Rust's own words (ADR 0143 decision 2, #1982): the standard library's
+# `ascii` methods on `str`, `char` and `u8` are not the renderer naming the
+# ascii package. One list for every file, of names std defines; rule 4
+# passes over them as it passes over comments.
+RUST_WORDS = {
+    "is_ascii", "as_ascii", "escape_ascii",
+    "to_ascii_lowercase", "to_ascii_uppercase", "eq_ignore_ascii_case",
+    "make_ascii_lowercase", "make_ascii_uppercase",
+    "is_ascii_alphabetic", "is_ascii_alphanumeric", "is_ascii_digit",
+    "is_ascii_hexdigit", "is_ascii_lowercase", "is_ascii_uppercase",
+    "is_ascii_whitespace", "is_ascii_punctuation", "is_ascii_graphic",
+    "is_ascii_control", "is_ascii_octdigit",
+}
+
 
 def renderer_words(forms):
     """{(file, package): {identifier: [file:line]}} over flint-render: its
@@ -518,6 +547,8 @@ def renderer_words(forms):
     found = {}
 
     def note(file, at_line, ident):
+        if ident in RUST_WORDS:
+            return
         name = package_in(ident, forms)
         if name:
             shown = file.relative_to(REPO).as_posix()

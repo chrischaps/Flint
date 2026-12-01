@@ -1,0 +1,50 @@
+# ASCII (#265; a package since #1982, epic #1909, ADR 0143): the frame
+# drawn in glyphs (a tone ramp, line glyphs on the shared edges, palettes,
+# a per-cell history that keeps still glyphs still), its per-entity
+# component `ascii_style` and its two looks (`ascii_noir`, `matrix`). A
+# standard package, on unless a game writes `ascii = false`, and then the
+# game links no ASCII pipeline, its scenes' `[post_process.styles.ascii]`,
+# `ascii_style` entities and `style_mask`s naming ascii draw as the plain
+# scene, the two looks are gone, and `--debug-mode edges` says no style
+# draws the view.
+#
+# Its crate is in this folder: crates/flint-ascii. Its style
+# (`flint_ascii::STYLE`) is a value the style frame draws (ADR 0141 section
+# 15): no render feature and no subsystem. Its shaders are the frame's
+# public prelude and its own seventeen files; it reads the frame's glyph
+# atlas, palettes, history and held targets, shared edges, variant table
+# and style mask (ADR 0143 decision 1); it keeps the chain place it had as
+# a built-in (`default_order(2.0)`); and it answers the `edges` debug view
+# (`debug_view`, its legend with it) and keeps its glyph grid as text
+# (`keeps_text`), what the kernel asked of it by name until #1982.
+#
+# Its component's schema is `schemas/components/ascii_style.toml` here,
+# held to the descriptor by the crate's `tests/schema.rs`. Its looks are
+# `styles/*.look.toml` here, registered with `Registry::look`.
+
+[package]
+name = "ascii"
+version = "0.1.0"
+tier = "standard"
+summary = "The ASCII style: the frame in glyphs, per entity with ascii_style, its edges debug view and two looks"
+engine = "^0.1"
+
+[build]
+features = ["ascii"]
+
+[rust]
+player = "flint-ascii"
+
+[provides]
+crates = ["flint-ascii"]
+components = ["ascii_style"]
+# A scene's `[post_process.styles.ascii]` table is a field of the kernel's
+# `post_process` table that this package gives its meaning: `flint package
+# used` names ascii for it, and `flint check` says `unlisted-package` when
+# [packages] leaves it out
+fields = ["post_process.styles.ascii"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that draws with it hears once that it draws as the plain scene.
+[without]
+does = "draws as the plain scene"

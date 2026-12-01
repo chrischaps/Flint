@@ -156,8 +156,8 @@ fn the_mask_and_its_slots_are_read_in_one_place() {
 
 /// One palette matcher (#320; the frame's since #1916, ADR 0143 decision
 /// 1, which made the palette style's `ascii_and_palette_compile_one_matcher`
-/// this): the prelude's `PALETTE` piece is `palette.wgsl`, ASCII's glyph
-/// shader holds it once and whole, and no other file in the kernel or any
+/// this): the prelude's `PALETTE` piece is `palette.wgsl` (ASCII's glyph
+/// shader holds it once and whole, its package's test), and no file in the kernel or any
 /// package declares its `pal_pick`, which a palette reader composes
 /// instead (the palette-style package's own test holds its shader to it).
 #[test]
@@ -166,13 +166,8 @@ fn the_palette_matcher_is_written_once() {
     let piece = super::prelude::PALETTE;
     assert!(std::ptr::eq(piece.text, PALETTE_WGSL));
     assert_eq!(piece.file, "../palette.wgsl");
-    assert_eq!(
-        super::ascii::GLYPH_SHADER
-            .text
-            .matches(PALETTE_WGSL)
-            .count(),
-        1
-    );
+    // ASCII's glyph shader holds it once and whole: the ascii package's
+    // test since #1982 (`the_glyph_shader_holds_the_palette_matcher_once`)
     let mut files = wgsl_files();
     files.extend(package_wgsl_files());
     assert!(

@@ -118,6 +118,7 @@ fn json_parses_and_has_ranges() {
         ("underwater", "reality"),
         ("watercolor", "watercolor"),
         ("pencil", "pencil"),
+        ("ascii", "ascii"),
     ] {
         let s = style(name);
         assert_eq!(s["source"], "package", "{name}");

@@ -113,6 +113,11 @@ fn new(args: NewArgs) -> Result<()> {
     let files = custom::template(name, stage, inputs);
     // The description's own checks (name, built-ins) before anything lands
     custom::parse_source(&files.toml, &toml_path).map_err(anyhow::Error::msg)?;
+    // Nor a package's style: a user style can't take a name its host's
+    // registry holds (ASCII's is the ascii package's since #1982)
+    if let Some(package) = crate::base_styles().package_of(name) {
+        bail!("\"{name}\" is a built-in style, the `{package}` package's; pick another name");
+    }
     if !args.force {
         for path in [&toml_path, &wgsl_path] {
             if path.exists() {

@@ -1,7 +1,7 @@
 //! Drawing a frame: the passes in order (moved from `ascii.rs`, #742).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
 use super::*;
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
 
 impl Ascii {
     /// The glyph pass's picture and mask: the mask while any per-entity
@@ -21,48 +21,50 @@ impl Ascii {
     ) -> Arc<wgpu::BindGroup> {
         let mask = frame.mask.filter(|_| with_mask);
         let make = |mask: &wgpu::TextureView| {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII Entity BG"),
-                layout: &self.entity_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(input.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(mask),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&edge_cells.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&stats.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&variant_cells[0].view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&variant_cells[1].view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&dissolve_ranks.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(&edge_slots.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&snap_owners.view),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII Entity BG"),
+                    layout: &self.entity_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(input.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(mask),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&edge_cells.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&stats.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&variant_cells[0].view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&variant_cells[1].view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&dissolve_ranks.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(&edge_slots.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(&snap_owners.view),
+                        },
+                    ],
+                })
         };
         // The edge cells are remade when the grid changes size: their
         // generation is part of the key. Hashed, not shifted into fields: a
@@ -83,7 +85,6 @@ impl Ascii {
         })
     }
 
-
     /// The variant table's rows and slots written to its buffers (grown to
     /// fit, #336), and the bind groups over them: the uniform's group 0 of
     /// every ascii_common.wgsl pass, the edge cell pass's and the edge
@@ -98,41 +99,45 @@ impl Ascii {
         // Every slot is written, so an id a past frame held reads 0 again
         table.upload(frame.device, frame.queue, rows, slots);
         let main = frame.bind("ASCII Table BG", table.generation(), || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII Table BG"),
-                layout: &self.table_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniforms.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: table.rows().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: table.slots().as_entire_binding(),
-                    },
-                ],
-            })
-        });
-        let edge_table = |name: &'static str, uniforms: &wgpu::Buffer| {
-            frame.bind(name, table.generation(), || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some(name),
-                    layout: &self.edge_bgl,
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII Table BG"),
+                    layout: &self.table_bgl,
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: uniforms.as_entire_binding(),
+                            resource: self.uniforms.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
+                            resource: table.rows().as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
                             resource: table.slots().as_entire_binding(),
                         },
                     ],
                 })
+        });
+        let edge_table = |name: &'static str, uniforms: &wgpu::Buffer| {
+            frame.bind(name, table.generation(), || {
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some(name),
+                        layout: &self.edge_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: uniforms.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: table.slots().as_entire_binding(),
+                            },
+                        ],
+                    })
             })
         };
         let edge = [
@@ -295,7 +300,7 @@ impl Ascii {
     /// the plain id, the style's thresholds against the shared ones, and
     /// whether the mask's outlines are looked for.
     fn edge_source(&self, frame: &StyleFrame<'_>) -> EdgeSource {
-        let min = super::super::edges::MIN_THRESHOLD;
+        let min = flint_render::stylize::edges::MIN_THRESHOLD;
         EdgeSource {
             inv_view_proj: frame.camera.inv_view_proj,
             camera_pos: frame.camera.position,
@@ -314,36 +319,38 @@ impl Ascii {
     fn edge_source_bind(&self, frame: &StyleFrame<'_>) -> Arc<wgpu::BindGroup> {
         let over = [
             frame.edges_or(&self.no_edges_view),
-            crate::bind_cache::Bound::View(frame.mask.unwrap_or(&self.no_mask_view)),
+            flint_render::bind_cache::Bound::View(frame.mask.unwrap_or(&self.no_mask_view)),
         ];
         // With and without the mask kept side by side: it comes and goes
         let variant = frame.mask.is_some() as u64;
         frame.depth_bind_over("ASCII Edge Source BG", variant, &over, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII Edge Source BG"),
-                layout: &self.source_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(
-                            frame
-                                .edges
-                                .as_ref()
-                                .map_or(&self.no_edges_view, |e| &e.view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            frame.mask.unwrap_or(&self.no_mask_view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(frame.depth),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII Edge Source BG"),
+                    layout: &self.source_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                frame
+                                    .edges
+                                    .as_ref()
+                                    .map_or(&self.no_edges_view, |e| &e.view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                frame.mask.unwrap_or(&self.no_mask_view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(frame.depth),
+                        },
+                    ],
+                })
         })
     }
 
@@ -361,7 +368,7 @@ impl Ascii {
         [table, edge_table]: [&wgpu::BindGroup; 2],
         variants: usize,
         [glyph_rect, edge_area]: [Option<kit::PixelRect>; 2],
-        imported: Option<&crate::stylize::history::ImportedHistory>,
+        imported: Option<&flint_render::stylize::history::ImportedHistory>,
     ) {
         let origin = grid_origin([frame.width, frame.height], cell);
         // What the glyph pass reads of the edges inside its rect (#385):
@@ -405,7 +412,7 @@ impl Ascii {
         // when the key is the captured frame's. Written into this frame's
         // textures, which the copy below takes as last frame's
         if let Some((h, part)) = imported.and_then(|h| h.used_part("edges").map(|p| (h, p))) {
-            match crate::stylize::history::key_difference(&part.key, &key.exported()) {
+            match flint_render::stylize::history::key_difference(&part.key, &key.exported()) {
                 Some(why) => h.say(format!(
                     "ascii: the captured edge history was another frame's ({why}): edges drawn fresh"
                 )),
@@ -453,7 +460,7 @@ impl Ascii {
                 &mut outline_slot,
                 frame.device,
                 "ASCII Edge Outlines",
-                super::super::edges::EDGE_FORMAT,
+                flint_render::stylize::edges::EDGE_FORMAT,
                 frame.depth_size,
                 &self.edges_in_bgl,
             );
@@ -475,22 +482,24 @@ impl Ascii {
                 outlines.map_or(u64::MAX, |o| o.generation),
             ]),
             || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("ASCII Past Cells And Outlines BG"),
-                    layout: &self.past_outline_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&past_cells.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
-                                outlines.map_or(&self.no_edges_view, |o| &o.view),
-                            ),
-                        },
-                    ],
-                })
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some("ASCII Past Cells And Outlines BG"),
+                        layout: &self.past_outline_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&past_cells.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(
+                                    outlines.map_or(&self.no_edges_view, |o| &o.view),
+                                ),
+                            },
+                        ],
+                    })
             },
         );
 
@@ -571,20 +580,22 @@ impl Ascii {
             "ASCII Edge Thin Inputs BG",
             bind_key(&[past_slots.generation, frame.mask.is_some() as u64]),
             || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("ASCII Edge Thin Inputs BG"),
-                    layout: &self.thin_in_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&past_slots.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(thin_mask),
-                        },
-                    ],
-                })
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some("ASCII Edge Thin Inputs BG"),
+                        layout: &self.thin_in_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&past_slots.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(thin_mask),
+                            },
+                        ],
+                    })
             },
         );
         kit::fullscreen_pass(
@@ -599,7 +610,12 @@ impl Ascii {
             "ASCII Edge Corner Pass",
             &edge_slots.view,
             &self.edge_corner_pipeline,
-            &[&thin.bind, &edge_cells.bind, &thin_uniform, &past_slots.bind],
+            &[
+                &thin.bind,
+                &edge_cells.bind,
+                &thin_uniform,
+                &past_slots.bind,
+            ],
         );
         // For a frame capture (#1161): what the edge passes wrote, and the
         // history they read when it followed on
@@ -647,9 +663,11 @@ impl Ascii {
             corners,
             _pad: [0.0; 2],
         };
-        frame
-            .queue
-            .write_buffer_counted(&self.edge_view_uniforms, 0, bytemuck::bytes_of(&uniforms));
+        frame.queue.write_buffer_counted(
+            &self.edge_view_uniforms,
+            0,
+            bytemuck::bytes_of(&uniforms),
+        );
         let cells = frame.bind(
             "ASCII Edge View Cells BG",
             bind_key(&[
@@ -658,26 +676,28 @@ impl Ascii {
                 outlines.map_or(u64::MAX, |o| o.generation),
             ]),
             || {
-                frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("ASCII Edge View Cells BG"),
-                    layout: &self.edge_view_cells_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&edge_cells.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&edge_slots.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(
-                                outlines.map_or(&self.no_edges_view, |o| &o.view),
-                            ),
-                        },
-                    ],
-                })
+                frame
+                    .device
+                    .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                        label: Some("ASCII Edge View Cells BG"),
+                        layout: &self.edge_view_cells_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&edge_cells.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&edge_slots.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(
+                                    outlines.map_or(&self.no_edges_view, |o| &o.view),
+                                ),
+                            },
+                        ],
+                    })
             },
         );
         kit::fullscreen_pass(
@@ -762,22 +782,24 @@ impl Ascii {
         let mask = frame.mask.filter(|_| with_mask);
         let key = input.id * 2 + mask.is_some() as u64;
         frame.bind("ASCII Stats In BG", key, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII Stats In BG"),
-                layout: &self.stats_in_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(input.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            mask.unwrap_or(&self.no_mask_view),
-                        ),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII Stats In BG"),
+                    layout: &self.stats_in_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(input.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                mask.unwrap_or(&self.no_mask_view),
+                            ),
+                        },
+                    ],
+                })
         })
     }
 
@@ -817,11 +839,7 @@ impl Ascii {
 
     /// The whole frame's grid, as [`encode`](StylePass::encode) lays it:
     /// the cell for the frame's font and its origin.
-    fn whole_frame_grid(
-        &self,
-        frame: &StyleFrame<'_>,
-        fonts: &mut Fonts,
-    ) -> ([f32; 2], [f32; 2]) {
+    fn whole_frame_grid(&self, frame: &StyleFrame<'_>, fonts: &mut Fonts) -> ([f32; 2], [f32; 2]) {
         let glyph = self
             .set_named(fonts, frame.option("font"))
             .atlas()
@@ -857,14 +875,16 @@ impl Ascii {
         if stale {
             let atlases: Vec<_> = in_use.sets.iter().map(|s| &**s.atlas()).collect();
             let gpu = GpuGlyphStack::upload(frame.device, frame.queue, &atlases, "ASCII Atlas");
-            let bind = frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII Atlas BG"),
-                layout: &self.atlas_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&gpu.view),
-                }],
-            });
+            let bind = frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII Atlas BG"),
+                    layout: &self.atlas_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&gpu.view),
+                    }],
+                });
             fonts.stack = Some(LoadedStack {
                 sets: in_use.sets.clone(),
                 gpu,
@@ -884,12 +904,12 @@ impl StylePass for Ascii {
 
     /// Each view keeps its own history and its own sized textures (#1913)
     fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
-        crate::stylize::swap_view_state(view, |theirs: &mut AsciiView| theirs.swap(self));
+        flint_render::stylize::swap_view_state(view, |theirs: &mut AsciiView| theirs.swap(self));
     }
 
     /// Its edge cells and their history, tone statistics, variant cells,
     /// snap owners and dissolve state, which it holds itself (#1161)
-    fn held_targets(&self) -> Option<&crate::stylize::HeldTargets> {
+    fn held_targets(&self) -> Option<&flint_render::stylize::HeldTargets> {
         Some(&self.held)
     }
 
@@ -900,7 +920,7 @@ impl StylePass for Ascii {
             fonts
                 .stack
                 .as_ref()
-                .map_or(0, |s| crate::gpu_counts::bytes_of(&s.gpu.texture))
+                .map_or(0, |s| flint_render::gpu_counts::bytes_of(&s.gpu.texture))
         })
     }
 
@@ -994,7 +1014,7 @@ impl StylePass for Ascii {
             .map(|c| c[0].max(c[1]))
             .fold(0.0f32, f32::max);
         let glyph_pad = (GLYPH_RECT_CELLS as f32 * reach).ceil() as u32;
-        let edge_view = frame.debug_mode == crate::DebugMode::StyleEdges;
+        let edge_view = frame.debug_mode == flint_render::DebugMode::StyleEdges;
         let glyph_rect = frame.styled_rect(glyph_pad).filter(|_| !edge_view);
         // Where the edge cells are kept (#930): the glyph rect's, scissor
         // or not, so a cell's edge history is the same either way
@@ -1095,11 +1115,14 @@ impl StylePass for Ascii {
         // History a frame capture handed back (#1136): last frame's cells
         // and depths, and its camera, when the key is the captured frame's
         let mut taken = false;
-        if let Some((h, part)) = imported.as_ref().and_then(|h| h.used_part("tone").map(|p| (h, p))) {
+        if let Some((h, part)) = imported
+            .as_ref()
+            .and_then(|h| h.used_part("tone").map(|p| (h, p)))
+        {
             let read = 1 - history.parity;
             let cells = history.textures.as_ref().expect("adopted above")[read].clone();
             let depth = history.depths.as_ref().expect("adopted above")[read].clone();
-            match crate::stylize::history::key_difference(&part.key, &key.exported()) {
+            match flint_render::stylize::history::key_difference(&part.key, &key.exported()) {
                 Some(why) => h.say(format!(
                     "ascii: the captured tone history was another frame's ({why}): drawn fresh"
                 )),
@@ -1110,8 +1133,9 @@ impl StylePass for Ascii {
                     Ok(()) => {
                         history.last = Some((key.clone(), frame.frame.wrapping_sub(1)));
                         if let Some(m) = part.values.get("view_proj").filter(|m| m.len() == 16) {
-                            history.last_view_proj =
-                                Some(std::array::from_fn(|c| std::array::from_fn(|r| m[c * 4 + r])));
+                            history.last_view_proj = Some(std::array::from_fn(|c| {
+                                std::array::from_fn(|r| m[c * 4 + r])
+                            }));
                         }
                         taken = true;
                         h.say("ascii: tone history taken from the capture");
@@ -1155,8 +1179,11 @@ impl StylePass for Ascii {
             // `smoothing` is per 60 Hz frame; this frame keeps it raised to
             // the number of 60 Hz frames it stands for (#342). The cap keeps
             // a high rate's weight from parking the 16-bit history for good
-            smoothing: super::super::per_60hz(frame.param("smoothing").clamp(0.0, 0.99), frame.dt)
-                .min(SMOOTHING_MAX),
+            smoothing: flint_render::stylize::per_60hz(
+                frame.param("smoothing").clamp(0.0, 0.99),
+                frame.dt,
+            )
+            .min(SMOOTHING_MAX),
             hysteresis: frame.param("hysteresis").max(0.0),
             dither: frame.param("dither").max(0.0),
             history: past as u32,
@@ -1239,24 +1266,26 @@ impl StylePass for Ascii {
         // Cell pass: each cell's colour and glyph, from the picture and
         // (when it follows on) last frame's cells
         let past_bind = frame.depth_bind("ASCII History BG", variant(read), || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("ASCII History BG"),
-                layout: &self.history_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&pair[read].view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&depth_pair[read].view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(frame.depth),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("ASCII History BG"),
+                    layout: &self.history_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&pair[read].view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&depth_pair[read].view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(frame.depth),
+                        },
+                    ],
+                })
         });
         kit::fullscreen_pass_targets(
             encoder,
@@ -1305,7 +1334,9 @@ impl StylePass for Ascii {
                         .iter()
                         .skip(1)
                         .filter(|v| v.cell_row == b.row + 1)
-                        .fold(kit::PixelRect::EMPTY, |r, v| r.union(corners_rect(v.bounds)));
+                        .fold(kit::PixelRect::EMPTY, |r, v| {
+                            r.union(corners_rect(v.bounds))
+                        });
                     band_cells_in(b, near)
                 })
                 .collect();
@@ -1317,8 +1348,10 @@ impl StylePass for Ascii {
                 &[&uniform, &self.picture_bind(frame, input, true)],
                 Some(&rects),
             );
-            self.held.note("ascii.variant_cells.a", &variant_cells[0].texture);
-            self.held.note("ascii.variant_cells.b", &variant_cells[1].texture);
+            self.held
+                .note("ascii.variant_cells.a", &variant_cells[0].texture);
+            self.held
+                .note("ascii.variant_cells.b", &variant_cells[1].texture);
         }
 
         // Snap owners (#929): which snapping variant holds each cell of each
@@ -1382,8 +1415,10 @@ impl StylePass for Ascii {
                 &self.dissolve_rank_pipeline,
                 &[&uniform, &dissolve_order.bind],
             );
-            self.held.note("ascii.dissolve.order", &dissolve_order.texture);
-            self.held.note("ascii.dissolve.ranks", &dissolve_ranks.texture);
+            self.held
+                .note("ascii.dissolve.order", &dissolve_order.texture);
+            self.held
+                .note("ascii.dissolve.ranks", &dissolve_ranks.texture);
         }
 
         // Glyph pass: draw the cells
@@ -1489,7 +1524,7 @@ impl StylePass for Ascii {
     /// tall) since this is asked before the fonts load. The edge view
     /// reads the whole frame.
     fn edges_rect(&self, frame: &StyleFrame<'_>) -> Option<kit::PixelRect> {
-        if frame.debug_mode == crate::DebugMode::StyleEdges {
+        if frame.debug_mode == flint_render::DebugMode::StyleEdges {
             return None;
         }
         let points = frame
@@ -1512,7 +1547,7 @@ impl StylePass for Ascii {
     /// The tone cells and their depths, and the edge cells and slots,
     /// last frame's as the captured frame read them (#1136): textures the
     /// frame read and never wrote, so after it they still hold its past.
-    fn export_history(&self, out: &mut crate::stylize::history::HistoryExport<'_>) {
+    fn export_history(&self, out: &mut flint_render::stylize::history::HistoryExport<'_>) {
         let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some((key, drawn)), Some(cells), Some(depths)) =
             (&history.last, &history.textures, &history.depths)
@@ -1551,7 +1586,7 @@ impl StylePass for Ascii {
         }
     }
 
-    fn import_history(&self, history: crate::stylize::history::ImportedHistory) {
+    fn import_history(&self, history: flint_render::stylize::history::ImportedHistory) {
         self.imported.put(history);
     }
 
@@ -1578,7 +1613,7 @@ impl StylePass for Ascii {
     fn ownership_cells(
         &self,
         frame: &StyleFrame<'_>,
-    ) -> Option<crate::stylize::OwnershipCells> {
+    ) -> Option<flint_render::stylize::OwnershipCells> {
         if !frame.covers_frame() || frame.option("silhouette") != "cell" {
             return None;
         }
@@ -1587,7 +1622,7 @@ impl StylePass for Ascii {
         // frame snaps to last frame's cell once
         self.follow_scope(frame, &mut fonts);
         let (cell, origin) = self.whole_frame_grid(frame, &mut fonts);
-        Some(crate::stylize::OwnershipCells {
+        Some(flint_render::stylize::OwnershipCells {
             cell,
             origin,
             share: frame.param("cell_share"),
@@ -1602,8 +1637,8 @@ impl StylePass for Ascii {
 /// is read for its outlines while `edges > 0`, and for the pixels of
 /// another style's entities, which a later style draws over (#317).
 pub(super) fn reads_mask(
-    config: &crate::postprocess::PostProcessConfig,
-    ids: &crate::style_mask::StyleIds,
+    config: &flint_render::postprocess::PostProcessConfig,
+    ids: &flint_render::style_mask::StyleIds,
 ) -> bool {
     !ids.is_empty()
         && (STYLE.param(config, "edges") > 0.0
@@ -1616,7 +1651,8 @@ pub(super) fn reads_mask(
 /// `edges` are on, or the edge debug view (#349) draws them in place of
 /// the glyphs.
 pub(super) fn needs_edges(frame: &StyleFrame<'_>) -> bool {
-    STYLE.param(frame.config, "edges") > 0.0 || frame.debug_mode == crate::DebugMode::StyleEdges
+    STYLE.param(frame.config, "edges") > 0.0
+        || frame.debug_mode == flint_render::DebugMode::StyleEdges
 }
 
 /// The style mask ids whose pixels aren't ASCII's in the finished frame

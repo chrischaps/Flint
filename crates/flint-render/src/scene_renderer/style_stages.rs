@@ -69,11 +69,19 @@ impl SceneRenderer {
     /// The styles each stage runs this frame. The `style` debug view shows
     /// the mask over the plain scene (#334): `mask_view` runs alone, so no
     /// other style's output speckles its hues; and the `edges` view (#349)
-    /// shows the ASCII style's edge passes over the plain scene: ASCII
-    /// alone, drawing its edge view.
+    /// shows the edge passes of the style that draws it (ASCII's) over the
+    /// plain scene: that style alone, drawing its edge view.
     fn running_styles(&self, stage: StyleStage) -> Running<'_> {
         let solo = (self.debug_state.mode == DebugMode::StyleMask).then_some("mask_view");
-        let solo = solo.or((self.debug_state.mode == DebugMode::StyleEdges).then_some("ascii"));
+        // The `edges` view's style, the one that draws it (#1982)
+        let edges = (self.debug_state.mode == DebugMode::StyleEdges)
+            .then(|| {
+                self.styles
+                    .debug_view(DebugMode::StyleEdges)
+                    .map(|(d, _)| d.name)
+            })
+            .flatten();
+        let solo = solo.or(edges);
         crate::stylize::solo(
             self.style_frame.set.active(
                 stage,

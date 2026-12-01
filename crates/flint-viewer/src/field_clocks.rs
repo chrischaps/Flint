@@ -61,7 +61,7 @@ pub struct SceneFields {
 }
 
 fn point() -> Option<&'static SceneFields> {
-    flint_package::cli::points().get::<SceneFields>()
+    crate::app::run_points().get::<SceneFields>()
 }
 
 /// The package's tables in `scene_file` settled; with no package, as

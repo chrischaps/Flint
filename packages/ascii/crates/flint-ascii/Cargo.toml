@@ -1,0 +1,44 @@
+[package]
+name = "flint-ascii"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The ascii package (#1982, ADR 0143): the ASCII style, its ascii_style component and its two looks"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the style registered on the Package
+# API, which every host puts under its base style registry. flint-player's
+# generated `ascii` feature turns it on.
+player = ["dep:flint-package"]
+
+# The kernel only (#1624's rule). A style is the whole crate: its
+# descriptor, its pass and its WGSL, over flint-render's style frame, kit
+# and prelude (ADR 0143 decisions 1 and 5)
+[dependencies]
+flint-render = { workspace = true }
+# The asset kinds its options list (`AssetKind::Palettes`, `GlyphSets`) and
+# the vfs its glyph sets are read through
+flint-core = { workspace = true }
+# A history export's key (#1136) and the drop a cap reports
+serde_json = { workspace = true }
+tracing = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+flint-package = { workspace = true, optional = true }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+flint-schema = { workspace = true }
+# The GPU tests (tests/ascii.rs) draw on the renderer's shared test
+# device (#598), which they include from flint-render's tests by path
+flint-ecs = { workspace = true }
+flint-scene = { workspace = true }
+flint-import = { workspace = true }
+pollster = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

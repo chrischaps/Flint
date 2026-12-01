@@ -27,18 +27,6 @@ level = 48
 share = 0.02
 mean = 3.0
 
-# Terrain and styled transparents in the mask (#310): ASCII hills cut
-# around smooth props, and a styled glass pane drawing what's behind it in
-# glyphs; then the mask itself
-[[case]]
-name = "style-terrain"
-scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
-args = ["--no-grid"]
-
-[[case]]
-name = "style-terrain-mask"
-scene = "packages/terrain/goldens/scenes/style_terrain.scene.toml"
-args = ["--no-grid", "--debug-mode", "style"]
 
 # The debug views draw the terrain (#1692): its triangles as lines, each
 # chunk's border in amber, the hill hiding the lines behind it; then its
@@ -136,3 +124,6 @@ args = ["--no-grid"]
 name = "terrain-range-ridge"
 scene = "packages/terrain/goldens/scenes/range_ridge.scene.toml"
 args = ["--no-grid"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/terrain/goldens/terrain-with-ascii.goldens.toml

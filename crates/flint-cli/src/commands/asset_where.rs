@@ -80,7 +80,13 @@ pub fn kinds_help() -> String {
 fn built_in(kind: AssetKind, name: &str) -> bool {
     match kind {
         AssetKind::Palettes => flint_render::palette::Palette::builtin(name).is_some(),
-        AssetKind::Looks => flint_render::look::builtin_names().any(|n| n == name),
+        AssetKind::Looks => {
+            // A package's looks join the search with the run's base styles
+            // (`base_styles` installs them once): `graphite` is pencil's
+            // since #1980, `matrix` ASCII's since #1982
+            crate::base_styles();
+            flint_render::look::builtin_names().any(|n| n == name)
+        }
         AssetKind::GlyphSets => name == flint_render::glyph_atlas::BUILTIN_SET,
         _ => false,
     }
