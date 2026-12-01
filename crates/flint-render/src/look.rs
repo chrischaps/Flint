@@ -47,7 +47,7 @@ struct PackageLook {
 /// by project, not for the process, since what a list leaves out is the
 /// list's alone: two projects in one process (`flint goldens`' cases, a
 /// test binary's games) each see their own.
-type LeftOut = (PathBuf, flint_core::package::PackageList, Vec<&'static str>);
+type LeftOut = (PathBuf, flint_core::package::PackageList, Vec<String>);
 static LEFT_OUT: std::sync::RwLock<Vec<LeftOut>> = std::sync::RwLock::new(Vec::new());
 
 /// Looks this build has none of, each with its package and why
@@ -81,14 +81,26 @@ pub fn leave_out_package_looks(project: &Project, left_out: impl Fn(&str) -> boo
     let Some(list) = &project.packages else {
         return;
     };
-    let mut gone: Vec<&'static str> = Vec::new();
-    for look in PACKAGE_LOOKS
+    // The packages of the looks this build has, and of those it was built
+    // without ([`note_missing_look`]): a list that leaves a package out is
+    // the reason to give, whether or not the build has the package
+    let mut packages: Vec<String> = PACKAGE_LOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-    {
-        if left_out(look.package) && !gone.contains(&look.package) {
-            gone.push(look.package);
+        .map(|l| l.package.to_string())
+        .collect();
+    packages.extend(
+        MISSING
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, package, _)| package.clone()),
+    );
+    let mut gone: Vec<String> = Vec::new();
+    for package in packages {
+        if left_out(&package) && !gone.contains(&package) {
+            gone.push(package);
         }
     }
     let mut record = LEFT_OUT.write().unwrap_or_else(|e| e.into_inner());
@@ -100,7 +112,7 @@ pub fn leave_out_package_looks(project: &Project, left_out: impl Fn(&str) -> boo
 
 /// The packages whose looks `project` leaves out
 /// ([`leave_out_package_looks`]), none for a project nobody said of.
-fn left_out_of(project: &Project) -> Vec<&'static str> {
+fn left_out_of(project: &Project) -> Vec<String> {
     let Some(list) = &project.packages else {
         return Vec::new();
     };
@@ -137,23 +149,26 @@ pub fn note_missing_look(name: &str, package: &str, why: &str) {
 /// `StyleRegistry::missing`.
 pub fn missing_look(name: &str, scope: &AssetScope) -> Option<String> {
     let left_out = left_out_of(&scope.project);
-    let package = PACKAGE_LOOKS
+    let held = PACKAGE_LOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|l| l.name == name && left_out.contains(&l.package))
-        .map(|l| l.package);
-    if let Some(package) = package {
+        .find(|l| l.name == name)
+        .map(|l| (l.package.to_string(), None));
+    let (package, why) = held.or_else(|| {
+        MISSING
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, package, why)| (package.clone(), Some(why.clone())))
+    })?;
+    if left_out.contains(&package) {
         return Some(format!(
             "the `{package}` package's look, and [packages] in flint.toml leaves it out"
         ));
     }
-    MISSING
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(n, _, _)| n == name)
-        .map(|(_, package, why)| format!("the `{package}` package's look, and {why}"))
+    why.map(|why| format!("the `{package}` package's look, and {why}"))
 }
 
 /// Every compiled-in look: the style packages', in the order they came.
@@ -174,7 +189,7 @@ fn builtins_in(scope: &AssetScope) -> Vec<(&'static str, &'static str)> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter(|l| !left_out.contains(&l.package))
+        .filter(|l| !left_out.iter().any(|p| p == l.package))
         .map(|l| (l.name, l.text))
         .collect()
 }
@@ -897,6 +912,15 @@ mod tests {
                 ),
                 "{e}"
             );
+            // Built without it and left out by the list too: the list is
+            // what the game can change, so it is what is said
+            leave_out_package_looks(&sketchy.project, |p| p == "swatch-sketch");
+            let e = find_in("swatch_charcoal", &sketchy).unwrap_err();
+            assert!(
+                e.contains("look, and [packages] in flint.toml leaves it out)"),
+                "{e}"
+            );
+            leave_out_package_looks(&sketchy.project, |_| false);
             // A look the build has is never noted missing
             note_missing_look("swatch_smudge", "swatch-sketch", "gone");
             assert_eq!(missing_look("swatch_smudge", &plain), None);

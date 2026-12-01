@@ -372,14 +372,15 @@ pub(crate) fn base_styles_for(
         .and_then(|s| flint_core::project::schema_dirs(Some(s), &[] as &[&std::path::Path]).ok())
         .and_then(|dirs| dirs.packages);
     let mut base = styles.base(in_use.as_ref());
-    // and its looks leave that project's look search, so `--look` or a
-    // scene's `look` naming one says whose it is (#2017)
+    // A style a package this build lacks brings is named as its (#1915),
+    // and its looks (#2017)
+    flint_player::packages::note_unbuilt_styles(&mut base);
+    // A left-out package's looks leave that project's look search, so
+    // `--look` or a scene's `look` naming one says whose it is (#2017)
     let project = scene.and_then(|s| flint_core::project::Project::for_path(s).ok());
     if let (Some(project), Some(in_use)) = (project, in_use.as_ref()) {
         flint_render::look::leave_out_package_looks(&project, |p| !in_use.is_on(p));
     }
-    // A style a package this build lacks brings is named as its (#1915)
-    flint_player::packages::note_unbuilt_styles(&mut base);
     base
 }
 
