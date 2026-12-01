@@ -212,3 +212,102 @@ fn grass_casts_into_only_the_cascades_its_shadows_reach() {
         "the grass's shadows change nothing"
     );
 }
+
+/// Rec. 709 luma of each pixel of `picture`, 0..255.
+fn lumas(picture: &Path) -> Vec<f64> {
+    image::open(picture)
+        .unwrap()
+        .into_rgb8()
+        .pixels()
+        .map(|p| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64)
+        .collect()
+}
+
+/// `--set sun.light.direction=<x,y,z>`: the way to the sun.
+fn sun(toward: &str) -> [String; 2] {
+    ["--set".to_string(), format!("sun.light.direction={toward}")]
+}
+
+/// The sun lights the side of a blade that faces it (#1387): `direction`
+/// points toward the light, and the grass reads it so. Lit as its ground
+/// (`soft_shading` 1, no glow, no sheen), the field is bright under a sun
+/// overhead and only ambient under one below the ground; with the old
+/// `-direction` it was the other way round.
+#[test]
+fn the_sun_lights_the_side_of_a_blade_that_faces_it() {
+    let dir = out_dir("sun_side");
+    let only_its_face = [
+        set("soft_shading", "1"),
+        set("translucency", "0"),
+        set("gloss", "0"),
+    ]
+    .concat();
+    let field = |name: &str, toward: &str, grass: bool| -> Option<PathBuf> {
+        let picture = dir.join(format!("{name}.png"));
+        let mut words = only_its_face.clone();
+        words.extend(sun(toward));
+        words.extend(set("enabled", if grass { "true" } else { "false" }));
+        let o = render(&picture, &words);
+        if no_gpu(&o) {
+            return None;
+        }
+        ok(&o);
+        Some(picture)
+    };
+    let Some(above) = field("above", "0,1,0", true) else {
+        return;
+    };
+    let below = field("below", "0,-1,0", true).unwrap();
+    let bare = field("bare", "0,1,0", false).unwrap();
+
+    // The grass is where the field with it and the ground without it differ
+    let (above, below, bare) = (lumas(&above), lumas(&below), lumas(&bare));
+    let blades: Vec<usize> = (0..above.len()).filter(|&i| above[i] != bare[i]).collect();
+    assert!(
+        blades.len() > above.len() / 10,
+        "{} grass pixels",
+        blades.len()
+    );
+    let mean = |l: &[f64]| blades.iter().map(|&i| l[i]).sum::<f64>() / blades.len() as f64;
+    let (lit, unlit) = (mean(&above), mean(&below));
+    assert!(
+        lit > unlit * 2.0 + 10.0,
+        "grass under a sun overhead reads {lit:.1}, under one below the ground {unlit:.1}"
+    );
+}
+
+/// Backlit tips glow with the sun in front of the camera, not behind it
+/// (#1387): `translucency` brightens a field the camera sees against a low
+/// sun, and does nothing to one the sun lights from over the camera's
+/// shoulder. The fixture's camera looks down -z.
+#[test]
+fn blades_glow_with_the_sun_in_front_of_the_camera() {
+    let dir = out_dir("backlight");
+    // How much brighter, in mean luma, `translucency` 1 draws the frame
+    // than 0 with the sun toward `toward`
+    let glow = |name: &str, toward: &str| -> Option<f64> {
+        let mut mean = [0.0; 2];
+        for (i, amount) in ["0", "1"].iter().enumerate() {
+            let picture = dir.join(format!("{name}-{amount}.png"));
+            let mut words = [set("gloss", "0"), set("translucency", amount)].concat();
+            words.extend(sun(toward));
+            let o = render(&picture, &words);
+            if no_gpu(&o) {
+                return None;
+            }
+            ok(&o);
+            let l = lumas(&picture);
+            mean[i] = l.iter().sum::<f64>() / l.len() as f64;
+        }
+        Some(mean[1] - mean[0])
+    };
+    let Some(in_front) = glow("in_front", "-0.35,0.3,-0.89") else {
+        return;
+    };
+    let behind = glow("behind", "0.35,0.3,0.89").unwrap();
+    assert!(
+        in_front > 1.0 && in_front > behind * 5.0,
+        "translucency brightens the frame by {in_front:.2} with the sun in front of the camera, \
+         {behind:.2} with it behind"
+    );
+}
