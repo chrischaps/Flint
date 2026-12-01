@@ -102,6 +102,14 @@ pub fn expand_prefabs_in(
             // Apply per-instance overrides (deep merge at field level)
             if let Some(entity_overrides) = instance.overrides.get(entity_suffix) {
                 for (comp_name, override_value) in entity_overrides {
+                    // `parent` is the entity's, not a component (#1360): the
+                    // parent's name in the scene as it is, `""` for none
+                    if comp_name == "parent" {
+                        if let toml::Value::String(parent) = override_value {
+                            entity.parent = (!parent.is_empty()).then(|| parent.clone());
+                            continue;
+                        }
+                    }
                     deep_merge_component(&mut entity.components, comp_name, override_value.clone());
                 }
             }
@@ -332,5 +340,34 @@ mod tests {
         ] {
             assert!(text.contains(tried), "{tried} in {text}");
         }
+    }
+
+    /// #1360: an override's `parent` is the entity's parent, named as the
+    /// scene names it, and `""` takes the template's away; it is no
+    /// component
+    #[test]
+    fn an_overrides_parent_is_the_entitys_parent() {
+        let lamp = "[prefab]\nname = \"lamp\"\n\n[entities.base]\n\n\
+                    [entities.bulb]\nparent = \"base\"\n\n[entities.wick]\nparent = \"base\"\n";
+        let scene = "[scene]\nname = \"cave\"\n\n[prefabs.porch]\ntemplate = \"lamp\"\n\
+                     prefix = \"porch\"\n\n[prefabs.porch.overrides.bulb]\nparent = \"table\"\n\n\
+                     [prefabs.porch.overrides.wick]\nparent = \"\"\n\n[entities.table]\n";
+        let path = "game/scenes/a.scene.toml";
+        let mut source = flint_core::vfs::MemorySource::new();
+        source.insert("game/flint.toml", "");
+        source.insert("game/prefabs/lamp.prefab.toml", lamp);
+        source.insert(path, scene);
+        let found = flint_core::vfs::scoped(std::sync::Arc::new(source), || {
+            let mut file: SceneFile = toml::from_str(scene).unwrap();
+            expand_prefabs(&mut file, Path::new(path)).map(|_| file)
+        })
+        .unwrap();
+        let bulb = &found.entities["porch_bulb"];
+        assert_eq!(bulb.parent.as_deref(), Some("table"));
+        assert!(!bulb.components.contains_key("parent"));
+        assert_eq!(found.entities["porch_wick"].parent, None);
+        assert!(!found.entities["porch_wick"]
+            .components
+            .contains_key("parent"));
     }
 }

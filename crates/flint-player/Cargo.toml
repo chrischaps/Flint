@@ -188,6 +188,10 @@ toml = { workspace = true }
 # The invert package's style, which the whole-frame style script test
 # switches on and fades (tests/post_style_script.rs, #1915)
 flint-invert = { workspace = true }
+# The kernel's toy style (`style_swatch`), a game's own style in the test
+# that runs the `style` and `style_field` script modules with no style
+# package in (tests/style_script_no_package.rs, #1917)
+flint-render = { workspace = true, features = ["test-support"] }
 # The music session test writes its stems (tests/music_session.rs)
 hound = { workspace = true }
 # run_headless_frame: every test's egui frame clears its texture updates

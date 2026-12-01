@@ -21,7 +21,7 @@ use crate::skeletal_clip::SkeletalClip;
 use crate::skeletal_sync::{LayerContribution, SkeletalPlaybackState, SkeletalSync};
 use crate::skeleton::Skeleton;
 use flint_animation::{
-    AnimLayer, AnimationSystem, ClipEnd, ClipKind, ClipPlaybackState, EachSkin, SLOT_NODE,
+    AnimLayer, AnimationSystem, ClipKind, ClipNews, ClipPlaybackState, EachSkin, SLOT_NODE,
     SLOT_SKELETAL,
 };
 use flint_core::components as comp;
@@ -100,7 +100,7 @@ impl ClipKind for SkeletalKind {
 
     /// The clips on, the bone matrices computed, then the finished
     /// crossfades retired in the ECS (or they re-arm forever).
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, _ends: &mut Vec<ClipEnd>) {
+    fn advance(&mut self, world: &mut FlintWorld, dt: f64, _news: &mut ClipNews) {
         flint_core::scope!("animation::skeletal");
         self.sync.advance_and_compute(dt);
         self.sync.write_back(world);
@@ -193,7 +193,7 @@ impl ClipKind for NodeKind {
         self.sync.sync_from_world(world);
     }
 
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, _ends: &mut Vec<ClipEnd>) {
+    fn advance(&mut self, world: &mut FlintWorld, dt: f64, _news: &mut ClipNews) {
         flint_core::scope!("animation::node");
         self.sync.advance_and_apply(world, dt);
     }

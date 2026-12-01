@@ -24,7 +24,7 @@
 //!
 //! Nothing here runs on a frame nobody captures or replays.
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -73,7 +73,7 @@ pub struct HistoryTexture {
 /// A texture copied in the capture's encoder, not yet read.
 pub(crate) struct StagedHistory {
     pub file: String,
-    pub buffer: wgpu::Buffer,
+    pub buffer: CountedBuffer,
     pub row: u32,
     pub padded_row: u32,
     pub height: u32,

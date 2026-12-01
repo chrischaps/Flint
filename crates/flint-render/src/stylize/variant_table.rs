@@ -30,7 +30,7 @@
 //! first entity past it, kept in [`dropped`] for hosts to show
 //! (`flint render --report json`'s `style_drops`).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use std::sync::Mutex;
 
 /// Entries a table starts with; it doubles past them.
@@ -67,7 +67,7 @@ pub fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 pub struct GrowingStorage {
     label: String,
     stride: usize,
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     capacity: usize,
     generation: u64,
 }
@@ -88,7 +88,7 @@ impl GrowingStorage {
         }
     }
 
-    fn make(device: &wgpu::Device, label: &str, bytes: usize) -> wgpu::Buffer {
+    fn make(device: &wgpu::Device, label: &str, bytes: usize) -> CountedBuffer {
         device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes as u64,

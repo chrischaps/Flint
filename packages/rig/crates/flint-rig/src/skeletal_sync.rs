@@ -5,8 +5,7 @@
 use crate::blend::{
     blend_joint, blend_poses, quat_conjugate, quat_mul, quat_normalize, quat_slerp,
 };
-use crate::skeletal_clip::{JointProperty, SkeletalClip};
-use crate::skeletal_sampler::sample_joint_track;
+use crate::skeletal_clip::{JointSample, SkeletalClip};
 use crate::skeleton::{JointPose, Skeleton};
 use flint_animation::animator::{self, Animator};
 use flint_animation::playback_state::{AnimLayer, ClipPlaybackState, LayerMode};
@@ -506,15 +505,10 @@ impl SkeletalSync {
                             if idx >= joint_count || !mask[idx] {
                                 continue;
                             }
-                            let value = sample_joint_track(track, layer.time);
                             let pose = &mut skeleton.local_poses[idx];
                             let rest = &skeleton.rest_poses[idx];
-                            match track.property {
-                                JointProperty::Rotation => {
-                                    if value.len() < 4 {
-                                        continue;
-                                    }
-                                    let sampled = [value[0], value[1], value[2], value[3]];
+                            match track.sample(layer.time) {
+                                JointSample::Rotation(sampled) => {
                                     // delta = rest⁻¹ * sampled, faded toward
                                     // identity by weight, applied on the base.
                                     let delta = quat_mul(&quat_conjugate(&rest.rotation), &sampled);
@@ -522,19 +516,13 @@ impl SkeletalSync {
                                     pose.rotation =
                                         quat_normalize(&quat_mul(&pose.rotation, &faded));
                                 }
-                                JointProperty::Translation => {
-                                    if value.len() < 3 {
-                                        continue;
-                                    }
-                                    for (c, v) in value.iter().take(3).enumerate() {
+                                JointSample::Translation(value) => {
+                                    for (c, v) in value.iter().enumerate() {
                                         pose.translation[c] += (v - rest.translation[c]) * w;
                                     }
                                 }
-                                JointProperty::Scale => {
-                                    if value.len() < 3 {
-                                        continue;
-                                    }
-                                    for (c, v) in value.iter().take(3).enumerate() {
+                                JointSample::Scale(value) => {
+                                    for (c, v) in value.iter().enumerate() {
                                         let denom =
                                             rest.scale[c].abs().max(1e-6).copysign(rest.scale[c]);
                                         let ratio = v / denom;
@@ -688,28 +676,8 @@ impl SkeletalSync {
     /// Sample a clip's joint tracks into a pose array
     fn sample_clip_into_poses(clip: &SkeletalClip, time: f64, poses: &mut [JointPose]) {
         for track in &clip.joint_tracks {
-            let value = sample_joint_track(track, time);
-            let idx = track.joint_index;
-            if idx >= poses.len() {
-                continue;
-            }
-
-            match track.property {
-                JointProperty::Translation => {
-                    if value.len() >= 3 {
-                        poses[idx].translation = [value[0], value[1], value[2]];
-                    }
-                }
-                JointProperty::Rotation => {
-                    if value.len() >= 4 {
-                        poses[idx].rotation = [value[0], value[1], value[2], value[3]];
-                    }
-                }
-                JointProperty::Scale => {
-                    if value.len() >= 3 {
-                        poses[idx].scale = [value[0], value[1], value[2]];
-                    }
-                }
+            if let Some(pose) = poses.get_mut(track.joint_index) {
+                track.sample(time).write_to(pose);
             }
         }
     }
@@ -766,7 +734,7 @@ impl SkeletalSync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skeletal_clip::{JointKeyframe, JointTrack};
+    use crate::skeletal_clip::{JointCurve, JointTrack};
     use flint_animation::clip::Interpolation;
     use flint_core::toml_util::toml_f32;
 
@@ -795,25 +763,11 @@ mod tests {
         SkeletalClip {
             name: name.to_string(),
             duration,
-            joint_tracks: vec![JointTrack {
-                joint_index: 0,
-                property: JointProperty::Translation,
-                interpolation: Interpolation::Linear,
-                keyframes: vec![
-                    JointKeyframe {
-                        time: 0.0,
-                        value: vec![0.0, 0.0, 0.0],
-                        in_tangent: vec![],
-                        out_tangent: vec![],
-                    },
-                    JointKeyframe {
-                        time: duration,
-                        value: vec![duration as f32, 0.0, 0.0],
-                        in_tangent: vec![],
-                        out_tangent: vec![],
-                    },
-                ],
-            }],
+            joint_tracks: vec![JointTrack::translation(
+                0,
+                Interpolation::Linear,
+                &[(0.0, [0.0; 3]), (duration, [duration as f32, 0.0, 0.0])],
+            )],
         }
     }
 
@@ -1043,8 +997,11 @@ mod tests {
     /// A clip that holds the single joint at `x`.
     fn held_clip(name: &str, x: f32) -> SkeletalClip {
         let mut clip = slide_clip(name, 4.0);
-        for key in &mut clip.joint_tracks[0].keyframes {
-            key.value = vec![x, 0.0, 0.0];
+        let JointCurve::Translation(track) = &mut clip.joint_tracks[0].curve else {
+            unreachable!("slide_clip keys a translation");
+        };
+        for key in &mut track.keys {
+            key.value = [x, 0.0, 0.0];
         }
         clip
     }
@@ -1265,17 +1222,11 @@ mod tests {
         SkeletalClip {
             name: name.to_string(),
             duration: 1.0,
-            joint_tracks: vec![JointTrack {
-                joint_index: joint,
-                property: JointProperty::Translation,
-                interpolation: Interpolation::Step,
-                keyframes: vec![JointKeyframe {
-                    time: 0.0,
-                    value: vec![x, 0.0, 0.0],
-                    in_tangent: vec![],
-                    out_tangent: vec![],
-                }],
-            }],
+            joint_tracks: vec![JointTrack::translation(
+                joint,
+                Interpolation::Step,
+                &[(0.0, [x, 0.0, 0.0])],
+            )],
         }
     }
 

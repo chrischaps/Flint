@@ -35,7 +35,7 @@
 //! [`SceneRenderer::describe_frame`]: crate::SceneRenderer::describe_frame
 
 pub use crate::frame_replay::CameraState;
-use crate::gpu_timer::{GpuScope, GpuTimer, GpuTimings};
+use crate::gpu_timer::{GpuScope, GpuTimer, GpuTimings, TimestampHealth};
 use crate::render_stats::RenderStats;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -236,7 +236,19 @@ impl FrameDescription {
     /// smoothed figure) on the passes that were timed, in the order the
     /// timer's scopes were begun: the n-th timed pass named "Bloom" takes
     /// the n-th "Bloom" scope. Passes the timer didn't time keep `None`.
-    pub fn lay_gpu_times(&mut self, timings: &GpuTimings) {
+    ///
+    /// `timestamps` is the timer's verdict ([`GpuTimer::timestamps`]): one
+    /// frame can't tell a zero pass from a broken clock, so the host hands
+    /// over what its window said (#1410). When it says the timestamps are
+    /// unusable nothing is laid: every pass keeps `None`, and
+    /// [`FrameInfo::gpu_timestamps_unavailable`] says why, so `flint frame`
+    /// neither ranks nor compares the zeros.
+    pub fn lay_gpu_times(&mut self, timings: &GpuTimings, timestamps: TimestampHealth) {
+        if let Some(why) = timestamps.why() {
+            self.frame.gpu_frame_ms = None;
+            self.frame.gpu_timestamps_unavailable = Some(why);
+            return;
+        }
         let mut taken = vec![false; timings.passes.len()];
         let mut lay = |pass: &mut PassDescription| {
             if !pass.timed {
@@ -308,10 +320,27 @@ pub struct FrameInfo {
     pub styles: Vec<StyleDescription>,
     /// The frame's GPU busy time when it was timed: the scopes' sum.
     pub gpu_frame_ms: Option<f32>,
+    /// Why the frame's GPU times were left out (#1410): the adapter's
+    /// timestamps read zero ticks ([`TimestampHealth::why`], the host's
+    /// timer's verdict over the frames before), so every pass's `gpu_ms`
+    /// and `gpu_frame_ms` are `None` rather than a list of zeros. A reader
+    /// says [`TIMESTAMPS_UNAVAILABLE`] with it. `None` when the times were
+    /// laid, or the frame wasn't timed.
+    ///
+    /// [`TimestampHealth::why`]: crate::TimestampHealth::why
+    /// [`TIMESTAMPS_UNAVAILABLE`]: crate::TIMESTAMPS_UNAVAILABLE
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_timestamps_unavailable: Option<String>,
     /// Whether this frame was captured (#1085): its targets were copied
     /// out as it drew, so its GPU time holds those copies, and a hitch
     /// detector (#1076) should pass over it.
     pub capturing: bool,
+    /// The pass knobs the frame drew with (#1317, #1412), in
+    /// `PassKnobs::describe`'s words (`skipping Style edges; repeating
+    /// Scene x8`): the frame did less or more work than the game's. Left
+    /// out when none were set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_knobs: Option<String>,
 }
 
 /// The engine a capture was drawn with.
@@ -1079,7 +1108,7 @@ mod tests {
             pass("Bloom", true),
         ];
         let t = |label: &'static str, ms: f32| crate::GpuPassTime { label, ms };
-        d.lay_gpu_times(&GpuTimings {
+        let timings = GpuTimings {
             passes: vec![
                 t("Shadows", 0.5),
                 t("Scene", 1.0),
@@ -1087,10 +1116,71 @@ mod tests {
                 t("Bloom", 0.125),
             ],
             frame_ms: 2.0,
-        });
+        };
+        // No verdict yet (a timer turned on for this frame alone): laid as
+        // they are, as before #1410
+        d.lay_gpu_times(&timings, TimestampHealth::Unchecked);
         let ms: Vec<Option<f32>> = d.passes.iter().map(|p| p.gpu_ms).collect();
         assert_eq!(ms, [Some(0.5), Some(1.0), None, Some(0.25), Some(0.125)]);
         assert_eq!(d.frame.gpu_frame_ms, Some(2.0));
+        assert_eq!(d.frame.gpu_timestamps_unavailable, None);
+        let mut usable = FrameDescription {
+            passes: d.passes.clone(),
+            ..Default::default()
+        };
+        usable.lay_gpu_times(&timings, TimestampHealth::Usable);
+        assert_eq!(usable.frame.gpu_frame_ms, Some(2.0));
+    }
+
+    /// The Pixel 8 Pro's frame (#1316, #1410): every scope after Scene reads
+    /// zero ticks. With the timer's verdict in hand the description lists
+    /// none of them, so `flint frame` can't rank or diff the zeros, and
+    /// says why instead.
+    #[test]
+    fn unusable_timestamps_lay_no_gpu_times_and_say_why() {
+        let mut d = FrameDescription::default();
+        let pass = |name: &str| PassDescription {
+            name: name.into(),
+            timed: true,
+            ran: true,
+            ..Default::default()
+        };
+        d.passes = vec![pass("Shadows"), pass("Scene"), pass("Bloom"), pass("UI")];
+        let t = |label: &'static str, ms: f32| crate::GpuPassTime { label, ms };
+        let zeros = GpuTimings {
+            passes: vec![
+                t("Shadows", 0.8),
+                t("Scene", 6.0),
+                t("Bloom", 0.0),
+                t("UI", 0.0),
+            ],
+            frame_ms: 6.8,
+        };
+        let verdict = TimestampHealth::Unusable {
+            zero: 5,
+            scopes: 7,
+            frames: 60,
+        };
+        d.lay_gpu_times(&zeros, verdict);
+        assert!(
+            d.passes.iter().all(|p| p.gpu_ms.is_none()),
+            "{:?}",
+            d.passes
+        );
+        assert_eq!(d.frame.gpu_frame_ms, None);
+        assert_eq!(
+            d.frame.gpu_timestamps_unavailable.as_deref(),
+            Some("5 of 7 scopes read 0 ticks for 60 frames")
+        );
+        // It round-trips, and a description without it reads as before
+        let text = serde_json::to_string(&d).unwrap();
+        let back: FrameDescription = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.frame.gpu_timestamps_unavailable,
+            d.frame.gpu_timestamps_unavailable
+        );
+        let plain = serde_json::to_string(&FrameDescription::default()).unwrap();
+        assert!(!plain.contains("gpu_timestamps_unavailable"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! sRGB surface with exposure, ACES tonemapping, gamma, and vignette.
 
 use crate::camera::Camera;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 
@@ -343,7 +343,7 @@ pub struct FxaaPipeline {
     pub pipeline: wgpu::RenderPipeline,
     pub uniform_bgl: wgpu::BindGroupLayout,
     pub texture_bgl: wgpu::BindGroupLayout,
-    pub uniform_buffer: wgpu::Buffer,
+    pub uniform_buffer: CountedBuffer,
 }
 
 impl FxaaPipeline {
@@ -506,7 +506,7 @@ pub struct PostProcessPipeline {
     pub composite_uniform_bgl: wgpu::BindGroupLayout,
     pub composite_scene_bgl: wgpu::BindGroupLayout,
     pub composite_bloom_bgl: wgpu::BindGroupLayout,
-    pub composite_uniform_buffer: wgpu::Buffer,
+    pub composite_uniform_buffer: CountedBuffer,
     // The sampler shared across composite and bloom passes
     pub linear_sampler: wgpu::Sampler,
     // Bloom pipelines
@@ -515,7 +515,7 @@ pub struct PostProcessPipeline {
     pub bloom_upsample_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub bloom_uniform_bgl: wgpu::BindGroupLayout,
     pub bloom_texture_bgl: wgpu::BindGroupLayout,
-    pub bloom_uniform_buffer: wgpu::Buffer,
+    pub bloom_uniform_buffer: CountedBuffer,
     // A 1x1 black texture used when bloom is disabled
     pub black_texture_view: wgpu::TextureView,
     // SSAO pipelines and resources
@@ -523,14 +523,14 @@ pub struct PostProcessPipeline {
     pub ssao_uniform_bgl: wgpu::BindGroupLayout,
     pub ssao_depth_bgl: wgpu::BindGroupLayout,
     pub ssao_noise_bgl: wgpu::BindGroupLayout,
-    pub ssao_uniform_buffer: wgpu::Buffer,
+    pub ssao_uniform_buffer: CountedBuffer,
     pub ssao_noise_texture_view: wgpu::TextureView,
     pub ssao_noise_sampler: wgpu::Sampler,
     pub depth_sampler: wgpu::Sampler,
     pub ssao_blur_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub ssao_blur_uniform_bgl: wgpu::BindGroupLayout,
     pub ssao_blur_texture_bgl: wgpu::BindGroupLayout,
-    pub ssao_blur_uniform_buffer: wgpu::Buffer,
+    pub ssao_blur_uniform_buffer: CountedBuffer,
     // Composite group 3: SSAO texture + depth texture (for fog) + volumetric texture
     pub composite_ssao_bgl: wgpu::BindGroupLayout,
     // 1x1 white R8Unorm fallback when SSAO disabled
@@ -544,11 +544,11 @@ pub struct PostProcessPipeline {
     pub volumetric_uniform_bgl: wgpu::BindGroupLayout,
     pub volumetric_depth_bgl: wgpu::BindGroupLayout,
     pub volumetric_shadow_bgl: wgpu::BindGroupLayout,
-    pub volumetric_uniform_buffer: wgpu::Buffer,
+    pub volumetric_uniform_buffer: CountedBuffer,
     pub volumetric_blur_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub volumetric_blur_uniform_bgl: wgpu::BindGroupLayout,
     pub volumetric_blur_texture_bgl: wgpu::BindGroupLayout,
-    pub volumetric_blur_uniform_buffer: wgpu::Buffer,
+    pub volumetric_blur_uniform_buffer: CountedBuffer,
     // 1x1 black HDR fallback when volumetric is disabled
     pub volumetric_black_view: wgpu::TextureView,
     /// The composite's target format, which display-stage styles draw in.
@@ -560,7 +560,7 @@ pub struct PostProcessPipeline {
     auto_exposure: std::sync::OnceLock<std::sync::Arc<crate::auto_exposure::ExposurePipelines>>,
     /// What the composite binds as the meter's state when nothing meters:
     /// never read, since the composite then takes `exposure`.
-    exposure_unit: wgpu::Buffer,
+    exposure_unit: CountedBuffer,
 }
 
 impl PostProcessPipeline {

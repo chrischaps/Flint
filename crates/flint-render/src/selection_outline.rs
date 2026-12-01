@@ -28,7 +28,7 @@
 //! With nothing selected nothing here runs, and the frame is the frame
 //! without it, byte for byte.
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 
@@ -110,7 +110,7 @@ pub(crate) struct SelectionOutline {
     outline_pipeline: wgpu::RenderPipeline,
     outline_bgl: wgpu::BindGroupLayout,
     outline_format: wgpu::TextureFormat,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     target: Option<MaskTarget>,
     /// How many draws the last frame's mask drew; 0 skips the outline.
     pub last_draws: std::cell::Cell<usize>,

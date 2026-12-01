@@ -127,7 +127,7 @@
 //! [`StyleDescriptor::uses_mask`]: crate::stylize::StyleDescriptor::uses_mask
 //! [`StyleDescriptor::component`]: crate::stylize::StyleDescriptor::component
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::postprocess::PostProcessConfig;
 use crate::stylize::{StyleDescriptor, StyleParam, StyleRegistry};
 use crate::TrustedShader;
@@ -1422,7 +1422,7 @@ pub struct StyleMaskPass {
     shader: wgpu::ShaderModule,
     /// One [`DRAW_STRIDE`] slot a draw, [`draw_slots`](Self::draw_slots)
     /// of them; replaced by a bigger one when a frame needs more.
-    draw_buffer: wgpu::Buffer,
+    draw_buffer: CountedBuffer,
     draw_slots: usize,
     /// The uniform bytes, kept so a frame reuses the allocation.
     scratch: Vec<u8>,
@@ -1431,7 +1431,7 @@ pub struct StyleMaskPass {
     /// The screen field's uniform (#859), binding 4 of both draw layouts:
     /// made once, written only on a frame a draw follows a field that
     /// differs from the one it holds.
-    field_buffer: wgpu::Buffer,
+    field_buffer: CountedBuffer,
     /// What `field_buffer` holds.
     field_written: StyleField,
 }
@@ -1522,7 +1522,7 @@ fn billboard_mask_pipeline(
     )
 }
 
-fn mask_draw_buffer(device: &wgpu::Device, slots: usize) -> wgpu::Buffer {
+fn mask_draw_buffer(device: &wgpu::Device, slots: usize) -> CountedBuffer {
     device.create_buffer_counted(&wgpu::BufferDescriptor {
         label: Some("Style Mask Draws"),
         size: DRAW_STRIDE * slots as u64,

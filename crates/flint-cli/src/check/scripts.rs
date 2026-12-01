@@ -161,8 +161,17 @@ fn sources(scene: &Path, registry: &flint_schema::SchemaRegistry) -> Vec<(String
 /// Check `files` (and what they import) against `api`. The paths are
 /// spelled from the working directory with `/`, as the rest of a report.
 pub fn check(api: &Api, files: Vec<ScriptFile>) -> (Vec<Diagnostic>, Vec<String>) {
-    let checked = Checker::new(api.clone()).check(files);
+    let checked = super::timing::timed(super::timing::Pass::Scripts, || {
+        Checker::new(api.clone()).check(files)
+    });
     let spelled = |path: &Path| PathBuf::from(shown(&super::from_here(path)));
+    super::timing::scripts(
+        checked
+            .files
+            .iter()
+            .zip(&checked.ms)
+            .map(|(p, ms)| (shown(&super::from_here(p)), *ms)),
+    );
     let diagnostics = checked
         .diagnostics
         .into_iter()

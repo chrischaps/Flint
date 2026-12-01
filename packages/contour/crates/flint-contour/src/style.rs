@@ -29,7 +29,7 @@
 //! and its chain place is the index it had as a built-in ([`ORDER`]).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::postprocess::{PostProcessConfig, HDR_FORMAT};
 use flint_render::stylize::kit::{self, Wgsl};
 use flint_render::stylize::prelude::{self, Piece};
@@ -171,7 +171,7 @@ struct Contour {
     uniform_bgl: wgpu::BindGroupLayout,
     scene_bgl: wgpu::BindGroupLayout,
     depth_bgl: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     /// Depth and the shared edges are read by the nearest texel (the
     /// edges through it since #1257). One kept bind group holds it,
     /// bound once a frame, so the DX12 sampler heap is safe.

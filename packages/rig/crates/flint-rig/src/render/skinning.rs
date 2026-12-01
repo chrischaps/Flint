@@ -10,7 +10,7 @@
 use flint_core::EntityId;
 use flint_render::feature::mesh::MAX_BONES;
 use flint_render::frame_replay::{BoneMatrix, PaletteEntry, PaletteKind};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ pub(crate) struct SkinningState {
     /// Per-entity bone matrix buffers. The `GpuSkinnedMesh` bone buffer is
     /// shared by every entity that instances the asset, so entities playing
     /// different clips need their own storage or the last upload wins.
-    pub(crate) bone_buffers: HashMap<EntityId, wgpu::Buffer>,
+    pub(crate) bone_buffers: HashMap<EntityId, CountedBuffer>,
     /// The bone matrices last written for each entity, and for each
     /// asset's shared buffer, kept on the CPU to bound the posed meshes
     /// for the per-entity style scissor (#385).
@@ -33,7 +33,7 @@ pub(crate) struct SkinningState {
     /// run to run.
     pub(crate) asset_bone_owner: HashMap<String, EntityId>,
     /// Entities whose shadow follows other bones than they're drawn with.
-    pub(crate) shadow_bone_buffers: HashMap<EntityId, wgpu::Buffer>,
+    pub(crate) shadow_bone_buffers: HashMap<EntityId, CountedBuffer>,
     /// Per entity, what each skinned part's vertex colour is multiplied by.
     pub(crate) part_tints: HashMap<EntityId, Vec<[f32; 3]>>,
     /// Per entity, how soft each skinned part's silhouette is (#582); a part
@@ -82,7 +82,7 @@ pub(crate) const SHADOW_BONE_KEY: u32 = 1 << 30;
 /// One faint copy of a skinned entity (#228): bones of its own and how opaque
 /// it draws. The rest it takes from the entity's own draw at extraction.
 pub(crate) struct EntityEcho {
-    pub(crate) bones: wgpu::Buffer,
+    pub(crate) bones: CountedBuffer,
     pub(crate) bind_group: Arc<wgpu::BindGroup>,
     pub(crate) opacity: f32,
 }
@@ -322,7 +322,7 @@ impl SkinningState {
     }
 }
 
-fn create_entity_bones(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+fn create_entity_bones(device: &wgpu::Device, label: &str) -> CountedBuffer {
     device.create_buffer_counted(&wgpu::BufferDescriptor {
         label: Some(label),
         size: (MAX_BONES * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,

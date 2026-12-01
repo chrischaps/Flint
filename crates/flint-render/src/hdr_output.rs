@@ -21,7 +21,7 @@
 //! sits at SDR reference white; then it scales to the display's paper
 //! white and encodes for the chosen color space.
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 
 /// The scene passes' target in a window presenting HDR: linear, 1.0 = SDR
@@ -348,7 +348,7 @@ pub struct HdrOutput {
     overlay_view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     group: wgpu::BindGroup,
 }
 

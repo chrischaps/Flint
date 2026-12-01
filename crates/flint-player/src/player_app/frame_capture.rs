@@ -504,6 +504,9 @@ impl FrameCaptures {
             .gpu_timer_mut()
             .and_then(|t| t.recorded().first().cloned());
         let timer_on = renderer.gpu_timing();
+        // What the timer's window said of the timestamps before the timer
+        // goes off below (#1410): one frame can't judge them itself
+        let timestamps = renderer.gpu_timestamps();
         if timings.is_none() && timer_on && flight.waited < TIMING_WAIT_FRAMES {
             flight.waited += 1;
             return true;
@@ -517,7 +520,7 @@ impl FrameCaptures {
         }
         let job = &mut flight.job;
         match &timings {
-            Some(t) => job.description.lay_gpu_times(t),
+            Some(t) => job.description.lay_gpu_times(t, timestamps),
             None if timer_on => job.description.notes.push(format!(
                 "the frame's GPU times didn't arrive within {TIMING_WAIT_FRAMES} frames"
             )),

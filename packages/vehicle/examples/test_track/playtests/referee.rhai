@@ -11,8 +11,9 @@
 //   - flips: its up tilts more than 60 degrees from the world's;
 //   - doesn't finish a lap: the hairpin, the back straight and the closing
 //     turn in that order, then back over the line, within 20 s.
-// At the line it logs the lap and passes. `--timeout` ends a run that never
-// reaches either, since without it a playtest passes at 10 s.
+// At the line it logs the lap and passes. Give `--timeout`: the lap takes
+// about 12 s, and since this script calls `test_pass()` a run with neither
+// `--timeout` nor `--exit-after` fails at the default 10 s (#1663).
 
 let sector = 0;          // 0 start, 1 hairpin, 2 back straight, 3 closing turn
 let last_t = 0.0;

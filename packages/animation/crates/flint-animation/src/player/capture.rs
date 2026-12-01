@@ -74,6 +74,7 @@ impl HeadlessAnimation {
         if let Err(e) = self.system.update(world, dt) {
             tracing::warn!("Animation update failed: {e:?}");
         }
+        self.unheard += self.system.drain_clip_events().len();
         self.unheard += self.system.drain_clip_ends().len();
         self.unheard += self.system.drain_sequence_cues().len();
         self.system.pose(world);

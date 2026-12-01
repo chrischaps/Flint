@@ -14,7 +14,7 @@
 //! (#1112, ADR 0132): its six faces side by side in one layer, three across
 //! and two down, each a third of the layer wide ([`point_face_size`]).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::primitives::{SkinnedVertex, Vertex};
 use crate::wooze_pipeline::ShallowWoozeUniforms;
 use crate::TrustedShader;
@@ -142,12 +142,12 @@ pub struct ShadowPass {
     /// One view a layer, to draw into: the cascades, the spot's, the point's.
     pub layer_views: Vec<wgpu::TextureView>,
     pub shadow_sampler: wgpu::Sampler,
-    pub shadow_uniforms_buffer: wgpu::Buffer,
+    pub shadow_uniforms_buffer: CountedBuffer,
     /// One uniform buffer for every shadow draw of the frame (all cascades),
     /// bound once with a dynamic offset per draw. Replaces the per-draw
     /// `create_buffer_init` + `create_bind_group` pair, which cost more CPU
     /// than the draws themselves once a scene had a few hundred entities.
-    pub draw_buffer: wgpu::Buffer,
+    pub draw_buffer: CountedBuffer,
     pub draw_bind_group: wgpu::BindGroup,
     /// Number of `SHADOW_DRAW_STRIDE` slots `draw_buffer` holds.
     pub draw_capacity: u32,
@@ -504,7 +504,7 @@ impl ShadowPass {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         capacity: u32,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: Some("Shadow Draw Uniforms (all draws)"),
             size: SHADOW_DRAW_STRIDE * capacity as u64,

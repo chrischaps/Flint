@@ -41,7 +41,7 @@ use flint_core::{EntityId, Transform};
 use flint_ecs::FlintWorld;
 use flint_render::feature::mesh::{self, BlendMode, WoozePipelineSet, FEATURE_KEY};
 use flint_render::feature::*;
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 use skinning::{CachedBoneBind, SkinningState, SHADOW_BONE_KEY};
 use std::sync::Arc;
 
@@ -109,8 +109,8 @@ static KINDS: [KindAnswers; 3] = [
 /// One draw of the frame: what the scene, the wireframe and the echoes'
 /// veils bind.
 struct RigDraw {
-    vertex: Arc<wgpu::Buffer>,
-    index: Arc<wgpu::Buffer>,
+    vertex: Arc<CountedBuffer>,
+    index: Arc<CountedBuffer>,
     index_count: u32,
     transform: Arc<wgpu::BindGroup>,
     material: Arc<wgpu::BindGroup>,
@@ -121,7 +121,7 @@ struct RigDraw {
     soft_edge_only: bool,
     /// Unique-edge index buffer for the wireframe views (shares the skinned
     /// vertex buffer, so the lines follow the pose).
-    wire: Option<(wgpu::Buffer, u32)>,
+    wire: Option<(CountedBuffer, u32)>,
 }
 
 /// GPU skinning's render feature.
@@ -626,7 +626,7 @@ pub fn upload_skin(
             device,
             queue,
             &mut |_| due,
-            asset_buffer.as_deref(),
+            asset_buffer.as_deref().map(|b| &**b),
             entity,
             asset,
             matrices,

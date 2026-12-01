@@ -5,7 +5,7 @@
 //! draws each as a handful of slim curved blades (#1788).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 use flint_render::TrustedShader;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -231,7 +231,7 @@ pub fn grass_cull_planes(view_proj: &[[f32; 4]; 4], padding: f32) -> [[f32; 4]; 
 ///
 /// [`RenderStats`]: flint_render::RenderStats
 pub struct GrassCountReadback {
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     /// A copy was recorded and hasn't been mapped yet
     copy_recorded: bool,
     /// A map is in flight; its callback sets `state`
@@ -629,11 +629,11 @@ pub struct GrassPipeline {
     pub shadow_dummy_layout: wgpu::BindGroupLayout,
     pub shadow_dummy_bind_group: wgpu::BindGroup,
     // Shared blade mesh
-    pub blade_vertex_buffer: wgpu::Buffer,
-    pub blade_index_buffer: wgpu::Buffer,
+    pub blade_vertex_buffer: CountedBuffer,
+    pub blade_index_buffer: CountedBuffer,
     /// The shadow cascades' indices over the same vertices
     /// ([`generate_shadow_indices`]).
-    pub shadow_index_buffer: wgpu::Buffer,
+    pub shadow_index_buffer: CountedBuffer,
 }
 
 impl GrassPipeline {

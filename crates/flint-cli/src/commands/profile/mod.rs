@@ -241,6 +241,12 @@ pub(crate) fn about(trace: &Trace) -> String {
     if let Some(reason) = trace.header_str("reason") {
         line.push_str(&format!("\n  written for {reason}"));
     }
+    // A knobbed run's frames aren't the game's (#1412)
+    if let Some(knobs) = trace.header_str("pass_knobs") {
+        line.push_str(&format!(
+            "\n  pass knobs: {knobs}: these frames did more or less work than the game's"
+        ));
+    }
     if let Some(c) = &trace.coverage {
         line.push_str(&format!("\n  {}", c.line(&trace.frames)));
     }
@@ -283,6 +289,7 @@ pub(crate) fn about_json(trace: &Trace) -> serde_json::Value {
         "adapter": pick("adapter"),
         "engine_commit": pick("engine_commit"),
         "project_commit": pick("project_commit"),
+        "pass_knobs": pick("pass_knobs"),
         "frames": trace.covered().len(),
         "frames_from_scopes": trace.frames_derived,
         "threads": trace.thread_names(),

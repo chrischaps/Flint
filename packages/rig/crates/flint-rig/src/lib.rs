@@ -1,9 +1,9 @@
 //! The rig package (ADR 0139, #1621): what a clip drives when it drives a
 //! pose of named parts, on the animation package's clock.
 //!
-//! - **Skeletons** from glTF skins ([`skeleton`]), their clips
-//!   ([`skeletal_clip`], sampled by [`skeletal_sampler`]) and the joint
-//!   tracks node clips share (until #1664)
+//! - **Skeletons** from glTF skins ([`skeleton`]) and their clips
+//!   ([`skeletal_clip`]): joint tracks, which node clips share, on the
+//!   animation core's one keyframe track (#1664)
 //! - **Layers and crossfades** composed joint by joint ([`blend`],
 //!   [`skeletal_sync`])
 //! - **Node clips** on a model's named child nodes ([`node_clip`],
@@ -31,7 +31,6 @@ pub mod kind;
 pub mod node_clip;
 pub mod node_sync;
 pub mod skeletal_clip;
-pub mod skeletal_sampler;
 pub mod skeletal_sync;
 pub mod skeleton;
 

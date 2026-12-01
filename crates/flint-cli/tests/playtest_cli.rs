@@ -525,6 +525,82 @@ fn two_test_scripts_run_side_by_side_and_say_which_failed() {
     assert_eq!(entities, ["playtest", "playtest_2"], "{d:#}");
 }
 
+/// #1663: a test script that calls `test_pass()` decides the run, so with
+/// neither `--exit-after` nor `--timeout` the default end is a timeout, not
+/// a pass, and the report names the script it waited for. A script that only
+/// watches (asserts, `test_fail`) still passes there, and `--exit-after`
+/// still ends a run passing.
+#[test]
+fn a_test_script_that_passes_the_run_makes_the_default_end_a_timeout() {
+    // The checks pass only once all three coins are taken and 12 s have
+    // gone, past the default 10 s
+    let slow = COIN_CHECKS.replace("if taken == 3", "if taken == 3 && total_time() > 12.0");
+    let dir = coin_project(
+        "default-end",
+        &[
+            ("slow.rhai", slow.as_str()),
+            ("coins.rhai", COIN_CHECKS),
+            (
+                "watch.rhai",
+                "fn on_update() {\n\
+                 \x20   test_assert(get_position(get_entity(\"crate\")).y > 0.5, \"the crate stays up\");\n\
+                 \x20   if get_position(get_entity(\"crate\")).x < -1.0 { test_fail(\"walked back\"); }\n\
+                 }\n",
+            ),
+        ],
+    );
+
+    // The test track's case: the verdict comes after the default end
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/slow.rhai"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "timeout");
+    assert_eq!(kinds(&d), ["timeout"]);
+    assert!(
+        (d["game_time"].as_f64().unwrap() - 10.0).abs() < 1e-6,
+        "{d:#}"
+    );
+    let awaited = d["awaits_verdict"].as_array().unwrap();
+    assert_eq!(awaited.len(), 1, "{d:#}");
+    assert!(awaited[0]
+        .as_str()
+        .unwrap()
+        .ends_with("playtests/slow.rhai"));
+    let why = d["failures"][0]["message"].as_str().unwrap();
+    assert!(
+        why.contains("slow.rhai") && why.contains("test_pass()") && why.contains("--timeout"),
+        "{why}"
+    );
+
+    // Given time, it passes; given an end, the end passes as before
+    let (out, d) = playtest(
+        &dir,
+        &["--test-script", "playtests/slow.rhai", "--timeout", "15"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+    let (out, d) = playtest(
+        &dir,
+        &["--test-script", "playtests/slow.rhai", "--exit-after", "10"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "exit_after");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+
+    // A verdict before the default end passes, the script still named
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/coins.rhai"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass");
+    assert_eq!(d["awaits_verdict"].as_array().unwrap().len(), 1, "{d:#}");
+
+    // A script that only watches never passes the run, so the default end
+    // still does
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/watch.rhai"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "exit_after");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+}
+
 /// A test script that isn't there stops the run before it starts; one that
 /// doesn't compile, or finds its entity's name taken, is a script error
 #[test]

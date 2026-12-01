@@ -49,6 +49,30 @@ fn a_string_literal_is_found_in_a_script_and_a_comment_is_not() {
     }
 }
 
+/// A playtest asks whether a test script calls `test_pass()` (#1663): a
+/// call in a function, a closure, a method call's argument or by name in a
+/// string counts; a comment, a longer name or an import doesn't
+#[test]
+fn a_call_is_found_where_a_script_makes_it_and_a_comment_is_not() {
+    let engine = ScriptEngine::new();
+    let found = |src: &str| instance::may_call(&engine.compile(src).unwrap(), "test_pass", false);
+    assert!(found(
+        "fn on_update() { if total_time() > 1.0 { test_pass(); } }"
+    ));
+    assert!(found(
+        "fn on_update() { let done = || test_pass(); done.call(); }"
+    ));
+    assert!(found(
+        "fn on_update() { let m = #{}; m.keep(test_pass()); }"
+    ));
+    assert!(found(r#"fn on_update() { call("test_pass"); }"#));
+    assert!(!found(
+        "// test_pass() once the lap ends\nfn on_update() { test_fail(\"no\"); }"
+    ));
+    assert!(!found("fn on_update() { test_passed(); }"));
+    assert!(!found(r#"import "laps" as laps; fn on_update() { }"#));
+}
+
 #[test]
 fn test_compile_valid_script() {
     let engine = ScriptEngine::new();

@@ -14,7 +14,7 @@
 //! is the same file, byte for byte.
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 use flint_render::TrustedShader;
 
 /// GPU instance data for a single 2D sprite — 80 bytes, 16-byte aligned (5 x vec4).
@@ -44,7 +44,7 @@ pub struct Sprite2dUniforms {
 pub struct Sprite2dBatch {
     /// Held while its bind group draws from it.
     #[allow(dead_code)]
-    pub instance_buffer: wgpu::Buffer,
+    pub instance_buffer: CountedBuffer,
     pub instance_count: u32,
     pub texture_bind_group: wgpu::BindGroup,
     pub instance_bind_group: wgpu::BindGroup,
@@ -58,8 +58,8 @@ pub struct Sprite2dPipeline {
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     pub instance_bind_group_layout: wgpu::BindGroupLayout,
     pub texture_bind_group_layout: wgpu::BindGroupLayout,
-    pub quad_index_buffer: wgpu::Buffer,
-    pub uniform_buffer: wgpu::Buffer,
+    pub quad_index_buffer: CountedBuffer,
+    pub uniform_buffer: CountedBuffer,
     pub uniform_bind_group: wgpu::BindGroup,
 }
 

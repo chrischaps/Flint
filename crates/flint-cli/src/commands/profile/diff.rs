@@ -117,6 +117,17 @@ fn diff(a: &Trace, b: &Trace, args: &DiffArgs) -> Result<(String, Value)> {
             }
         }
     }
+    // Knobs on one side alone count too (#1412): a skipped pass reads as a
+    // saving, a repeated one as a cost
+    let (ka, kb) = (a.header_str("pass_knobs"), b.header_str("pass_knobs"));
+    if ka != kb {
+        let said = |k: Option<&str>| k.map_or("none".to_string(), str::to_string);
+        warnings.push(format!(
+            "the pass knobs differ: {} against {}",
+            said(ka),
+            said(kb)
+        ));
+    }
     for w in &warnings {
         text.push_str(&format!("  note: {w}\n"));
     }
