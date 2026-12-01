@@ -356,6 +356,7 @@ mod tests {
     /// of, each with its `[provides]` and `[without]`, read again here
     /// through flint-core's parser.
     #[test]
+    #[allow(clippy::disallowed_methods)] // a test reads the tree's own folders off the disk
     fn the_table_is_the_manifests() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         let manifests = flint_core::package::Packages::read(&folder);
