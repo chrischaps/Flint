@@ -337,3 +337,121 @@ fn one_scene_of_a_many_demo_project_exports_alone() {
         .join("demos/lantern/scenes/dist/web/games/main/main.flintpack")
         .is_file());
 }
+
+/// A stand-in player built without the packages in `lacks`, saying so in its
+/// `player.json` as `flint build --web` writes it (#1537).
+fn player_without(at: &Path, lacks: &[&str]) -> String {
+    let dir = player(at);
+    std::fs::write(
+        at.join("player.json"),
+        serde_json::json!({
+            "format": "flint-web-player",
+            "packages": ["engine"],
+            "every_package": lacks.is_empty(),
+            "lacks": lacks,
+            "features": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+/// #1537: a game's package list reaches games.json, and a folder's player
+/// is held to every game the folder lists. A player built without procgen
+/// plays a game that leaves procgen out; a game with no list (every
+/// package) is refused it, naming the game and the packages, with nothing
+/// written; a player with every package then takes both, and the slim
+/// player's `player.json` doesn't stay behind to speak for it.
+#[test]
+fn the_folders_player_is_held_to_every_games_packages() {
+    let dir = scratch("packages");
+    let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let schemas = std::fs::canonicalize(engine.join("schemas"))
+        .unwrap()
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    let slim = player_without(&dir.join("slim"), &["living", "music", "procgen", "rhythm"]);
+    let full = player(&dir.join("full"));
+    let site = dir.join("site");
+    let site_arg = site.to_string_lossy().into_owned();
+    let export = |game: &Path, player: &str| {
+        flint(&[
+            "export",
+            "web",
+            game.to_str().unwrap(),
+            "--out",
+            &site_arg,
+            "--player",
+            player,
+        ])
+    };
+
+    let listed = dir.join("listed");
+    game(&listed, "Listed", None);
+    std::fs::write(
+        listed.join("flint.toml"),
+        format!("[project]\nschemas = [\"{schemas}\"]\n\n[packages]\nprocgen = false\n"),
+    )
+    .unwrap();
+    let out = export(&listed, &slim);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("player:    without living, music, procgen, rhythm"),
+        "{}",
+        text(&out)
+    );
+    assert!(site.join("player.json").is_file());
+    let games = listing(&site)["games"].clone();
+    let packages: Vec<&str> = games[0]["packages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the list is in games.json: {games}"))
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        packages.contains(&"engine") && packages.contains(&"physics"),
+        "{packages:?}"
+    );
+    assert!(!packages.contains(&"procgen"), "{packages:?}");
+
+    // A game with no list needs every package: refused the slim player
+    let bare = dir.join("bare");
+    game(&bare, "Bare", None);
+    let out = export(&bare, &slim);
+    assert!(!out.status.success());
+    let said = text(&out);
+    assert!(said.contains("`bare` has no [packages] list"), "{said}");
+    assert!(said.contains("living, music, procgen, rhythm"), "{said}");
+    assert!(!site.join("games/bare").exists(), "nothing written: {said}");
+    assert_eq!(listing(&site)["games"].as_array().unwrap().len(), 1);
+    let staged: Vec<_> = std::fs::read_dir(&site)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("staging"))
+        .collect();
+    assert!(staged.is_empty(), "the staging folder goes: {staged:?}");
+
+    // A player with every package takes it, and the slim one's word goes
+    let out = export(&bare, &full);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("player:    every package"),
+        "{}",
+        text(&out)
+    );
+    assert!(!site.join("player.json").exists());
+    let games = listing(&site)["games"].clone();
+    assert_eq!(games.as_array().unwrap().len(), 2);
+    assert!(games[1].get("packages").is_none(), "{games}");
+
+    // And the slim player can't come back over the game that needs it all
+    let out = export(&listed, &slim);
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("`bare` has no [packages] list"),
+        "{}",
+        text(&out)
+    );
+}

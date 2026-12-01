@@ -759,60 +759,85 @@ pub fn load_textures_of(
         }
 
         for tex_name in tex_names {
-            if loaded.contains(&tex_name) {
-                continue;
-            }
-            loaded.insert(tex_name.clone());
+            load_texture_named(&tex_name, &mut loaded, renderer, device, queue, config);
+        }
+    }
+}
 
-            // Already uploaded (procgen made it, or an earlier load did):
-            // nothing to find on disk, and nothing missing to warn about.
-            if renderer
-                .texture_cache()
-                .is_some_and(|tc| tc.contains(&tex_name))
-            {
-                continue;
-            }
+/// Load the textures named `names`, each found by the project's search as
+/// a `sprite.texture` or `material.texture` is, with its `_normal` and
+/// `_roughness` companions: what a package's own data names that no
+/// component of the world does yet (a flipbook clip's sheet, #1657). A
+/// name already uploaded is skipped; one not found is warned, naming every
+/// path tried.
+pub fn load_textures_named<'n>(
+    names: impl IntoIterator<Item = &'n str>,
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    config: &ModelLoadConfig,
+) {
+    let mut loaded = std::collections::HashSet::new();
+    for name in names {
+        load_texture_named(name, &mut loaded, renderer, device, queue, config);
+    }
+}
 
-            let tex_path = match resolve_texture_path(config, &tex_name) {
-                Ok(p) => p,
-                Err(missing) => {
-                    tracing::warn!("{}", config.not_found_text(&missing));
-                    continue;
-                }
-            };
+/// One texture and its companions, unless `loaded` has it already.
+fn load_texture_named(
+    tex_name: &str,
+    loaded: &mut std::collections::HashSet<String>,
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    config: &ModelLoadConfig,
+) {
+    if !loaded.insert(tex_name.to_string()) {
+        return;
+    }
 
-            match renderer.load_texture_file(device, queue, &tex_name, &tex_path) {
+    // Already uploaded (procgen made it, or an earlier load did):
+    // nothing to find on disk, and nothing missing to warn about.
+    if renderer
+        .texture_cache()
+        .is_some_and(|tc| tc.contains(tex_name))
+    {
+        return;
+    }
+
+    let tex_path = match resolve_texture_path(config, tex_name) {
+        Ok(p) => p,
+        Err(missing) => {
+            tracing::warn!("{}", config.not_found_text(&missing));
+            return;
+        }
+    };
+
+    match renderer.load_texture_file(device, queue, tex_name, &tex_path) {
+        Ok(true) => {
+            tracing::debug!(target: "load", kind = "texture", "Loaded texture: {}", tex_name);
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!("Failed to load texture '{}': {}", tex_name, e);
+        }
+    }
+
+    // Try loading companion PBR maps (_normal, _roughness) alongside the color texture
+    for suffix in &["_normal", "_roughness"] {
+        let companion_name = format!("{}{}", tex_name, suffix);
+        if loaded.contains(&companion_name) {
+            continue;
+        }
+        if let Ok(companion_path) = resolve_texture_path(config, &companion_name) {
+            loaded.insert(companion_name.clone());
+            match renderer.load_texture_file(device, queue, &companion_name, &companion_path) {
                 Ok(true) => {
-                    tracing::debug!(target: "load", kind = "texture", "Loaded texture: {}", tex_name);
+                    tracing::debug!(target: "load", kind = "texture", "Loaded texture: {}", companion_name);
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    tracing::warn!("Failed to load texture '{}': {}", tex_name, e);
-                }
-            }
-
-            // Try loading companion PBR maps (_normal, _roughness) alongside the color texture
-            for suffix in &["_normal", "_roughness"] {
-                let companion_name = format!("{}{}", tex_name, suffix);
-                if loaded.contains(&companion_name) {
-                    continue;
-                }
-                if let Ok(companion_path) = resolve_texture_path(config, &companion_name) {
-                    loaded.insert(companion_name.clone());
-                    match renderer.load_texture_file(
-                        device,
-                        queue,
-                        &companion_name,
-                        &companion_path,
-                    ) {
-                        Ok(true) => {
-                            tracing::debug!(target: "load", kind = "texture", "Loaded texture: {}", companion_name);
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            tracing::warn!("Failed to load texture '{}': {}", companion_name, e);
-                        }
-                    }
+                    tracing::warn!("Failed to load texture '{}': {}", companion_name, e);
                 }
             }
         }

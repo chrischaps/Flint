@@ -430,9 +430,13 @@ macro_rules! with_stage_ctx {
 #[allow(unused_imports)]
 pub(crate) use with_stage_ctx;
 
-/// `$body` with `$ctx` a [`SceneCtx`] over `$app`'s fields.
+/// `$body` with `$ctx` a [`SceneCtx`] over `$app`'s fields. Its GPU is the
+/// window's, else a rendered playtest's offscreen target (#1191), whose
+/// renderer the builders are lent too: what they upload at the scene's
+/// entry (a flipbook's sheets, #1657) is then drawn there as in a window.
 macro_rules! with_scene_ctx {
     ($app:expr, |$ctx:ident| $body:expr) => {{
+        let offscreen: Option<&'static flint_render::HeadlessContext> = $app.offscreen;
         #[allow(unused_mut)]
         let mut $ctx = $crate::player_app::subsystem::SceneCtx {
             world: &mut $app.core.world,
@@ -443,7 +447,11 @@ macro_rules! with_scene_ctx {
             post: $app.scene.post_process.as_ref(),
             script: &mut $app.core.script,
             renderer: $app.scene_renderer.as_mut(),
-            gpu: $app.render_context.as_ref().map(|c| (&c.device, &c.queue)),
+            gpu: $app
+                .render_context
+                .as_ref()
+                .map(|c| (&c.device, &c.queue))
+                .or(offscreen.map(|g| (&g.device, &g.queue))),
             pads: Some($crate::player_app::subsystem::Pads::new(
                 &mut $app.gilrs,
                 &mut $app.pad_rumble,

@@ -66,7 +66,9 @@ impl PackageStyles {
     /// The styles of the packages `packages` lets in (`None`: every one)
     /// registered into `styles`, after what it holds, each as its
     /// package's. A refusal (a name or component already taken) is a
-    /// warning naming the package; the rest still register.
+    /// warning naming the package; the rest still register. (Their looks
+    /// are left out of a project's look search by its host, which knows the
+    /// project: `flint_render::look::leave_out_package_looks`, #2017.)
     pub fn install(&self, styles: &mut StyleRegistry, packages: Option<&InUse>) {
         for (package, style) in &self.styles {
             if packages.is_some_and(|in_use| !in_use.is_on(package)) {
@@ -95,8 +97,8 @@ impl PackageStyles {
     /// Hand the packages' looks to the look search (`flint_render::look`),
     /// once a run: a look is found by name as a compiled-in one is.
     pub fn install_looks(&self) {
-        for (_, name, text) in &self.looks {
-            flint_render::look::add_package_look(name, text);
+        for (package, name, text) in &self.looks {
+            flint_render::look::add_package_look(package, name, text);
         }
     }
 

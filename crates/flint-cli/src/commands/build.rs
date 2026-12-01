@@ -7,6 +7,7 @@
 //! flint build --dry-run       # the cargo command(s) and where the binaries land
 //! flint build --engine-path ../Flint   # another engine checkout
 //! flint build --without sound,gamepad  # leave build options out
+//! flint build --web           # the web player from the same list (build_web.rs, #1537)
 //! ```
 //!
 //! It reads `[packages]` (#1334) against the engine's manifests
@@ -71,6 +72,8 @@ use std::process::{Command, Stdio};
 
 #[path = "build_launch.rs"]
 mod launch;
+#[path = "build_web.rs"]
+pub(crate) mod web;
 
 /// The two binaries, by package and target name.
 const PLAYER: &str = "flint-player";
@@ -103,6 +106,10 @@ pub struct BuildArgs {
     /// frame-history (added to flint.toml's `[build] without`)
     #[arg(long, value_name = "OPTIONS", value_delimiter = ',')]
     pub without: Vec<String>,
+    /// Build the web player instead: trunk's build of flint-player's page
+    /// with the listed packages, in the site's web-release profile
+    #[arg(long, conflicts_with = "target")]
+    pub web: bool,
 }
 
 /// A package in the build, and why.
@@ -181,7 +188,7 @@ struct Plan {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Features {
+pub(crate) struct Features {
     packages: Vec<String>,
     options: Vec<String>,
     /// The crate's build options this build leaves out (#1531), so not in
@@ -198,7 +205,7 @@ struct Without {
 }
 
 impl Features {
-    fn all(&self) -> Vec<String> {
+    pub(crate) fn all(&self) -> Vec<String> {
         self.packages.iter().chain(&self.options).cloned().collect()
     }
 }
@@ -206,6 +213,16 @@ impl Features {
 pub fn run(args: BuildArgs) -> Result<()> {
     let project = Project::current()?;
     let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
+    if args.web {
+        return web::run(&project, engine, engine_from, &args);
+    }
+    if let Some(wasm) = args.target.as_deref().filter(|t| t.starts_with("wasm32")) {
+        bail!(
+            "--target {wasm} would build flint-player's and flint's desktop binaries for the \
+             browser, not the web player: `flint build --web` builds that (trunk, flint-player's \
+             page) from the same list"
+        );
+    }
     launch::remove_broken(&launch::dir_for(&project, &engine))?;
     let plan = plan(&project, engine, engine_from, &args)?;
     if args.dry_run {
@@ -1352,6 +1369,7 @@ mod tests {
             dry_run: true,
             engine_path: None,
             without: Vec::new(),
+            web: false,
         }
     }
 

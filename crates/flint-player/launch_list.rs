@@ -42,8 +42,28 @@ pub struct Manifest {
     /// and takes (#1585).
     pub does: Option<String>,
     pub policies: Vec<String>,
+    /// Its looks, by name: each `styles/<name>.look.toml` in its folder
+    /// (#1916, `Registry::look`), sorted. What a build without it says when
+    /// a script or scene asks for one (#2017).
+    pub looks: Vec<String>,
     /// The manifest, for `cargo:rerun-if-changed`.
     pub file: PathBuf,
+}
+
+/// The names of the looks in `dir/styles` (`<name>.look.toml`), sorted.
+#[allow(clippy::disallowed_methods)] // a build script reads the host's disk
+fn looks_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("styles"))
+        .map(|rd| {
+            rd.filter_map(|e| {
+                let name = e.ok()?.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".look.toml").map(String::from)
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 fn tier(name: &str) -> u8 {
@@ -116,6 +136,7 @@ pub fn read(engine: &Path) -> Vec<Manifest> {
                 .and_then(|d| d.as_str())
                 .map(String::from),
             policies: strings(table.get("without"), "policies"),
+            looks: looks_in(&dir),
             file,
         });
     }
