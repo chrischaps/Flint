@@ -63,7 +63,7 @@ pub static STYLE: StyleDescriptor =
         .default_order(reality::ORDER);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(d, "Matrix Pass", reality::shader(OWN), fill)
+    reality::create(d, reality::names!("Matrix"), reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {
