@@ -74,9 +74,7 @@ fn pixel_at(gpu: &HeadlessContext, texture: &wgpu::Texture, x: u32, y: u32) -> [
     gpu.queue.submit(Some(encoder.finish()));
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
+    flint_render::wait_for_gpu(&gpu.device).unwrap();
     let bytes = slice.get_mapped_range().unwrap();
     let at = (y * row + x * 4) as usize;
     [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]

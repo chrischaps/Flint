@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(out.exposure, 1.7);
         let swatch = &out.styles["style_swatch"];
         assert_eq!(
-            swatch["amount"].as_float(),
+            flint_core::toml_util::toml_f64(&swatch["amount"]),
             Some(0.9),
             "the scene's key wins"
         );
