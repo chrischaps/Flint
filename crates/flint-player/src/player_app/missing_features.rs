@@ -290,6 +290,7 @@ mod tests {
         fields: &["model.grove.*"],
         does: Some("stand still"),
         policies: &["grove"],
+        looks: &[],
     };
 
     #[test]
@@ -441,6 +442,7 @@ mod tests {
     /// of, each with its `[provides]` and `[without]`, read again here
     /// through flint-core's parser.
     #[test]
+    #[allow(clippy::disallowed_methods)] // a test reads the tree's own folders off the disk
     fn the_table_is_the_manifests() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         let manifests = flint_core::package::Packages::read(&folder);
@@ -454,7 +456,25 @@ mod tests {
             assert_eq!(without.fields, m.provides.fields);
             assert_eq!(without.does, m.without.does.as_deref());
             assert_eq!(without.policies, m.without.policies);
+            // Its looks are its folder's `styles/*.look.toml` (#2017)
+            let styles = folder.join(without.package).join("styles");
+            let mut looks: Vec<String> = std::fs::read_dir(&styles)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            name.strip_suffix(".look.toml").map(String::from)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            looks.sort();
+            assert_eq!(without.looks, looks, "{}", without.package);
         }
+        let pencil = crate::packages::WITHOUT
+            .iter()
+            .find(|w| w.package == "pencil");
+        assert!(pencil.is_some_and(|w| w.looks.contains(&"graphite")));
     }
 
     #[test]
