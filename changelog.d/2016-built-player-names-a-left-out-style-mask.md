@@ -1,0 +1,4 @@
+### A game's own player names a `style_mask` whose style package it was built without (#2016)
+**Package.** engine
+**What changed.** A player that `flint build` made without a style package used to say nothing about an entity whose `style_mask` names that package's style (`style = "ascii"` with `ascii = false`). The stock player, `flint playtest` and `flint check` all named it. Now the game's own player says so once when the scene loads: `[ascii] this player is built without the `ascii` package: the scene's style_mask "ascii" draws as the plain scene; remove `ascii = false` from [packages] in flint.toml, then run `flint build` for a player with it`. The player finds the style by the package manifest's `post_process.styles.<name>` field entry, so every style package is covered without the kernel naming one. Nothing changes in what a scene draws.
+**What to do.** Nothing.
