@@ -258,8 +258,9 @@ impl AnimationSystem {
 
     // ── Runtime queries ──
 
-    /// The one-shots of the registered kinds (a flipbook's) that ended
-    /// since the last drain: scripts' `on_animation_end(clip)`.
+    /// The one-shots that ended since the last drain, property clips' and
+    /// the registered kinds' (a flipbook's): scripts'
+    /// `on_animation_end(clip)`.
     pub fn drain_clip_ends(&mut self) -> Vec<ClipEnd> {
         std::mem::take(&mut self.news.ends)
     }

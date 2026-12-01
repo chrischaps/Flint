@@ -54,8 +54,8 @@ impl AnimationSync {
     }
 
     /// Advance all playbacks, write sampled values back to ECS components,
-    /// and report each event a clip passed to `news` (#1656: they were found
-    /// and dropped here before).
+    /// and report to `news` each event a clip passed (#1656: they were found
+    /// and dropped here before), then a one-shot's end.
     pub fn advance_and_write(
         &mut self,
         world: &mut FlintWorld,
@@ -73,6 +73,9 @@ impl AnimationSync {
             };
             for event in &result.events {
                 news.passed(*entity_id, &clip.name, &event.event_name);
+            }
+            if result.finished {
+                news.ended(*entity_id, &clip.name);
             }
 
             // Write sampled values back to the entity's components

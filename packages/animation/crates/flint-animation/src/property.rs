@@ -45,6 +45,8 @@ pub struct AdvanceResult {
     pub samples: Vec<[f32; 3]>,
     /// Events that fired during this advance
     pub events: Vec<AnimationEvent>,
+    /// A one-shot reached the end it plays toward on this advance
+    pub finished: bool,
 }
 
 /// Advance a playback state by `dt` seconds, returning sampled values and
@@ -69,6 +71,7 @@ pub fn advance(
         return Some(AdvanceResult {
             samples,
             events: vec![],
+            finished: false,
         });
     }
 
@@ -95,7 +98,11 @@ pub fn advance(
     // In the order the step met them
     events.sort_by(|a, b| step.order(a.time).total_cmp(&step.order(b.time)));
 
-    Some(AdvanceResult { samples, events })
+    Some(AdvanceResult {
+        samples,
+        events,
+        finished: advanced == Advanced::Finished,
+    })
 }
 
 /// One step of a playback's clock: where it was, where it is, and what
@@ -272,6 +279,19 @@ mod tests {
         let all = heard(&clip, &mut state, 0.3, 10).concat();
         assert_eq!(all, ["landed"]);
         assert!(!state.playing);
+    }
+
+    #[test]
+    fn a_one_shot_says_it_finished_on_the_step_that_ends_it_alone() {
+        let clip = simple_clip();
+        let mut state = ClipPlaybackState::new("test_bob".into(), 1.0, false, true);
+        let finished: Vec<bool> = (0..5)
+            .map(|_| advance(&mut state, &clip, 0.6).unwrap().finished)
+            .collect();
+        // 0.6, 1.2, 1.8, then 2.4 stops at 2.0; held after
+        assert_eq!(finished, [false, false, false, true, false]);
+        let mut looping = ClipPlaybackState::new("test_bob".into(), 1.0, true, true);
+        assert!((0..10).all(|_| !advance(&mut looping, &clip, 0.6).unwrap().finished));
     }
 
     #[test]
