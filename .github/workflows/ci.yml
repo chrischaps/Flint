@@ -133,6 +133,13 @@ jobs:
       - name: 'cargo test -p flint-cli --no-default-features --lib package:: absent::'
         run: 'cargo test -p flint-cli --no-default-features --lib -- package:: absent::'
 
+      # flint-core's unit tests (#1404): about 300 of them, built in seconds
+      # since the kernel has no device crate. Two of them pinned a count
+      # (codes::ALL, packages/) that went stale on main with nobody seeing,
+      # since CI ran no unit test. Its integration tests are not here yet.
+      - name: cargo test -p flint-core --lib
+        run: cargo test -p flint-core --lib
+
       # The book is its own repository since #1753 (chrischaps/flint-book),
       # and its CI checks it against this repository's main: the script API
       # reference and tables (`flint script api --check-book`), the
