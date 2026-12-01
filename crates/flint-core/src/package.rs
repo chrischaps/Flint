@@ -431,6 +431,39 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
     }
 }
 
+/// [`Packages::style_owner`] among `packages`.
+pub(crate) fn style_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let table = format!("post_process.styles.{name}");
+    packages
+        .iter()
+        .find(|p| p.provides.lists(Kind::Field, &table))
+}
+
+/// [`Packages::look_owner`] among `packages`.
+pub(crate) fn look_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let file = format!("{name}.look.toml");
+    packages.iter().find(|p| {
+        p.file
+            .parent()
+            .is_some_and(|dir| vfs::is_file(dir.join("styles").join(&file)))
+    })
+}
+
+/// Whether `name` could be a style's or a look's name, `[a-z0-9_-]+`, so a
+/// path or a variant (`ascii{ramp=blocks}`) is no lookup.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
 /// Whether `name` is a package name: `[a-z][a-z0-9-]*`.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -534,6 +567,20 @@ impl Packages {
     /// The package that provides `item` of `kind`, if one does.
     pub fn owner(&self, kind: Kind, item: &str) -> Option<&Package> {
         self.packages.iter().find(|p| p.provides.lists(kind, item))
+    }
+
+    /// The package whose style `name` is: the one whose `[provides] fields`
+    /// names its table, `post_process.styles.<name>` (#2018: a script's
+    /// `set_entity_style(e, "ascii")` is ascii's).
+    pub fn style_owner(&self, name: &str) -> Option<&Package> {
+        style_owner_in(&self.packages, name)
+    }
+
+    /// The package whose look `name` is: the one that keeps
+    /// `styles/<name>.look.toml` in its folder, where its player part
+    /// registers its looks from (#2018: `set_look("graphite")` is pencil's).
+    pub fn look_owner(&self, name: &str) -> Option<&Package> {
+        look_owner_in(&self.packages, name)
     }
 
     /// Whether any problem is an error.

@@ -570,3 +570,26 @@ fn a_flag_lines_value_names_its_word_or_every_word_past_its_prefix() {
         .unwrap()
         .names_value("x"));
 }
+
+/// #2018: a style is the package's whose `[provides] fields` gives its
+/// table, a look the package's that keeps its file; a name that is a path,
+/// a variant or nobody's is no package's.
+#[test]
+fn a_style_and_a_look_are_named_by_the_packages_that_bring_them() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+    let read = Packages::read(&dir);
+    let style = |n: &str| read.style_owner(n).map(|p| p.name.as_str());
+    let look = |n: &str| read.look_owner(n).map(|p| p.name.as_str());
+    assert_eq!(style("ascii"), Some("ascii"));
+    assert_eq!(style("pencil"), Some("pencil"));
+    assert_eq!(style("invert"), Some("invert"));
+    assert_eq!(look("graphite"), Some("pencil"));
+    assert_eq!(look("coloured_pencil"), Some("pencil"));
+    assert_eq!(look("matrix"), Some("ascii"));
+    assert_eq!(style("graphite"), None, "a look is no style");
+    assert_eq!(look("pencil"), None, "a style is no look");
+    assert_eq!(style("mask_view"), None, "the frame's own view");
+    assert_eq!(style("ascii{ramp=blocks}"), None);
+    assert_eq!(look("../pencil/styles/graphite"), None);
+    assert_eq!(look(""), None);
+}
