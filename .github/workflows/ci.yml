@@ -69,6 +69,44 @@ jobs:
       - name: cargo clippy --all-targets
         run: cargo clippy --all-targets --keep-going
 
+  # Every default member's unit tests (#1520). Until this job nothing ran
+  # them: clippy builds the tests and runs none, so a lib test went red on
+  # main and stayed red unseen (#1404's pinned count, #1517's diagnostics).
+  # `--lib` is each crate's own `#[cfg(test)]` modules; the integration tests
+  # (tests/*.rs) are not here, the GPU job runs the ones that need flint
+  # built. No GPU on this runner: the tests that want an adapter skip without
+  # one (the GPU job turns those skips into failures), and the timing tests
+  # bound only what a loaded box still meets. `--no-fail-fast`: one run
+  # names every crate's failures, not the first's.
+  # Run it locally with `cargo test --lib --no-fail-fast`.
+  #
+  # Left out, each with its reason:
+  #   (none yet)
+  unit:
+    name: unit tests (--lib)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: unit-tests
+          cache-on-failure: true
+
+      # A default build links sound, gamepads, keyboard layouts and the file
+      # dialogs, as clippy's does
+      - name: Build headers
+        timeout-minutes: 15
+        run: bash scripts/linux-build-deps.sh
+
+      - name: cargo test --lib --no-fail-fast
+        run: cargo test --lib --no-fail-fast
+
   # The web player (docs/design/web.md, epic #94). A target nobody builds
   # rots within a few PRs: this keeps flint-player compiling for wasm32 and
   # denies the std time calls that compile there but panic at run time.
@@ -127,18 +165,13 @@ jobs:
       # package's manifest (packages/<name>/package.toml, #1331), checked in
       # the headless build. A lib test: the command tree is flint-cli's own.
       # It is the build with no package at all (#1333), so `absent::` holds
-      # each left-out command to exit 2 naming its package. Quoted: `: ` in
+      # each left-out command to exit 2 naming its package. The unit job runs
+      # flint-cli's lib tests on the default build (every package), which has
+      # no `absent::` and another command tree, so this stays. Quoted: `: ` in
       # a plain YAML value starts a mapping, and unquoted these two lines
       # broke the whole file, so from c3dfc8c7 to #1525 no job ran at all.
       - name: 'cargo test -p flint-cli --no-default-features --lib package:: absent::'
         run: 'cargo test -p flint-cli --no-default-features --lib -- package:: absent::'
-
-      # flint-core's unit tests (#1404): about 300 of them, built in seconds
-      # since the kernel has no device crate. Two of them pinned a count
-      # (codes::ALL, packages/) that went stale on main with nobody seeing,
-      # since CI ran no unit test. Its integration tests are not here yet.
-      - name: cargo test -p flint-core --lib
-        run: cargo test -p flint-core --lib
 
       # The book is its own repository since #1753 (chrischaps/flint-book),
       # and its CI checks it against this repository's main: the script API
