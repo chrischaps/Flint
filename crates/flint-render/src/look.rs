@@ -643,6 +643,9 @@ pub fn list_checked(scene_path: impl AsRef<Path>) -> (Vec<Look>, Vec<String>) {
 /// file hides a farther one of its name), then the built-ins no file
 /// shadows.
 pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
+    // Every look read and parsed: a load report's own row (#1576), which
+    // a scene's entry pays twice (list_looks() and F4's picker)
+    let _span = flint_core::load_report::span(flint_core::load_report::Stage::Looks, String::new);
     let mut looks: Vec<Look> = Vec::new();
     let mut skipped = Vec::new();
     for listed in scope.list(AssetKind::Looks) {
@@ -855,6 +858,9 @@ mod tests {
     /// with no `[packages]`) still finds the look.
     #[test]
     fn a_left_out_packages_look_names_its_package() {
+        // The kernel's swatch looks are what "known" lists: registered
+        // here, so the words hold run alone as in any order (#2028)
+        package_looks();
         add_package_look("swatch-sketch", "swatch_smudge", SWATCH_GLAZE);
         let mut files = MemorySource::new();
         files.insert("plain/flint.toml", "");

@@ -90,6 +90,9 @@ pub enum Stage {
     Pipelines,
     /// Post-process styles' passes built, less their pipelines.
     Styles,
+    /// The looks the scene can see, read and parsed for its scripts'
+    /// `list_looks()` (#1576: 3-7 ms of a debug transition, unnamed).
+    Looks,
     /// The physics world built: bodies, colliders, the character.
     Physics,
     /// Sounds found, read and decoded.
@@ -109,7 +112,7 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in the order a start-up meets them.
-    pub const ALL: [Stage; 19] = [
+    pub const ALL: [Stage; 20] = [
         Stage::SceneRead,
         Stage::Window,
         Stage::Device,
@@ -122,6 +125,7 @@ impl Stage {
         Stage::Textures,
         Stage::Pipelines,
         Stage::Styles,
+        Stage::Looks,
         Stage::Physics,
         Stage::Audio,
         Stage::Animation,
@@ -146,6 +150,7 @@ impl Stage {
             Stage::Textures => "textures",
             Stage::Pipelines => "pipelines",
             Stage::Styles => "styles",
+            Stage::Looks => "looks",
             Stage::Physics => "physics",
             Stage::Audio => "audio",
             Stage::Animation => "animation",

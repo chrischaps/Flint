@@ -43,15 +43,21 @@ at() { # at <YYYY-MM-DD> <git args...>: a commit made on that day
 repo=$work/engine
 mkdir -p "$repo/scripts" "$repo/schemas" "$repo/changelog.d"
 cp "$src/scripts/changelog.sh" "$src/scripts/changelog-check.sh" "$repo/scripts/"
-# The real months before December 2026: the test's own entries are dated in
-# it, so a real December would mix with them (#1606 found two checks failing
-# on main once December had entries).
-mkdir -p "$repo/changelog"
-for f in "$src"/changelog/[0-9]*.md; do
-    [[ $(basename "$f" .md) < 2026-12 ]] && cp "$f" "$repo/changelog/"
-done
+cp -r "$src/changelog" "$repo/"
 cp "$src/CHANGELOG.md" "$src/changelog.d/README.md" "$repo/" 2>/dev/null || true
 mv "$repo/README.md" "$repo/changelog.d/README.md"
+# The test's merges are dated December 2026 on, so its changelog is the real
+# one as it stood before then: a real month from December on would put real
+# entries among the test's, and checks that count them would fail as the
+# months fill (#1605). Assembly writes the index again from what is left.
+for f in "$repo"/changelog/[0-9]*.md; do
+    m=$(basename "$f" .md)
+    if [[ "$m" > 2026-11 ]]; then
+        rm "$f"
+        grep -vF "(changelog/$m.md)" "$repo/CHANGELOG.md" > "$work/index" || true
+        mv "$work/index" "$repo/CHANGELOG.md"
+    fi
+done
 # The kernel, a feature package that requires another, and that one (#1606).
 for p in engine:kernel living:feature music:feature; do
     mkdir -p "$repo/packages/${p%:*}"
