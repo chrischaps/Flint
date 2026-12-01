@@ -4,28 +4,24 @@
 
 use flint_animation::animator;
 use flint_animation::clip::{
-    AnimationClip, AnimationEvent, AnimationTrack, Interpolation, Keyframe, TrackTarget,
+    AnimationClip, AnimationEvent, AnimationTrack, Curve, Interpolation, TrackTarget,
 };
+use flint_animation::track::{Key, Track};
 use flint_animation::AnimationSystem;
 use flint_core::components as comp;
 use flint_ecs::FlintWorld;
 use flint_runtime::RuntimeSystem;
 
 fn clip(name: &str, duration: f64, events: &[(f64, &str)]) -> AnimationClip {
-    let key = |time, y| Keyframe {
-        time,
-        value: [0.0, y, 0.0],
-        in_tangent: None,
-        out_tangent: None,
-    };
+    let keys = vec![
+        Key::new(0.0, [0.0, 0.0, 0.0]),
+        Key::new(duration, [0.0, 1.0, 0.0]),
+    ];
+    let curve = Curve::Vec3(Track::new(Interpolation::Linear, keys));
     AnimationClip {
         name: name.into(),
         duration,
-        tracks: vec![AnimationTrack {
-            target: TrackTarget::Position,
-            interpolation: Interpolation::Linear,
-            keyframes: vec![key(0.0, 0.0), key(duration, 1.0)],
-        }],
+        tracks: vec![AnimationTrack::new(TrackTarget::Position, curve).unwrap()],
         events: events
             .iter()
             .map(|&(time, n)| AnimationEvent {

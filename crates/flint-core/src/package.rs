@@ -431,6 +431,39 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
     }
 }
 
+/// [`Packages::style_owner`] among `packages`.
+pub(crate) fn style_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let table = format!("post_process.styles.{name}");
+    packages
+        .iter()
+        .find(|p| p.provides.lists(Kind::Field, &table))
+}
+
+/// [`Packages::look_owner`] among `packages`.
+pub(crate) fn look_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let file = format!("{name}.look.toml");
+    packages.iter().find(|p| {
+        p.file
+            .parent()
+            .is_some_and(|dir| vfs::is_file(dir.join("styles").join(&file)))
+    })
+}
+
+/// Whether `name` could be a style's or a look's name, `[a-z0-9_-]+`, so a
+/// path or a variant (`ascii{ramp=blocks}`) is no lookup.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
 /// Whether `name` is a package name: `[a-z][a-z0-9-]*`.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -534,6 +567,20 @@ impl Packages {
     /// The package that provides `item` of `kind`, if one does.
     pub fn owner(&self, kind: Kind, item: &str) -> Option<&Package> {
         self.packages.iter().find(|p| p.provides.lists(kind, item))
+    }
+
+    /// The package whose style `name` is: the one whose `[provides] fields`
+    /// names its table, `post_process.styles.<name>` (#2018: a script's
+    /// `set_entity_style(e, "ascii")` is ascii's).
+    pub fn style_owner(&self, name: &str) -> Option<&Package> {
+        style_owner_in(&self.packages, name)
+    }
+
+    /// The package whose look `name` is: the one that keeps
+    /// `styles/<name>.look.toml` in its folder, where its player part
+    /// registers its looks from (#2018: `set_look("graphite")` is pencil's).
+    pub fn look_owner(&self, name: &str) -> Option<&Package> {
+        look_owner_in(&self.packages, name)
     }
 
     /// Whether any problem is an error.
@@ -1164,6 +1211,24 @@ pub fn writes_field<'v>(entry: &str, component: impl Fn(&str) -> Option<&'v toml
     component(name)
         .and_then(toml::Value::as_table)
         .is_some_and(|t| t.keys().any(|k| field_names(entry, &format!("{name}.{k}"))))
+}
+
+/// The style whose table a `[provides] fields` entry names (#2016):
+/// `ascii` of `post_process.styles.ascii`, the table of a style a package
+/// brings under the kernel's `[post_process.styles]`. A `style_mask`
+/// names that style by the same name (`style = "ascii"`), so the entry is
+/// how a host that lacks the package finds a mask that uses it. `None` for
+/// any other entry, a family (`post_process.styles.*`) among them.
+pub fn style_of_field(entry: &str) -> Option<&str> {
+    entry
+        .strip_prefix("post_process.styles.")
+        .filter(|style| is_style_name(style))
+}
+
+/// A style's name as a `post_process.styles.<name>` key gives it: one part,
+/// letters, digits and `_`.
+fn is_style_name(style: &str) -> bool {
+    !style.is_empty() && style.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Whether a scene's top-level tables (`tables`, as written) write what a

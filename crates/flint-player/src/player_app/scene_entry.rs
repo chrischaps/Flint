@@ -76,8 +76,12 @@ impl PlayerApp {
         self.core.resources.insert(Surfaces::default());
 
         self.stage_scene_in_renderer();
-        // The run's debug HUD makes the scene's panels (#1559)
-        self.create_scene_debug_panels();
+        // The run's debug HUD makes the scene's panels (#1559): the HUD's
+        // time in a load report, like the fonts' (#1520: unnamed, they were
+        // 3-13 ms of a transition's 30, and the report's test went red)
+        load_report::timed(Stage::Hud, String::new, || {
+            self.create_scene_debug_panels();
+        });
         self.apply_camera_tuning();
 
         if entry == SceneEntry::Start {

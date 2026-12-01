@@ -242,6 +242,22 @@ fn a_scene_tables_field_is_followed_through_its_nested_tables() {
     ));
 }
 
+/// #2016: an entry naming a style's table gives that style's name, the one
+/// a `style_mask` writes; a family, a deeper key or another table none.
+#[test]
+fn a_style_tables_entry_names_its_style() {
+    assert_eq!(style_of_field("post_process.styles.ascii"), Some("ascii"));
+    assert_eq!(
+        style_of_field("post_process.styles.display_bloom"),
+        Some("display_bloom")
+    );
+    assert_eq!(style_of_field("post_process.styles.*"), None);
+    assert_eq!(style_of_field("post_process.styles.ascii.scale"), None);
+    assert_eq!(style_of_field("post_process.styles."), None);
+    assert_eq!(style_of_field("post_process.bloom"), None);
+    assert_eq!(style_of_field("terrain.grass.*"), None);
+}
+
 /// #1581: a `[provides] fields` entry is a component and one field.
 #[test]
 fn a_field_entry_is_a_component_and_one_of_its_fields() {
@@ -569,4 +585,27 @@ fn a_flag_lines_value_names_its_word_or_every_word_past_its_prefix() {
     assert!(!FlagLine::parse("render --ai-refine")
         .unwrap()
         .names_value("x"));
+}
+
+/// #2018: a style is the package's whose `[provides] fields` gives its
+/// table, a look the package's that keeps its file; a name that is a path,
+/// a variant or nobody's is no package's.
+#[test]
+fn a_style_and_a_look_are_named_by_the_packages_that_bring_them() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+    let read = Packages::read(&dir);
+    let style = |n: &str| read.style_owner(n).map(|p| p.name.as_str());
+    let look = |n: &str| read.look_owner(n).map(|p| p.name.as_str());
+    assert_eq!(style("ascii"), Some("ascii"));
+    assert_eq!(style("pencil"), Some("pencil"));
+    assert_eq!(style("invert"), Some("invert"));
+    assert_eq!(look("graphite"), Some("pencil"));
+    assert_eq!(look("coloured_pencil"), Some("pencil"));
+    assert_eq!(look("matrix"), Some("ascii"));
+    assert_eq!(style("graphite"), None, "a look is no style");
+    assert_eq!(look("pencil"), None, "a style is no look");
+    assert_eq!(style("mask_view"), None, "the frame's own view");
+    assert_eq!(style("ascii{ramp=blocks}"), None);
+    assert_eq!(look("../pencil/styles/graphite"), None);
+    assert_eq!(look(""), None);
 }
