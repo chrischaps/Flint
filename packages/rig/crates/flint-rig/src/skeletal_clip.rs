@@ -1,64 +1,170 @@
 //! Skeletal animation clip — per-joint keyframe tracks with quaternion rotation
+//!
+//! A joint's translation and scale are the animation core's vec3 tracks and
+//! its rotation a quaternion track (`flint_animation::track`, #1664): one
+//! sampler for property, node and skeletal clips.
 
+use crate::skeleton::JointPose;
 use flint_animation::clip::Interpolation;
+use flint_animation::track::{make_rotation_track_continuous, Key, Quat, Track};
 
 /// Which joint property a track animates
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JointProperty {
     Translation,
     Rotation,
     Scale,
 }
 
-/// A keyframe for a single joint property
-#[derive(Debug, Clone, Default)]
-pub struct JointKeyframe {
-    pub time: f64,
-    /// 3 floats for translation/scale, 4 for rotation (quaternion xyzw)
-    pub value: Vec<f32>,
-    /// Incoming tangent for cubic-spline tracks (empty for step/linear)
-    pub in_tangent: Vec<f32>,
-    /// Outgoing tangent for cubic-spline tracks (empty for step/linear)
-    pub out_tangent: Vec<f32>,
+/// A joint's (or a node's) keys for one property, in that property's type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JointCurve {
+    Translation(Track<[f32; 3]>),
+    Rotation(Track<Quat>),
+    Scale(Track<[f32; 3]>),
+}
+
+/// A [`JointCurve`]'s value at one time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JointSample {
+    Translation([f32; 3]),
+    /// `[x, y, z, w]`
+    Rotation([f32; 4]),
+    Scale([f32; 3]),
+}
+
+impl JointSample {
+    /// Put the sampled property into `pose`, leaving its others.
+    pub fn write_to(self, pose: &mut JointPose) {
+        match self {
+            JointSample::Translation(t) => pose.translation = t,
+            JointSample::Rotation(r) => pose.rotation = r,
+            JointSample::Scale(s) => pose.scale = s,
+        }
+    }
+}
+
+impl JointCurve {
+    pub fn property(&self) -> JointProperty {
+        match self {
+            JointCurve::Translation(_) => JointProperty::Translation,
+            JointCurve::Rotation(_) => JointProperty::Rotation,
+            JointCurve::Scale(_) => JointProperty::Scale,
+        }
+    }
+
+    pub fn interpolation(&self) -> Interpolation {
+        match self {
+            JointCurve::Translation(t) | JointCurve::Scale(t) => t.interpolation,
+            JointCurve::Rotation(t) => t.interpolation,
+        }
+    }
+
+    pub fn sample(&self, time: f64) -> JointSample {
+        match self {
+            JointCurve::Translation(t) => JointSample::Translation(t.sample(time)),
+            JointCurve::Rotation(t) => JointSample::Rotation(t.sample(time).0),
+            JointCurve::Scale(t) => JointSample::Scale(t.sample(time)),
+        }
+    }
+
+    /// The earliest key's time.
+    pub fn start(&self) -> Option<f64> {
+        match self {
+            JointCurve::Translation(t) | JointCurve::Scale(t) => t.start(),
+            JointCurve::Rotation(t) => t.start(),
+        }
+    }
+
+    /// Move every key `by` seconds.
+    pub fn shift(&mut self, by: f64) {
+        match self {
+            JointCurve::Translation(t) | JointCurve::Scale(t) => t.shift(by),
+            JointCurve::Rotation(t) => t.shift(by),
+        }
+    }
+
+    /// A glTF channel's keys as a curve. A rotation is made
+    /// hemisphere-continuous; a cubic channel the importer found no tangents
+    /// for (it warns, and reads it as linear) blends linearly, as the joint
+    /// sampler did before #1664. A key with too few values is dropped.
+    pub fn from_imported(
+        property: &flint_import::JointProperty,
+        interpolation: &str,
+        keys: &[flint_import::ImportedKeyframe],
+    ) -> Self {
+        let mut interpolation = match interpolation {
+            "STEP" => Interpolation::Step,
+            "CUBICSPLINE" => Interpolation::CubicSpline,
+            _ => Interpolation::Linear,
+        };
+        fn typed<const N: usize>(keys: &[flint_import::ImportedKeyframe]) -> Vec<Key<[f32; N]>> {
+            let arr = |v: &[f32]| <[f32; N]>::try_from(v.get(..N)?).ok();
+            keys.iter()
+                .filter_map(|k| {
+                    Some(Key {
+                        time: k.time as f64,
+                        value: arr(&k.value)?,
+                        in_tangent: arr(&k.in_tangent),
+                        out_tangent: arr(&k.out_tangent),
+                    })
+                })
+                .collect()
+        }
+        let untangented = |n: usize| {
+            keys.iter()
+                .any(|k| k.in_tangent.len() < n || k.out_tangent.len() < n)
+        };
+        match property {
+            flint_import::JointProperty::Translation | flint_import::JointProperty::Scale => {
+                if interpolation == Interpolation::CubicSpline && untangented(3) {
+                    interpolation = Interpolation::Linear;
+                }
+                let track = Track::new(interpolation, typed::<3>(keys));
+                match property {
+                    flint_import::JointProperty::Scale => JointCurve::Scale(track),
+                    _ => JointCurve::Translation(track),
+                }
+            }
+            flint_import::JointProperty::Rotation => {
+                if interpolation == Interpolation::CubicSpline && untangented(4) {
+                    interpolation = Interpolation::Linear;
+                }
+                let mut keys: Vec<Key<Quat>> =
+                    typed::<4>(keys).into_iter().map(|k| k.map(Quat)).collect();
+                make_rotation_track_continuous(&mut keys);
+                JointCurve::Rotation(Track::new(interpolation, keys))
+            }
+        }
+    }
 }
 
 /// A single track targeting one joint's property (translation, rotation, or scale)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JointTrack {
     pub joint_index: usize,
-    pub property: JointProperty,
-    pub interpolation: Interpolation,
-    pub keyframes: Vec<JointKeyframe>,
+    pub curve: JointCurve,
 }
 
-/// Make a rotation track's quaternions hemisphere-continuous.
-///
-/// `q` and `-q` are the same rotation, but interpolating between them passes
-/// through zero. Slerp guards against this per-sample; cubic Hermite does not,
-/// so a sign flip between adjacent keys collapses the curve mid-span and the
-/// renormalised result snaps to a wrong pose (Blender's glTF exporter emits
-/// such flips on large joint rotations, e.g. thighs in a walk cycle). Negating
-/// the key — value and both tangents — when its dot with the previous key is
-/// negative makes the path continuous without changing any keyed rotation.
-pub fn make_rotation_track_continuous(keyframes: &mut [JointKeyframe]) {
-    for i in 1..keyframes.len() {
-        let (prev, cur) = keyframes.split_at_mut(i);
-        let prev = &prev[i - 1];
-        let cur = &mut cur[0];
-        if prev.value.len() < 4 || cur.value.len() < 4 {
-            continue;
-        }
-        let dot: f32 = prev.value.iter().zip(&cur.value).map(|(a, b)| a * b).sum();
-        if dot < 0.0 {
-            for c in cur.value.iter_mut() {
-                *c = -*c;
-            }
-            for c in cur.in_tangent.iter_mut() {
-                *c = -*c;
-            }
-            for c in cur.out_tangent.iter_mut() {
-                *c = -*c;
-            }
+impl JointTrack {
+    pub fn property(&self) -> JointProperty {
+        self.curve.property()
+    }
+
+    pub fn sample(&self, time: f64) -> JointSample {
+        self.curve.sample(time)
+    }
+
+    /// A translation track: `(time, [x, y, z])` keys.
+    pub fn translation(
+        joint_index: usize,
+        interpolation: Interpolation,
+        keys: &[(f64, [f32; 3])],
+    ) -> Self {
+        let keys = keys.iter().map(|&(t, v)| Key::new(t, v)).collect();
+        Self {
+            joint_index,
+            curve: JointCurve::Translation(Track::new(interpolation, keys)),
         }
     }
 }
@@ -76,22 +182,19 @@ pub fn make_rotation_track_continuous(keyframes: &mut [JointKeyframe]) {
 /// amount, so they stay in step with each other. A clip already at 0 is
 /// untouched.
 pub(crate) fn slide_to_first_key<'a>(
-    tracks: impl IntoIterator<Item = &'a mut Vec<JointKeyframe>>,
+    curves: impl IntoIterator<Item = &'a mut JointCurve>,
     end: f64,
 ) -> f64 {
-    let mut tracks: Vec<&mut Vec<JointKeyframe>> = tracks.into_iter().collect();
-    let start = tracks
+    let mut curves: Vec<&mut JointCurve> = curves.into_iter().collect();
+    let start = curves
         .iter()
-        .flat_map(|keys| keys.first())
-        .map(|key| key.time)
+        .filter_map(|c| c.start())
         .fold(f64::INFINITY, f64::min);
     if !(start.is_finite() && start > 0.0) {
         return end;
     }
-    for keys in &mut tracks {
-        for key in keys.iter_mut() {
-            key.time -= start;
-        }
+    for curve in &mut curves {
+        curve.shift(-start);
     }
     (end - start).max(0.0)
 }
@@ -111,43 +214,13 @@ impl SkeletalClip {
         let mut joint_tracks: Vec<JointTrack> = imported
             .channels
             .iter()
-            .map(|ch| {
-                let property = match ch.property {
-                    flint_import::JointProperty::Translation => JointProperty::Translation,
-                    flint_import::JointProperty::Rotation => JointProperty::Rotation,
-                    flint_import::JointProperty::Scale => JointProperty::Scale,
-                };
-
-                let interpolation = match ch.interpolation.as_str() {
-                    "STEP" => Interpolation::Step,
-                    "CUBICSPLINE" => Interpolation::CubicSpline,
-                    _ => Interpolation::Linear,
-                };
-
-                let mut keyframes: Vec<JointKeyframe> = ch
-                    .keyframes
-                    .iter()
-                    .map(|kf| JointKeyframe {
-                        time: kf.time as f64,
-                        value: kf.value.clone(),
-                        in_tangent: kf.in_tangent.clone(),
-                        out_tangent: kf.out_tangent.clone(),
-                    })
-                    .collect();
-                if property == JointProperty::Rotation {
-                    make_rotation_track_continuous(&mut keyframes);
-                }
-
-                JointTrack {
-                    joint_index: ch.joint_index,
-                    property,
-                    interpolation,
-                    keyframes,
-                }
+            .map(|ch| JointTrack {
+                joint_index: ch.joint_index,
+                curve: JointCurve::from_imported(&ch.property, &ch.interpolation, &ch.keyframes),
             })
             .collect();
         let duration = slide_to_first_key(
-            joint_tracks.iter_mut().map(|t| &mut t.keyframes),
+            joint_tracks.iter_mut().map(|t| &mut t.curve),
             imported.duration as f64,
         );
 
@@ -162,7 +235,6 @@ impl SkeletalClip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skeletal_sampler::sample_joint_track;
 
     /// A clip as Blender writes an action on frames 1..4 at 30 fps: the
     /// first key at 1/30 s, not 0.
@@ -200,7 +272,7 @@ mod tests {
         let first: Vec<f64> = clip
             .joint_tracks
             .iter()
-            .map(|t| t.keyframes[0].time)
+            .map(|t| t.curve.start().unwrap())
             .collect();
         assert_eq!(first[0], 0.0);
         assert!((first[1] - 1.0 / 30.0).abs() < 1e-6, "{first:?}");
@@ -217,10 +289,12 @@ mod tests {
     fn the_first_step_moves() {
         let clip = SkeletalClip::from_imported(&from_frame_one());
         let track = &clip.joint_tracks[0];
-        let at_zero = sample_joint_track(track, 0.0);
-        let one_step = sample_joint_track(track, 1.0 / 48.0);
-        assert_eq!(at_zero[0], 0.0);
-        assert!(one_step[0] > 0.5, "{one_step:?}");
+        let x = |t: f64| match track.sample(t) {
+            JointSample::Translation(v) => v[0],
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(x(0.0), 0.0);
+        assert!(x(1.0 / 48.0) > 0.5, "{}", x(1.0 / 48.0));
     }
 
     #[test]
@@ -234,7 +308,10 @@ mod tests {
         imported.duration = 3.0 / 30.0;
         let clip = SkeletalClip::from_imported(&imported);
         for (ch, track) in imported.channels.iter().zip(&clip.joint_tracks) {
-            for (a, b) in ch.keyframes.iter().zip(&track.keyframes) {
+            let JointCurve::Translation(track) = &track.curve else {
+                panic!("{track:?}");
+            };
+            for (a, b) in ch.keyframes.iter().zip(&track.keys) {
                 assert_eq!(a.time as f64, b.time);
             }
         }

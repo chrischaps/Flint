@@ -72,41 +72,10 @@ impl AnimationSync {
             // the next sync reads the stale `playing` as a script's.
             animator::publish(state, &mut components);
 
-            for (i, track) in clip.tracks.iter().enumerate() {
-                if i >= result.samples.len() {
-                    break;
-                }
-                let value = result.samples[i];
-
-                match &track.target {
-                    crate::clip::TrackTarget::Position => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "position", arr);
-                    }
-                    crate::clip::TrackTarget::Rotation => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "rotation", arr);
-                    }
-                    crate::clip::TrackTarget::Scale => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "scale", arr);
-                    }
-                    crate::clip::TrackTarget::CustomFloat { component, field } => {
-                        components.set_field(component, field, toml::Value::Float(value[0] as f64));
-                    }
-                }
+            // Each track writes its field in the field's own type (#1664)
+            for (track, value) in clip.tracks.iter().zip(&result.samples) {
+                let (component, field) = track.target.field();
+                components.set_field(component, field, value.to_toml());
             }
         }
     }
