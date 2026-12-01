@@ -75,7 +75,6 @@ disallowed_methods = "deny"
 [workspace.dependencies]
 # Core dependencies
 serde = { version = "1.0", features = ["derive"] }
-ab_glyph = "0.2"
 serde_json = "1.0"
 toml = "0.8"
 indexmap = { version = "2", features = ["serde"] }
@@ -96,7 +95,13 @@ pest_derive = "2.7"
 
 # Rendering
 wgpu = "30.0.2"
-winit = "0.30"
+# winit's defaults but `wayland-csd-adwaita-notitle` for `wayland-csd-adwaita`
+# (#1359): that one draws the title on a Wayland window's own decorations
+# with ab_glyph, which is the last thing that built the unmaintained
+# ttf-parser (RUSTSEC-2026-0192). The bar and its buttons stay; only GNOME
+# (no server-side decorations) shows it, untitled. egui-winit's defaults
+# turn `winit/default` back on, so it lists its own below.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 pollster = "0.4"
 # Frame profiler scopes: nothing at all without a backend feature (ADR 0109)
 profiling = "1.0"
@@ -184,12 +189,18 @@ rfd = "0.15"
 # GUI
 egui = "0.36.2"
 egui-wgpu = "0.36.2"
-egui-winit = "0.36.2"
+# Its defaults less `winit/default` (#1359, the winit line above)
+egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui-snarl = "0.12.0"
 # egui's own font reader (epaint 0.36's version and features): the player
 # opens a project face with it first, so a file egui can't parse is a
 # warning and not egui's panic (#1262). Bump it with egui.
+# The glyph atlas reads TTF glyph sets with it too (#1359).
 skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
+# epaint's rasterizer (its version, its features): the glyph atlas fills a
+# TTF set's outlines with it (#1359), so the HUD's text and the ASCII glyphs
+# go through one rasterizer and no ttf-parser is built. Bump it with egui.
+vello_cpu = { version = "0.1", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 
 # Internal crates
 flint-core = { path = "crates/flint-core" }
