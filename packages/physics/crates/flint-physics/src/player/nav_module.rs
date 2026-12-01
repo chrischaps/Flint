@@ -6,7 +6,9 @@
 //! package's since #1617, as `physics` is.
 
 use crate::{NavGrid, NavSettings, PhysicsSystem};
+use flint_core::projection::mat4_inverse_f64;
 use flint_core::{components as comp, EntityId};
+use flint_ecs::FlintWorld;
 use flint_script::api::builder::kind::{Array, Entity, Map as MapKind, Num};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::ScriptCallContext;
@@ -42,7 +44,7 @@ const MAX_GRIDS: usize = 8;
 const PATH: &str = "[#{x, y, z}, ...] on the floor, the first where `from` stands and the last \
                     where `to` does; [] when either is on no floor, no way joins them, or there is \
                     no physics";
-const STEP: &str = "#{x, y, z, dir_x, dir_z, next, remaining, arrived}: where it is now, the way it \
+const STEP: &str = "#{x, y, z, dir_x, dir_z, next, remaining, arrived}: where it is now in the world, the way it \
                     went this frame (0, 0 once arrived), the index of the point it walks to, metres \
                     of path left, and whether it is at the end";
 
@@ -210,15 +212,33 @@ fn xz_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
 }
 
+/// `at`, a world point, in the frame of `id`'s parent: what its
+/// `transform.position` must say to stand there (#1778). `at` itself for an
+/// entity with no parent; `None` when the parent's frame has no inverse (a
+/// scale of 0 somewhere up the chain), so nothing can put it there.
+fn local_of(world: &FlintWorld, id: EntityId, at: [f32; 3]) -> Option<[f32; 3]> {
+    let Some(parent) = world.get_parent(id) else {
+        return Some(at);
+    };
+    let inv = mat4_inverse_f64(&world.get_frame_matrix(parent))?;
+    let [x, y, z] = at.map(f64::from);
+    // Column-major: column k is inv[k]
+    let row = |r: usize| (inv[0][r] * x + inv[1][r] * y + inv[2][r] * z + inv[3][r]) as f32;
+    Some([row(0), row(1), row(2)])
+}
+
 /// One frame of an entity's walk: `speed * dt` metres along the path from
-/// where it stands, keeping the height above the path it started at.
+/// where it stands, keeping the height above the path it started at. The
+/// path is in world space, as `find_path` makes it, so the walk is too: a
+/// child of a moved or turned parent starts from where it stands in the
+/// world, and its new place is written back in its parent's frame (#1778).
 fn walk(call: &mut Call, id: EntityId, path: rhai::Array, speed: f64) -> CallResult<Map> {
     let points = read_path(call, &path)?;
     let dt = call.ctx_ref().delta_time as f32;
-    let Some(t) = call.world()?.get_transform(id) else {
+    let Some(p) = call.world()?.get_world_position(id) else {
         return Ok(Map::new());
     };
-    let mut at = [t.position.x, t.position.y, t.position.z];
+    let mut at = [p.x, p.y, p.z];
     let mut out = Map::new();
     let mut report = |at: [f32; 3], dir: (f32, f32), next: usize, remaining: f32, arrived: bool| {
         out.insert("x".into(), Dynamic::from(at[0] as f64));
@@ -288,10 +308,16 @@ fn walk(call: &mut Call, id: EntityId, path: rhai::Array, speed: f64) -> CallRes
     } else {
         (0.0, 0.0)
     };
-    if let Some(mut comps) = call.world_mut()?.get_components_mut(id) {
-        let position =
-            toml::Value::Array(at.iter().map(|&v| toml::Value::Float(v as f64)).collect());
-        comps.set_field(comp::TRANSFORM, "position", position);
+    let world = call.world_mut()?;
+    if let Some(local) = local_of(world, id, at) {
+        if let Some(mut comps) = world.get_components_mut(id) {
+            let position = local.iter().map(|&v| toml::Value::Float(v as f64));
+            comps.set_field(
+                comp::TRANSFORM,
+                "position",
+                toml::Value::Array(position.collect()),
+            );
+        }
     }
     report(at, dir, next, remaining, arrived);
     Ok(out)
@@ -335,7 +361,7 @@ fn declare(m: &mut Module<'_>) {
 
     m.func(
         "move_along_path",
-        "Walk the entity `speed` metres a second along a path from `find_path`, keeping the height above it it started at; a new path starts again from its second point.",
+        "Walk the entity `speed` metres a second along a path from `find_path`, keeping the height above it it started at; a new path starts again from its second point. The walk is in world space, so a child of a moved or turned entity follows the path too.",
     )
     .arg("id", Entity)
     .arg("path", Array)
