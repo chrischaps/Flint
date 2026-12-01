@@ -700,6 +700,11 @@ const MISSES_REFRESH: f32 = 1.15;
 /// the frame waiting on something else (#1318).
 const LIGHT_WORK_SHARE: f32 = 0.5;
 
+/// A GPU whose timestamps say it was busy under this share of the frame
+/// isn't what holds the frames, whatever the CPU side guesses (#1414: a
+/// throttled window's 38 ms frames read GPU-bound beside 0.25 ms of GPU).
+const BUSY_GPU_SHARE: f32 = 0.5;
+
 /// The window's throughput (#1318): its frames and the mean time a frame,
 /// which, unlike one frame's time, doesn't snap to whole refreshes. When the
 /// GPU is what holds the frames back, this is the GPU's time a frame (#568
@@ -714,9 +719,11 @@ pub(crate) struct Throughput {
 
 /// Why a window reads as GPU-bound: unpaced (no `?fps=` pacer), the
 /// player's own work (its phases but the swapchain's waits) under half the
-/// frame, and under vsync the frames missing the refresh. A guess from the
-/// CPU side alone: the compositor or the browser's own main-thread work can
-/// hold frames too, so the readout prints these beside it.
+/// frame, under vsync the frames missing the refresh, and, where the GPU's
+/// timestamps can be read, the GPU busy for at least half the frame. Without
+/// timestamps it is a guess from the CPU side alone: the compositor or the
+/// browser's own main-thread work can hold frames too, so the readout prints
+/// these beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GpuBound {
     /// The mean frame's own work, ms.
@@ -728,7 +735,7 @@ pub(crate) struct GpuBound {
 
 impl GpuBound {
     /// `unpaced, player 2.10 ms, refresh 8.33 ms`: the inputs.
-    fn inputs(&self) -> String {
+    pub(crate) fn inputs(&self) -> String {
         let display = match self.refresh_ms {
             Some(r) => format!("refresh {r:.2} ms"),
             None => "no vsync".to_string(),
@@ -739,26 +746,66 @@ impl GpuBound {
 
 /// The window's throughput, and whether the GPU looks to be what holds it.
 pub(crate) fn throughput(s: &PerfSummary, c: &PerfContext) -> Option<Throughput> {
-    let ms = mean_frame_ms(s);
-    if !(ms > 0.0 && ms.is_finite()) {
-        return None;
-    }
     let work_ms: f32 = s
         .phases
         .iter()
         .filter(|p| !p.phase.is_wait())
         .map(|p| p.mean)
         .sum();
+    throughput_of(&FramesSeen {
+        ms: mean_frame_ms(s),
+        work_ms,
+        present: c.present,
+        refresh_ms: c.refresh_ms,
+        paced: c.pacing.is_some(),
+        gpu_ms: match &c.gpu {
+            GpuSource::Timed { frame_ms, .. } if *frame_ms > 0.0 => Some(*frame_ms),
+            _ => None,
+        },
+    })
+}
+
+/// What the GPU-bound guess is made from: a window's frames (the perf
+/// line) or a whole run's (`--perf-report`, #1414).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FramesSeen {
+    /// The mean time between frames, ms
+    pub ms: f32,
+    /// The mean frame's own work, every phase but the swapchain's waits, ms
+    pub work_ms: f32,
+    /// The present mode; `None` where there is no surface to ask
+    pub present: Option<wgpu::PresentMode>,
+    /// The display's refresh period, ms, when known
+    pub refresh_ms: Option<f32>,
+    /// A frame-rate pacer (`?fps=`) set the frames' rate
+    pub paced: bool,
+    /// The GPU's own time a frame, ms, where its timestamps can be read;
+    /// `None` without them (off, unsupported, or reading zero, #1316)
+    pub gpu_ms: Option<f32>,
+}
+
+/// The throughput of `f`'s frames, and whether the GPU looks to be what
+/// holds them: unpaced, light work, a display that holds nothing, and a GPU
+/// whose timestamps, where there are any, say it was busy.
+pub(crate) fn throughput_of(f: &FramesSeen) -> Option<Throughput> {
+    let (ms, work_ms) = (f.ms, f.work_ms);
+    if !(ms > 0.0 && ms.is_finite()) {
+        return None;
+    }
     // A display that waits for vblank holds frames at its refresh; one that
     // doesn't (immediate, mailbox) holds nothing
-    let vsync = c.present.is_none_or(under_vsync);
-    let display_free = match (vsync, c.refresh_ms) {
+    let vsync = f.present.is_none_or(under_vsync);
+    let display_free = match (vsync, f.refresh_ms) {
         (false, _) => Some(None),
         (true, Some(r)) if r > 0.0 && ms >= r * MISSES_REFRESH => Some(Some(r)),
         (true, _) => None,
     };
     let gpu_bound = match display_free {
-        Some(refresh_ms) if c.pacing.is_none() && work_ms < ms * LIGHT_WORK_SHARE => {
+        Some(refresh_ms)
+            if !f.paced
+                && work_ms < ms * LIGHT_WORK_SHARE
+                && f.gpu_ms.is_none_or(|g| g >= ms * BUSY_GPU_SHARE) =>
+        {
             Some(GpuBound {
                 work_ms,
                 refresh_ms,
@@ -1670,6 +1717,26 @@ mod tests {
         let mut unknown = phone();
         unknown.refresh_ms = None;
         bare(&window_of(29.4, 2.0, 0.0), &unknown);
+        // The GPU's timestamps say it idled: 0.25 ms of a 29.4 ms frame
+        // (#1414's throttled window), so something else held the frames
+        let mut idle = phone();
+        idle.gpu = GpuSource::Timed {
+            passes: Vec::new(),
+            frame_ms: 0.25,
+        };
+        bare(&window_of(29.4, 2.0, 0.0), &idle);
+    }
+
+    /// Timestamps that agree keep the flag: the GPU busy 28 of 29.4 ms
+    #[test]
+    fn a_busy_gpus_timestamps_keep_the_flag() {
+        let mut c = phone();
+        c.gpu = GpuSource::Timed {
+            passes: Vec::new(),
+            frame_ms: 28.0,
+        };
+        let t = throughput(&window_of(29.4, 2.0, 0.0), &c).unwrap();
+        assert!(t.gpu_bound.is_some(), "{t:?}");
     }
 
     /// #1091: the renderer's own count beside the page's, in the copied
