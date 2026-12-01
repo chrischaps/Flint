@@ -40,6 +40,11 @@
 //! left-out package back is refused before anything builds, naming the
 //! line: a launcher dependency taking its defaults (every package) or
 //! pinning one in `features`, or a default feature of the game's that does.
+//! Cargo unifies features across what a build links, so a crate further
+//! down the game's tree can do the same: when the plan leaves anything out,
+//! the tree is resolved as the run would build it (`build_tree.rs`, #1600)
+//! and a left-out package's feature or crate, or a left-out option, in it
+//! is refused naming the crate whose line brings it and the path there.
 //!
 //! **A game's own packages** (#1562): a package in the project's
 //! `packages/` (`tier = "game"`) that the list lets in and that has Rust
@@ -72,6 +77,8 @@ use std::process::{Command, Stdio};
 
 #[path = "build_launch.rs"]
 mod launch;
+#[path = "build_tree.rs"]
+mod tree;
 #[path = "build_web.rs"]
 pub(crate) mod web;
 
@@ -539,6 +546,32 @@ fn plan(
             project::shown(&game.manifest)
         );
     }
+    // What the game's dependency tree brings back, past its own lines
+    // (#1600): asked only when the plan leaves something out
+    let left = tree::LeftOut {
+        launchers,
+        feature_package: packages
+            .packages
+            .iter()
+            .flat_map(|p| p.features.iter().map(|f| (f.clone(), p.name.clone())))
+            .collect(),
+        crates: left_out
+            .iter()
+            .filter_map(|name| packages.get(name))
+            .flat_map(|p| {
+                p.provides
+                    .crates
+                    .iter()
+                    .map(|c| (c.clone(), p.name.clone()))
+            })
+            .collect(),
+        engine: &engine,
+    };
+    if !games.is_empty() && left.any() {
+        for game in &games {
+            tree::check(&project.root, game, &left, args.target.as_deref())?;
+        }
+    }
     if let Some(target) = game_target {
         let game_out = out_dir(&target, args);
         for game in &games {
@@ -653,7 +686,9 @@ fn metadata(root: &Path) -> Result<Value> {
 }
 
 /// One workspace package, as a game binary to build: `None` when it is no
-/// binary or depends on no launcher.
+/// binary or depends on no launcher. A library of the game's is judged in
+/// the tree of each binary that links it (`build_tree.rs`, #1600), with the
+/// path there and what comes back, and one no binary links isn't built.
 fn game_of(
     package: &Value,
     manifest: PathBuf,
@@ -664,6 +699,9 @@ fn game_of(
         .filter(|t| strs(&t["kind"]).any(|k| k == "bin"))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
+    if bins.is_empty() {
+        return Ok(None);
+    }
     let shown = project::shown(&manifest);
     let mut found = Vec::new();
     let mut features = Vec::new();
@@ -714,7 +752,7 @@ fn game_of(
         off_by_name.push((named.clone(), off, dropped));
         found.push((*krate, named));
     }
-    if found.is_empty() || bins.is_empty() {
+    if found.is_empty() {
         return Ok(None);
     }
     // The game's own default features, refused like a pin when one turns
@@ -1421,20 +1459,107 @@ mod tests {
     /// of its own at the root whose flint-player dependency adds `dep`
     /// after its path, with `extra` lines after the dependencies.
     fn game_with(name: &str, packages: &str, dep: &str, extra: &str) -> Project {
+        game_in(name, packages, dep, extra, "")
+    }
+
+    /// `game_with`, with `members` (`["game-ui"]`) in its `[workspace]`.
+    /// The engine's `[patch.crates-io]` lines and its Cargo.lock come along,
+    /// as a game's own workspace needs them (#982), so the tree resolves
+    /// offline (#1600).
+    fn game_in(name: &str, packages: &str, dep: &str, extra: &str, members: &str) -> Project {
         let project = project_with(name, Some(packages));
-        let player = engine().join("crates").join(PLAYER);
-        let player = player.to_string_lossy().replace('\\', "/");
+        let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+        let player = path(engine().join("crates").join(PLAYER));
+        let (egui, dxc) = (
+            path(engine().join("vendor/egui-winit")),
+            path(engine().join("vendor/static-dxc")),
+        );
         std::fs::write(
             project.root.join("Cargo.toml"),
             format!(
                 "[package]\nname = \"scratch-game\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-                 [workspace]\n\n[dependencies]\nflint-player = {{ path = \"{player}\"{dep} }}\n{extra}"
+                 [workspace]\n{members}\n\n[dependencies]\nflint-player = {{ path = \"{player}\"{dep} }}\n\
+                 {extra}\n[patch.crates-io]\negui-winit = {{ path = \"{egui}\" }}\n\
+                 mach-dxcompiler-rs = {{ path = \"{dxc}\" }}\n"
             ),
         )
         .unwrap();
+        std::fs::copy(engine().join("Cargo.lock"), project.root.join("Cargo.lock")).unwrap();
         std::fs::create_dir_all(project.root.join("src")).unwrap();
         std::fs::write(project.root.join("src/main.rs"), "fn main() {}\n").unwrap();
         project
+    }
+
+    /// A scratch game whose own library crate `game-ui` takes flint-player
+    /// with `ui_dep` after its path; the game's own line has no defaults.
+    fn game_with_library(name: &str, packages: &str, ui_dep: &str, ui_extra: &str) -> Project {
+        let project = game_in(
+            name,
+            packages,
+            NO_DEFAULTS,
+            "game-ui = { path = \"game-ui\" }\n",
+            "members = [\"game-ui\"]",
+        );
+        let player = engine().join("crates").join(PLAYER);
+        let player = player.to_string_lossy().replace('\\', "/");
+        let ui = project.root.join("game-ui");
+        std::fs::create_dir_all(ui.join("src")).unwrap();
+        std::fs::write(
+            ui.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"game-ui\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [dependencies]\nflint-player = {{ path = \"{player}\"{ui_dep} }}\n{ui_extra}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(ui.join("src/lib.rs"), "\n").unwrap();
+        project
+    }
+
+    /// #1600's first box: a library of the game's taking flint-player with
+    /// its defaults, in a project listing only procgen, is refused naming
+    /// the library, the path and `living`; with `default-features = false`
+    /// it plans. A library's feature turning a left-out package on is named
+    /// as that feature.
+    #[test]
+    fn a_library_in_the_games_tree_that_brings_a_package_back_is_refused() {
+        let plan_of = |p: Project| plan(&p, engine(), "test", &args());
+        let e = plan_of(game_with_library("lib_defaults", "procgen = \"*\"", "", ""));
+        let e = format!("{:#}", e.unwrap_err());
+        assert!(
+            e.contains("game-ui/Cargo.toml: `game-ui` is in `scratch-game`'s tree"),
+            "{e}"
+        );
+        assert!(
+            e.contains("(scratch-game -> game-ui -> flint-player/default"),
+            "{e}"
+        );
+        assert!(
+            e.contains("its `flint-player` dependency takes the crate's default"),
+            "{e}"
+        );
+        assert!(e.contains("`living`"), "{e}");
+        let ok = plan_of(game_with_library(
+            "lib_ok",
+            "procgen = \"*\"",
+            NO_DEFAULTS,
+            "",
+        ));
+        assert!(ok.is_ok(), "{:#}", ok.unwrap_err());
+        // A feature of the library's that the game turns on
+        let trees = "[features]\ntrees = [\"flint-player/living\"]\n";
+        let p = game_with_library("lib_feature", "procgen = \"*\"", NO_DEFAULTS, trees);
+        let root = p.root.join("Cargo.toml");
+        let text = std::fs::read_to_string(&root).unwrap().replace(
+            "game-ui = { path = \"game-ui\" }",
+            "game-ui = { path = \"game-ui\", features = [\"trees\"] }",
+        );
+        std::fs::write(&root, text).unwrap();
+        let e = format!("{:#}", plan_of(p).unwrap_err());
+        assert!(
+            e.contains("its feature `trees` turns on `flint-player/living`"),
+            "{e}"
+        );
     }
 
     fn game_plan(name: &str, packages: &str, dep: &str, extra: &str) -> Result<Plan> {
