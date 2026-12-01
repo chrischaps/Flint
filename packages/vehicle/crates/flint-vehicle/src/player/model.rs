@@ -778,8 +778,9 @@ fn other_velocity(physics: &PhysicsSystem, collider: ColliderHandle) -> V3 {
 /// The nearest touch between the vehicle's colliders and any other solid
 /// collider that isn't the ground under its wheels: its normal (pointing
 /// at the chassis) and the collider touched. From the last step's
-/// colliders, as the wheels' rays are: Rapier's narrow phase isn't lent to
-/// a package (#1649).
+/// colliders, as the wheels' rays are, by a query of its own within
+/// `CONTACT_REACH`; written before `PhysicsSystem::contacts_of` (#1649),
+/// which lists only the pairs Rapier holds an active contact for.
 fn chassis_contact(
     physics: &PhysicsSystem,
     handle: RigidBodyHandle,
