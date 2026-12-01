@@ -724,13 +724,15 @@ position = [0, 0, 0]
                 None => d.to_string(),
             })
             .collect();
+        // Each is placed at its key's line (#1397): `rian` is line 6 of
+        // STORM, `kind` line 8
         assert_eq!(
             said,
             [
-                "error[bad-enum-value] [weather] kind: \"strom\" is not a value of `kind` \
+                "error[bad-enum-value] 8:1 [weather] kind: \"strom\" is not a value of `kind` \
                  (did you mean `storm`? allowed values: clear, storm)",
-                "warning[unknown-field] [weather] rian: `weather` has no field `rian` (did you \
-                 mean `rain`?)",
+                "warning[unknown-field] 6:1 [weather] rian: `weather` has no field `rian` (did \
+                 you mean `rain`?)",
             ]
         );
 
