@@ -734,6 +734,39 @@ fn append_change_list(scene_path: &str, lines: impl FnOnce(&str, u64) -> String)
     }
 }
 
+/// The edit a drop in the scene tree asks for (#1360): the dragged entity's
+/// parent field, from the name it has now to the one it's dropped on (`""`
+/// for none). `None` when either entity is gone, or the world would refuse
+/// it (a cycle; [`FieldEdits::set`] refuses it too).
+pub(crate) fn reparent_edit(
+    world: &FlintWorld,
+    drop: crate::panels::Reparent,
+) -> Option<EditAction> {
+    use crate::edits::{field_value, ENTITY, PARENT};
+    let old_value = field_value(world, drop.child, ENTITY, PARENT)?;
+    let new_value = match drop.parent {
+        Some(p) => {
+            // Refused here when the new parent is the child or below it
+            let mut at = Some(p);
+            while let Some(a) = at {
+                if a == drop.child {
+                    return None;
+                }
+                at = world.get_parent(a);
+            }
+            toml::Value::String(world.get_name(p)?.to_string())
+        }
+        None => toml::Value::String(String::new()),
+    };
+    (old_value != new_value).then(|| EditAction {
+        entity_id: drop.child,
+        component: ENTITY.to_string(),
+        field: PARENT.to_string(),
+        old_value,
+        new_value,
+    })
+}
+
 /// `config` with the `--style` words (#328) and `--motion-hold` (#871)
 /// written over it.
 fn with_flags(
@@ -1726,7 +1759,14 @@ impl ViewerApp {
                     .default_size(220.0)
                     .resizable(true)
                     .show(ui, |ui| {
-                        scene_tree.ui(ui);
+                        // A row dropped on another is an edit of its parent
+                        // (#1360), saved and undone as any field is
+                        if let Some(drop) = scene_tree.ui(ui) {
+                            let st = state.lock().unwrap();
+                            if let Some(edit) = reparent_edit(&st.world, drop) {
+                                inspector_edits.push(edit);
+                            }
+                        }
                     });
 
                 // Right side panel: spline editor (in editor mode) or entity inspector
@@ -2074,27 +2114,39 @@ impl ViewerApp {
             return;
         }
 
-        let edits: Vec<EditAction> = self.pending_edits.drain(..).collect();
+        let pending: Vec<EditAction> = self.pending_edits.drain(..).collect();
 
+        // Only what the world took is a step: a parent it refused is none
+        let mut edits = Vec::with_capacity(pending.len());
+        let desc;
         {
             let mut st = self.state.lock().unwrap();
-            for edit in &edits {
-                self.edits.set(
+            for edit in pending {
+                if self.edits.set(
                     &mut st.world,
                     edit.entity_id,
                     &edit.component,
                     &edit.field,
                     edit.new_value.clone(),
-                );
+                ) {
+                    edits.push(edit);
+                }
             }
+            if edits.is_empty() {
+                return;
+            }
+            desc = match edits.as_slice() {
+                [one] if crate::edits::is_parent(&one.component, &one.field) => format!(
+                    "Reparent {}",
+                    st.world.get_name(one.entity_id).unwrap_or("entity")
+                ),
+                [one] => format!("Edit {}.{}", one.component, one.field),
+                _ => format!("Edit {} fields", edits.len()),
+            };
         }
+        self.refresh_tree_after(&edits);
 
         // Push undo
-        let desc = if edits.len() == 1 {
-            format!("Edit {}.{}", edits[0].component, edits[0].field)
-        } else {
-            format!("Edit {} fields", edits.len())
-        };
         self.undo_stack.push(UndoCommand {
             actions: edits,
             description: desc,
@@ -2161,13 +2213,26 @@ impl ViewerApp {
         self.transform_gizmo.clear_drag_start();
     }
 
+    /// The scene tree is rebuilt when `actions` moved an entity in the
+    /// hierarchy (#1360); a field edit leaves its rows as they are.
+    fn refresh_tree_after(&mut self, actions: &[EditAction]) {
+        if actions
+            .iter()
+            .any(|a| crate::edits::is_parent(&a.component, &a.field))
+        {
+            let st = self.state.lock().unwrap();
+            self.scene_tree.update(&st.world);
+        }
+    }
+
     /// Undo the last edit. It goes through the edit path like any other
     /// (#679), so undo after a save leaves the scene dirty and the next save
     /// writes the value it put back.
     fn undo(&mut self) {
         if let Some(cmd) = self.undo_stack.undo() {
+            // Newest action first: the reverse of how the step was made
             let mut st = self.state.lock().unwrap();
-            for action in &cmd.actions {
+            for action in cmd.actions.iter().rev() {
                 self.edits.set(
                     &mut st.world,
                     action.entity_id,
@@ -2177,6 +2242,7 @@ impl ViewerApp {
                 );
             }
             drop(st);
+            self.refresh_tree_after(&cmd.actions);
             self.refresh_dirty();
             tracing::info!(target: "viewer", "Undo: {}", cmd.description);
         }
@@ -2196,6 +2262,7 @@ impl ViewerApp {
                 );
             }
             drop(st);
+            self.refresh_tree_after(&cmd.actions);
             self.refresh_dirty();
             tracing::info!(target: "viewer", "Redo: {}", cmd.description);
         }

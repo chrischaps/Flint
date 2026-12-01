@@ -17,9 +17,9 @@ pub mod kind;
 pub mod loader;
 pub mod playback_state;
 pub mod property;
-pub mod sampler;
 pub mod sequence;
 pub mod sync;
+pub mod track;
 pub mod tween;
 
 #[cfg(feature = "player")]
@@ -27,7 +27,8 @@ pub mod player;
 
 pub use animator::{Animator, LAYER_MODES};
 pub use kind::{
-    BoneMatrices, ClipEnd, ClipKind, EachSkin, SLOT_FLIPBOOK, SLOT_NODE, SLOT_SKELETAL,
+    BoneMatrices, ClipEnd, ClipEvent, ClipKind, ClipNews, EachSkin, SLOT_FLIPBOOK, SLOT_NODE,
+    SLOT_SKELETAL,
 };
 pub use playback_state::{AnimLayer, ClipPlaybackState, LayerMode};
 pub use sequence::{
@@ -61,8 +62,9 @@ pub struct AnimationSystem {
     pub(crate) sync: AnimationSync,
     /// The registered kinds, in the order they run (by slot)
     pub(crate) kinds: Vec<Box<dyn ClipKind>>,
-    /// One-shots of the registered kinds that ended since the last drain
-    pub(crate) ends: Vec<ClipEnd>,
+    /// What playback said since the last drain: one-shots that ended and
+    /// clip events passed, of every kind (ADR 0139 section 8)
+    pub(crate) news: ClipNews,
     pub(crate) sequence_sync: SequenceSync,
 }
 
@@ -72,7 +74,7 @@ impl AnimationSystem {
             player: AnimationPlayer::new(),
             sync: AnimationSync::new(),
             kinds: Vec::new(),
-            ends: Vec::new(),
+            news: ClipNews::default(),
             sequence_sync: SequenceSync::new(),
         }
     }
@@ -84,7 +86,7 @@ impl AnimationSystem {
         for kind in &mut self.kinds {
             kind.clear();
         }
-        self.ends.clear();
+        self.news.clear();
         self.sequence_sync.clear();
     }
 
@@ -206,7 +208,7 @@ impl AnimationSystem {
             self.sequence_sync.advance(world, dt.max(0.0));
             for kind in &mut self.kinds {
                 kind.sync_from_world(world);
-                kind.advance(world, dt.max(0.0), &mut self.ends);
+                kind.advance(world, dt.max(0.0), &mut self.news);
             }
             elapsed += dt;
             if dt <= 0.0 || elapsed >= target {
@@ -214,7 +216,7 @@ impl AnimationSystem {
             }
         }
         self.sequence_sync.drain_cues();
-        self.ends.clear();
+        self.news.clear();
         self.sequence_sync
             .state(&entity_id)
             .map(|s| s.fired_count())
@@ -265,10 +267,22 @@ impl AnimationSystem {
 
     // ── Runtime queries ──
 
-    /// The one-shots of the registered kinds (a flipbook's) that ended
-    /// since the last drain: scripts' `on_animation_end(clip)`.
+    /// The one-shots that ended since the last drain, property clips' and
+    /// the registered kinds' (a flipbook's): scripts'
+    /// `on_animation_end(clip)`.
     pub fn drain_clip_ends(&mut self) -> Vec<ClipEnd> {
-        std::mem::take(&mut self.ends)
+        std::mem::take(&mut self.news.ends)
+    }
+
+    /// The clip events passed since the last drain, of every kind (a
+    /// property clip's `events`, a flipbook frame's `event`), in the order
+    /// they were passed: scripts' `on_animation_event(clip, event)` (#1656).
+    /// Entity by entity in id order (each kind keeps its playbacks in a
+    /// hash map), each entity's in the order passed.
+    pub fn drain_clip_events(&mut self) -> Vec<ClipEvent> {
+        let mut events = std::mem::take(&mut self.news.events);
+        events.sort_by_key(|e| e.entity_id);
+        events
     }
 
     /// The playback driving an entity's property clip
@@ -285,7 +299,8 @@ impl AnimationSystem {
 
     /// Advance property animations and write results back to ECS
     pub fn advance_property_and_write(&mut self, world: &mut FlintWorld, dt: f64) {
-        self.sync.advance_and_write(world, &self.player, dt);
+        self.sync
+            .advance_and_write(world, &self.player, dt, &mut self.news);
     }
 
     /// Follow the world's animators and step every registered kind `dt`
@@ -296,7 +311,7 @@ impl AnimationSystem {
         for kind in &mut self.kinds {
             flint_core::scope!("animation::kind", kind.name());
             kind.sync_from_world(world);
-            kind.advance(world, dt, &mut self.ends);
+            kind.advance(world, dt, &mut self.news);
         }
     }
 }
@@ -337,7 +352,8 @@ impl RuntimeSystem for AnimationSystem {
         {
             flint_core::scope!("animation::property");
             self.sync.sync_from_world(world, &self.player);
-            self.sync.advance_and_write(world, &self.player, dt);
+            self.sync
+                .advance_and_write(world, &self.player, dt, &mut self.news);
         }
 
         // Sequences write animator fields; run them first so the kinds see

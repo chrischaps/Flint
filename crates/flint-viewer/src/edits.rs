@@ -10,6 +10,10 @@
 //! its instance's overrides), and each one written is a line appended to the
 //! project's `.flint/viewer-edits.jsonl`, so an agent can read what the human
 //! changed without diffing the file.
+//!
+//! An entity's parent is a field too (#1360): component [`ENTITY`] (none),
+//! field [`PARENT`], its value the parent's name, `""` for a root. So a drag
+//! in the scene tree is saved, undone and redone as any field is.
 
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -23,6 +27,35 @@ pub type FieldKey = (String, String, String);
 
 /// Where the change list goes, under the project root.
 pub const EDIT_LOG: &str = ".flint/viewer-edits.jsonl";
+
+/// The "component" of a key of the entity's own table: its `parent`.
+pub const ENTITY: &str = "";
+/// The field that is the entity's parent, under [`ENTITY`].
+pub const PARENT: &str = "parent";
+
+/// Whether `(component, field)` is the entity's parent.
+pub fn is_parent(component: &str, field: &str) -> bool {
+    component == ENTITY && field == PARENT
+}
+
+/// A field's value as the world holds it now, the parent included (its
+/// name, `""` for a root). `None`: the entity hasn't the field.
+pub fn field_value(
+    world: &FlintWorld,
+    id: EntityId,
+    component: &str,
+    field: &str,
+) -> Option<toml::Value> {
+    if is_parent(component, field) {
+        world.get_name(id)?;
+        let parent = world.get_parent(id).and_then(|p| world.get_name(p));
+        return Some(toml::Value::String(parent.unwrap_or_default().to_string()));
+    }
+    world
+        .get_components(id)?
+        .get_field(component, field)
+        .cloned()
+}
 
 /// The fields edited since the file was read or last written.
 #[derive(Debug, Default)]
@@ -53,7 +86,8 @@ pub struct SavePlan {
 impl FieldEdits {
     /// Set a field in the world, remembering what it was if this is the
     /// field's first edit since the file was written. Nothing happens for an
-    /// entity the world doesn't have.
+    /// entity the world doesn't have, or for a parent the world refuses (a
+    /// cycle, a name it doesn't know); `false` then.
     pub fn set(
         &mut self,
         world: &mut FlintWorld,
@@ -61,17 +95,34 @@ impl FieldEdits {
         component: &str,
         field: &str,
         value: toml::Value,
-    ) {
+    ) -> bool {
         let Some(name) = world.get_name(id) else {
-            return;
+            return false;
         };
         let key = (name.to_string(), component.to_string(), field.to_string());
+        let current = field_value(world, id, component, field);
+        if is_parent(component, field) {
+            let set = match value.as_str() {
+                Some("") => {
+                    world.clear_parent(id);
+                    true
+                }
+                Some(parent) => world
+                    .get_id(parent)
+                    .is_some_and(|p| world.set_parent(id, p).is_ok()),
+                None => false,
+            };
+            if set {
+                self.saved.entry(key).or_insert(current);
+            }
+            return set;
+        }
         let Some(mut components) = world.get_components_mut(id) else {
-            return;
+            return false;
         };
-        let current = components.get_field(component, field).cloned();
         self.saved.entry(key).or_insert(current);
         components.set_field(component, field, value);
+        true
     }
 
     /// The fields that now differ from what the file was last given, in
@@ -118,7 +169,13 @@ impl FieldEdits {
         let mut plan = SavePlan::default();
         for change in self.changes(world) {
             let (entity, component, field) = &change.key;
-            match doc.write_entity_field(entity, component, field, change.new.as_ref()) {
+            let written = if is_parent(component, field) {
+                let parent = change.new.as_ref().and_then(|v| v.as_str());
+                doc.write_entity_parent(entity, parent.filter(|p| !p.is_empty()))
+            } else {
+                doc.write_entity_field(entity, component, field, change.new.as_ref())
+            };
+            match written {
                 Ok(home) => plan.written.push((change, home)),
                 Err(why) => plan.failed.push((change.key, why)),
             }
@@ -148,11 +205,7 @@ impl FieldEdits {
 }
 
 fn current(world: &FlintWorld, (entity, component, field): &FieldKey) -> Option<toml::Value> {
-    let id = world.get_id(entity)?;
-    world
-        .get_components(id)?
-        .get_field(component, field)
-        .cloned()
+    field_value(world, world.get_id(entity)?, component, field)
 }
 
 /// The change list's path for a scene: `.flint/viewer-edits.jsonl` under
@@ -524,6 +577,78 @@ position = [0.0, 0.0, 0.0] # by the door
             [
                 &"[prefabs.props.overrides.barrel.transform]",
                 &"position = [-2.0, 0.48, 3.0]"
+            ],
+            "{saved}"
+        );
+    }
+
+    /// #1360: entities a prefab makes, reparented in a real scene (the lid
+    /// from the crate to the cask, the tag off the crate to the top): the
+    /// save puts each parent in its instance's overrides, and the scene
+    /// read back from the saved text has them where they were put.
+    #[test]
+    fn a_prefab_entity_reparented_is_there_when_it_is_read_back() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/scenes/stylize_props.scene.toml");
+        let scene_path = path.to_string_lossy().into_owned();
+        let (registry, _, _) = crate::app::load_schemas(&scene_path, &[]).unwrap();
+        let (mut world, _) = flint_scene::load_scene(&path, &registry).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut doc = SceneDocument::from_str(&text).unwrap();
+        let id = |w: &FlintWorld, n: &str| w.get_id(n).unwrap();
+        assert_eq!(
+            world.get_parent(id(&world, "props_lid")),
+            Some(id(&world, "props_crate")),
+            "the fixture changed"
+        );
+
+        let mut edits = FieldEdits::default();
+        let (lid, tag) = (id(&world, "props_lid"), id(&world, "props_tag"));
+        assert!(edits.set(&mut world, lid, ENTITY, PARENT, "props_cask".into()));
+        assert!(edits.set(&mut world, tag, ENTITY, PARENT, "".into()));
+        // The crate under its own lid would be a loop: refused, not an edit
+        let crate_id = id(&world, "props_crate");
+        world.set_parent(lid, crate_id).unwrap();
+        assert!(!edits.set(&mut world, crate_id, ENTITY, PARENT, "props_lid".into()));
+        world.set_parent(lid, id(&world, "props_cask")).unwrap();
+
+        let plan = save(&mut edits, &world, &mut doc);
+        assert!(plan.failed.is_empty(), "{:?}", plan.failed);
+        assert_eq!(plan.written.len(), 2);
+        assert!(!edits.is_dirty(&world));
+        let saved = doc.to_string();
+        let (back, _) = flint_scene::load_scene_text(&saved, &path, &registry).unwrap();
+        assert_eq!(
+            back.get_parent(id(&back, "props_lid")),
+            Some(id(&back, "props_cask"))
+        );
+        assert_eq!(back.get_parent(id(&back, "props_tag")), None);
+        // The tag keeps its own override
+        assert_eq!(
+            back.get_components(id(&back, "props_tag"))
+                .unwrap()
+                .get_field("style_mask", "enabled")
+                .cloned(),
+            Some(false.into())
+        );
+        // Every line the file had is still there; the new ones say the parents
+        let old: Vec<&str> = text.lines().collect();
+        let new: Vec<&str> = saved.lines().collect();
+        assert!(old.iter().all(|l| new.contains(l)));
+        let added: Vec<&str> = new
+            .iter()
+            .filter(|l| !old.contains(l) && !l.is_empty())
+            .copied()
+            .collect();
+        // The tag's goes above its own style_mask table, the lid's new one
+        // at the end
+        assert_eq!(
+            added,
+            [
+                "[prefabs.props.overrides.tag]",
+                "parent = \"\"",
+                "[prefabs.props.overrides.lid]",
+                "parent = \"props_cask\"",
             ],
             "{saved}"
         );

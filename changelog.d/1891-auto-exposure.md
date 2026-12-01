@@ -1,4 +1,0 @@
-### Auto exposure: `[post_process] auto_exposure = true` adapts the light as eyes do (#1891)
-**Package.** engine
-**What changed.** A scene can meter its own light. Each frame measures its HDR picture on the GPU and the exposure adapts toward it: the middle of the frame goes to middle grey, the brightest 2% is held under clipping, and it stays between `exposure_min` and `exposure_max` (stops; defaults -4 and +4). It rises at `exposure_speed_brighten` (3 a second) and falls at `exposure_speed_darken` (5); `exposure_center_weight` (0.5) weights the middle. With it on, `exposure` is the compensation: snow wants about 3 to 5. A still, a new scene and a camera cut settle at once; captures adapt on their fixed clocks, the same every run. The Mountain example uses it.
-**What to do.** Nothing: a scene without it draws byte for byte what it did. To use it, set `auto_exposure = true` and tune `exposure` against a `--strip` across the scene's light.

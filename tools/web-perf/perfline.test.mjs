@@ -114,12 +114,38 @@ test("the renderer's own GPU count and memory are read (#1091)", () => {
     'flint perf · fixtures · t=20s',
     'webgpu/frame submit 1.0 pass 14.0 bindgroup 0.0 write 17.0 (27.4 KB) buffer 0.0',
     'gpu/frame create 0.5 (buffer 0.0 bindgroup 0.5 texture 0.0 pipeline 0.0) in 2 frames write 15.0 (4.0 KB)',
-    'gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) meshes 3.0 MB device 12.0/96.0 MB',
+    'gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) buffers 10.0 MB (geometry 7.0 storage 1.0 uniform 2.0 staging 0.0 other 0.0) meshes 3.0 MB device 12.0/96.0 MB',
   ].join(' | '));
   assert.deepEqual(p.created, { objects: 0.5, buffers: 0, bindGroups: 0.5, textures: 0, pipelines: 0, framesCreating: 2, writes: 15, writeKB: 4 });
-  assert.deepEqual(p.memory, { texturesMB: 84, sceneMB: 40, styleMB: 8, shadowMB: 16, modelMB: 20, glyphMB: 0, meshesMB: 3, deviceBuffersMB: 12, deviceTexturesMB: 96 });
+  assert.deepEqual(p.memory, {
+    texturesMB: 84, sceneMB: 40, styleMB: 8, shadowMB: 16, modelMB: 20, glyphMB: 0,
+    buffersMB: 10, geometryMB: 7, storageMB: 1, uniformMB: 2, stagingMB: 0, otherMB: 0,
+    meshesMB: 3, deviceBuffersMB: 12, deviceTexturesMB: 96,
+  });
   assert.equal(p.gpu, undefined, "'gpu mem' is not the GPU time part");
-  // The web has no device memory to say
-  const web = parsePerfLine('gpu mem textures 1.0 MB (scene 1.0 style 0.0 shadow 0.0 model 0.0 glyph 0.0) meshes 0.5 MB');
+  // The web has no device memory to say, and still its buffers (#1403)
+  const web = parsePerfLine('gpu mem textures 1.0 MB (scene 1.0 style 0.0 shadow 0.0 model 0.0 glyph 0.0) buffers 2.5 MB (geometry 2.0 storage 0.0 uniform 0.5 staging 0.0 other 0.0) meshes 0.5 MB');
   assert.equal(web.memory.deviceTexturesMB, undefined);
+  assert.equal(web.memory.buffersMB, 2.5);
+  // A line from before #1403 has no buffers
+  const old = parsePerfLine('gpu mem textures 1.0 MB (scene 1.0 style 0.0 shadow 0.0 model 0.0 glyph 0.0) meshes 0.5 MB');
+  assert.equal(old.memory.meshesMB, 0.5);
+  assert.equal(old.memory.buffersMB, undefined);
+});
+
+test('the knobs part names what the frames skipped and repeated (#1412)', () => {
+  const knobbed = parsePerfLine(
+    'scene 1920x1080 scale 1 | knobs: skipping Style edges, Bloom; repeating Scene x8, Style mask x2 | ' +
+      'frame p50 33.4 p90 33.5 p99 34.0 max 35.1 ms (300 frames/10s)',
+  );
+  assert.deepEqual(knobbed.knobs, {
+    said: 'skipping Style edges, Bloom; repeating Scene x8, Style mask x2',
+    skip: ['Style edges', 'Bloom'],
+    repeat: { Scene: 8, 'Style mask': 2 },
+  });
+  assert.equal(knobbed.frame.p50, 33.4);
+  assert.deepEqual(parsePerfLine('knobs: repeating SSAO x4').knobs, { said: 'repeating SSAO x4', skip: [], repeat: { SSAO: 4 } });
+  // A line with no knobs part has none: its frames are the game's own
+  assert.equal(parsePerfLine(LINE).knobs, undefined);
+  assert.equal(parsePerfLine(REAL).knobs, undefined);
 });

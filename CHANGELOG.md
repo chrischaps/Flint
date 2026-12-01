@@ -20,6 +20,7 @@ entries (`## 2026-11-27 · living`); `--package engine,living` prints only
 those. The months, which assembly lists here:
 
 <!-- months: written by scripts/changelog.sh assemble -->
+- [December 2026](changelog/2026-12.md)
 - [November 2026](changelog/2026-11.md)
 <!-- /months -->
 

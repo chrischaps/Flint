@@ -163,6 +163,32 @@ A clip's `texture` names the sheet its frames are cut from, found as a sprite's 
 
 A sprite that names the same sheet as its clips, as in the example above, draws exactly as before. Until #1657 a clip's `texture` was required and never read, so a clip on another sheet drew rectangles of the sprite's image.
 
+### Frame Events
+
+A frame may carry an `event`, which the entity's script hears as `on_animation_event(clip, event)` on the frame it is shown, the same callback a property clip's [events](animation.md#animation-events) reach:
+
+```toml
+[animation.walk]
+texture = "character_sheet.png"
+frame_size = [64, 64]
+frames = [
+    { col = 0, row = 3, duration_ms = 120 },
+    { col = 1, row = 3, duration_ms = 120, event = "footstep" },
+    { col = 2, row = 3, duration_ms = 120 },
+    { col = 3, row = 3, duration_ms = 120, event = "footstep" },
+]
+```
+
+```rust
+fn on_animation_event(clip, event) {
+    if event == "footstep" {
+        play_sound("step");
+    }
+}
+```
+
+An event is said once each time its frame comes round while the clip plays: twice a period for a `ping_pong` clip's middle frames, once however long the frame shows, and for a sprite that starts paused, when it starts playing. A frame skipped over by one long step still says its event.
+
 ### Loop Modes
 
 | Mode | Behavior |

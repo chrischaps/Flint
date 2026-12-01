@@ -21,6 +21,9 @@ mod made_left_out_tests;
 // A sequence cue on a flipbook's frame reaches its script (#1620)
 #[cfg(test)]
 mod flipbook_cue_tests;
+// A property clip's events and a flipbook frame's reach the script (#1656)
+#[cfg(test)]
+mod animation_event_tests;
 // The load summary and controls line a scene says when it comes up (#716)
 #[cfg(test)]
 mod capture_gate_tests;

@@ -6,7 +6,7 @@ Flint's animation system provides two tiers of animation: **property tweens** fo
 
 ## Tier 1: Property Animation
 
-Property animations are the simplest form --- animate any transform property (position, rotation, scale) or custom float field over time using keyframes. No 3D modeling tool required; clips are defined entirely in TOML.
+Property animations are the simplest form --- animate any transform property (position, rotation, scale) or any component field, in its own type, over time using keyframes. No 3D modeling tool required; clips are defined entirely in TOML.
 
 ### Animation Clips
 
@@ -42,7 +42,7 @@ event_name = "door_creak"
 |------|----------|
 | **Step** | Jumps instantly to the next keyframe value |
 | **Linear** | Linearly interpolates between keyframes |
-| **CubicSpline** | Smooth interpolation with in/out tangents (matches glTF spec) |
+| **CubicSpline** | Smooth interpolation with in/out tangents (matches glTF spec); a key without tangents is flat there, so it eases in and out |
 
 ### Track Targets
 
@@ -53,11 +53,41 @@ Each track animates a specific property:
 | `Position` | Entity position `[x, y, z]` |
 | `Rotation` | Entity rotation in euler degrees `[x, y, z]` |
 | `Scale` | Entity scale `[x, y, z]` |
-| `CustomFloat` | Any numeric component field (specify `component` and `field`) |
+| `CustomFloat` | Any numeric component field (specify `component` and `field`); keys are numbers, or `[v, 0, 0]` as older files wrote them |
+| `Field` | Any component field in its own type (specify `component`, `field` and `kind`) |
+
+A `Field` track writes the field as the type its `kind` names: `float`, `vec2`, `vec3` and `vec4` blend between keys, while `int`, `bool` and `string` step, holding each key until the next whatever the track's interpolation, since none has a value half way between two keys. So a cutout character's draw order and its attachment swaps are clips too:
+
+```toml
+# animations/grab.anim.toml: the hand comes to the front, then closes
+name = "grab"
+duration = 1.5
+
+[[tracks]]
+target = { type = "Field", component = "sprite", field = "layer", kind = "int" }
+keyframes = [{ time = 0.0, value = 1 }, { time = 0.5, value = 4 }]
+
+[[tracks]]
+target = { type = "Field", component = "sprite", field = "texture", kind = "string" }
+keyframes = [{ time = 0.0, value = "hand_open.png" }, { time = 1.0, value = "hand_fist.png" }]
+```
+
+A key whose value isn't its track's type fails the clip's load, naming the key. Property, node and skeletal clips all sample through one keyframe track in the core (`flint_animation::track`), so a quaternion slerps and a cubic key reads its tangents the same way wherever the clip came from.
 
 ### Animation Events
 
-Clips can fire game events at specific times --- useful for triggering sounds (footstep at a specific frame), spawning particles, or notifying scripts. Events fire once per loop cycle.
+A clip's `[[events]]` name moments in it --- a door's creak, a footstep, the frame to spawn a puff of dust. When a playing clip passes one, the entity's script hears `on_animation_event(clip, event)`:
+
+```rust
+// scripts/door.rhai
+fn on_animation_event(clip, event) {
+    if event == "door_creak" {
+        play_sound("creak");
+    }
+}
+```
+
+Each event is heard once a pass, on the frame the clip reaches its time: a looping clip says it once a loop (the one at `0.0` as each loop starts, one just before the seam on the frame that wraps), a one-shot says one at its very end before `on_animation_end`, a clip played backwards (negative `speed`) passes its events in reverse, and a paused clip says nothing. A step long enough to pass several events says them in the order it met them. A [flipbook](sprites-2d.md#frame-events) frame can carry an `event` too, heard through the same callback.
 
 ### Attaching an Animation
 
@@ -506,6 +536,7 @@ Animations can be controlled from [Rhai scripts](scripting.md) by writing direct
 | `clear_anim_layer(entity_id, index)` | Leave an inactive slot |
 | `play_sequence(entity_id, name)` / `stop_sequence(entity_id)` | Drive the animator from a `*.sequence.toml` |
 | `on_sequence_cue(sequence, cue)` | Callback: a sequence passed a `cue` event |
+| `on_animation_event(clip, event)` | Callback: a playing clip passed one of its `events` (or a flipbook frame's `event`) |
 
 ```rust
 // In a Rhai script:

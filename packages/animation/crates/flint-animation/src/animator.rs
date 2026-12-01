@@ -149,7 +149,6 @@ impl<'a> Animator<'a> {
                     state.time = start_time(duration, state.speed);
                     state.blend_target.clear();
                     state.blend_elapsed = 0.0;
-                    state.clear_fired_events();
                 }
             } else if self.playing && !state.playing && !state.looping {
                 // A one-shot that ended replays from its start; one stopped
@@ -157,7 +156,6 @@ impl<'a> Animator<'a> {
                 if let Some(duration) = duration_of(&state.clip_name) {
                     if has_finished(state.time, duration, state.speed) {
                         state.time = start_time(duration, state.speed);
-                        state.clear_fired_events();
                     }
                 }
             }

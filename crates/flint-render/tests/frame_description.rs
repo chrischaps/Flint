@@ -263,7 +263,8 @@ fn describe(gpu: &Gpu, renderer: &mut SceneRenderer, world: &FlintWorld) -> Fram
             .collect();
         let scopes: Vec<&str> = t.passes.iter().map(|p| p.label).collect();
         assert_eq!(timed, scopes, "described passes and GPU rows differ");
-        d.lay_gpu_times(&t);
+        let verdict = renderer.gpu_timestamps();
+        d.lay_gpu_times(&t, verdict);
     }
     d
 }
@@ -617,6 +618,8 @@ fn a_skipped_part_records_nothing_and_is_described_as_skipped() {
         Some("skip_pass names it (#1317)")
     );
     assert!(shadows.passes.is_empty(), "a skipped part drew its layers");
+    // The frame says what it was drawn with (#1412)
+    assert_eq!(d.frame.pass_knobs.as_deref(), Some("skipping shadows"));
     // Everything else ran as ever
     assert!(d.pass("Scene").unwrap().ran);
     assert!(d.pass("Composite").unwrap().ran);
@@ -645,6 +648,18 @@ fn a_repeated_part_draws_the_same_picture_and_is_described_once() {
     gpu.frame(&mut thrice, &world);
     assert_eq!(gpu.frame(&mut thrice, &world), once);
     let d = describe(&gpu, &mut thrice, &world);
+    // A knobbed frame names its knobs, a plain one has no key (#1412)
+    assert_eq!(
+        d.frame.pass_knobs.as_deref(),
+        Some("repeating Scene x3, Shadows x3, SSAO x3, Bloom x3, Composite x3")
+    );
+    assert!(d_once.frame.pass_knobs.is_none());
+    let plain_json = serde_json::to_value(&d_once).unwrap();
+    assert!(
+        plain_json["frame"].get("pass_knobs").is_none(),
+        "{}",
+        plain_json["frame"]
+    );
     let names = |d: &FrameDescription| -> Vec<String> {
         d.all_passes().into_iter().map(|p| p.name.clone()).collect()
     };

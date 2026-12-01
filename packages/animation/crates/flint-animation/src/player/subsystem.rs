@@ -124,6 +124,26 @@ impl Animation {
         }
         self.system.update(ctx.world, ctx.clock.delta_time).ok();
 
+        // A clip event passed, of any kind: `on_animation_event(clip,
+        // event)`, before the ends, as a one-shot passes its last event
+        // and then ends (#1656)
+        let events: Vec<(EntityId, String, String)> = self
+            .system
+            .drain_clip_events()
+            .into_iter()
+            .map(|e| (e.entity_id, e.clip_name, e.event))
+            .collect();
+        if !events.is_empty() {
+            for (entity, clip, event) in &events {
+                // `RUST_LOG=script=debug` lists them, as it does cues (#716)
+                tracing::debug!(
+                    target: "script",
+                    "[animation] {entity:?} '{clip}' event '{event}'"
+                );
+            }
+            ctx.script.call_animation_events(ctx.world, &events);
+        }
+
         // A one-shot's end, of any kind: `on_animation_end(clip)`
         let ends: Vec<(EntityId, String)> = self
             .system

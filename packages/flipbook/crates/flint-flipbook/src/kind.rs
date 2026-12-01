@@ -30,10 +30,15 @@
 //!   palette) holds until a clip with a sheet starts. The sheets are the
 //!   kind's [`textures`](ClipKind::textures), which the animation package
 //!   loads with the scene's.
+//! - **A frame's `event` is said when the frame is shown while playing**
+//!   (#1656): each time the period reaches it (twice a period for a
+//!   ping-pong's middle frame), once however long it shows, and for a sprite
+//!   that starts paused, when it starts playing. A step that passes several
+//!   frames says each one's.
 
 use crate::clip::{LoopMode, SpriteAnimClip};
 use flint_animation::animator::{self, Animator};
-use flint_animation::{ClipEnd, ClipKind, ClipPlaybackState};
+use flint_animation::{ClipKind, ClipNews, ClipPlaybackState};
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -86,6 +91,11 @@ impl Book {
         self.clip.frames[self.order[step]].duration_ms as f32
     }
 
+    /// The event the frame at `step` says when shown, if any.
+    fn event(&self, step: usize) -> Option<&str> {
+        self.clip.frames[self.order[step]].event.as_deref()
+    }
+
     /// The step a time into the period falls in, and the ms into it.
     fn step_at(&self, time: f64) -> (usize, f32) {
         let ms = time * 1000.0;
@@ -130,6 +140,20 @@ struct Playing {
     /// A crossfade was cut this frame: the animator's `blend_target` is
     /// retired, or it would ask again
     cut: bool,
+    /// The step's event has been said (or the step has none to say): it is
+    /// said once, the first frame the step is shown while playing
+    heard: bool,
+}
+
+impl Playing {
+    /// Say the event of the step it stands on, unless it was said already.
+    fn hear(&mut self, entity: EntityId, book: &Book, news: &mut ClipNews) {
+        if !std::mem::replace(&mut self.heard, true) {
+            if let Some(event) = book.event(self.step) {
+                news.passed(entity, &self.state.clip_name, event);
+            }
+        }
+    }
 }
 
 /// The flipbook clip kind: every `.sprite.toml` clip the scene can see, and
@@ -256,6 +280,7 @@ impl ClipKind for FlipbookKind {
                                 time_set: time,
                                 shown: None,
                                 cut,
+                                heard: false,
                             },
                         );
                     }
@@ -264,7 +289,7 @@ impl ClipKind for FlipbookKind {
         }
     }
 
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, ends: &mut Vec<ClipEnd>) {
+    fn advance(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews) {
         let dt_ms = (dt * 1000.0) as f32;
         for (&entity, p) in &mut self.playing {
             let Some(book) = self.books.get(&p.state.clip_name) else {
@@ -281,8 +306,11 @@ impl ClipKind for FlipbookKind {
                 .is_some_and(|(c, _)| *c != p.state.clip_name);
             if p.state.time != p.time_set || clip_moved {
                 (p.step, p.elapsed_ms) = book.step_at(p.state.time);
+                p.heard = false;
             }
             if p.state.playing {
+                // The frame it stands on, first shown playing now
+                p.hear(entity, book, news);
                 let end = book.order.len() - 1;
                 p.elapsed_ms += dt_ms * p.state.speed as f32;
                 // Forward, as `advance_frame` stepped
@@ -290,28 +318,26 @@ impl ClipKind for FlipbookKind {
                     if p.step == end && !p.state.looping {
                         p.elapsed_ms = book.duration_ms(p.step);
                         p.state.finish_at(book.period());
-                        ends.push(ClipEnd {
-                            entity_id: entity,
-                            clip_name: p.state.clip_name.clone(),
-                        });
+                        news.ended(entity, &p.state.clip_name);
                         break;
                     }
                     p.elapsed_ms -= book.duration_ms(p.step);
                     p.step = if p.step == end { 0 } else { p.step + 1 };
+                    p.heard = false;
+                    p.hear(entity, book, news);
                 }
                 // Backward, for a negative speed
                 while p.state.playing && p.elapsed_ms < 0.0 {
                     if p.step == 0 && !p.state.looping {
                         p.elapsed_ms = 0.0;
                         p.state.finish_at(0.0);
-                        ends.push(ClipEnd {
-                            entity_id: entity,
-                            clip_name: p.state.clip_name.clone(),
-                        });
+                        news.ended(entity, &p.state.clip_name);
                         break;
                     }
                     p.step = if p.step == 0 { end } else { p.step - 1 };
                     p.elapsed_ms += book.duration_ms(p.step);
+                    p.heard = false;
+                    p.hear(entity, book, news);
                 }
                 if p.state.playing {
                     p.state.time = book.time_of(p.step, p.elapsed_ms);

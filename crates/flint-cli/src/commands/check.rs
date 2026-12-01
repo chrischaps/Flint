@@ -12,8 +12,10 @@
 //!
 //! It exits 1 when there is an error and 0 otherwise; a warning does not
 //! fail it. `--strict` (as for `flint validate`) makes a field no schema
-//! declares an error.
+//! declares an error. `--load-report` times the check's own passes
+//! (`crate::check::timing`, #1402).
 
+use crate::check::timing::{self, Pass};
 use crate::check::{self, Checks, Subject};
 use anyhow::{bail, Result};
 use flint_core::diagnostic::codes;
@@ -36,6 +38,14 @@ pub struct CheckArgs {
     #[arg(long)]
     pub strict: bool,
 
+    /// Time the check's own passes (#1402): the project walk, schemas,
+    /// each scene's parse, build, assets, styles, tables and constraints,
+    /// the references and the scripts. Prints a table of each pass's ms,
+    /// share and count and the five slowest scenes and scripts; `--json`
+    /// carries it as `load`. For a scene's load, `flint render --load-report`
+    #[arg(long)]
+    pub load_report: bool,
+
     /// A game's own script functions, for the script check
     #[command(flatten)]
     pub script: check::scripts::ScriptApiArgs,
@@ -52,7 +62,20 @@ fn from_here(path: &std::path::Path) -> PathBuf {
 
 /// The report for `args`, without printing it or exiting.
 pub fn report(args: &CheckArgs) -> Result<check::Report> {
+    if args.load_report {
+        timing::begin(flint_core::project::shown(&args.path));
+    }
+    let report = checked(args);
+    let times = timing::finish();
+    let mut report = report?;
+    report.times = times;
+    Ok(report)
+}
+
+/// [`report`], timed or not.
+fn checked(args: &CheckArgs) -> Result<check::Report> {
     let path = &args.path;
+    let project = timing::span(Pass::Project);
     let mut subject = if path.is_dir() {
         Subject::project(path, super::bundle::project_files(path)?, &args.schemas)
     } else if path.is_file() {
@@ -64,8 +87,10 @@ pub fn report(args: &CheckArgs) -> Result<check::Report> {
         );
     };
     subject.strict = args.strict;
-    subject.script_api = Some(args.script.api()?);
+    subject.script_api = Some(timing::timed(Pass::Scripts, || args.script.api())?);
+    drop(project);
     let mut report = check::run(&subject, Checks::ALL);
+    let _project = timing::span(Pass::Project);
     // A package the project lists that this flint was built without
     // (#1335): what checks here won't run
     let at = if path.is_dir() {

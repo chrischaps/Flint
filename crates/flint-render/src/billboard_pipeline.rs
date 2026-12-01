@@ -3,7 +3,7 @@
 //! Renders camera-facing quads for Doom-style sprite entities.
 //! Uses a dedicated pipeline separate from PBR to keep things clean.
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 
@@ -37,8 +37,8 @@ pub struct SpriteInstance {
 /// A billboard draw call with pre-built GPU resources
 #[allow(dead_code)]
 pub struct BillboardDrawCall {
-    pub billboard_buffer: wgpu::Buffer,
-    pub sprite_buffer: wgpu::Buffer,
+    pub billboard_buffer: CountedBuffer,
+    pub sprite_buffer: CountedBuffer,
     pub billboard_bind_group: wgpu::BindGroup,
     pub texture_bind_group: wgpu::BindGroup,
     /// A world box the quad lies in whichever way the camera turns it
@@ -66,7 +66,7 @@ pub struct BillboardPipeline {
     pub billboard_bind_group_layout: wgpu::BindGroupLayout,
     pub texture_bind_group_layout: wgpu::BindGroupLayout,
     /// Shared index buffer for unit quad (6 indices: 2 triangles)
-    pub quad_index_buffer: wgpu::Buffer,
+    pub quad_index_buffer: CountedBuffer,
 }
 
 impl BillboardPipeline {

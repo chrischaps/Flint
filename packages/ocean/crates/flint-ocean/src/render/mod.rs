@@ -36,7 +36,7 @@ use flint_ecs::FlintWorld;
 use flint_geometry::water_body::{WaterBodyLook, WaterBodyMesh};
 use flint_render::feature::*;
 use flint_render::frame_replay::OceanTintState;
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::render_mode::RenderMode;
 use pipeline::{ContactHullGpu, OceanPipeline, OceanUniformsGpu, MAX_CONTACTS};
 use std::sync::{Arc, Mutex};
@@ -63,13 +63,13 @@ pub struct OceanFeature {
     /// The pipelines at the scene's sample count; `None` when the shader
     /// failed on this device (no ocean rather than a crashed renderer).
     pipeline: Option<Arc<OceanPipeline>>,
-    uniform_buffer: Option<wgpu::Buffer>,
+    uniform_buffer: Option<CountedBuffer>,
     uniform_bind_group: Option<wgpu::BindGroup>,
-    transform_buffer: Option<wgpu::Buffer>,
+    transform_buffer: Option<CountedBuffer>,
     transform_bind_group: Option<wgpu::BindGroup>,
     /// The sea's own body block (group 1, binding 1): its colours, full
     /// waves, no flow (ADR 0094).
-    sea_body_buffer: Option<wgpu::Buffer>,
+    sea_body_buffer: Option<CountedBuffer>,
     /// Water bodies a game set at run time, by its id (ADR 0094).
     bodies: std::collections::BTreeMap<String, GpuWaterBody>,
     /// Water bodies from `water_body` components, by entity name, with the

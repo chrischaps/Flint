@@ -305,6 +305,9 @@ fn scene_dir_of(script: &Path) -> PathBuf {
 pub struct Checked {
     /// Every file read, scripts and the modules they import, in order.
     pub files: Vec<PathBuf>,
+    /// Each of `files`' read, compile and check, in ms, in the same order
+    /// (`flint check --load-report`'s slowest scripts, #1402).
+    pub ms: Vec<f64>,
     /// Each file's problems in line order, the files in the order read.
     pub diagnostics: Vec<Diagnostic>,
     /// Each file's modules of the API its calls name (#1334): what `flint
@@ -343,7 +346,9 @@ impl Checker {
             if !seen.insert(normal(&file.path)) {
                 continue;
             }
+            let began = web_time::Instant::now();
             queue.extend(run.file(&file));
+            run.out.ms.push(began.elapsed().as_secs_f64() * 1000.0);
         }
         run.out
     }

@@ -55,6 +55,21 @@ name. This fails on each way the source can name one:
      veil or albedo pixel means is written once, and the core's meshes speak
      the same contract. A listed piece that is gone fails too.
 
+  7. in the kernel, a built-in style (Phase 4b's gate, #1917, epic #1909,
+     ADR 0143): every style a package gives a table (its manifest's
+     `[provides] fields` under `post_process.styles.`), the per-entity
+     component of a package with styles and every look a package keeps
+     (`packages/<p>/styles/*.look.toml`), read off the packages. In
+     flint-render, such a name as a word of any name outside test code, as
+     rule 4 reads a package's (a name rule 4 already reads as a package's
+     is its); STYLE_WORDS excuses what stays, by file and identifier, with
+     why (`matrix`, a camera's; `palette`, the kernel's palettes). In every
+     kernel crate, a string literal that is one, outside test code, as rule
+     3 reads a package's name (the `"style"` EXCEPTIONS). And no list of
+     styles stays in the kernel: `register_styles!` lists the frame's two
+     views (FRAME_VIEWS) and nothing else, and no kernel crate compiles in a
+     look (`include_str!` of a `.look.toml`).
+
 Comments are not read, nor are string literals for (2) and (4). A word
 inside a longer string (`"[procgen] ..."`) is not (3): only a literal that
 is the name. The kernel's own name, `engine`, is its own.
@@ -86,10 +101,22 @@ def kernel_crates():
     return {name: f"crates/{name}/src" for name in listed}
 
 
-# (crate, "feature" | "crate" | "string", name): why it is still there.
-# A "string" exception may name a file, (crate, "string", name, file):
-# only that file's literal is excused.
+# (crate, "feature" | "crate" | "string" | "style", name): why it is still
+# there. A "string" or "style" exception may name a file, (crate, "string",
+# name, file): only that file's literal is excused.
 EXCEPTIONS = {
+    # Rule 7 (#1917): a kernel string that is a built-in style's name but
+    # not the style. `palette` is the palette-style package's style and the
+    # kernel's palettes' word (ADR 0143 decision 1: they stay the frame's)
+    ("flint-core", "style", "palette", "crates/flint-core/src/project/assets.rs"): "the "
+    "palettes asset kind's noun (`AssetKind::Palettes`, `.palette.toml` files under "
+    "`palettes/`): the kernel's palettes, which the ascii and palette-style packages read",
+    ("flint-render", "style", "palette", "crates/flint-render/src/style_swatch.rs"): "the "
+    "test-support toy's `palette` option and colour mode (#1982: ASCII's settings, over the "
+    "kernel's `palette_choices`), a style the kernel's tests draw with, not the palette style",
+    ("flint-cli", "style", "palette", "crates/flint-cli/src/commands/render_retired.rs"): "the "
+    "retired `--ascii-palette` flag's row (#1144): ASCII's colour mode `palette`, not the "
+    "palette style, in a table kept as its message is (ADR 0143 decision 4)",
     # The contour package (#1916, ADR 0143): a kernel string that is the
     # word, not the package (pencil's own `contour` key left with it, #1980)
     ("flint-cli", "string", "contour", "crates/flint-cli/src/commands/render_retired.rs"): "the "
@@ -282,8 +309,6 @@ RENDERER_WORDS = {
         {"OceanTintState", "ocean_tint"}, _LEGACY,
     ),
     ("crates/flint-render/src/frame_replay.rs", "particles"): ({"particles"}, _LEGACY),
-    # The invert package (#1915, ADR 0143 decision 2): the word is the
-    # frame's too, for two things that are not the style
     # The ascii package (#1982, ADR 0143 decision 2): the character range a
     # TTF atlas takes, the printable ASCII, is the glyph atlas's (ASCII's and
     # the sprite package's text's), not the style
@@ -295,6 +320,8 @@ RENDERER_WORDS = {
         {"printable_ascii"},
         "the printable ASCII range a TTF glyph atlas takes (#935), not the ASCII style",
     ),
+    # The invert package (#1915, ADR 0143 decision 2): the word is the
+    # frame's too, for two things that are not the style
     ("crates/flint-render/src/glyph_atlas/mod.rs", "invert"): (
         {"invert"},
         "a grid image's coverage read inverted (`invert: bool`, dark glyphs on a light "
@@ -506,7 +533,9 @@ def words(ident):
 
 def package_in(ident, forms, seen={}):
     """The package whose name is a word (or run of words) of `ident`.
-    Memoised: an identifier is met thousands of times."""
+    Memoised, by forms (rule 4's packages, rule 7's styles): an identifier
+    is met thousands of times."""
+    seen = seen.setdefault(id(forms), {})
     if ident not in seen:
         w = words(ident)
         seen[ident] = next(
@@ -538,16 +567,17 @@ RUST_WORDS = {
 }
 
 
-def renderer_words(forms):
+def renderer_words(forms, skip=None):
     """{(file, package): {identifier: [file:line]}} over flint-render: its
     `src/` files' and folders' names, its Rust outside test code and its
-    WGSL (comments not read, nor strings), and its Cargo features."""
+    WGSL (comments not read, nor strings), and its Cargo features. An
+    identifier `skip` says is another rule's is passed over."""
     root = REPO / "crates" / RENDERER
     src = root / "src"
     found = {}
 
     def note(file, at_line, ident):
-        if ident in RUST_WORDS:
+        if ident in RUST_WORDS or (skip and skip(ident)):
             return
         name = package_in(ident, forms)
         if name:
@@ -722,12 +752,212 @@ def feature_shader_failures():
     return failures
 
 
+# --- rule 7: the kernel names no built-in style -----------------------------
+
+# The style frame's own styles (ADR 0143 decision 4, #1982): the two views
+# `register_styles!` lists. Every other built-in is a package's, registered
+# on the Package API (decision 5).
+FRAME_VIEWS = {"mask_view", "edges_view"}
+STYLE_MODULES = "crates/flint-render/src/stylize/mod.rs"
+STYLE_TABLE = "post_process.styles."
+LOOK_INCLUDE = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]*\.look\.toml)"')
+STYLE_STRING = re.compile(r'(?<![\w#])"([a-z][a-z0-9_-]*)"')
+
+
+def built_in_styles():
+    """{name: [(package, what)]}: each style a package's manifest gives a
+    table (`[provides] fields` under `post_process.styles.`), the components
+    of a package that has styles (each its per-entity one) and each look a
+    package keeps (`packages/<p>/styles/*.look.toml`). Read off the
+    packages, so a new family is held with no edit here."""
+    out = {}
+    for file in sorted((REPO / "packages").glob("*/package.toml")):
+        with open(file, "rb") as f:
+            table = tomllib.load(f)
+        package = table["package"]["name"]
+        provides = table.get("provides", {})
+        styles = [
+            x.removeprefix(STYLE_TABLE)
+            for x in provides.get("fields", [])
+            if x.startswith(STYLE_TABLE) and "*" not in x and "." not in x.removeprefix(STYLE_TABLE)
+        ]
+        for name in styles:
+            out.setdefault(name, []).append((package, "style"))
+        if styles:
+            for name in provides.get("components", []):
+                out.setdefault(name, []).append((package, "style component"))
+        for look in sorted((file.parent / "styles").glob("*.look.toml")):
+            out.setdefault(look.name.removesuffix(".look.toml"), []).append((package, "look"))
+    return out
+
+
+def home(owners):
+    """The package a name's code goes to: its style's, else the first."""
+    return next((p for p, what in owners if what == "style"), owners[0][0])
+
+
+def whose(owners):
+    """`the `reality` package's style and the `ascii` package's look`."""
+    return " and ".join(f"the `{p}` package's {what}" for p, what in owners)
+
+
+# (file, style): (the identifiers excused there, why), as RENDERER_WORDS.
+_MATRIX = (
+    "a 4x4 matrix (a camera's, a model's, a light's, a bone's): linear algebra's word "
+    "for what the renderer multiplies, not the `matrix` style (the reality package's) "
+    "or look (the ascii package's)"
+)
+_PALETTE = (
+    "the kernel's palettes (`palette.rs`, `palette.wgsl`, the prelude's `PALETTE`: the "
+    "colour lists the ascii and palette-style packages and the toy read, ADR 0143 "
+    "decision 1), not the `palette` style, which is the palette-style package's"
+)
+STYLE_WORDS = {
+    **{
+        (f"crates/flint-render/src/{file}", "matrix"): (set(idents), _MATRIX)
+        for file, idents in {
+            "camera.rs": [
+                "inverse_projection_matrix", "inverse_view_projection_matrix",
+                "orthographic_matrix", "perspective_matrix", "projection_matrix",
+                "view_matrix", "view_projection_matrix",
+            ],
+            "feature.rs": ["held_matrix", "matrix"],
+            "frame_replay.rs": ["BoneMatrix", "HeldMatrix", "matrix"],
+            "motion_hold.rs": ["HeldMatrix", "matrix"],
+            "postprocess.rs": [
+                "inverse_projection_matrix", "inverse_view_projection_matrix", "projection_matrix",
+            ],
+            "scene_renderer/extract.rs": ["model_matrix"],
+            "scene_renderer/features.rs": ["matrix"],
+            "scene_renderer/frame.rs": ["identity_matrix", "view_projection_matrix"],
+            "scene_renderer/helpers.rs": ["identity_matrix"],
+            "scene_renderer/kept_draws.rs": ["matrix"],
+            "scene_renderer/lights.rs": ["get_world_matrix", "matrix"],
+            "scene_renderer/mod.rs": ["get_world_matrix", "matrix", "model_matrix", "to_matrix"],
+            "scene_renderer/render_passes.rs": ["identity_matrix", "inverse_view_projection_matrix"],
+            "scene_renderer/sky.rs": ["identity_matrix", "projection_matrix", "view_matrix"],
+            "scene_renderer/style_mask.rs": ["view_projection_matrix"],
+            "scene_renderer/style_stages.rs": [
+                "inverse_view_projection_matrix", "view_projection_matrix",
+            ],
+            "shadow.rs": ["compute_light_matrix", "light_matrix"],
+            "style_mask.rs": ["get_world_matrix", "matrix", "to_matrix"],
+        }.items()
+    },
+    **{
+        (f"crates/flint-render/src/{file}", "palette"): (set(idents), _PALETTE)
+        for file, idents in {
+            "frame_replay.rs": ["PaletteEntry", "PaletteKind"],
+            "lib.rs": ["palette"],
+            "palette.rs": [
+                "PALETTE_SUFFIX", "PALETTE_WGSL", "Palette", "PaletteCache", "PaletteError",
+                "PaletteFile", "PaletteMatch", "palette", "palette_choices",
+            ],
+            "palette.wgsl": ["palette", "palette_ink", "palette_ink_lab"],
+            "style_swatch.rs": ["palette", "palette_choices"],
+            "stylize/prelude.rs": ["PALETTE", "PALETTE_WGSL", "palette"],
+        }.items()
+    },
+}
+
+
+def style_word_failures(styles, package_names):
+    """Rule 7 in flint-render: a built-in style's, look's or style
+    component's name as a word of a name outside test code, past what rule
+    4 reads as a package's, and every STYLE_WORDS excuse that matches
+    nothing."""
+    forms = {tuple(name.split("_")): name for name in styles}
+    packages = package_words(package_names)
+    found = renderer_words(forms, skip=lambda ident: package_in(ident, packages))
+    failures = []
+    for (shown, name), idents in sorted(found.items()):
+        excused, _why = STYLE_WORDS.get((shown, name), (set(), ""))
+        named = {i: at for i, at in idents.items() if i not in excused}
+        if named:
+            places = [
+                f"`{i}` at {', '.join(a.removesuffix(':0') for a in at[:3])}"
+                for i, at in named.items()
+            ]
+            failures.append(
+                f"{shown} names `{name}`, {whose(styles[name])}, in {RENDERER} (#1917): "
+                + "; ".join(places[:5])
+                + (f" and {len(places) - 5} more" if len(places) > 5 else "")
+                + ". A built-in style is its family's package's, registered on the Package "
+                f"API (ADR 0143): move it to packages/{home(styles[name])}/, or, if the word "
+                f"isn't the style, rename it or add it to STYLE_WORDS with why"
+            )
+    for (shown, name), (excused, why) in STYLE_WORDS.items():
+        gone = sorted(i for i in excused if i not in found.get((shown, name), {}))
+        if gone:
+            failures.append(
+                f"STYLE_WORDS excuses {', '.join(f'`{i}`' for i in gone)} in {shown} "
+                f"({why}), which matches nothing now: take it out of "
+                f"scripts/package-names-check.py"
+            )
+    return failures, sum(len(excused) for excused, _ in STYLE_WORDS.values())
+
+
+def style_list_failures(kernel):
+    """Rule 7's list: `register_styles!` names the frame's views alone, and
+    no kernel crate compiles in a look."""
+    failures = []
+    file = REPO / STYLE_MODULES
+    if not file.is_file():
+        return [
+            f"{STYLE_MODULES}, where `register_styles!` lists the frame's views, is gone: "
+            f"name the file it moved to in scripts/package-names-check.py"
+        ]
+    bare = blanked(file, keep_strings=False)
+    calls = list(re.finditer(r"\bregister_styles!\s*\(([^)]*)\)", bare))
+    if len(calls) != 1:
+        failures.append(
+            f"{STYLE_MODULES} calls `register_styles!` {len(calls)} times; the kernel's "
+            f"styles are one list, the frame's views ({', '.join(sorted(FRAME_VIEWS))})"
+        )
+    else:
+        listed = set(IDENT.findall(calls[0].group(1)))
+        line = bare.count("\n", 0, calls[0].start()) + 1
+        for name in sorted(listed - FRAME_VIEWS):
+            failures.append(
+                f"{STYLE_MODULES}:{line} registers `{name}` as a built-in style (#1917): the "
+                f"kernel's styles are the frame's views ({', '.join(sorted(FRAME_VIEWS))}); a "
+                f"style is its package's, registered with `Registry::style` (ADR 0143 decision 5)"
+            )
+        for name in sorted(FRAME_VIEWS - listed):
+            failures.append(
+                f"{STYLE_MODULES}:{line} no longer registers `{name}`, a view of the style "
+                f"frame's: take it out of FRAME_VIEWS in scripts/package-names-check.py if "
+                f"it went on purpose"
+            )
+    for launcher, src in kernel.items():
+        src = REPO / src
+        if not src.is_dir():
+            continue
+        tests = test_files(src)
+        for path in sorted(src.rglob("*.rs")):
+            if path.resolve() in tests:
+                continue
+            kept = blanked(path, keep_strings=True)
+            regions = test_regions(blanked(path, keep_strings=False))
+            for m in LOOK_INCLUDE.finditer(kept):
+                if any(a <= m.start() < b for a, b in regions):
+                    continue
+                shown = path.relative_to(REPO).as_posix()
+                failures.append(
+                    f"{shown}:{kept.count(chr(10), 0, m.start()) + 1} compiles in a look, "
+                    f"`{m.group(1)}` (#1917): the kernel compiles in none; a look is its "
+                    f"family's package's (`packages/<p>/styles/`, `Registry::look`)"
+                )
+    return failures
+
+
 # --- the check -------------------------------------------------------------
 
 
 def main():
     features, crates, names = manifests()
     kernel = kernel_crates()
+    styles = built_in_styles()
     found = {}  # (crate, kind, name[, file]) -> [file:line]
     failures = []
     for launcher, src in kernel.items():
@@ -767,11 +997,32 @@ def main():
                 if key not in EXCEPTIONS:
                     key = (launcher, "string", m.group(1))
                 found.setdefault(key, []).append(f"{shown}:{line(m.start())}")
+            # Rule 7: a built-in style's name that isn't a package's (those
+            # are the string rule's above)
+            for m in STYLE_STRING.finditer(code):
+                name = m.group(1)
+                if name not in styles or name in names:
+                    continue
+                if any(a <= m.start() < b for a, b in regions):
+                    continue
+                key = (launcher, "style", name, shown)
+                if key not in EXCEPTIONS:
+                    key = (launcher, "style", name)
+                found.setdefault(key, []).append(f"{shown}:{line(m.start())}")
 
     for key, places in sorted(found.items()):
         if key in EXCEPTIONS:
             continue
         launcher, kind, name = key[:3]
+        if kind == "style":
+            failures.append(
+                f'{kernel[launcher]} names the built-in style "{name}", {whose(styles[name])} '
+                f"(#1917): the string at " + ", ".join(places[:5])
+                + (f" and {len(places) - 5} more" if len(places) > 5 else "")
+                + ". The kernel names a style through the registry (`StyleRegistry::find`), "
+                "never by name; if the word isn't the style, add it to EXCEPTIONS with why"
+            )
+            continue
         package = {"feature": features, "crate": crates}.get(kind, {}).get(name, name)
         what = {
             "feature": f'`feature = "{name}"`',
@@ -794,6 +1045,9 @@ def main():
     failures += renderer
     failures += style_pass_failures()
     failures += feature_shader_failures()
+    style_words, style_held = style_word_failures(styles, names)
+    failures += style_words
+    failures += style_list_failures(kernel)
     if failures:
         for f in failures:
             print(f"package-names-check: {f}", file=sys.stderr)
@@ -811,7 +1065,10 @@ def main():
         f"{held} exceptions, each with its reason); {RENDERER} names no feature "
         f"({renderer_held} words excused, each by its file and reason), and its "
         f"{len(STYLE_PASSES)} style pass files read only the answers; the "
-        f"{len(feature_shaders())} render feature shaders name no part of the style frame"
+        f"{len(feature_shaders())} render feature shaders name no part of the style frame; "
+        f"the kernel names none of the {len(styles)} built-in styles, looks and style "
+        f"components ({style_held} words excused in {RENDERER}, each by its file and reason) "
+        f"and registers only {' and '.join(sorted(FRAME_VIEWS))}"
     )
     return 0
 

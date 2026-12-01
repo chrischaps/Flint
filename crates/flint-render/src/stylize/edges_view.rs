@@ -18,7 +18,7 @@
 //! `needs: &[StyleNeed::Edges]`, and [`StyleFrame::edges_bind`] for the
 //! bind group.
 
-use crate::gpu_counts::CountedQueue;
+use crate::gpu_counts::{CountedBuffer, CountedQueue};
 use super::kit;
 use super::{
     StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleNeed, StyleParam,
@@ -76,7 +76,7 @@ struct EdgesViewUniforms {
 
 struct EdgesView {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     edges_bgl: wgpu::BindGroupLayout,

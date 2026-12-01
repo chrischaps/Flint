@@ -13,7 +13,7 @@
 //! it nowhere.
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::CountedQueue;
+use flint_render::gpu_counts::{CountedBuffer, CountedQueue};
 use flint_render::stylize::kit::{self, Wgsl};
 use flint_render::stylize::prelude::{self, Piece};
 use flint_render::stylize::{
@@ -75,7 +75,7 @@ struct InvertUniforms {
 
 struct Invert {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
 }

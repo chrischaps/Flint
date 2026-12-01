@@ -45,7 +45,7 @@ fn load_clip_from_str(content: &str, path: &Path) -> Result<AnimationClip> {
 
     // Validate: each track should have at least one keyframe
     for (i, track) in clip.tracks.iter().enumerate() {
-        if track.keyframes.is_empty() {
+        if track.key_count() == 0 {
             return Err(FlintError::AnimationError(format!(
                 "Clip '{}' track {} has no keyframes",
                 clip.name, i
@@ -85,7 +85,7 @@ value = [1.0, 1.0, 1.0]
         assert_eq!(clip.name, "test");
         assert_eq!(clip.duration, 1.0);
         assert_eq!(clip.tracks.len(), 1);
-        assert_eq!(clip.tracks[0].keyframes.len(), 2);
+        assert_eq!(clip.tracks[0].key_count(), 2);
     }
 
     #[test]

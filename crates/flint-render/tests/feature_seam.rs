@@ -16,13 +16,13 @@ use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
 use flint_render::feature::*;
 use flint_render::frame_capture::FrameDescription;
+use flint_render::gpu_counts::CountedDevice;
 use flint_render::view_composer::{ComposeCx, LayOutCx, View, ViewComposer, ViewSceneCx};
 use flint_render::{
     Camera, DebugMode, FrameHost, FrameInputs, QualitySettings, RendererConfig, SceneRenderer,
     TrustedShader,
 };
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// The kernel's styles and ASCII, the per-entity style these tests draw
 /// the mask with, the ascii package's since #1982, as a host that lists
@@ -380,12 +380,12 @@ impl RenderFeature for Toy {
             self.uniform = Some((buffer, bind));
             for (centre, half) in [([0.0, 2.0, 0.0], 1.2), ([2.5, 3.0, 2.5], 1.0)] {
                 let (vertices, indices) = square_at(centre, half);
-                let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let vertex = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                     label: Some("Toy vertices"),
                     contents: bytemuck::cast_slice(&vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let index = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                     label: Some("Toy indices"),
                     contents: bytemuck::cast_slice(&indices),
                     usage: wgpu::BufferUsages::INDEX,

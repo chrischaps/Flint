@@ -55,6 +55,7 @@ mod references;
 pub mod report;
 pub mod scene;
 pub mod scripts;
+pub mod timing;
 
 pub use report::{json, text};
 
@@ -456,6 +457,8 @@ pub struct Report {
     /// How many the projects' `[project.diagnostics] allow` left out
     /// (#795).
     pub allowed: usize,
+    /// Where the run's time went, when `--load-report` asked (#1402).
+    pub times: Option<timing::CheckTimes>,
 }
 
 impl Report {
@@ -505,12 +508,14 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
 
     for key in &subject.scenes {
         let path = subject.path(key);
+        let began = timing::scene_clock();
         scenes.push(shown(&path));
         // Scenes of one folder share their schemas
         let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let schemas = match loaded.get(&dir) {
             Some(schemas) => schemas.clone(),
             None => {
+                let _span = timing::span(timing::Pass::Schemas);
                 let schemas = match &subject.schemas {
                     Schemas::Resolve(flags) => SceneSchemas::resolve(Some(&path), flags),
                     Schemas::Listed(listed) => {
@@ -547,7 +552,9 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         }
         if checks.scripts {
             // A missing source is the asset pass's, when it runs
-            let (of_scene, missing) = scripts::of_scene(&path, &schemas.registry, !checks.files);
+            let (of_scene, missing) = timing::timed(timing::Pass::ScriptSearch, || {
+                scripts::of_scene(&path, &schemas.registry, !checks.files)
+            });
             script_files.extend(of_scene);
             found.extend(missing);
         }
@@ -555,6 +562,9 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
             continue;
         }
         let scene = scene::check(&path, &schemas, checks, subject.strict, &mut memo);
+        if let Some(began) = began {
+            timing::scene(shown(&path), began.elapsed().as_secs_f64() * 1000.0);
+        }
         found.extend(scene.diagnostics);
         allowed += scene.allowed;
         if subject.follow {
@@ -570,13 +580,18 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     if checks.schema {
         // Every particle effect the subject holds, seen by a scene or not
         // (#1724)
-        found.extend(effects::files(subject, &files, &mut memo.effects));
+        found.extend(timing::timed(timing::Pass::Effects, || {
+            effects::files(subject, &files, &mut memo.effects)
+        }));
     }
     if checks.styles {
         // Every look the subject holds, named by a scene or not (#1272)
-        found.extend(looks::check(subject, &files, &mut memo));
+        found.extend(timing::timed(timing::Pass::Styles, || {
+            looks::check(subject, &files, &mut memo)
+        }));
     }
     if checks.files {
+        let _span = timing::span(timing::Pass::References);
         found.extend(references::check(subject, &files));
         // Every UI document, as load_ui reads it (#731)
         for key in files.iter().filter(|key| key.ends_with(".ui.toml")) {
@@ -634,6 +649,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         scripts: scripts_read,
         diagnostics,
         allowed,
+        times: None,
     }
 }
 

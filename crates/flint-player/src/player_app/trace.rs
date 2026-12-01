@@ -344,6 +344,9 @@ pub(crate) struct Header {
     /// Where git is asked for the project's commit (desktop only).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     project_root: PathBuf,
+    /// The pass knobs the run drew with (#1317), `PassKnobs::describe`'s
+    /// words; `None` for none, and the header leaves the key out (#1412).
+    pass_knobs: Option<String>,
 }
 
 /// One save, copied on the frame thread: everything the file says, owned,
@@ -637,6 +640,12 @@ impl TraceJob {
         ];
         if let Some(said) = &gpu_pass_times {
             header.push(("gpu_pass_times", Arg::Str(said)));
+        }
+        // A knobbed run's frames did less or more work than the game's
+        // (#1412): `flint profile` names them, and its diff says when two
+        // traces' knobs differ
+        if let Some(knobs) = &h.pass_knobs {
+            header.push(("pass_knobs", Arg::Str(knobs)));
         }
         // The commit the binary was built from; none when the build didn't
         // know, which readers say as "unknown" (#1290)
@@ -969,6 +978,7 @@ impl PlayerApp {
             let info = c.adapter.get_info();
             (info.name, format!("{:?}", info.backend), info.driver)
         });
+        let pass_knobs = self.pass_knob_words();
         let history_start = self.stats.perf.start;
         let at_ns = |secs: f64| {
             profile::clock::instant_ns(
@@ -1073,6 +1083,7 @@ impl PlayerApp {
                 to_ns: now_ns,
                 ring_capacity: profile::ring_capacity(),
                 project_root: root,
+                pass_knobs,
             },
         }
     }
@@ -1300,7 +1311,12 @@ mod tests {
         assert_eq!(names, ["Scene", "Composite"]);
         assert!(real["otherData"].get("gpu_pass_times").is_none());
 
-        let why = flint_render::TimestampHealth::Unusable { zero: 5, scopes: 7 }.why();
+        let why = flint_render::TimestampHealth::Unusable {
+            zero: 5,
+            scopes: 7,
+            frames: 60,
+        }
+        .why();
         let zeros = read(&job(why));
         let events = gpu_events(&zeros);
         assert_eq!(events.len(), 1, "{events:?}");
@@ -1366,6 +1382,36 @@ mod tests {
         for key in ["engine_commit", "engine_dirty", "project_commit"] {
             assert!(unknown.get(key).is_none(), "{key}: {unknown}");
         }
+    }
+
+    /// #1412: a knobbed run's header names its knobs; a plain one has no
+    /// key, so an older reader sees the file it always did.
+    #[test]
+    fn the_header_names_the_pass_knobs_only_when_there_are_some() {
+        let job = |pass_knobs: Option<&str>| TraceJob {
+            path: PathBuf::new(),
+            records: Default::default(),
+            threads: Vec::new(),
+            frames: Vec::new(),
+            phases: Vec::new(),
+            gpu: Vec::new(),
+            gpu_unavailable: None,
+            hitches: Vec::new(),
+            notes: Vec::new(),
+            header: Header {
+                pass_knobs: pass_knobs.map(str::to_string),
+                ..Header::default()
+            },
+        };
+        let header = |job: TraceJob| {
+            let text = job.to_json(&Default::default(), None);
+            let doc: serde_json::Value = serde_json::from_str(&text).expect("the trace is JSON");
+            doc["otherData"].clone()
+        };
+        let h = header(job(Some("skipping Style edges")));
+        assert_eq!(h["pass_knobs"], "skipping Style edges", "{h}");
+        let plain = header(job(None));
+        assert!(plain.get("pass_knobs").is_none(), "{plain}");
     }
 
     /// What recording costs the player each frame beyond its scopes: the

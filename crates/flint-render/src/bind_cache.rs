@@ -39,7 +39,7 @@
 //!
 //! [`PostProcessResources`]: crate::postprocess::PostProcessResources
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -425,7 +425,7 @@ impl ArenaSlot {
 }
 
 struct Page {
-    buffer: Arc<wgpu::Buffer>,
+    buffer: Arc<CountedBuffer>,
     /// The page's bytes as they'll be uploaded.
     staging: Vec<u8>,
     /// Slots written since the last upload: the first and one past the last.
@@ -445,7 +445,7 @@ pub(crate) struct TransformArena {
 impl TransformArena {
     /// A free slot, adding a page when every page is full. Returns the
     /// slot and the buffer it lives in.
-    pub fn alloc(&mut self, device: &wgpu::Device) -> (ArenaSlot, Arc<wgpu::Buffer>) {
+    pub fn alloc(&mut self, device: &wgpu::Device) -> (ArenaSlot, Arc<CountedBuffer>) {
         let slot = if let Some(slot) = self.free.pop() {
             slot
         } else {
@@ -719,7 +719,7 @@ mod tests {
             .create_view(&Default::default())
     }
 
-    fn uniform(device: &wgpu::Device) -> wgpu::Buffer {
+    fn uniform(device: &wgpu::Device) -> CountedBuffer {
         device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: None,
             size: 256,

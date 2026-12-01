@@ -43,6 +43,53 @@ pub struct ClipEnd {
     pub clip_name: String,
 }
 
+/// A clip passed one of its events this frame, of any kind (a property
+/// clip's `events`, a flipbook frame's `event`): scripts hear it as
+/// `on_animation_event(clip, event)` on the entity's script (ADR 0139
+/// section 8, #1656).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipEvent {
+    pub entity_id: EntityId,
+    pub clip_name: String,
+    pub event: String,
+}
+
+/// What playback says while it moves the clock: the one stream every kind
+/// reports into (ADR 0139 section 8), drained by the host once a frame.
+/// Events come before ends: a one-shot passes its last event, then ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipNews {
+    /// One-shots that reached their end
+    pub ends: Vec<ClipEnd>,
+    /// Clip events passed, in the order they were passed
+    pub events: Vec<ClipEvent>,
+}
+
+impl ClipNews {
+    /// A one-shot of `clip` on `entity` ended.
+    pub fn ended(&mut self, entity_id: EntityId, clip: &str) {
+        self.ends.push(ClipEnd {
+            entity_id,
+            clip_name: clip.to_string(),
+        });
+    }
+
+    /// `clip` on `entity` passed its event `event`.
+    pub fn passed(&mut self, entity_id: EntityId, clip: &str, event: &str) {
+        self.events.push(ClipEvent {
+            entity_id,
+            clip_name: clip.to_string(),
+            event: event.to_string(),
+        });
+    }
+
+    /// Forget everything (a seek's replay says nothing).
+    pub fn clear(&mut self) {
+        self.ends.clear();
+        self.events.clear();
+    }
+}
+
 /// A kind of clip a package plays on the core's clock.
 pub trait ClipKind: Send + std::any::Any {
     /// For logs and the load line: `"flipbook"`.
@@ -68,9 +115,10 @@ pub trait ClipKind: Send + std::any::Any {
     fn sync_from_world(&mut self, world: &FlintWorld);
 
     /// Move every playback `dt` seconds on, write what the kind drives, tell
-    /// each animator what the runtime changed, and push each one-shot that
-    /// ended to `ends`.
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, ends: &mut Vec<ClipEnd>);
+    /// each animator what the runtime changed, and report to `news` each
+    /// clip event passed ([`ClipNews::passed`]) and each one-shot that
+    /// ended ([`ClipNews::ended`]).
+    fn advance(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews);
 
     /// After every kind has advanced (the player's `Stage::Pose`, a
     /// capture's step): what reads the finished pose and writes the world.

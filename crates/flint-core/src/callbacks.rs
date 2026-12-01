@@ -122,6 +122,10 @@ callbacks! {
     SceneEnter, ON_SCENE_ENTER = "on_scene_enter"() "A scene was entered.";
     AnimationEnd, ON_ANIMATION_END = "on_animation_end"("clip")
         "A one-shot clip finished (a flipbook's among them).";
+    /// `on_animation_event(clip, event)`: a clip passed one of its events,
+    /// a property clip's `events` or a flipbook frame's `event` (#1656).
+    AnimationEvent, ON_ANIMATION_EVENT = "on_animation_event"("clip", "event")
+        "A playing clip passed one of its events: an .anim.toml's events, a .sprite.toml frame's event.";
     SequenceCue, ON_SEQUENCE_CUE = "on_sequence_cue"("sequence", "cue")
         "An animation sequence passed a cue event.";
     Event, ON_EVENT = "on_event"("name", "data")

@@ -104,8 +104,12 @@ impl Rig {
             match self.kind {
                 Kind::Property => {
                     self.property.sync_from_world(&self.world, &self.player);
-                    self.property
-                        .advance_and_write(&mut self.world, &self.player, DT);
+                    self.property.advance_and_write(
+                        &mut self.world,
+                        &self.player,
+                        DT,
+                        &mut flint_animation::ClipNews::default(),
+                    );
                 }
                 Kind::Node => {
                     self.node.sync_from_world(&self.world);

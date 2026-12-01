@@ -161,6 +161,12 @@ fn diff(a: &Capture, b: &Capture, args: &DiffArgs) -> Result<Value> {
                 (Some(x), Some(y)) => change(x, y),
                 _ => Value::Null,
             },
+            // A side whose adapter's timestamps read zero ticks (#1410)
+            // has no GPU times to compare; this says which and why
+            "gpu_timestamps_unavailable": {
+                "a": fa.gpu_timestamps_unavailable,
+                "b": fb.gpu_timestamps_unavailable,
+            },
             "draw_calls": change(da.stats.draw_calls, db.stats.draw_calls),
             "triangles": change(da.stats.triangles, db.stats.triangles),
             "shadow_draw_calls": change(da.stats.shadow_draw_calls, db.stats.shadow_draw_calls),
@@ -569,6 +575,16 @@ fn text(a: &str, b: &str, doc: &Value) -> String {
     if f["gpu_frame_ms"].is_object() {
         let _ = writeln!(out, "  GPU ms       {}", delta_text(&f["gpu_frame_ms"], 3));
     }
+    for side in ["a", "b"] {
+        if let Some(why) = f["gpu_timestamps_unavailable"][side].as_str() {
+            let _ = writeln!(
+                out,
+                "  GPU ms       not compared: {}'s {} ({why})",
+                side,
+                flint_render::TIMESTAMPS_UNAVAILABLE
+            );
+        }
+    }
     for (label, key) in [
         ("draws", "draw_calls"),
         ("triangles", "triangles"),
@@ -934,6 +950,33 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Features"), "no feature, no section: {text}");
+    }
+
+    /// A capture from an adapter whose timestamps read zero ticks (#1410)
+    /// is named as such, and its GPU time isn't compared with the other's.
+    #[test]
+    fn a_side_with_unusable_timestamps_is_named_and_not_compared() {
+        let timed = |ms: f32| {
+            let mut d = frame(vec![pass("Scene", vec![])]);
+            d.frame.gpu_frame_ms = Some(ms);
+            d
+        };
+        let mut zeros = frame(vec![pass("Scene", vec![])]);
+        zeros.frame.gpu_timestamps_unavailable =
+            Some("5 of 7 scopes read 0 ticks for 60 frames".into());
+        let doc = diff(&capture(timed(2.0)), &capture(zeros), &args()).unwrap();
+        assert!(doc["frame"]["gpu_frame_ms"].is_null());
+        assert!(doc["frame"]["gpu_timestamps_unavailable"]["a"].is_null());
+        let out = text("a", "b", &doc);
+        assert!(
+            out.contains(
+                "not compared: b's GPU pass times unavailable on this adapter \
+                 (5 of 7 scopes read 0 ticks for 60 frames)"
+            ),
+            "{out}"
+        );
+        let both = diff(&capture(timed(2.0)), &capture(timed(3.0)), &args()).unwrap();
+        assert!(!text("a", "b", &both).contains("not compared"));
     }
 
     #[test]

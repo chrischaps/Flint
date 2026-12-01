@@ -11,7 +11,7 @@
 use crate::look::OceanVisuals;
 use bytemuck::{Pod, Zeroable};
 use flint_geometry::water_body::{WaterBodyLook, WaterBodyMesh, WaterVertex};
-use flint_render::gpu_counts::CountedDevice;
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
 
 /// [`WaterVertex`]'s layout: the ocean shader's `vs_body` input.
 pub fn water_vertex_desc() -> wgpu::VertexBufferLayout<'static> {
@@ -64,10 +64,10 @@ impl WaterBodyUniformsGpu {
 
 /// A body on the GPU.
 pub(crate) struct GpuWaterBody {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
+    pub vertex_buffer: CountedBuffer,
+    pub index_buffer: CountedBuffer,
     pub index_count: u32,
-    pub uniform_buffer: wgpu::Buffer,
+    pub uniform_buffer: CountedBuffer,
     /// Group 1: the shared ocean uniforms and this body's.
     pub bind_group: wgpu::BindGroup,
     pub look: WaterBodyLook,

@@ -91,11 +91,11 @@ pub const NORMAL_SAMPLER: u32 = 15;
 /// `MeshRef` (the shadows, the style mask, the selection) with no buffer
 /// of their own (ADR 0118's rule).
 pub struct TerrainDrawCall {
-    pub vertex_buffer: std::sync::Arc<wgpu::Buffer>,
+    pub vertex_buffer: std::sync::Arc<flint_render::gpu_counts::CountedBuffer>,
     /// Its levels of detail, finest first (#1822): one, the chunk's own
     /// triangles, unless the terrain has a `lod_distance`.
     pub levels: Vec<ChunkLevel>,
-    pub transform_buffer: wgpu::Buffer,
+    pub transform_buffer: flint_render::gpu_counts::CountedBuffer,
     pub transform_bind_group: std::sync::Arc<wgpu::BindGroup>,
     pub model: [[f32; 4]; 4],
     pub model_inv_transpose: [[f32; 4]; 4],
@@ -108,7 +108,7 @@ pub struct TerrainDrawCall {
 /// One level of a chunk (#1822): its triangles, as an index buffer into
 /// the chunk's vertices.
 pub struct ChunkLevel {
-    pub index_buffer: std::sync::Arc<wgpu::Buffer>,
+    pub index_buffer: std::sync::Arc<flint_render::gpu_counts::CountedBuffer>,
     pub index_count: u32,
     /// Which of the terrain's chunk shapes (its triangle lists, kept once
     /// each) this level is: where the wireframe views find its edges.
