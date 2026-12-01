@@ -143,7 +143,7 @@ impl Package for Living {
             .run_resources(|resources| {
                 resources.insert(crate::LivingProps::default());
             })
-            .settle_scene(flint_procgen::settle_scene);
+            .settle_scene(crate::settle_scene);
         // The props take their `living_prop` entities' names off procgen's
         // plain path at a scene's load (procgen's load steps, #1557): the
         // procgen package registers first, as living `[requires]` it

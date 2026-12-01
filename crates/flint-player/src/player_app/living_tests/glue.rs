@@ -14,8 +14,8 @@ use flint_living::LivingProps;
 use flint_living::{LivingLayer, LivingLayers, LivingPropId, ResolvedProp};
 use flint_package::StageCtx;
 use flint_procgen::{
-    commit_look, read_preset, species_keys, wooze_knobs_of, BoilDef, KnobValue, LivingDef,
-    LivingKnob, LivingSpeciesDef, WoozeKnobs, WoozePreset,
+    commit_look, read_preset, species_keys, BoilDef, KnobValue, LivingDef, LivingKnob,
+    LivingSpeciesDef, WoozeKnobs, WoozePreset,
 };
 use flint_wooze::{preset as builtin_preset, WoozeField, WoozeSample, PRESETS};
 use std::collections::BTreeMap;

@@ -19,7 +19,7 @@ mod wooze;
 pub use commit::{commit_look, edit_species, look_edits, CommitReport};
 pub use wooze::{
     apply_preset_file, list_presets, list_presets_in, preset_save_dir, read_preset, read_preset_in,
-    write_preset, write_preset_in, WoozeIssue, PRESET_SUFFIX,
+    write_preset, write_preset_in, FieldRules, NoField, WoozeIssue, PRESET_SUFFIX,
 };
 
 use flint_scene::SceneFile;
@@ -137,17 +137,23 @@ pub(crate) fn living_of(scene: &SceneFile) -> Option<LivingDef> {
 /// A table that doesn't fit is an `Err` naming the file and the table: the
 /// scene is refused, as it was. What's wrong with a preset file is warned
 /// about and the scene goes on, since a look lab shouldn't refuse to start
-/// over one; `flint validate` fails on it. Built without the `living`
-/// feature, a preset file is still laid in, but nothing is held to the wooze
-/// field's own ranges or built-in names (#1516).
-pub fn settle_scene(scene: &mut SceneFile, scene_path: &Path) -> flint_core::Result<()> {
+/// over one; `flint validate` fails on it. `rules` is the wooze field's word
+/// (#1659): the living package settles with its `WoozeRules`
+/// (`flint_living::settle_scene`); with [`NoField`] a preset file is still
+/// laid in, but nothing is held to the field's own ranges or built-in names
+/// (#1516).
+pub fn settle_scene(
+    scene: &mut SceneFile,
+    scene_path: &Path,
+    rules: &dyn FieldRules,
+) -> flint_core::Result<()> {
     LivingTables::of(scene).map_err(|problem| {
         flint_core::FlintError::TomlParseError(format!(
             "{}: {problem}",
             flint_core::project::shown(scene_path)
         ))
     })?;
-    for issue in apply_preset_file(scene, scene_path) {
+    for issue in apply_preset_file(scene, scene_path, rules) {
         tracing::warn!("{issue}");
     }
     Ok(())
@@ -155,8 +161,9 @@ pub fn settle_scene(scene: &mut SceneFile, scene_path: &Path) -> flint_core::Res
 
 /// A scene's `[wooze]` table (#213): how woozy it is everywhere, and the zones
 /// that are more or less so. A scene without one has no field and pays nothing.
-/// [`WoozeDef::field`] makes it into one, and [`WoozeDef::check`] is what
-/// `flint validate` runs.
+/// The living package's `WoozeTable::field` makes it into one, and its
+/// `WoozeTable::check` (the field's issues, then [`WoozeDef::check_with`]) is
+/// what `flint validate` runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WoozeDef {
@@ -406,7 +413,8 @@ radius = 6
             problem.starts_with("[living]: unknown field `glide`"),
             "{problem}"
         );
-        let err = settle_scene(&mut scene, Path::new("levels/grove.scene.toml")).unwrap_err();
+        let err =
+            settle_scene(&mut scene, Path::new("levels/grove.scene.toml"), &NoField).unwrap_err();
         assert!(
             err.to_string()
                 .contains("levels/grove.scene.toml: [living]: unknown field `glide`"),

@@ -48,6 +48,7 @@ mod blend;
 pub mod cli;
 pub mod components;
 mod defs;
+pub mod field;
 mod layers;
 #[cfg(feature = "debug-hud")]
 pub mod panel;
@@ -74,6 +75,9 @@ pub use blend::{BlendFrame, PropBlend};
 pub use defs::{
     apply_preset, defaults_of, echoes_of, jitter_rate_of, row_rate_of, softness_of, species_of,
     species_problems, variance_of,
+};
+pub use field::{
+    apply_preset_file, settle_scene, wooze_knobs_of, SampleKnob, WoozeRules, WoozeTable,
 };
 pub use flint_procgen::{KnobValue, LivingKnob};
 pub use layers::{

@@ -294,8 +294,8 @@ flint-pencil = { path = "packages/pencil/crates/flint-pencil", default-features 
 # The ascii package (#1982, ADR 0143): the ASCII style, its ascii_style
 # component and its two looks; `player` registers them
 flint-ascii = { path = "packages/ascii/crates/flint-ascii", default-features = false }
-# Its `living` feature (the [wooze] table's field and knob checks) is the
-# living package's to turn on (#1516)
+# The [wooze] table's field and knob checks are the living package's, in
+# flint-living (#1659): procgen names no crate of a package requiring it
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }
 flint-procgen-cli = { path = "packages/procgen/crates/flint-procgen-cli" }
 flint-living = { path = "packages/living/crates/flint-living" }

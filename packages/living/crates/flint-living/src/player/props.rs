@@ -44,7 +44,7 @@ pub use crate::{apply_preset, defaults_of, species_of, species_problems};
 /// reason as above, what's wrong with it is named and left out, here where
 /// `flint validate` fails on it.
 pub fn field_of(table: Option<&flint_procgen::WoozeDef>) -> Option<WoozeField> {
-    let (field, issues) = table?.field();
+    let (field, issues) = crate::WoozeTable::field(table?);
     for issue in issues {
         tracing::warn!("{issue}; going without it");
     }

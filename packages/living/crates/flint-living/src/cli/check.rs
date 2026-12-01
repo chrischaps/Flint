@@ -5,6 +5,7 @@
 //! `flint_package::cli::TableChecks`; without this package it holds the two
 //! tables to their schemas alone, as a player without it reads neither.
 
+use crate::WoozeTable;
 use flint_core::diagnostic::codes;
 use flint_core::Diagnostic;
 use flint_package::cli::{TableCheck, TableChecks};
@@ -36,7 +37,7 @@ fn wooze(
     registry: &flint_schema::SchemaRegistry,
 ) -> Vec<Diagnostic> {
     let mut file = file.clone();
-    let preset_issues = flint_procgen::apply_preset_file(&mut file, scene);
+    let preset_issues = crate::apply_preset_file(&mut file, scene);
     let Some(table) = flint_procgen::LivingTables::of(&file)
         .ok()
         .and_then(|tables| tables.wooze)
@@ -69,7 +70,7 @@ fn species(
 ) -> Vec<Diagnostic> {
     let mut file = file.clone();
     // A preset the scene names can hold species too, laid under its own.
-    flint_procgen::apply_preset_file(&mut file, scene);
+    crate::apply_preset_file(&mut file, scene);
     let living = flint_procgen::LivingTables::of(&file)
         .ok()
         .and_then(|tables| tables.living);
