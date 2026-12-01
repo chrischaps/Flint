@@ -1017,6 +1017,19 @@ questions are the core's, and no feature has named stylize.
 | 4b-G | Each remaining family, one per PR, largest last (ASCII, with its history export, held targets and glyph atlas use) | 4b-F |
 | 4b-H | The `style` and `style_field` script modules and the `style` command stay the kernel's (they name styles through the registry, and flint-script reaches them through `StyleReader`); the gate holds that flint-render names no built-in style | 4b-G |
 
+**As built (#1917): Phase 4b's styles are out, and held out.** ADR 0143
+rewrote 4b-F to 4b-H. 4b-F was invert (#1915). 4b-G was eight more
+families, a package each, ASCII last (#1916). The style frame stayed
+the kernel's: the mask and its two views, the blend, fade, reveal and
+tear passes, looks, palettes, the glyph atlas and user styles. 4b-H
+is `scripts/package-names-check.py` rule 7. It reads the built-in
+styles, looks and style components off the packages, and fails on one
+named in flint-render as a word, in any kernel crate as a string, a
+third style in `register_styles!`, or a look compiled into the kernel.
+flint-player's `tests/style_script_no_package.rs` runs the `style` and
+`style_field` modules with no style package in. ADR 0143's "As built
+(#1917)" has the plants and the measurements.
+
 ### 16. #1625's 2D skinned sprites through the seam
 
 A mesh-deform rig (ADR 0139 section 13) bends a sprite mesh by bones. In
