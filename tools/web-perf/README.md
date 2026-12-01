@@ -218,3 +218,14 @@ vsync kept arriving. The page now offers Begin once the first frames' work is
 done on the GPU (`crates/flint-player/CLAUDE.md`, "Begin waits for the first
 frames"), so the freeze passes behind the gate: in four profiled runs of the
 fix it ended 46 to 47 ms before the gate lifted.
+
+## The wasm's code by crate (#1526)
+
+`wasm_crates.py` (Python, standard library only) reads a wasm's name section
+and credits each function body to a crate: one build's table, or two builds'
+side by side with the change (`--groups` sums them into Flint's crates, the
+GPU stack, egui's text, rhai and the rest; `--grep <regex>` lists the
+functions a path matches). trunk's output has no names, so build one that
+keeps them with trunk's own wasm-bindgen and wasm-opt: the commands, and
+what the tables said from #754 to #1526, are `docs/design/web.md`'s "Where it
+grew (#1526)".

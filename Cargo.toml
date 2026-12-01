@@ -188,7 +188,11 @@ rfd = "0.15"
 
 # GUI
 egui = "0.36.2"
-egui-wgpu = "0.36.2"
+# Its defaults less `wgpu/webgl` (and `wgpu/default`, which the `wgpu` line
+# above already gives native builds): 0.36's defaults turned on wgpu's WebGL2
+# backend, which links wgpu-core, wgpu-hal, naga and glow into the web player,
+# a page that only ever runs on WebGPU: 0.73 MB of the gzipped wasm (#1526).
+egui-wgpu = { version = "0.36.2", default-features = false, features = ["fragile-send-sync-non-atomic-wasm"] }
 # Its defaults less `winit/default` (#1359, the winit line above)
 egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui-snarl = "0.12.0"
