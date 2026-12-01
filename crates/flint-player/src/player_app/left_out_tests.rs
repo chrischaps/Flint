@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex};
 const MANIFESTS: &[(&str, &str)] = &[
     ("ai", include_str!("../../../../packages/ai/package.toml")),
     (
+        "audio",
+        include_str!("../../../../packages/audio/package.toml"),
+    ),
+    (
         "debug-hud",
         include_str!("../../../../packages/debug-hud/package.toml"),
     ),
@@ -130,6 +134,13 @@ fn game(packages: &str) -> Arc<MemorySource> {
         "game/engine/packages/ocean/schemas/components/ocean.toml",
         include_str!("../../../../packages/ocean/schemas/components/ocean.toml"),
     );
+    files.insert(
+        "game/engine/packages/music/schemas/components/music_session.toml",
+        include_str!("../../../../packages/music/schemas/components/music_session.toml"),
+    );
+    files.insert("game/music/probe.suite.toml", SUITE);
+    files.insert("game/music/pad.wav", stem());
+    files.insert(BAND_SCENE, BAND);
     files.insert("game/scenes/grove.scene.toml", GROVE);
     files.insert(SEA_SCENE, SEA);
     files.insert("game/scenes/grassy.scene.toml", GRASSY);
@@ -380,6 +391,133 @@ fn no_packages_table_leaves_nothing_out() {
         let (app, log) = warned(play);
         assert_eq!(living_enabled(&app), Some(true));
         assert!(!log.contains("unlisted-package"), "{log}");
+    });
+}
+
+/// A band whose session has a chart (#1634): rhythm's `music_session.chart`
+/// on music's component. The chart file isn't there: nothing here reads it
+/// before a sound device starts the session.
+const BAND: &str = r#"
+[scene]
+name = "Band"
+
+[entities.band.music_session]
+manifest = "music/probe.suite.toml"
+chart = "music/probe.chart.toml"
+"#;
+
+const BAND_SCENE: &str = "game/scenes/band.scene.toml";
+
+/// A one-bus suite at 8 kHz, its stem [`stem`].
+const SUITE: &str = r#"
+schema_version = 0
+[suite]
+id = "probe"
+title = "Probe"
+[audio]
+sample_rate = 8000
+[[tempo]]
+sample = 0
+bpm = 120.0
+time_signature = [4, 4]
+[[sections]]
+name = "a"
+start_sample = 0
+[buses.pad]
+file = "music/pad.wav"
+"#;
+
+/// Two seconds of quiet tone, 32-bit float stereo at 8 kHz.
+fn stem() -> Vec<u8> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 8000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+    for _ in 0..2 * 8000 * 2 {
+        writer.write_sample(0.1f32).unwrap();
+    }
+    writer.finalize().unwrap();
+    bytes.into_inner()
+}
+
+/// Whether the run's launcher has music and rhythm both: a charted session
+/// is judged only there.
+fn judges_charts() -> bool {
+    let registry = crate::packages::registry();
+    registry.has("music") && registry.has("rhythm")
+}
+
+/// #1634's first box: a project that lists music and not rhythm plays the
+/// charted session as music, judges nothing, and says once which line to
+/// add, beside the load summary's `unlisted-package` (as `flint check`).
+#[test]
+fn a_chart_the_project_leaves_rhythm_out_of_plays_as_music() {
+    if !judges_charts() {
+        return;
+    }
+    vfs::scoped(game("music = \"*\"\n"), || {
+        let (app, log) = warned(|| play_scene(BAND_SCENE));
+        let names = app.core.subsystems.names();
+        assert!(names.contains(&"music"), "{names:?} {log}");
+        assert!(!names.contains(&"rhythm"), "{names:?} {log}");
+        let said: Vec<&str> = log
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("[rhythm] "))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "[rhythm] [packages] in flint.toml leaves out `rhythm`: the scene's \
+                 music_session.chart isn't judged, and the suite plays as music (add `rhythm = \
+                 \"*\"` under [packages] in game/flint.toml)"
+            ],
+            "{log}"
+        );
+        assert!(
+            log.lines().any(|l| l.contains("error[unlisted-package]")
+                && l.contains("`music_session.chart` is the `rhythm` package's")),
+            "{log}"
+        );
+        // Not the build's line: this build has rhythm
+        assert!(!log.contains("built without"), "{log}");
+    });
+}
+
+/// #1634's second box: with rhythm listed the chart is judged, and nothing
+/// is said of it.
+#[test]
+fn listing_rhythm_judges_the_chart() {
+    if !judges_charts() {
+        return;
+    }
+    vfs::scoped(game("music = \"*\"\nrhythm = \"*\"\n"), || {
+        let (app, log) = warned(|| play_scene(BAND_SCENE));
+        assert!(app.core.subsystems.names().contains(&"rhythm"), "{log}");
+        assert!(!log.contains("[rhythm]"), "{log}");
+        assert!(!log.contains("unlisted-package"), "{log}");
+    });
+}
+
+/// ...and with no `[packages]` table, every package in, as before the key.
+#[test]
+fn with_no_packages_table_the_chart_is_judged() {
+    if !judges_charts() {
+        return;
+    }
+    let mut files = (*game("")).clone();
+    files.insert(
+        "game/flint.toml",
+        "[project]\nschemas = [\"engine/schemas\"]\n",
+    );
+    vfs::scoped(Arc::new(files), || {
+        let (app, log) = warned(|| play_scene(BAND_SCENE));
+        assert!(app.core.subsystems.names().contains(&"rhythm"), "{log}");
+        assert!(!log.contains("[rhythm]"), "{log}");
     });
 }
 

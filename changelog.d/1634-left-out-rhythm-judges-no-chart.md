@@ -1,0 +1,4 @@
+### A charted `music_session` in a project whose `[packages]` leaves `rhythm` out plays as music (#1634)
+**Package.** rhythm
+**What changed.** A stock `flint play` / `flint-player` judged a `music_session`'s `chart` even where `[packages]` lists `music` and not `rhythm`, though `flint check` calls the chart `unlisted-package`. It now plays the suite as music, judges nothing, and says once `[rhythm] [packages] in flint.toml leaves out `rhythm`: the scene's music_session.chart isn't judged, and the suite plays as music (add `rhythm = "*"` under [packages] in flint.toml)`, as a player that `flint build` makes from that list does. With `rhythm` listed, or no `[packages]` table, the chart is judged as before. For a package's Rust: music's `ChartJudge` point is filled with `ChartJudge::fill(package, judge)` and read with `judge()`, its `judge` field now private.
+**What to do.** A game that wants its chart judged adds `rhythm = "*"` under `[packages]`. Otherwise nothing.
