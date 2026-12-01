@@ -2935,7 +2935,18 @@ fn the_renderer_knows_the_memory_it_holds_by_class() {
     let vertex = std::mem::size_of::<Vertex>() as u64;
     assert!(m.mesh_buffers >= 4 * vertex + 12 * 4, "mesh buffers: {m:?}");
     assert_eq!(m.glyph_atlases, 0, "no glyph style is on");
-    assert_eq!(renderer.collect_stats().gpu_memory, m);
+    // The stats carry the same walk. The buffers are the process's live
+    // totals (#1403), which the tests beside this one move between two
+    // readings, so they are held alone, by
+    // `the_live_buffers_are_the_devices_less_wgpus_own_*`
+    let stats = renderer.collect_stats().gpu_memory;
+    assert_eq!(
+        flint_render::gpu_counts::GpuMemory {
+            buffers: m.buffers,
+            ..stats
+        },
+        m
+    );
 }
 
 #[test]
