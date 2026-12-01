@@ -225,15 +225,23 @@ pub(crate) fn global_reads(ast: &AST) -> Vec<ImmutableString> {
 /// a load or reload, never a frame. `engine::tests` holds it to the shapes
 /// above.
 pub(crate) fn may_complete_transition(ast: &AST) -> bool {
-    const NAME: &str = "complete_transition";
+    may_call(ast, "complete_transition", true)
+}
+
+/// Whether `ast` may call the function `name`: a call to it, or the name in
+/// a string (`call(name)`, `Fn(..)`), anywhere in the script, function
+/// bodies and closures included. With `imports`, an `import` counts too (a
+/// module is resolved only when the script runs). Once a load, never a
+/// frame.
+pub(crate) fn may_call(ast: &AST, name: &str, imports: bool) -> bool {
     any_node(ast, |node| match node {
         ASTNode::Stmt(Stmt::FnCall(call, _))
-        | ASTNode::Expr(Expr::FnCall(call, _) | Expr::MethodCall(call, _)) => call.name == NAME,
-        ASTNode::Expr(Expr::StringConstant(s, _)) => s.as_str() == NAME,
+        | ASTNode::Expr(Expr::FnCall(call, _) | Expr::MethodCall(call, _)) => call.name == name,
+        ASTNode::Expr(Expr::StringConstant(s, _)) => s.as_str() == name,
         // What the optimizer folded: `Fn("complete_transition")`, a constant
         // array holding the name
-        ASTNode::Expr(Expr::DynamicConstant(value, _)) => names(value, NAME),
-        ASTNode::Stmt(Stmt::Import(..)) => true,
+        ASTNode::Expr(Expr::DynamicConstant(value, _)) => names(value, name),
+        ASTNode::Stmt(Stmt::Import(..)) => imports,
         _ => false,
     })
 }
