@@ -5,12 +5,44 @@
 # run-to-run noise.
 #
 #   bash scripts/perf-run.sh <scene> [--runs 5] [--exit-after 12]
-#       [--input-script FILE] [--player EXE] [--out perf.json] [-- <player flags>]
+#       [--input-script FILE] [--player EXE] [--out perf.json] [--warmup N]
+#       [--against BASE_EXE [--out-base perf-base.json]] [-- <player flags>]
 #
-#   bash scripts/perf-run.sh levels/tavern.scene.toml --out before.json
-#   (change something, build again)
-#   bash scripts/perf-run.sh levels/tavern.scene.toml --out after.json
-#   python scripts/perf-compare.py before.json after.json
+#   bash scripts/perf-run.sh levels/tavern.scene.toml --player new/flint-player.exe \
+#       --against base/flint-player.exe --out new.json --out-base base.json
+#   python scripts/perf-compare.py base.json new.json
+#
+# --against BASE_EXE (#1408) takes the base and the change in turns, in one
+# session: --warmup runs of the base kept by nobody (default 1), then --runs
+# pairs, each swapping who goes first (B N, N B, B N, ...), and writes two
+# merged reports, --out (the --player's) and --out-base (default the --out
+# name with `-base`). Each names the session, and perf-compare.py reads
+# the two as pairs. Without --against, one set: run it again after the
+# change and compare the two.
+#
+# Why: two sets taken minutes apart drift apart. #1093 read one binary 5.1%
+# apart that way, so the compare's floor had to be 5%; taken in turns, the
+# drift falls on both alike. Measured for #1408 (RTX 5070 laptop, Core
+# Ultra 9 275HX, Vulkan, release, `ascii_entities` at 1280x720), nine A/A
+# sessions of one binary against a copy of itself, on a machine other
+# sessions were building on:
+#
+#   - each set's least read the copies up to 22% apart (+3.7, +1.6, -18.7,
+#     -14.0, +21.8, -13.1, +13.7, +7.2, +5.1% for frame p50); the pairs'
+#     median read at most 6.9% (+1.9, +1.6, -0.4, -4.8, -1.4, -1.1, +6.9,
+#     +2.0, +5.0%), under 2% in five of the nine;
+#   - no metric of 106 was past the compare's floor in any session. Two sets
+#     of five taken apart, the old way, put 12 past it (GPU passes 10 to 20%
+#     "slower");
+#   - the floor that held was that machine's own: each set's runs spread 7
+#     to 28% there, so a change under about 7% isn't seen on it either way.
+#     A quiet machine's runs agree to 0.04 ms (#1093), and there the 2%
+#     default is what's left (not yet measured there);
+#   - the laptop's GPU slows as it warms (p50 1.1 ms at a session's start,
+#     2.2 by its end): with the base always first, the pairs' median read
+#     +1.9% and +1.6%; swapping who goes first cancels that, and the first
+#     pair, on a machine that had idled cool, was each session's outlier
+#     (-25.7, +33.4, -13.1%), which the warm-up run is for.
 #
 # Each run is a fresh process (`FLINT_VSYNC=0`, `--exit-after`, `--no-activate`,
 # `--quiet`, sound muted), so a run's warm caches don't flatter the next. The
@@ -22,7 +54,8 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2
+    # The comment block at the top, up to the first line of code
+    sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -32,7 +65,10 @@ runs=5
 exit_after=12
 input_script=""
 player=""
+against=""
+warmup=""
 out="perf.json"
+out_base=""
 extra=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -40,7 +76,10 @@ while [ $# -gt 0 ]; do
         --exit-after) exit_after="$2"; shift 2 ;;
         --input-script) input_script="$2"; shift 2 ;;
         --player) player="$2"; shift 2 ;;
+        --against) against="$2"; shift 2 ;;
+        --warmup) warmup="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
+        --out-base) out_base="$2"; shift 2 ;;
         -h|--help) usage ;;
         --) shift; extra=("$@"); break ;;
         -*) echo "perf-run: unknown flag $1" >&2; usage ;;
@@ -51,6 +90,19 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$scene" ] || usage
 case "$runs" in ''|*[!0-9]*|0) echo "perf-run: --runs takes a count of 1 or more" >&2; exit 2 ;; esac
+if [ -n "$against" ]; then
+    [ -x "$against" ] || { echo "perf-run: --against $against is not a program" >&2; exit 2; }
+    [ -n "$out_base" ] || out_base="${out%.json}-base.json"
+    [ "$out_base" != "$out" ] || { echo "perf-run: --out and --out-base are both $out" >&2; exit 2; }
+elif [ -n "$out_base" ]; then
+    echo "perf-run: --out-base names the base's report, which only --against writes" >&2; exit 2
+fi
+# A session starts on a machine that idled cool, and a cool laptop GPU is
+# fast: one run first, kept by nobody (#1408)
+if [ -z "$warmup" ]; then
+    if [ -n "$against" ]; then warmup=1; else warmup=0; fi
+fi
+case "$warmup" in ''|*[!0-9]*) echo "perf-run: --warmup takes a count of 0 or more" >&2; exit 2 ;; esac
 
 if [ -z "$player" ]; then
     root="$(cd "$here/.." && pwd)"
@@ -78,18 +130,53 @@ trap 'rm -rf "$dir"' EXIT
 script_flags=()
 if [ -n "$input_script" ]; then script_flags=(--input-script "$input_script"); fi
 
-reports=()
-for i in $(seq 1 "$runs"); do
-    report="$dir/run-$i.json"
-    echo "perf-run: run $i of $runs: $scene for ${exit_after} s" >&2
-    if ! FLINT_VSYNC=0 "$player" "$scene" --exit-after "$exit_after" --perf-report "$report" \
+# One run of one player: writes $dir/<tag>.json, or stops the session
+run_one() {
+    local exe="$1" tag="$2" what="$3"
+    local report="$dir/$tag.json"
+    echo "perf-run: $what: $scene for ${exit_after} s" >&2
+    if ! FLINT_VSYNC=0 "$exe" "$scene" --exit-after "$exit_after" --perf-report "$report" \
         --no-activate --quiet --music-volume 0 --sfx-volume 0 \
-        "${script_flags[@]}" "${extra[@]}" > "$dir/run-$i.log" 2>&1; then
-        echo "perf-run: run $i failed; its log:" >&2
-        tail -n 20 "$dir/run-$i.log" >&2
+        "${script_flags[@]}" "${extra[@]}" > "$dir/$tag.log" 2>&1; then
+        echo "perf-run: $what failed; its log:" >&2
+        tail -n 20 "$dir/$tag.log" >&2
         exit 1
     fi
-    [ -f "$report" ] || { echo "perf-run: run $i wrote no report" >&2; tail -n 20 "$dir/run-$i.log" >&2; exit 1; }
-    reports+=("$report")
+    [ -f "$report" ] || { echo "perf-run: $what wrote no report" >&2; tail -n 20 "$dir/$tag.log" >&2; exit 1; }
+}
+
+for i in $(seq 1 "$warmup"); do
+    run_one "${against:-$player}" "warmup-$i" "warm-up $i of $warmup (not kept)"
 done
-"$python" "$here/perf-compare.py" --merge-runs "$out" "${reports[@]}"
+
+if [ -z "$against" ]; then
+    reports=()
+    for i in $(seq 1 "$runs"); do
+        run_one "$player" "run-$i" "run $i of $runs"
+        reports+=("$dir/run-$i.json")
+    done
+    "$python" "$here/perf-compare.py" --merge-runs "$out" "${reports[@]}"
+    exit 0
+fi
+
+# Base and new in turns (#1408), so whatever the machine drifts by over the
+# session, both sets ride it. Each pair swaps who goes first (B N, N B,
+# B N, ...): with the base always first, a session that warms up as it goes
+# read one binary +1.6% and +1.9% against itself, pair by pair
+session="$(date +%Y%m%dT%H%M%S)-$$"
+base_reports=()
+new_reports=()
+for i in $(seq 1 "$runs"); do
+    if [ $((i % 2)) -eq 1 ]; then order="base new"; else order="new base"; fi
+    for side in $order; do
+        if [ "$side" = base ]; then exe="$against"; else exe="$player"; fi
+        run_one "$exe" "$side-$i" "pair $i of $runs, $side"
+    done
+    base_reports+=("$dir/base-$i.json")
+    new_reports+=("$dir/new-$i.json")
+done
+"$python" "$here/perf-compare.py" --merge-runs "$out_base" "${base_reports[@]}" \
+    --session "$session" --role base --pair-with "$out"
+"$python" "$here/perf-compare.py" --merge-runs "$out" "${new_reports[@]}" \
+    --session "$session" --role new --pair-with "$out_base"
+echo "perf-run: compare them with: python scripts/perf-compare.py $out_base $out" >&2
