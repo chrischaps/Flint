@@ -45,8 +45,8 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 packages = [
     "animation", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
-    "panels", "particles", "physics", "procgen", "reality", "rhythm", "rig", "sprite",
-    "terrain", "vehicle", "watercolor",
+    "panels", "particles", "pencil", "physics", "procgen", "reality", "rhythm", "rig",
+    "sprite", "terrain", "vehicle", "watercolor",
 ]
 packages-gamepad = ["flint-rhythm-game?/gamepad"]
 packages-sound = ["flint-audio?/device", "flint-music?/device", "flint-rhythm-game?/device"]
@@ -69,6 +69,7 @@ ocean = ["dep:flint-ocean", "flint-ocean?/player"]
 palette-style = ["dep:flint-palette-style", "flint-palette-style?/player"]
 panels = ["dep:flint-panels", "flint-panels?/player"]
 particles = ["dep:flint-particles", "flint-particles?/player"]
+pencil = ["dep:flint-pencil", "flint-pencil?/player"]
 physics = ["dep:flint-physics", "flint-physics?/player", "flint-ocean?/physics"]
 procgen = ["dep:flint-procgen", "flint-procgen?/player"]
 reality = ["dep:flint-reality", "flint-reality?/player"]
@@ -165,6 +166,7 @@ flint-ocean = { workspace = true, optional = true }
 flint-palette-style = { workspace = true, optional = true }
 flint-panels = { workspace = true, optional = true }
 flint-particles = { workspace = true, optional = true }
+flint-pencil = { workspace = true, optional = true }
 flint-physics = { workspace = true, optional = true }
 flint-procgen = { workspace = true, optional = true }
 flint-reality = { workspace = true, optional = true }

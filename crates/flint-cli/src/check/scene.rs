@@ -740,6 +740,7 @@ fn styles(
     {
         found.extend(messages.iter().map(|m| user_style_diagnostic(m, scene_dir)));
     }
+    say_unknown_mask_styles(scene, text, &styles, found);
     let Some(mut post) = file.post_process.clone() else {
         return;
     };
@@ -827,6 +828,68 @@ fn say_unmasked_user_styles(
             d.file = file;
             d.entity = entity;
         }
+    }
+}
+
+/// A `style_mask { style = "x" }` naming a style the scene's registry
+/// doesn't hold (#1980): the mask draws nothing for it. An entity's, and a
+/// prefab instance's override of one, by the entity's name. A style a
+/// package brings that `[packages]` leaves out (or the build lacks) says
+/// so, as a table naming it does; another is offered the nearest name.
+fn say_unknown_mask_styles(
+    scene: &Path,
+    text: &str,
+    styles: &flint_render::stylize::StyleRegistry,
+    found: &mut Vec<Diagnostic>,
+) {
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return;
+    };
+    let entities = doc
+        .get("entities")
+        .and_then(|e| e.as_table())
+        .into_iter()
+        .flat_map(|e| e.iter());
+    let overrides = doc
+        .get("prefabs")
+        .and_then(|p| p.as_table())
+        .into_iter()
+        .flat_map(|p| p.iter())
+        .filter_map(|(instance, i)| Some((instance, i.get("overrides")?.as_table()?)))
+        .flat_map(|(instance, o)| {
+            o.iter()
+                .map(move |(name, e)| (format!("{instance}_{name}"), e))
+        });
+    let named = entities.map(|(name, e)| (name.clone(), e)).chain(overrides);
+    for (entity, table) in named {
+        let Some(style) = table
+            .get("style_mask")
+            .and_then(|m| m.get("style"))
+            .and_then(|s| s.as_str())
+        else {
+            continue;
+        };
+        if styles.find(style).is_some() {
+            continue;
+        }
+        let why = styles
+            .missing(style)
+            .unwrap_or_else(|| "a style this scene can't see".into());
+        let hint = diagnostic::did_you_mean(style, styles.names())
+            .unwrap_or_else(|| "`flint render --list-styles` lists every style".into());
+        found.push(
+            Diagnostic::warning(
+                codes::BAD_STYLE_SETTING,
+                format!(
+                    "style_mask names style '{style}': {why}, so the mask draws nothing for it"
+                ),
+            )
+            .file(scene)
+            .entity(entity)
+            .component("style_mask")
+            .field("style")
+            .hint(hint),
+        );
     }
 }
 
@@ -1061,4 +1124,56 @@ fn constraints(scene: &Path, world: &FlintWorld, schemas: &SceneSchemas) -> Vec<
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1980: a `style_mask` naming a style the registry lacks is said, an
+    /// entity's and a prefab override's; a package's left out says whose it
+    /// is, a misspelling the nearest; one the registry holds is quiet.
+    #[test]
+    fn a_style_mask_naming_a_style_nobody_draws_is_said() {
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.note_missing(
+            "sketch",
+            "sketchbook",
+            "[packages] in flint.toml leaves it out",
+        );
+        let text = r#"
+[entities.cask.style_mask]
+style = "sketch"
+
+[entities.barrel.style_mask]
+style = "ascii"
+
+[prefabs.props]
+template = "props"
+
+[prefabs.props.overrides.crate.style_mask]
+style = "asci"
+"#;
+        let mut found = Vec::new();
+        say_unknown_mask_styles(Path::new("s.scene.toml"), text, &styles, &mut found);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        let cask = found
+            .iter()
+            .find(|d| d.entity.as_deref() == Some("cask"))
+            .unwrap();
+        assert_eq!(cask.code, codes::BAD_STYLE_SETTING);
+        assert!(
+            cask.message.contains("the `sketchbook` package's style"),
+            "{}",
+            cask.message
+        );
+        let crate_ = found
+            .iter()
+            .find(|d| d.entity.as_deref() == Some("props_crate"))
+            .unwrap();
+        assert!(
+            crate_.hint.as_deref().unwrap_or("").contains("`ascii`"),
+            "{crate_:?}"
+        );
+    }
 }

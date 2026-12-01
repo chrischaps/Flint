@@ -107,13 +107,6 @@ name = "ascii-edge-ink-color"
 scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
 args = ["--no-grid", "--style", "ascii:color=tint,edge_ink=color,edge_color=#ffb347"]
 
-# Strokes in each prop's own space (#544): the back cask on the world's
-# strokes, the front cask (rolled) and the crate (turned) on their own
-[[case]]
-name = "pencil-local"
-scene = "tests/fixtures/scenes/pencil_rolling.scene.toml"
-args = ["--no-grid"]
-
 # --- user-authored styles (#274, #417) ---------------------------------------
 #
 # Styles a game writes (tests/fixtures/scenes/styles/*.shader.toml + WGSL), loaded at run time
@@ -123,8 +116,8 @@ args = ["--no-grid"]
 # display colour and returns one), the `params` layout, and the depth and
 # mask bindings. All three draw over the scene as authored, hologram on.
 # Those over tests/fixtures/scenes/user_styles.scene.toml, whose meadow is a
-# grass_ground, are the grass package's list's since #1742
-# (packages/grass/goldens/grass.goldens.toml).
+# grass_ground, are the grass package's since #1742
+# (packages/grass/goldens/grass-with-rig.goldens.toml).
 
 # A style whose WGSL fails (tests/golden/fixtures/styles/broken.*) must draw
 # its input unchanged and say where it failed. The passthrough runs the
@@ -161,7 +154,6 @@ scene = "crates/flint-cli/tests/golden/fixtures/broken_style.scene.toml"
 args = ["--no-grid", "--style", "edges_view", "--style", "broken_inputs"]
 matches = ["--no-grid", "--style", "edges_view"]
 error = "broken_inputs.wgsl:11:9"
-
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
 
@@ -172,3 +164,6 @@ error = "broken_inputs.wgsl:11:9"
 # with its golden and the scene only it loads (#1745): this list is the
 # kernel's, which a build with no package runs. `flint goldens` with no
 # manifest runs every list the build has.
+
+# The pencil package's cases (#1980) are its lists:
+# packages/pencil/goldens/pencil.goldens.toml

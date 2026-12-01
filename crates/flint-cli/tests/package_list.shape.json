@@ -43,6 +43,7 @@
     ["palette-style", "standard"],
     ["panels", "standard"],
     ["particles", "standard"],
+    ["pencil", "standard"],
     ["physics", "standard"],
     ["procgen", "standard"],
     ["reality", "standard"],

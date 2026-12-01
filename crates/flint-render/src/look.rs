@@ -31,30 +31,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../styles/ascii_noir.look.toml"),
     ),
     ("matrix", include_str!("../../../styles/matrix.look.toml")),
-    // ink_wash is the kuwahara package's since #1957
-    // (packages/kuwahara/styles/ink_wash.look.toml, `Registry::look`)
-    (
-        "graphite",
-        include_str!("../../../styles/graphite.look.toml"),
-    ),
-    // watercolor is the watercolor package's since #1973
-    // (packages/watercolor/styles/watercolor.look.toml, `Registry::look`)
-    (
-        "coloured_pencil",
-        include_str!("../../../styles/coloured_pencil.look.toml"),
-    ),
-    (
-        "blueprint",
-        include_str!("../../../styles/blueprint.look.toml"),
-    ),
-    (
-        "charcoal",
-        include_str!("../../../styles/charcoal.look.toml"),
-    ),
-    (
-        "rotoscope",
-        include_str!("../../../styles/rotoscope.look.toml"),
-    ),
+    // ink_wash is the kuwahara package's since #1957, watercolor the
+    // watercolor package's since #1973, and graphite, coloured_pencil,
+    // blueprint, charcoal and rotoscope the pencil package's since #1980
+    // (packages/<p>/styles/<name>.look.toml, `Registry::look`)
 ];
 
 /// The looks style packages brought (ADR 0143 decision 4, #1915), each
@@ -586,7 +566,9 @@ mod tests {
             .map(|p| file_stem(&p))
             .collect();
         on_disk.sort();
-        let mut builtin: Vec<String> = builtin_names().map(str::to_string).collect();
+        // The engine's own (a package's are its folder's, #1957; a test may
+        // have registered some, `package_looks`)
+        let mut builtin: Vec<String> = BUILTIN.iter().map(|(n, _)| n.to_string()).collect();
         builtin.sort();
         assert_eq!(on_disk, builtin);
     }
@@ -595,6 +577,7 @@ mod tests {
     /// search isn't asked: here there is no file to find.
     #[test]
     fn a_look_already_read_is_not_searched_for_again() {
+        package_looks();
         let mut files = MemorySource::new();
         files.insert("game/flint.toml", "");
         flint_core::vfs::scoped(Arc::new(files), || {
@@ -614,8 +597,8 @@ mod tests {
             assert_eq!(laid.bloom_intensity, 0.4, "the look's");
             assert_eq!(laid.look.as_deref(), Some("dusk"));
             // A name it doesn't hold is found as resolve_in finds it
-            let built_in = resolve_read(&def, Some("graphite"), &scope, &read).unwrap();
-            let searched = resolve_in(&def, Some("graphite"), &scope).unwrap();
+            let built_in = resolve_read(&def, Some("swatch_wash"), &scope, &read).unwrap();
+            let searched = resolve_in(&def, Some("swatch_wash"), &scope).unwrap();
             assert_eq!(format!("{built_in:?}"), format!("{searched:?}"));
         });
     }
@@ -686,7 +669,7 @@ mod tests {
     fn a_looks_user_style_tables_are_judged_against_the_registries_given() {
         let look = Look::parse(
             "t",
-            "[post_process.styles.pencl]\nenabled = true\n\
+            "[post_process.styles.style_swach]\nenabled = true\n\
              [post_process.styles.style_swatch]\nenabled = true",
             "test",
         )
@@ -695,8 +678,8 @@ mod tests {
         let warnings = look.style_warnings(&[&styles]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("unknown style 'pencl'")
-                && warnings[0].contains("did you mean `pencil`?"),
+            warnings[0].contains("unknown style 'style_swach'")
+                && warnings[0].contains("did you mean `style_swatch`?"),
             "{warnings:?}"
         );
         // No registry at all: both named (the swatch is no built-in)
@@ -713,6 +696,21 @@ mod tests {
         assert!(err.contains("another look"), "{err}");
     }
 
+    /// Two looks a style package would ship, over the kernel's test style
+    /// (`style_swatch`), for the tests that need a compiled-in look that
+    /// isn't ASCII's: pencil's `graphite` and `charcoal` stood here until
+    /// #1980 made them the pencil package's. Registered as a package's
+    /// look is (`add_package_look`), so they are built-ins to the search.
+    const SWATCH_WASH: &str = "[post_process]\nexposure = 0.9\n\
+        [post_process.styles.style_swatch]\namount = 0.3\ntrail = 0.2\nmode = \"add\"\n";
+    const SWATCH_GLAZE: &str =
+        "[post_process]\nbloom_intensity = 0.2\n[post_process.styles.style_swatch]\namount = 0.7\n";
+
+    fn package_looks() {
+        add_package_look("swatch_wash", SWATCH_WASH);
+        add_package_look("swatch_glaze", SWATCH_GLAZE);
+    }
+
     fn authored(text: &str) -> PostProcessDef {
         PostProcessDef::from_authored(toml::from_str(text).unwrap()).unwrap()
     }
@@ -721,9 +719,10 @@ mod tests {
     /// when the scene says nothing else.
     #[test]
     fn a_scene_look_alone_is_the_cli_look() {
-        let scene = authored("look = \"graphite\"");
+        package_looks();
+        let scene = authored("look = \"swatch_wash\"");
         let resolved = resolve(&scene, scene.look.as_deref(), "levels/a.scene.toml").unwrap();
-        let cli = find("graphite", "levels/a.scene.toml")
+        let cli = find("swatch_wash", "levels/a.scene.toml")
             .unwrap()
             .apply(Some(&authored("")))
             .unwrap();
@@ -732,28 +731,33 @@ mod tests {
             toml::Table::try_from(&cli).unwrap().remove("styles")
         );
         assert_eq!(resolved.exposure, cli.exposure);
-        assert_eq!(resolved.look.as_deref(), Some("graphite"));
+        assert_eq!(resolved.look.as_deref(), Some("swatch_wash"));
     }
 
     #[test]
     fn a_scene_look_goes_under_the_scenes_keys() {
-        // graphite sets the pencil style; the scene keeps its own spacing
+        package_looks();
+        // The wash sets the swatch's table; the scene keeps its own amount
         // and its own exposure
-        let scene = authored("look = \"graphite\"\nexposure = 1.7\n[styles.pencil]\nspacing = 9");
+        let scene =
+            authored("look = \"swatch_wash\"\nexposure = 1.7\n[styles.style_swatch]\namount = 0.9");
         let out = resolve(&scene, scene.look.as_deref(), "x.scene.toml").unwrap();
         assert_eq!(out.exposure, 1.7);
-        let pencil = &out.styles["pencil"];
+        let swatch = &out.styles["style_swatch"];
         assert_eq!(
-            pencil["spacing"].as_integer(),
-            Some(9),
+            swatch["amount"].as_float(),
+            Some(0.9),
             "the scene's key wins"
         );
-        let look = find("graphite", "x.scene.toml").unwrap();
-        let look_pencil = look.post_process["styles"]["pencil"].as_table().unwrap();
-        for key in look_pencil.keys().filter(|k| *k != "spacing") {
+        let look = find("swatch_wash", "x.scene.toml").unwrap();
+        let look_swatch = look.post_process["styles"]["style_swatch"]
+            .as_table()
+            .unwrap();
+        assert!(look_swatch.len() > 1, "the look sets more than the scene");
+        for key in look_swatch.keys().filter(|k| *k != "amount") {
             assert_eq!(
-                pencil.get(key),
-                look_pencil.get(key),
+                swatch.get(key),
+                look_swatch.get(key),
                 "the look's {key} stays"
             );
         }
@@ -761,12 +765,12 @@ mod tests {
 
     #[test]
     fn resolving_again_starts_from_the_scene() {
+        package_looks();
         let scene = authored("look = \"matrix\"\nexposure = 1.2");
         let matrix = resolve(&scene, Some("matrix"), "x.scene.toml").unwrap();
-        // (graphite, a built-in look still: ink_wash and watercolor are
-        // their packages' since #1957 and #1973)
-        let ink = resolve(&matrix, Some("graphite"), "x.scene.toml").unwrap();
-        let ink_direct = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
+        // (a package's look: pencil's graphite stood here until #1980)
+        let ink = resolve(&matrix, Some("swatch_wash"), "x.scene.toml").unwrap();
+        let ink_direct = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
         assert_eq!(
             toml::Table::try_from(&ink).unwrap(),
             toml::Table::try_from(&ink_direct).unwrap(),
@@ -785,8 +789,9 @@ mod tests {
     /// every look on the first.
     #[test]
     fn a_scenes_unknown_key_doesnt_stop_a_look() {
+        package_looks();
         let scene = authored("enabled = true\nvignette = 0.18\nexposure = 1.3");
-        for look in [Some("graphite"), Some("charcoal"), None] {
+        for look in [Some("swatch_wash"), Some("swatch_glaze"), None] {
             let out =
                 resolve(&scene, look, "x.scene.toml").unwrap_or_else(|e| panic!("{look:?}: {e}"));
             assert_eq!(out.exposure, 1.3, "{look:?}: the scene's own key stays");
@@ -796,13 +801,16 @@ mod tests {
                 "the authored record is kept whole, so the next look starts from the scene"
             );
         }
-        let graphite = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
-        assert!(graphite.styles.contains_key("pencil"), "the look is drawn");
+        let graphite = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
+        assert!(
+            graphite.styles.contains_key("style_swatch"),
+            "the look is drawn"
+        );
         // The scene's look, as the player and `flint render` read it
-        let named = authored("look = \"graphite\"\nenabled = true");
+        let named = authored("look = \"swatch_wash\"\nenabled = true");
         assert_eq!(
             resolve_scene(&named, "x.scene.toml").look.as_deref(),
-            Some("graphite")
+            Some("swatch_wash")
         );
     }
 
@@ -810,8 +818,9 @@ mod tests {
     /// it doesn't stop a look either; it is drawn as the scene asked.
     #[test]
     fn a_scenes_out_of_range_value_doesnt_stop_a_look() {
+        package_looks();
         let scene = authored("bloom_intensity = 3.0");
-        let out = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
+        let out = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
         assert_eq!(out.bloom_intensity, 3.0);
     }
 
@@ -857,6 +866,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test asserts on the TOML exactly as written
     fn looks_are_found_through_the_vfs() {
+        package_looks();
         let source: MemorySource = [
             (
                 "game/styles/dusk.look.toml",
@@ -886,7 +896,7 @@ mod tests {
             );
             let names: Vec<String> = list(scene).into_iter().map(|l| l.name).collect();
             assert!(names.contains(&"dusk".to_string()));
-            assert!(names.contains(&"graphite".to_string()), "built-ins too");
+            assert!(names.contains(&"swatch_wash".to_string()), "built-ins too");
             assert_eq!(names.iter().filter(|n| *n == "matrix").count(), 1);
         });
     }
@@ -897,6 +907,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test asserts on the TOML exactly as written
     fn a_nested_scene_finds_the_projects_looks_by_the_one_rule() {
+        package_looks();
         let look = |exposure: f32| format!("[post_process]\nexposure = {exposure}\n").into_bytes();
         let source: MemorySource = [
             ("game/flint.toml", Vec::new()),
@@ -925,14 +936,14 @@ mod tests {
             // The mounted engine's, last of the files
             assert_eq!(exposure("stock", deep), Some(1.5));
             // No file: the built-in
-            assert!(find("graphite", deep).unwrap().is_builtin());
+            assert!(find("swatch_wash", deep).unwrap().is_builtin());
             // A path, from each directory of the walk
             assert_eq!(exposure("out/tuned.look.toml", deep), Some(2.25));
             assert_eq!(exposure("out/plain.toml", deep), Some(2.5));
             assert_eq!(find("out/tuned.look.toml", deep).unwrap().name, "tuned");
 
             let names: Vec<String> = list(deep).into_iter().map(|l| l.name).collect();
-            for name in ["dusk", "matrix", "stock", "graphite"] {
+            for name in ["dusk", "matrix", "stock", "swatch_wash"] {
                 assert_eq!(names.iter().filter(|n| *n == name).count(), 1, "{name}");
             }
 

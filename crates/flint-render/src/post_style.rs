@@ -413,9 +413,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("radius"), "{e}");
-        let e = set_post_style(&mut config, &crate::style_swatch::registry(), "pencl", true)
-            .unwrap_err();
-        assert!(e.contains("pencil"), "{e}");
+        let e = set_post_style(
+            &mut config,
+            &crate::style_swatch::registry(),
+            "style_swach",
+            true,
+        )
+        .unwrap_err();
+        assert!(e.contains("style_swatch"), "{e}");
         // Nothing refused changed anything
         assert!(!ascii.is_enabled(&config));
     }

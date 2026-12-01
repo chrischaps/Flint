@@ -478,37 +478,31 @@ mod tests {
 
     #[test]
     fn a_style_in_both_lerps_its_params_from_the_default_and_switches_options() {
+        // The kernel's test style (pencil stood here until #1980 made it
+        // the pencil package's)
+        let swatch = crate::style_swatch::NAME;
+        let styles = crate::style_swatch::registry();
         let mut a = PostProcessConfig::default();
-        a.styles.set_enabled("pencil", true);
-        a.styles.set_option("pencil", "direction", "screen");
+        a.styles.set_enabled(swatch, true);
+        a.styles.set_option(swatch, "mode", "mix");
         let mut b = a.clone();
-        b.styles.set_param("pencil", "spacing", 9.0);
-        b.styles.set_option("pencil", "direction", "tensor");
-        b.styles.set_blend("pencil", Some(0.5));
-        let default = stylize::builtin("pencil")
-            .and_then(|d| d.params.iter().find(|p| p.name == "spacing"))
+        b.styles.set_param(swatch, "amount", 0.9);
+        b.styles.set_option(swatch, "mode", "add");
+        b.styles.set_blend(swatch, Some(0.5));
+        let default = crate::style_swatch::STYLE
+            .params
+            .iter()
+            .find(|p| p.name == "amount")
             .map(|p| p.default)
             .unwrap();
         let mut mid = a.clone();
-        lay_between(
-            &a,
-            &b,
-            0.25,
-            &mut mid,
-            &crate::stylize::StyleRegistry::new(),
-        );
-        let want = default + (9.0 - default) * 0.25;
-        assert!((mid.styles.param("pencil", "spacing").unwrap() - want).abs() < 1e-5);
-        assert_eq!(mid.styles.option("pencil", "direction"), Some("screen"));
-        assert!((mid.styles.blend("pencil") - 0.875).abs() < 1e-6);
-        lay_between(
-            &a,
-            &b,
-            0.75,
-            &mut mid,
-            &crate::stylize::StyleRegistry::new(),
-        );
-        assert_eq!(mid.styles.option("pencil", "direction"), Some("tensor"));
+        lay_between(&a, &b, 0.25, &mut mid, &styles);
+        let want = default + (0.9 - default) * 0.25;
+        assert!((mid.styles.param(swatch, "amount").unwrap() - want).abs() < 1e-5);
+        assert_eq!(mid.styles.option(swatch, "mode"), Some("mix"));
+        assert!((mid.styles.blend(swatch) - 0.875).abs() < 1e-6);
+        lay_between(&a, &b, 0.75, &mut mid, &styles);
+        assert_eq!(mid.styles.option(swatch, "mode"), Some("add"));
     }
 
     #[test]

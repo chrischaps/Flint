@@ -90,12 +90,8 @@ def kernel_crates():
 # A "string" exception may name a file, (crate, "string", name, file):
 # only that file's literal is excused.
 EXCEPTIONS = {
-    # The contour package (#1916, ADR 0143): two kernel strings that are the
-    # word, not the package
-    ("flint-render", "string", "contour", "crates/flint-render/src/stylize/pencil.rs"): "pencil's "
-    "own `contour` param, the strength of its outlines (`[post_process.styles.pencil] "
-    "contour`), a key scenes and looks write, not the contour style; it leaves the kernel "
-    "with pencil (#1916, family 7)",
+    # The contour package (#1916, ADR 0143): a kernel string that is the
+    # word, not the package (pencil's own `contour` key left with it, #1980)
     ("flint-cli", "string", "contour", "crates/flint-cli/src/commands/render_retired.rs"): "the "
     "retired `--contour*` flags' table (#1144), each old flag with the `--style contour:..` "
     "words it is now: a retired flag is a message naming its replacement, kept as it is "
@@ -282,17 +278,6 @@ RENDERER_WORDS = {
         {"OceanTintState", "ocean_tint"}, _LEGACY,
     ),
     ("crates/flint-render/src/frame_replay.rs", "particles"): ({"particles"}, _LEGACY),
-    # The contour package (#1916): pencil's own outlines are its contours,
-    # which leave the kernel with pencil (family 7)
-    ("crates/flint-render/src/stylize/pencil.rs", "contour"): (
-        {"contour_width"},
-        "pencil's `contour_width` param, its own outlines' width, not the contour style",
-    ),
-    ("crates/flint-render/src/stylize/pencil.wgsl", "contour"): (
-        {"contour", "contour_front"},
-        "pencil's own outlines (`contour`, the draw-on front `contour_front`), not the "
-        "contour style",
-    ),
     # The invert package (#1915, ADR 0143 decision 2): the word is the
     # frame's too, for two things that are not the style
     ("crates/flint-render/src/glyph_atlas/mod.rs", "invert"): (

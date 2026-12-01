@@ -39,23 +39,5 @@ name = "style-veil-billboard"
 scene = "packages/sprite/goldens/scenes/style_veil_billboard.scene.toml"
 args = ["--no-grid"]
 
-# A styled billboard is masked (#1011): the middle wisp asks for ASCII, so
-# the mask draws its quad cut out by the same alpha the scene cut it by,
-# and only the wisp's shape turns to glyphs, over a pencil stone. The plain
-# wisp in front cuts through it by its depth. Before, the mask walked no
-# billboard and the wisp stayed a sprite. The mask, at 1x and 4x, then the
-# picture
-[[case]]
-name = "style-mask-billboard"
-scene = "packages/sprite/goldens/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid", "--debug-mode", "style"]
-
-[[case]]
-name = "style-mask-billboard-msaa4"
-scene = "packages/sprite/goldens/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid", "--debug-mode", "style", "--msaa", "4"]
-
-[[case]]
-name = "style-billboard-ascii"
-scene = "packages/sprite/goldens/scenes/style_mask_billboard.scene.toml"
-args = ["--no-grid"]
+# The pencil package's cases (#1980) are its lists:
+# packages/pencil/goldens/pencil-with-sprite.goldens.toml

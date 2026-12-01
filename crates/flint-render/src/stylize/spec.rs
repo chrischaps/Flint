@@ -689,12 +689,12 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "pencil:reveal=0.4,reveal_shape=wipe,reveal_angle=30,reveal_ink=#102030",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:reveal=0.4,reveal_shape=wipe,reveal_angle=30,reveal_ink=#102030",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("pencil"));
-        let r = config.styles.reveal("pencil").unwrap();
+        assert!(config.styles.is_enabled("style_swatch"));
+        let r = config.styles.reveal("style_swatch").unwrap();
         assert_eq!(r.amount, Some(0.4));
         assert_eq!(r.shape(), super::super::RevealShape::Wipe);
         assert_eq!(r.number("reveal_angle"), 30.0);
@@ -714,13 +714,13 @@ mod tests {
         assert!((r.coverage().unwrap() - 0.7).abs() < 1e-6);
         // Out of range, a wrong shape or a non-number is refused by name
         for bad in [
-            "pencil:reveal=2",
-            "pencil:reveal_invert=sideways",
-            "pencil:reveal_shape=star",
-            "pencil:reveal_edge=big",
-            "pencil:reveal_ink=red",
+            "style_swatch:reveal=2",
+            "style_swatch:reveal_invert=sideways",
+            "style_swatch:reveal_shape=star",
+            "style_swatch:reveal_edge=big",
+            "style_swatch:reveal_ink=red",
         ] {
-            let e = StyleSpec::parse(bad, &crate::stylize::StyleRegistry::new()).unwrap_err();
+            let e = StyleSpec::parse(bad, &crate::style_swatch::registry()).unwrap_err();
             assert!(e.contains("reveal"), "{bad}: {e}");
         }
     }

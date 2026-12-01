@@ -499,6 +499,61 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1980, family 7 of 8): pencil is the `pencil` package's.**
+`packages/pencil/` (standard tier, crate `flint-pencil`) holds the style's
+descriptor and passes (`style.rs`: prep, the tensor flow's blur, the draw
+and its draw-on twin), its six WGSL files, `pencil_style`'s schema and the
+five looks (`graphite`, `coloured_pencil`, `blueprint`, `charcoal`,
+`rotoscope`). It reads more of the frame than any family before it: the
+shared edges, the style albedo, the variant table and the style images.
+All of these stay the frame's (decision 1), and all were public but the
+albedo's format, now `flint_render::ALBEDO_FORMAT`.
+
+- **Shaders**: `prep_shader`, `draw_shader` / `draw_on_shader` (one
+  `pencil.wgsl` behind each head, `pencil_fade.wgsl` or
+  `pencil_draw_on.wgsl`, so the plain draw compiles as before #879's draw
+  on) and `flow_shader`, each `Wgsl::compose` of the prelude's pieces and
+  its own, in the built-in's order.
+- **Component and looks**: as watercolor's (#1973). `tests/schema.rs`
+  holds the schema to the descriptor, both image fields included.
+  `look.rs`'s `BUILTIN` keeps ASCII's two looks.
+- **A `style_mask` naming a style is a use of its package.**
+  `package used`'s scan (which the golden lists share) counted only an
+  entity's components and fields, so the mixed bench (`stylize_props`,
+  whose cask and crate are `style_mask { style = "pencil" }`) read as the
+  rig's. Now a `style_mask.style` naming a package's style counts, and so
+  do a prefab instance's `overrides`, where that bench writes its styles.
+  40 cases move: 34 from the rig's list to `pencil-with-rig`, two
+  rotoscope meadows from grass's (its last two, so `grass.goldens.toml` is
+  gone) to `pencil-with-grass`, three billboards from sprite's to
+  `pencil-with-sprite` (their scene with them, `goldens/scenes/`), and
+  the kernel list's `pencil-local` to `pencil`, byte for byte.
+- **`flint check` names a `style_mask` whose style the scene can't see**
+  (`say_unknown_mask_styles`, `bad-style-setting`), with the package when
+  the registry knows it (`StyleRegistry::missing`), else the nearest name.
+  Section 3 said check already named one; nothing did, for any style.
+- **The kernel's tests**: pencil stood for "another per-entity style"
+  across the frame's tests, and ASCII leaves next, so they take toys:
+  - `style_mask`'s tests have `sketch`, a display style with pencil's four
+    anchors and a `sketch_style` component (the local frame is read by
+    option name);
+  - the chain order has `utest_sketch` at place 3;
+  - the toml, tear, reveal, closed-option and fade tests use
+    `style_swatch`. The cross-fade's own test has `utest_draws_on`, which
+    holds what pencil's draw-on transition test did of `fade::owner_table`;
+  - the look tests have two looks over the swatch (`swatch_wash`,
+    `swatch_glaze`), registered as a package's look is.
+  - The GPU test of local strokes (#544) is the package's
+    `tests/pencil.rs`; the frame's GPU tests that draw pencil beside ASCII
+    and contour, and flint-widgets' styles-editor tests, take flint-pencil
+    as a dev-dependency.
+- **Names**: pencil's own `contour` words (`contour_width`, the WGSL's
+  `contour` and `contour_front`, the `contour` key) left with it, so their
+  three excuses in `package-names-check.py` are gone.
+- **2d template**: `pencil = false` (sixteen lines).
+- **Not done**: the look gap #1973 noted (a left-out package's looks are
+  still found by name).
+
 **As built (#1973, family 6 of 8): watercolor is the `watercolor`
 package's.** `packages/watercolor/` (standard tier, crate
 `flint-watercolor`) holds the style's descriptor and pass (`style.rs`), its

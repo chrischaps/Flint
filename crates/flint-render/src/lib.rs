@@ -115,6 +115,8 @@ pub use pipeline::LightUniforms;
 /// The most bones one skinned mesh's buffer holds.
 pub use pipeline::MAX_BONES;
 pub use postprocess::{post_process_config_from_def, PostProcessConfig, HDR_FORMAT};
+// The style albedo's format (#869), which a style package's pass that reads
+// it builds its layout for (pencil's `tone = "light"`, #1980)
 pub use primitives::{
     create_box_mesh, create_plane_mesh, generate_normal_arrows, generate_skeleton_lines,
     generate_skeleton_lines_colored, srgb_to_linear, triangles_to_wireframe_indices, Mesh,
@@ -131,6 +133,7 @@ pub use scene_renderer::{
 };
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
+pub use style_albedo::ALBEDO_FORMAT;
 
 pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};

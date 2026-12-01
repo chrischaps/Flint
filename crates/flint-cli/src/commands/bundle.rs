@@ -1871,6 +1871,8 @@ mod tests {
     const VEHICLE: &str = "engine/packages/vehicle/schemas";
     // A standard package (#1973): in unless a list says `watercolor = false`
     const WATERCOLOR: &str = "engine/packages/watercolor/schemas";
+    // A standard package (#1980): in unless a list says `pencil = false`
+    const PENCIL: &str = "engine/packages/pencil/schemas";
     /// A standard package's: in unless a list sets it `false` (#1622)
     const PARTICLES: &str = "engine/packages/particles/schemas";
     // A standard package (#1617): in unless a list says `physics = false`
@@ -1909,6 +1911,7 @@ mod tests {
                 OCEAN,
                 PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
                 SPRITE,
@@ -1939,6 +1942,7 @@ mod tests {
                 OCEAN,
                 PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
                 SPRITE,
@@ -1963,6 +1967,7 @@ mod tests {
                 && !k.starts_with(&format!("{PHYSICS}/"))
                 && !k.starts_with(&format!("{TERRAIN}/"))
                 && !k.starts_with(&format!("{WATERCOLOR}/"))
+                && !k.starts_with(&format!("{PENCIL}/"))
         }));
 
         // A scene packed alone reads the same list
@@ -1986,6 +1991,7 @@ mod tests {
                 && !k.contains("packages/physics/")
                 && !k.contains("packages/terrain/")
                 && !k.contains("packages/watercolor/")
+                && !k.contains("packages/pencil/")
         };
         assert!(!gathered.files.keys().any(feature));
         assert!(!gathered.schemas.iter().any(feature));
@@ -2064,6 +2070,7 @@ mod tests {
                 OCEAN,
                 PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
                 SPRITE,

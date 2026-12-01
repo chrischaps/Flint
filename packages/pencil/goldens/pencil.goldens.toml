@@ -1,0 +1,30 @@
+# The pencil package's goldens (#1980, ADR 0143): cases that were the kernel's stylize list's,
+# their goldens moved byte for byte. A case is the package's when it draws
+# pencil: by a scene's `[post_process.styles.pencil]`, a `pencil_style`
+# component or a `style_mask` naming pencil (a prefab override's too), its
+# own `--style pencil`, or a look the package ships (`--look graphite`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scene draws no other package's, so the list needs no other.
+#
+#   cargo run --bin flint -- goldens packages/pencil/goldens/pencil.goldens.toml
+
+[suite]
+name = "pencil"
+package = "pencil"
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Strokes in each prop's own space (#544): the back cask on the world's
+# strokes, the front cask (rolled) and the crate (turned) on their own
+[[case]]
+name = "pencil-local"
+scene = "tests/fixtures/scenes/pencil_rolling.scene.toml"
+args = ["--no-grid"]
