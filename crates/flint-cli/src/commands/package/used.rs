@@ -658,6 +658,7 @@ mod tests {
             left_out_lines(&engine_packages(), &found, None),
             [
                 "animation",
+                "ascii",
                 "audio",
                 "display-bloom",
                 "flipbook",
@@ -690,6 +691,7 @@ mod tests {
             left_out_lines(&packages, &found, None),
             [
                 "animation",
+                "ascii",
                 "audio",
                 "contour",
                 "display-bloom",
@@ -753,6 +755,7 @@ mod tests {
             left_out_lines(&packages, &found, Some(&list(&[("music", any())]))),
             [
                 "animation",
+                "ascii",
                 "contour",
                 "display-bloom",
                 "first-person",

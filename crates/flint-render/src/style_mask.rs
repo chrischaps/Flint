@@ -2430,65 +2430,15 @@ fn record_draws(
 mod tests {
     use super::*;
 
-    /// A built-in style's component schema gives every number the range
-    /// its `StyleParam` has (#492): the schema is how the scene loader and
-    /// `flint validate` say `ascii_style { cell = 400 }` is out of range,
-    /// and `--style` and the scene's table use the param's.
+    /// No built-in style is per-entity (ADR 0143 decision 3, #1982): a
+    /// family's component and its schema are its package's (`ascii_style`,
+    /// `pencil_style`, `watercolor_style`), each held to its descriptor's
+    /// ranges by its crate's `tests/schema.rs` (#492's test until then), and
+    /// the frame's own views draw no entity of their own.
     #[test]
-    #[allow(clippy::disallowed_methods)] // reads the engine's schema files from the checkout
-    fn built_in_style_schemas_carry_their_params_ranges() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-        let registry = flint_schema::SchemaRegistry::load_from_directory(&dir).unwrap();
-        let mut checked = Vec::new();
+    fn no_built_in_style_has_a_component() {
         for d in crate::stylize::builtins() {
-            let Some(component) = d.component else {
-                continue;
-            };
-            let Some(schema) = registry.get_component(component) else {
-                // A user or game style a test registered: no schema file
-                continue;
-            };
-            // A param with no field is the whole frame's alone (ASCII's
-            // `smoothing`); which fields there are, each style's own test
-            // holds
-            let range = |field: &str| {
-                let f = schema.fields.get(field)?;
-                Some((f.min.map(|m| m as f32), f.max.map(|m| m as f32)))
-            };
-            let mut fields = 0;
-            for p in d.params.iter().filter(|p| d.color_of(p.name).is_none()) {
-                if let Some(range) = range(p.name) {
-                    assert_eq!(range, (Some(p.min), Some(p.max)), "{component}.{}", p.name);
-                    fields += 1;
-                }
-            }
-            assert!(fields > 0, "{component} has a field for a parameter");
-            for color in d.colors() {
-                let [r, g, b] = color.channels;
-                assert!(
-                    (r.min, r.max) == (g.min, g.max) && (g.min, g.max) == (b.min, b.max),
-                    "{}.{}'s channels share one range",
-                    d.name,
-                    color.base
-                );
-                if let Some(range) = range(color.base) {
-                    assert_eq!(
-                        range,
-                        (Some(r.min), Some(r.max)),
-                        "{component}.{}",
-                        color.base
-                    );
-                }
-            }
-            let blend = (Some(BLEND_RANGE.min), Some(BLEND_RANGE.max));
-            assert_eq!(range(BLEND_FIELD), Some(blend), "{component}.blend");
-            checked.push(component);
-        }
-        // watercolor_style and pencil_style are their packages' since #1973
-        // and #1980, each held to its descriptor by its crate's
-        // `tests/schema.rs`
-        for c in ["ascii_style"] {
-            assert!(checked.contains(&c), "{c} checked: {checked:?}");
+            assert_eq!(d.component, None, "{}", d.name);
         }
     }
 
@@ -2510,23 +2460,15 @@ mod tests {
             .load_directory(&root.join("packages/sprite/schemas"))
             .unwrap();
         let glyphs = [crate::glyph_atlas::BUILTIN_SET];
-        // watercolor_style's and pencil_style's images are their packages'
-        // tests' since #1973 and #1980
-        let fields: [(&str, &str, &[AssetKind], &[&str]); 3] = [
-            (
-                "ascii_style",
-                "palette",
-                &[AssetKind::Palettes],
-                crate::palette::BUILTIN_PALETTES,
-            ),
-            ("ascii_style", "font", &[AssetKind::GlyphSets], &glyphs),
-            (
-                "ui_text",
-                "font",
-                &[AssetKind::GlyphSets, AssetKind::Fonts],
-                &glyphs,
-            ),
-        ];
+        // The style components' asset fields (ascii_style's palette and
+        // font, the images of pencil_style and watercolor_style) are their
+        // packages' tests' since #1982, #1980 and #1973
+        let fields: [(&str, &str, &[AssetKind], &[&str]); 1] = [(
+            "ui_text",
+            "font",
+            &[AssetKind::GlyphSets, AssetKind::Fonts],
+            &glyphs,
+        )];
         for (component, field, want_kinds, want_builtins) in fields {
             let schema = registry
                 .get_component(component)
@@ -2767,6 +2709,8 @@ mod tests {
     fn with_sketch() -> crate::stylize::StyleRegistry {
         let mut styles = crate::stylize::StyleRegistry::new();
         styles.register(&SKETCH).unwrap();
+        // The glyph swatch, ASCII's stand-in since #1982
+        styles.register(&crate::style_swatch::GLYPH).unwrap();
         styles
     }
 
@@ -2803,20 +2747,30 @@ mod tests {
         with_component(
             &mut world,
             "barrel",
-            "ascii_style",
+            "glyph_swatch_style",
             "ramp = \"blocks\"\ncell = 12",
         );
         with_component(
             &mut world,
             "crate",
-            "ascii_style",
+            "glyph_swatch_style",
             "cell = 12.0\nramp = \"blocks\"",
         );
-        with_component(&mut world, "lamp", "ascii_style", "tint = [1.0, 0.5, 0]");
-        with_component(&mut world, "bench", "ascii_style", "");
-        with_component(&mut world, "stool", "style_mask", "style = \"ascii\"");
+        with_component(
+            &mut world,
+            "lamp",
+            "glyph_swatch_style",
+            "tint = [1.0, 0.5, 0]",
+        );
+        with_component(&mut world, "bench", "glyph_swatch_style", "");
+        with_component(
+            &mut world,
+            "stool",
+            "style_mask",
+            "style = \"glyph_swatch\"",
+        );
         // The schema's default for `enabled` rides along and changes nothing
-        with_component(&mut world, "table", "ascii_style", "enabled = true");
+        with_component(&mut world, "table", "glyph_swatch_style", "enabled = true");
         let (ids, out) = resolved(&world, &PostProcessConfig::default());
         let get = |n: &str| out[&world.get_id(n).unwrap()];
         assert_eq!(get("barrel"), get("crate"), "integer 12 and 12.0 agree");
@@ -2824,22 +2778,25 @@ mod tests {
         assert_eq!(
             get("bench"),
             get("stool"),
-            "an empty ascii_style is a plain style_mask"
+            "an empty glyph_swatch_style is a plain style_mask"
         );
         assert_eq!(get("bench"), get("table"));
-        assert_eq!(ids.name(get("bench")), Some("ascii"));
-        assert_eq!(ids.name(get("barrel")), Some("ascii{cell=12,ramp=blocks}"));
+        assert_eq!(ids.name(get("bench")), Some("glyph_swatch"));
+        assert_eq!(
+            ids.name(get("barrel")),
+            Some("glyph_swatch{cell=12,ramp=blocks}")
+        );
 
         let lamp = ids.variant(get("lamp")).unwrap();
-        assert_eq!(lamp.style, "ascii");
+        assert_eq!(lamp.style, "glyph_swatch");
         assert_eq!(
             lamp.params.get("tint_g"),
             Some(&0.5),
             "a 3-array fills tint_r/g/b"
         );
         assert_eq!(lamp.params.get("tint_b"), Some(&0.0));
-        assert!(ids.requests("ascii"));
-        assert_eq!(ids.variants_of("ascii").count(), 3);
+        assert!(ids.requests("glyph_swatch"));
+        assert_eq!(ids.variants_of("glyph_swatch").count(), 3);
     }
 
     #[test]
@@ -2848,22 +2805,22 @@ mod tests {
         with_component(
             &mut world,
             "cart",
-            "ascii_style",
+            "glyph_swatch_style",
             "enabled = false\ncell = 4",
         );
         let (ids, out) = resolved(&world, &PostProcessConfig::default());
         let id = out[&world.get_id("cart").unwrap()];
         assert_eq!(
             ids.name(id),
-            Some("ascii{off}"),
+            Some("glyph_swatch{off}"),
             "an opt-out's settings don't matter"
         );
         assert!(ids.variant(id).unwrap().off);
         assert!(
-            !ids.requests("ascii"),
+            !ids.requests("glyph_swatch"),
             "an opt-out alone doesn't switch the style on"
         );
-        assert!(ids.mentions("ascii"));
+        assert!(ids.mentions("glyph_swatch"));
     }
 
     /// #376: `--style ascii:off` turns the style off everywhere, the props
@@ -2873,22 +2830,27 @@ mod tests {
     #[test]
     fn style_off_everywhere_silences_per_entity_props() {
         let mut world = FlintWorld::new();
-        with_component(&mut world, "barrel", "ascii_style", "grid = \"object\"");
-        with_component(&mut world, "lamp", "ascii_style", "cell = 12");
-        let ascii = crate::stylize::builtin("ascii").unwrap();
+        with_component(
+            &mut world,
+            "barrel",
+            "glyph_swatch_style",
+            "grid = \"object\"",
+        );
+        with_component(&mut world, "lamp", "glyph_swatch_style", "cell = 12");
+        let ascii = &crate::style_swatch::GLYPH;
         let mut config = PostProcessConfig::default();
         crate::stylize::apply_style_spec(&mut config, "sketch", &with_sketch()).unwrap();
         let (ids, out) = resolved(&world, &config);
         let barrel = out[&world.get_id("barrel").unwrap()];
-        assert!(ids.requests("ascii") && ascii.is_on(&config, &ids));
+        assert!(ids.requests("glyph_swatch") && ascii.is_on(&config, &ids));
         let ascii_index = with_sketch().index_of(ascii.name).unwrap() as u32;
         assert_eq!(
             with_sketch().owner_table(&config, &ids)[barrel as usize],
             ascii_index
         );
 
-        crate::stylize::apply_style_spec(&mut config, "ascii:off", &with_sketch()).unwrap();
-        assert!(config.styles.is_off_everywhere("ascii"));
+        crate::stylize::apply_style_spec(&mut config, "glyph_swatch:off", &with_sketch()).unwrap();
+        assert!(config.styles.is_off_everywhere("glyph_swatch"));
         assert!(!ascii.is_on(&config, &ids), "the props still asked");
         assert!(!ascii.reads_mask(&config, &ids));
         assert_eq!(
@@ -2898,13 +2860,13 @@ mod tests {
         );
         assert!(with_sketch().foreign_ids(&SKETCH, &config, &ids).is_empty());
 
-        crate::stylize::apply_style_spec(&mut config, "ascii", &with_sketch()).unwrap();
-        assert!(!config.styles.is_off_everywhere("ascii"));
+        crate::stylize::apply_style_spec(&mut config, "glyph_swatch", &with_sketch()).unwrap();
+        assert!(!config.styles.is_off_everywhere("glyph_swatch"));
         assert!(ascii.is_on(&config, &ids), "a later word switches it back");
 
         // A scene table's `enabled = false` is still only the table's
         let mut table_off = PostProcessConfig::default();
-        table_off.styles.set_enabled("ascii", false);
+        table_off.styles.set_enabled("glyph_swatch", false);
         assert!(ascii.is_on(&table_off, &ids));
     }
 
@@ -2914,15 +2876,20 @@ mod tests {
     #[test]
     fn an_id_at_blend_zero_keeps_its_number_and_asks_for_nothing() {
         let mut world = FlintWorld::new();
-        with_component(&mut world, "barrel", "ascii_style", "blend = 0.0");
-        with_component(&mut world, "crate", "ascii_style", "blend = 0");
-        with_component(&mut world, "lamp", "ascii_style", "cell = 12\nblend = 0.0");
+        with_component(&mut world, "barrel", "glyph_swatch_style", "blend = 0.0");
+        with_component(&mut world, "crate", "glyph_swatch_style", "blend = 0");
+        with_component(
+            &mut world,
+            "lamp",
+            "glyph_swatch_style",
+            "cell = 12\nblend = 0.0",
+        );
         let config = PostProcessConfig::default();
         let resolve_at = |world: &FlintWorld, ids: &mut StyleIds| {
             let mut out = HashMap::new();
             resolve_blended(
                 world,
-                &crate::stylize::StyleRegistry::new(),
+                &crate::style_swatch::registry(),
                 &config,
                 ids,
                 &mut out,
@@ -2937,45 +2904,52 @@ mod tests {
         let lamp = out[&world.get_id("lamp").unwrap()];
         assert_eq!(out.len(), 3, "faded entities stay in the mask's map");
         assert!(ids.is_faded(barrel) && ids.is_faded(lamp));
-        assert!(!ids.requests("ascii"), "all at 0: the style is off");
-        let ascii = crate::stylize::builtin("ascii").unwrap();
+        assert!(!ids.requests("glyph_swatch"), "all at 0: the style is off");
+        let ascii = &crate::style_swatch::GLYPH;
         assert!(!ascii.is_on(&config, &ids));
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_mask(&config, &ids));
+        assert!(!crate::style_swatch::registry().any_uses_mask(&config, &ids));
 
         // One of the two plain ascii entities rises: its id is shown, the
         // lamp's own stays faded, and nothing is renumbered
         let before = ids.clone();
-        with_component(&mut world, "crate", "ascii_style", "blend = 0.004");
+        with_component(&mut world, "crate", "glyph_swatch_style", "blend = 0.004");
         let out = resolve_at(&world, &mut ids);
         assert_eq!(out[&world.get_id("barrel").unwrap()], barrel);
         let same = |ids: &StyleIds| ids.iter().eq(before.iter());
         assert!(same(&ids), "a rise renumbered the ids");
         assert!(!ids.is_faded(barrel), "a root above 0 shows its id");
         assert!(ids.is_faded(lamp));
-        assert!(ids.requests("ascii") && ascii.is_on(&config, &ids));
+        assert!(ids.requests("glyph_swatch") && ascii.is_on(&config, &ids));
 
         // A blend under half a step of the mask's encoding is 0
-        with_component(&mut world, "crate", "ascii_style", "blend = 0.000001");
+        with_component(
+            &mut world,
+            "crate",
+            "glyph_swatch_style",
+            "blend = 0.000001",
+        );
         resolve_at(&world, &mut ids);
-        assert!(!ids.requests("ascii"));
+        assert!(!ids.requests("glyph_swatch"));
         assert!(same(&ids), "a fall renumbered the ids");
 
         // A `scope = "entities"` table is only the entities' preset: it
         // doesn't keep the style on (#278's demo), a screen table does
         let mut preset = PostProcessConfig::default();
-        preset.styles.set_enabled("ascii", true);
+        preset.styles.set_enabled("glyph_swatch", true);
         assert!(ascii.is_on(&preset, &ids), "a screen table draws the frame");
-        preset.styles.set_option("ascii", "scope", "entities");
+        preset
+            .styles
+            .set_option("glyph_swatch", "scope", "entities");
         assert!(!ascii.is_on(&preset, &ids));
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_mask(&preset, &ids));
-        with_component(&mut world, "crate", "ascii_style", "blend = 1.0");
+        assert!(!crate::style_swatch::registry().any_uses_mask(&preset, &ids));
+        with_component(&mut world, "crate", "glyph_swatch_style", "blend = 1.0");
         resolve_at(&world, &mut ids);
         assert!(ascii.is_on(&preset, &ids));
 
         // Under a whole-frame sketch a faded prop is still ASCII's (#384's
         // ownership): the sketch leaves it as it came, a hole, and draws the
         // mask for it, though ASCII itself is off
-        with_component(&mut world, "crate", "ascii_style", "blend = 0.0");
+        with_component(&mut world, "crate", "glyph_swatch_style", "blend = 0.0");
         resolve_at(&world, &mut ids);
         let mut sketch_frame = PostProcessConfig::default();
         sketch_frame.styles.set_enabled("sketch", true);
@@ -2989,11 +2963,11 @@ mod tests {
 
     #[test]
     fn an_entity_falls_back_on_the_scenes_settings_then_the_defaults() {
-        let ascii = crate::stylize::builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let mut config = PostProcessConfig::default();
-        config.styles.set_param("ascii", "cell", 10.0);
-        config.styles.set_option("ascii", "color", "tint");
-        let mut v = StyleVariant::plain("ascii");
+        config.styles.set_param("glyph_swatch", "cell", 10.0);
+        config.styles.set_option("glyph_swatch", "color", "tint");
+        let mut v = StyleVariant::plain("glyph_swatch");
         v.params.insert("cell".into(), 16.0);
         assert_eq!(v.param(ascii, &config, "cell"), 16.0);
         assert_eq!(v.option(ascii, &config, "color"), "tint");
@@ -3064,14 +3038,24 @@ mod tests {
     #[test]
     fn an_object_grid_anchors_each_root_and_its_children_ride_along() {
         let mut world = FlintWorld::new();
-        with_component(&mut world, "cart", "ascii_style", "grid = \"object\"");
+        with_component(
+            &mut world,
+            "cart",
+            "glyph_swatch_style",
+            "grid = \"object\"",
+        );
         with_component(
             &mut world,
             "cart",
             "transform",
             "position = [1.0, 2.0, 3.0]",
         );
-        with_component(&mut world, "wagon", "ascii_style", "grid = \"object\"");
+        with_component(
+            &mut world,
+            "wagon",
+            "glyph_swatch_style",
+            "grid = \"object\"",
+        );
         let wheel = world.spawn("wheel").unwrap();
         world.set_parent_by_name("wheel", "cart").unwrap();
         let (ids, out) = resolved(&world, &PostProcessConfig::default());
@@ -3082,40 +3066,55 @@ mod tests {
             out[&world.get_id("wagon").unwrap()],
             "one grid per root"
         );
-        assert_eq!(ids.name(cart), Some("ascii@cart{grid=object}"));
+        assert_eq!(ids.name(cart), Some("glyph_swatch@cart{grid=object}"));
         assert_eq!(ids.variant(cart).unwrap().anchor, Some([1.0, 2.0, 3.0]));
 
         // The scene's table can ask for object grids for everyone
         let mut world = FlintWorld::new();
-        with_component(&mut world, "bench", "style_mask", "style = \"ascii\"");
+        with_component(
+            &mut world,
+            "bench",
+            "style_mask",
+            "style = \"glyph_swatch\"",
+        );
         let mut config = PostProcessConfig::default();
-        config.styles.set_option("ascii", "grid", "object");
+        config.styles.set_option("glyph_swatch", "grid", "object");
         let (ids, out) = resolved(&world, &config);
         let bench = out[&world.get_id("bench").unwrap()];
-        assert_eq!(ids.name(bench), Some("ascii@bench"));
+        assert_eq!(ids.name(bench), Some("glyph_swatch@bench"));
     }
 
     #[test]
     fn a_style_component_beats_a_style_mask_on_the_same_entity() {
         let mut world = FlintWorld::new();
         with_component(&mut world, "barrel", "style_mask", "style = \"sketch\"");
-        with_component(&mut world, "barrel", "ascii_style", "ramp = \"blocks\"");
+        with_component(
+            &mut world,
+            "barrel",
+            "glyph_swatch_style",
+            "ramp = \"blocks\"",
+        );
         let (ids, out) = resolved(&world, &PostProcessConfig::default());
         let id = out[&world.get_id("barrel").unwrap()];
-        assert_eq!(ids.variant(id).unwrap().style, "ascii");
+        assert_eq!(ids.variant(id).unwrap().style, "glyph_swatch");
         assert!(!ids.mentions("sketch"));
     }
 
     #[test]
     fn entities_switch_a_per_entity_style_on_without_a_table() {
-        let ascii = crate::stylize::builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         // A whole-frame-only style (the palette style and then contour were
         // it until #1916 made them packages')
         let whole = &INK;
         let styles = with_ink();
         let config = PostProcessConfig::default();
         let mut world = FlintWorld::new();
-        with_component(&mut world, "bench", "style_mask", "style = \"ascii\"");
+        with_component(
+            &mut world,
+            "bench",
+            "style_mask",
+            "style = \"glyph_swatch\"",
+        );
         with_component(&mut world, "crate", "style_mask", "style = \"ink\"");
         let (ids, _) = resolved_in(&world, &config, &styles);
         assert!(ascii.is_on(&config, &ids));
@@ -3134,11 +3133,11 @@ mod tests {
     #[test]
     fn whole_frame_ascii_asks_for_the_mask_only_when_it_reads_it() {
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("ascii", true);
+        config.styles.set_enabled("glyph_swatch", true);
         let empty = FlintWorld::new();
         let (none, _) = resolved(&empty, &config);
         assert!(
-            !crate::stylize::StyleRegistry::new().any_uses_mask(&config, &none),
+            !crate::style_swatch::registry().any_uses_mask(&config, &none),
             "nothing styled"
         );
 
@@ -3146,26 +3145,31 @@ mod tests {
         with_component(&mut world, "crate", "style_mask", "style = \"palette\"");
         let (other, _) = resolved(&world, &config);
         assert!(
-            crate::stylize::StyleRegistry::new().any_uses_mask(&config, &other),
+            crate::style_swatch::registry().any_uses_mask(&config, &other),
             "edges outline it"
         );
-        config.styles.set_param("ascii", "edges", 0.0);
+        config.styles.set_param("glyph_swatch", "edges", 0.0);
         assert!(
-            crate::stylize::StyleRegistry::new().any_uses_mask(&config, &other),
+            crate::style_swatch::registry().any_uses_mask(&config, &other),
             "another style's entity still passes through"
         );
 
         let mut world = FlintWorld::new();
-        with_component(&mut world, "bench", "ascii_style", "ramp = \"blocks\"");
+        with_component(
+            &mut world,
+            "bench",
+            "glyph_swatch_style",
+            "ramp = \"blocks\"",
+        );
         let (ours, _) = resolved(&world, &config);
         assert!(
-            crate::stylize::StyleRegistry::new().any_uses_mask(&config, &ours),
+            crate::style_swatch::registry().any_uses_mask(&config, &ours),
             "per-entity rows are found by mask id"
         );
 
         // ASCII's edges off in a scene with no style_mask: no mask
         let (none, _) = resolved(&empty, &config);
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_mask(&config, &none));
+        assert!(!crate::style_swatch::registry().any_uses_mask(&config, &none));
     }
 
     /// #384: each pixel is one style's. A whole-frame style's foreign ids
@@ -3173,13 +3177,18 @@ mod tests {
     /// opt-out, not a style that isn't on.
     #[test]
     fn a_whole_frame_style_leaves_another_styles_entities() {
-        let ascii = crate::stylize::builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let styles = with_ink();
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("ascii", true);
-        config.styles.set_param("ascii", "edges", 0.0);
+        config.styles.set_enabled("glyph_swatch", true);
+        config.styles.set_param("glyph_swatch", "edges", 0.0);
         let mut world = FlintWorld::new();
-        with_component(&mut world, "barrel", "style_mask", "style = \"ascii\"");
+        with_component(
+            &mut world,
+            "barrel",
+            "style_mask",
+            "style = \"glyph_swatch\"",
+        );
         with_component(&mut world, "cask", "style_mask", "style = \"sketch\"");
         with_component(&mut world, "crate", "sketch_style", "spacing = 6.0");
         with_component(&mut world, "tag", "sketch_style", "enabled = false");
@@ -3254,15 +3263,20 @@ mod tests {
         with_component(
             &mut world,
             "barrel",
-            "ascii_style",
+            "glyph_swatch_style",
             "blend_source = \"tear\"",
         );
-        with_component(&mut world, "bench", "ascii_style", "ramp = \"blocks\"");
+        with_component(
+            &mut world,
+            "bench",
+            "glyph_swatch_style",
+            "ramp = \"blocks\"",
+        );
         let resolve_at = |world: &FlintWorld, config: &PostProcessConfig, ids: &mut StyleIds| {
             let (mut out, mut torn) = (HashMap::new(), HashMap::new());
             resolve_blended(
                 world,
-                &crate::stylize::StyleRegistry::new(),
+                &crate::style_swatch::registry(),
                 config,
                 ids,
                 &mut out,
@@ -3315,7 +3329,7 @@ mod tests {
         with_component(
             &mut world,
             "barrel",
-            "ascii_style",
+            "glyph_swatch_style",
             "blend_source = \"tear\"\nblend = 0.0",
         );
         tearing.tear = 0.5;
@@ -3333,23 +3347,33 @@ mod tests {
             &mut world,
             "a",
             "style_mask",
-            "style = \"ascii\"\nblend_source = \"tear\"",
+            "style = \"glyph_swatch\"\nblend_source = \"tear\"",
         );
-        with_component(&mut world, "b", "ascii_style", "blend_source = \"own\"");
+        with_component(
+            &mut world,
+            "b",
+            "glyph_swatch_style",
+            "blend_source = \"own\"",
+        );
         with_component(
             &mut world,
             "b",
             "style_mask",
-            "style = \"ascii\"\nblend_source = \"tear\"",
+            "style = \"glyph_swatch\"\nblend_source = \"tear\"",
         );
         with_component(
             &mut world,
             "c",
-            "ascii_style",
+            "glyph_swatch_style",
             "blend_source = \"sideways\"",
         );
         with_component(&mut world, "d", "sketch_style", "blend_source = \"tear\"");
-        with_component(&mut world, "e", "ascii_style", "blend_source = \"field\"");
+        with_component(
+            &mut world,
+            "e",
+            "glyph_swatch_style",
+            "blend_source = \"field\"",
+        );
         let follows = |n: &str| blend_source(&world, &with_sketch(), world.get_id(n).unwrap());
         assert_eq!(follows("a"), BlendSource::Tear);
         assert_eq!(
@@ -3384,16 +3408,21 @@ mod tests {
         with_component(
             &mut world,
             "barrel",
-            "ascii_style",
+            "glyph_swatch_style",
             "blend_source = \"field\"",
         );
-        with_component(&mut world, "bench", "ascii_style", "ramp = \"blocks\"");
+        with_component(
+            &mut world,
+            "bench",
+            "glyph_swatch_style",
+            "ramp = \"blocks\"",
+        );
         let config = PostProcessConfig::default();
         let mut ids = StyleIds::default();
         let (mut out, mut sources) = (HashMap::new(), HashMap::new());
         resolve_blended(
             &world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             &config,
             &mut ids,
             &mut out,

@@ -17,6 +17,17 @@ use flint_render::{
     SteppedPass, Vertex,
 };
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -84,7 +95,10 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            RendererConfig {
+                styles: Some(ascii_styles()),
+                ..Default::default()
+            },
         );
         let (vertices, indices) = square(1.0);
         renderer.load_procedural_mesh(
@@ -692,13 +706,8 @@ fn the_mask_veil_and_selection_passes_list_their_draws_by_entity() {
     let mut world = world();
     // The crate in glyphs, so the mask draws it and nothing else
     let crate_id = world.get_id("crate").unwrap();
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        crate_id,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &ascii_styles(), crate_id, "ascii")
+        .unwrap();
     // The tile translucent in fog, so the veil draws it again
     let tile = world.get_id("in_view").unwrap();
     let mut glass = toml::Table::new();

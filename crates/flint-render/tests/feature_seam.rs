@@ -24,6 +24,17 @@ use flint_render::{
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -759,6 +770,7 @@ impl Gpu {
             RendererConfig {
                 features: features.iter().map(|make| make(&cx)).collect(),
                 composer,
+                styles: Some(ascii_styles()),
                 ..Default::default()
             },
         );
@@ -770,9 +782,10 @@ impl Gpu {
             &indices,
             ImportedMaterial::vertex_colored("ground"),
         );
-        let binding = flint_render::SceneBinding::new(flint_core::project::AssetScope::for_scene(
-            std::path::Path::new("scene.scene.toml"),
-        ));
+        let binding = flint_render::SceneBinding::over(
+            flint_core::project::AssetScope::for_scene(std::path::Path::new("scene.scene.toml")),
+            &ascii_styles(),
+        );
         renderer.bind_scene(self.device, self.queue, world, &binding);
         renderer
     }
@@ -970,13 +983,8 @@ fn every_pass_asks_the_toys_kinds_and_every_place_records() {
     let gpu = gpu_or_skip!();
     let mut world = world();
     let slab = world.get_id("toy_slab").unwrap();
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        slab,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &ascii_styles(), slab, "ascii")
+        .unwrap();
     let mut renderer = gpu.renderer(&world, &[toy]);
     let mut config = renderer.post_process_config().clone();
     config.fog_enabled = true;

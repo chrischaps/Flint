@@ -33,6 +33,11 @@ fn invert_styles() -> flint_render::stylize::StyleRegistry {
         .unwrap();
     // And the reality styles, which the preload test switches on (their
     // package's since #1971)
+    // And ASCII, whose glyph pipeline and history these tests keep and
+    // drop (its package's since #1982)
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
     for style in flint_reality::STYLES {
         styles
             .register_from(flint_reality::PACKAGE_NAME, style)
@@ -181,14 +186,8 @@ fn camera(by: f32) -> Camera {
 
 /// A renderer with ASCII on and its cell history kept (#277).
 fn ascii(frame: &Frame) -> SceneRenderer {
-    let mut renderer = SceneRenderer::new_headless(
-        frame.device,
-        frame.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(frame.device, frame.queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("ascii", true);
     config.styles.set_option("ascii", "temporal", "on");

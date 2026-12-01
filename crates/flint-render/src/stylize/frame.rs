@@ -106,7 +106,7 @@ pub trait StylePass: Send + Sync {
 /// [`StylePass::swap_view`]): `swap(pass, &mut theirs)` trades the fields,
 /// and a view with nothing yet (or another style's) starts from `T`'s
 /// default.
-pub(crate) fn swap_view_state<T: Default + Send + 'static>(
+pub fn swap_view_state<T: Default + Send + 'static>(
     view: &mut Option<Box<dyn std::any::Any + Send>>,
     swap: impl FnOnce(&mut T),
 ) {

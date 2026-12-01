@@ -37,33 +37,6 @@ level = 48
 share = 0.02
 mean = 3.0
 
-# The tone glyphs alone (#277): the history removes their shimmer completely
-[[case]]
-name = "ascii-motion-tone"
-scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
-args = ["--no-grid", "--style", "ascii:edges=0"]
-frames = 30
-orbit = 6.8755
-max_reversals = 0.5
-max_flips = 15.0
-
-# With the edge glyphs, which keep a history of their own since #477
-# (38.2 reversals a frame before it, at 1280x720)
-[[case]]
-name = "ascii-motion-edges"
-scene = "tests/fixtures/scenes/ascii_motion.scene.toml"
-args = ["--no-grid"]
-frames = 30
-orbit = 6.8755
-max_reversals = 1.0
-max_flips = 30.0
-
-# Whole-cell silhouettes (#338): every edge cell of the glyph props is drawn
-# whole or shows the scene, on the screen grid and on object grids
-[[case]]
-name = "ascii-silhouette-cell"
-scene = "tests/fixtures/scenes/ascii_entities.scene.toml"
-args = ["--no-grid", "--style", "ascii:silhouette=cell"]
 
 # Watercolor per entity (#266, #547) is the watercolor package's since
 # #1973: packages/watercolor/goldens/watercolor-with-grass.goldens.toml
@@ -105,3 +78,6 @@ args = ["--no-grid", "--style", "contour_map"]
 name = "user-style-darkroom"
 scene = "tests/fixtures/scenes/user_styles.scene.toml"
 args = ["--no-grid", "--style", "darkroom:paper=papers/kraft.png,finish=gloss"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-grass-rig.goldens.toml

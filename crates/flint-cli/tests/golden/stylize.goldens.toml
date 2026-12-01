@@ -63,49 +63,6 @@ level = 48
 share = 0.02
 mean = 3.0
 
-# A styled sphere and box: their outlines must be unbroken glyph lines
-# (the scene turns the style on itself)
-[[case]]
-name = "ascii-edges"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid"]
-
-# Edge pixels come from the single-sample depth and mask under MSAA
-[[case]]
-name = "ascii-edges-msaa4"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid", "--msaa", "4"]
-
-# Under a render scale the edges run at the scene's resolution, so a line
-# stays one cell wide
-[[case]]
-name = "ascii-edges-scale05"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid", "--render-scale", "0.5"]
-
-# The edge debug view (#349): edge pixels by source, each cell's decision
-# and its length bar, with the legend card the render draws
-[[case]]
-name = "ascii-edges-view"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid", "--debug-mode", "edges"]
-
-# Corners (#348): ascii-edges above draws the pillar's top corners `┌ ┐`
-# and the tees where the horizon and the box's edges meet it. A font with
-# no corner glyphs (halftone names only the four lines) keeps the line
-# glyphs it drew before, exactly as with the corner test off
-[[case]]
-name = "ascii-edges-no-corner-glyphs"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid", "--style", "ascii:font=halftone"]
-matches = ["--no-grid", "--style", "ascii:font=halftone,edge_corner=0"]
-
-# Edges in an ink of their own (#351): amber outlines over a green tint
-# fill, never the fill's colour
-[[case]]
-name = "ascii-edge-ink-color"
-scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
-args = ["--no-grid", "--style", "ascii:color=tint,edge_ink=color,edge_color=#ffb347"]
 
 # --- user-authored styles (#274, #417) ---------------------------------------
 #
@@ -156,7 +113,6 @@ matches = ["--no-grid", "--style", "edges_view"]
 error = "broken_inputs.wgsl:11:9"
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
-
 # --- packages' cases ----------------------------------------------------------
 #
 # A case that reaches a package (a terrain, an emitter, a living prop, a
@@ -167,3 +123,6 @@ error = "broken_inputs.wgsl:11:9"
 
 # The pencil package's cases (#1980) are its lists:
 # packages/pencil/goldens/pencil.goldens.toml
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii.goldens.toml

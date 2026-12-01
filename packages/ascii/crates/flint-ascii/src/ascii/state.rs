@@ -1,8 +1,8 @@
 //! The style's state: ramps, fonts, palettes, the text capture and each
 //! variant's row (moved from `ascii.rs`, #742).
 
-use crate::gpu_counts::CountedDevice;
 use super::*;
+use flint_render::gpu_counts::CountedDevice;
 
 /// Up to [`MAX_RAMP`] steps of `ramp`, evenly resampled when longer: each
 /// step's atlas index and its `ramp_tone` entry (#281), the least tone it
@@ -119,7 +119,7 @@ pub(super) struct Ascii {
     pub(super) fonts: Mutex<Fonts>,
     pub(super) history: Mutex<History>,
     /// History taken from a frame capture (#1136), until the next frame.
-    pub(super) imported: crate::stylize::history::PendingHistory,
+    pub(super) imported: flint_render::stylize::history::PendingHistory,
     /// The mask's outlines (#743, `ascii_edge_outline.wgsl`), a fragment a
     /// depth pixel into `outlines`, drawn only while the mask is bound.
     pub(super) outline_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
@@ -160,7 +160,7 @@ pub(super) struct Ascii {
     pub(super) edge_past: Mutex<EdgePast>,
     /// The textures above as a frame capture reads them (#1161), noted
     /// after the pass that writes each.
-    pub(super) held: crate::stylize::HeldTargets,
+    pub(super) held: flint_render::stylize::HeldTargets,
     pub(super) edge_thin_uniforms: wgpu::Buffer,
     /// The glyph grid as text (#317): `fs_text` in ascii.wgsl, drawn only
     /// while `capture` is on, into `text` and copied to its read-back.
@@ -284,7 +284,7 @@ impl TextCapture {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = crate::wait_for_gpu(device);
+        let _ = flint_render::wait_for_gpu(device);
         rx.recv().ok()?.ok()?;
         let data = slice.get_mapped_range().expect("mapped buffer range");
         let words = |x: u32, y: u32| -> [u32; 4] {
@@ -519,7 +519,12 @@ impl Ramps {
             .map(|(_, at)| *at)
     }
 
-    pub(super) fn pack(&mut self, font: u32, name: &str, steps: Vec<(u32, f32)>) -> Option<(u32, u32)> {
+    pub(super) fn pack(
+        &mut self,
+        font: u32,
+        name: &str,
+        steps: Vec<(u32, f32)>,
+    ) -> Option<(u32, u32)> {
         if let Some(at) = self.find(font, name) {
             return Some(at);
         }
@@ -581,13 +586,15 @@ pub(super) fn cells_bind(
     variant: u64,
 ) -> Arc<wgpu::BindGroup> {
     frame.bind(name, variant, || {
-        frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            label: Some(name),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&texture.view),
-            }],
-        })
+        frame
+            .device
+            .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                label: Some(name),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                }],
+            })
     })
 }

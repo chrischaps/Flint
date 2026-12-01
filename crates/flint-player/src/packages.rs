@@ -750,6 +750,7 @@ mod tests {
             "engine",
             "animation",
             // Its own package since #1619
+            "ascii",
             "audio",
             "contour",
             "debug-hud",
@@ -795,6 +796,7 @@ mod tests {
         // own folder when the build has it
         let expected: Vec<&str> = [
             "animation",
+            "ascii",
             "audio",
             "contour",
             "debug-hud",
@@ -827,6 +829,7 @@ mod tests {
         assert_eq!(moved, expected);
         for name in [
             "animation",
+            "ascii",
             "audio",
             "contour",
             "debug-hud",

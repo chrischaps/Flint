@@ -271,7 +271,7 @@ mod tests {
         };
         ids.set(vec![
             (swatch.into(), StyleVariant::plain(swatch)),
-            ("ascii".into(), StyleVariant::plain("ascii")),
+            ("glyph_swatch".into(), StyleVariant::plain("glyph_swatch")),
             ("style_swatch{off}".into(), off),
             ("nonesuch".into(), StyleVariant::plain("nonesuch")),
             (
@@ -285,7 +285,10 @@ mod tests {
         assert_eq!(table.len(), 6);
         assert_eq!(table[0], 0, "id 0 is unstyled");
         assert_eq!(table[ids.id(swatch).unwrap() as usize], index(swatch));
-        assert_eq!(table[ids.id("ascii").unwrap() as usize], index("ascii"));
+        assert_eq!(
+            table[ids.id("glyph_swatch").unwrap() as usize],
+            index("glyph_swatch")
+        );
         assert_eq!(table[ids.id("style_swatch{off}").unwrap() as usize], 0);
         assert_eq!(table[ids.id("nonesuch").unwrap() as usize], 0);
         assert_eq!(

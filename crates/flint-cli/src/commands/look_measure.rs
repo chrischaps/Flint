@@ -224,9 +224,8 @@ impl InkScale {
     /// option, found beside the scene as the style finds it); the built-in
     /// set when it can't be found.
     pub fn for_config(config: &flint_render::PostProcessConfig, scene: &std::path::Path) -> Self {
-        let font = config
-            .styles
-            .option("ascii", "font")
+        let font = text_style()
+            .and_then(|style| config.styles.option(style, "font"))
             .filter(|f| !f.is_empty())
             .unwrap_or("builtin");
         let mut cache = flint_render::glyph_atlas::GlyphSetCache::for_scene(scene);
@@ -605,6 +604,13 @@ pub fn summary(m: &ImageMeasures, ascii: Option<&AsciiMeasures>) -> String {
     s
 }
 
+/// The style whose glyph grid the measures read: the first the run's
+/// registry holds that keeps one (`StyleDescriptor::keeps_text`, #1982;
+/// ASCII's), whose `font` and `ramp` options say how its glyphs ink.
+fn text_style() -> Option<&'static str> {
+    crate::base_styles().text_styles().next().map(|d| d.name)
+}
+
 /// The ASCII style's ramp for `config`, darkest first: its `font` and
 /// `ramp` options (the set's default ramp when none is named), looked up
 /// beside the scene as the style does.
@@ -612,15 +618,14 @@ pub fn ascii_ramp(
     config: &flint_render::PostProcessConfig,
     scene: &std::path::Path,
 ) -> Option<(String, Vec<char>)> {
-    let font = config
-        .styles
-        .option("ascii", "font")
+    let style = text_style();
+    let font = style
+        .and_then(|style| config.styles.option(style, "font"))
         .filter(|f| !f.is_empty())
         .unwrap_or("builtin")
         .to_string();
-    let ramp = config
-        .styles
-        .option("ascii", "ramp")
+    let ramp = style
+        .and_then(|style| config.styles.option(style, "ramp"))
         .unwrap_or("")
         .to_string();
     let mut cache = flint_render::glyph_atlas::GlyphSetCache::for_scene(scene);

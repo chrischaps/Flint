@@ -13,6 +13,17 @@ use flint_import::ImportedMaterial;
 use flint_render::frame_capture::{CaptureTargets, CapturedFrame, FrameDescription};
 use flint_render::{Camera, FrameHost, FrameInputs, RendererConfig, SceneRenderer, Vertex};
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -82,7 +93,10 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            RendererConfig {
+                styles: Some(ascii_styles()),
+                ..Default::default()
+            },
         );
         let v = |x: f32, z: f32| Vertex {
             position: [x, 0.0, z],

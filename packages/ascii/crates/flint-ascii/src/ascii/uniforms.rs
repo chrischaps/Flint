@@ -1,8 +1,8 @@
 //! The ASCII passes' uniform blocks, edge formats and layouts (moved from
 //! `ascii.rs`, #742).
 
-use crate::gpu_counts::CountedDevice;
 use super::*;
+use flint_render::gpu_counts::CountedDevice;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -302,7 +302,7 @@ pub const EDGE_VIEW_LEGEND: &[([f32; 3], &str)] = &[
 /// The four edge keys the view (#349) is read against, as `config` sets
 /// them: `edge_threshold 0.5, edge_max 3 (cell widths); edge_depth 0.6,
 /// edge_normal 2.5`.
-pub fn edge_view_thresholds(config: &crate::postprocess::PostProcessConfig) -> String {
+pub fn edge_view_thresholds(config: &flint_render::postprocess::PostProcessConfig) -> String {
     let p = |name: &str| STYLE.param(config, name);
     format!(
         "edge_threshold {}, edge_max {} (cell widths); edge_depth {}, edge_normal {}",
@@ -339,7 +339,6 @@ pub(super) const GLYPH_RECT_CELLS: u32 = 2;
 /// glyph rect (`GLYPH_RECT_CELLS` round the entities) and this many less
 /// that round them. A pass that reads further raises it.
 pub(super) const EDGE_CORNER_REACH: u32 = 3;
-
 
 /// A fragment uniform buffer at binding 0.
 pub(super) fn uniform_entry() -> wgpu::BindGroupLayoutEntry {

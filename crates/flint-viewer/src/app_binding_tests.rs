@@ -54,6 +54,21 @@ fn viewer_state(scene: &str) -> ViewerState {
 /// The renderer the viewer makes, its scene staged as the viewer stages it:
 /// with the terrain package's render feature (#1740), as `renderer_config`
 /// makes it from the CLI's points.
+/// The test run's points (`app::run_points`): ASCII's style and looks, the
+/// ascii package's since #1982, as the CLI's points hand the viewer a
+/// package's, so the commit and terrain-mask tests draw it and a reload
+/// keeps it.
+pub(super) fn run_points() -> flint_package::cli::Points {
+    let mut styles = flint_package::styles::PackageStyles::default();
+    styles.add(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE);
+    for (name, text) in flint_ascii::LOOKS {
+        styles.add_look(flint_ascii::PACKAGE_NAME, name, text);
+    }
+    let mut points = flint_package::cli::Points::new();
+    points.insert(styles);
+    points
+}
+
 fn staged(
     state: &mut ViewerState,
     device: &wgpu::Device,

@@ -411,7 +411,7 @@ pub(super) fn render_still(
             // The grid is read back once a frame: a second read finds nothing
             let measured = args.measure.report.is_some() || reads_glyphs;
             let text = (measured || wants_text)
-                .then(|| renderer.style_text(&ctx.device, "ascii"))
+                .then(|| renderer.drawn_text(&ctx.device))
                 .flatten();
             if measured {
                 texts.push(text.clone());
@@ -439,32 +439,35 @@ pub(super) fn render_still(
             }
             // The edge view says which colour is which source and decision
             // (#349), and the thresholds it was drawn at
-            if renderer.debug_state().mode == DebugMode::StyleEdges && !args.no_postprocess {
-                let thresholds = flint_render::stylize::edge_view_thresholds(
-                    renderer.effective_post_process_config(),
-                );
+            // (the style that draws the view says both, #1982)
+            let edges_view = renderer
+                .styles()
+                .debug_view(DebugMode::StyleEdges)
+                .map(|(d, view)| (d.name, view));
+            if let Some((style, view)) = edges_view.filter(|_| {
+                renderer.debug_state().mode == DebugMode::StyleEdges && !args.no_postprocess
+            }) {
+                let thresholds = (view.thresholds)(renderer.effective_post_process_config());
                 if i == 0 {
-                    let names: Vec<&str> = flint_render::stylize::EDGE_VIEW_LEGEND
-                        .iter()
-                        .map(|(_, name)| *name)
-                        .collect();
-                    say!("ascii edges: {thresholds}");
+                    let names: Vec<&str> = view.legend.iter().map(|(_, name)| *name).collect();
+                    say!("{style} edges: {thresholds}");
                     say!(
                         "  pixels cyan/amber/magenta: {}; cells green/dashed/yellow/red/grey: {}",
                         names[..3].join(", "),
                         names[3..].join(", ")
                     );
                 }
-                let mut rows: Vec<(Option<[f32; 3]>, String)> =
-                    flint_render::stylize::EDGE_VIEW_LEGEND
-                        .iter()
-                        .map(|(color, name)| (Some(*color), name.to_string()))
-                        .collect();
+                let mut rows: Vec<(Option<[f32; 3]>, String)> = view
+                    .legend
+                    .iter()
+                    .map(|(color, name)| (Some(*color), name.to_string()))
+                    .collect();
                 rows.extend(thresholds.split("; ").map(|t| (None, t.to_string())));
                 // Nine rows: half the mask legend's size, so the card leaves the
                 // scene readable
                 let scale = (img.width() / 1280).clamp(1, 3);
-                crate::commands::style_sheet::draw_card(&mut img, "ascii edges", &rows, scale);
+                let title = format!("{style} edges");
+                crate::commands::style_sheet::draw_card(&mut img, &title, &rows, scale);
             }
             if let Some(grid) = &grid {
                 let (c, r) = cells[i];
@@ -774,7 +777,10 @@ pub(super) fn measured_reference(
     let ink = match &args.measure.reference_text {
         Some(path) => Some(lm::load_reference_text(path, &ink_scale(args, config))?),
         None => {
-            if config.styles.is_enabled("ascii") {
+            if crate::base_styles()
+                .text_styles()
+                .any(|d| config.styles.is_enabled(d.name))
+            {
                 say!(
                     "Note: the reference is scored by its pixels; give --reference-text \
                      (its --ascii-text) to score glyphs as glyphs (#495)"
@@ -801,7 +807,7 @@ pub(super) fn frame_ink(
     scale: &crate::commands::look_measure::InkScale,
 ) -> Option<crate::commands::look_measure::InkGrid> {
     renderer
-        .style_text(&ctx.device, "ascii")
+        .drawn_text(&ctx.device)
         .map(|t| crate::commands::look_measure::InkGrid::from_text(&t, scale))
 }
 

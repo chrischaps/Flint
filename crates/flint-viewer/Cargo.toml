@@ -50,6 +50,9 @@ flint-render = { workspace = true, features = ["test-support"] }
 # The terrain package's scene binder, which the binding tests hand
 # `stage_scene` as the CLI hands the viewer its packages' (#1623)
 flint-terrain = { workspace = true, features = ["player"] }
+# ASCII, which the commit and terrain-mask tests draw: the ascii package's
+# since #1982, registered as the CLI hands the viewer its packages' styles
+flint-ascii = { workspace = true }
 
 # Built-in shader modules and frame acquisition go through flint-render's
 # seams; the list is this crate's clippy.toml (#944, #761), denied workspace-wide (#979).

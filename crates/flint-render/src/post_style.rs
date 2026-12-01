@@ -344,11 +344,11 @@ mod tests {
     #[test]
     fn options_colours_and_the_reserved_keys_check_their_values() {
         let mut config = PostProcessConfig::default();
-        let ascii = stylize::builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "ascii",
+            "glyph_swatch",
             "ramp",
             "blocks".into(),
         )
@@ -357,7 +357,7 @@ mod tests {
         set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "ascii",
+            "glyph_swatch",
             "tint",
             "#ff8000".into(),
         )
@@ -371,7 +371,7 @@ mod tests {
         let e = set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "ascii",
+            "glyph_swatch",
             "scope",
             "planet".into(),
         )
@@ -380,7 +380,7 @@ mod tests {
         let e = set_post_style_param(
             &mut config,
             &crate::style_swatch::registry(),
-            "ascii",
+            "glyph_swatch",
             "cell",
             "big".into(),
         )

@@ -9,9 +9,13 @@
 # The campfire effect moved here with its scene (scenes/particles/), so a
 # scene here finds it by name as before.
 
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
 [suite]
 name = "particles"
 package = "particles"
+with = ["ascii"]
 root = "../../.."
 width = 640
 height = 360

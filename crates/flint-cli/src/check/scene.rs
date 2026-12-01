@@ -1132,7 +1132,8 @@ mod tests {
 
     /// #1980: a `style_mask` naming a style the registry lacks is said, an
     /// entity's and a prefab override's; a package's left out says whose it
-    /// is, a misspelling the nearest; one the registry holds is quiet.
+    /// is, a misspelling the nearest; one the registry holds is quiet (the
+    /// kernel's own view since #1982 made ASCII a package's).
     #[test]
     fn a_style_mask_naming_a_style_nobody_draws_is_said() {
         let mut styles = flint_render::stylize::StyleRegistry::new();
@@ -1146,13 +1147,13 @@ mod tests {
 style = "sketch"
 
 [entities.barrel.style_mask]
-style = "ascii"
+style = "mask_view"
 
 [prefabs.props]
 template = "props"
 
 [prefabs.props.overrides.crate.style_mask]
-style = "asci"
+style = "mask_veiw"
 "#;
         let mut found = Vec::new();
         say_unknown_mask_styles(Path::new("s.scene.toml"), text, &styles, &mut found);
@@ -1172,7 +1173,7 @@ style = "asci"
             .find(|d| d.entity.as_deref() == Some("props_crate"))
             .unwrap();
         assert!(
-            crate_.hint.as_deref().unwrap_or("").contains("`ascii`"),
+            crate_.hint.as_deref().unwrap_or("").contains("`mask_view`"),
             "{crate_:?}"
         );
     }

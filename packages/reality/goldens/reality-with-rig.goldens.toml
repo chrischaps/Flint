@@ -28,26 +28,6 @@ level = 48
 share = 0.02
 mean = 3.0
 
-[[case]]
-name = "ascii-tear-matrix"
-scene = "tests/fixtures/scenes/stylize_props_tear.scene.toml"
-args = ["--no-grid", "--style", "matrix:blend_source=tear,rate=6", "--set", "post.tear=0.5", "--set", "post.tear_scale=3"]
-
-# The deprecated render mode (#746) is that style and tear, pixel for pixel
-[[case]]
-name = "render-mode-shim-matrix"
-scene = "tests/fixtures/scenes/stylize_props_tear.scene.toml"
-args = ["--no-grid", "--render-mode", "1", "--mode-mix", "0.5"]
-matches = ["--no-grid", "--style", "matrix:blend_source=tear", "--set", "post.tear=0.5"]
-
-# With no tear the torn props are at blend 0: their style is off, pass and
-# mask skipped, so the frame is the one with ASCII off everywhere, byte for
-# byte. A style that follows the tear is left out of the chain the same way
-[[case]]
-name = "ascii-tear-calm"
-scene = "tests/fixtures/scenes/stylize_props_tear.scene.toml"
-args = ["--no-grid", "--set", "post.tear=0", "--style", "matrix:blend_source=tear"]
-matches = ["--no-grid", "--style", "ascii:off"]
 
 # A tear with no scale given (#395): `tear_scale` defaults to 3 (#746 named
 # it), and a scale of 0 or less still draws as 3, so a partial tear tears in
@@ -91,3 +71,6 @@ args = ["--no-grid", "--style", "underwater:depth=0.4,churn=0.3,daylight=1"]
 name = "reality-tron-iris"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "tron:blend_source=tear", "--set", "post.tear=0.45", "--set", "post.tear_iris=true"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-reality-rig.goldens.toml

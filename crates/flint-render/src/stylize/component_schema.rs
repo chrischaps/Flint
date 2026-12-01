@@ -487,8 +487,9 @@ choices = ["lines", "dots"]
         });
         let added = add_component_schemas(&styles, &mut registry);
         assert!(added.contains(&"holo556_style".to_string()), "{added:?}");
-        // With no schema files at all, the built-ins' are made too
-        assert!(added.contains(&"ascii_style".to_string()), "{added:?}");
+        // The built-ins have no component since #1982 (each family's is its
+        // package's), so the user style's is the one made
+        assert_eq!(added, ["holo556_style"], "{added:?}");
         assert!(!registry.get_component("holo556_style").unwrap().is_open());
 
         let mut fields = HashMap::new();

@@ -1873,6 +1873,8 @@ mod tests {
     const WATERCOLOR: &str = "engine/packages/watercolor/schemas";
     // A standard package (#1980): in unless a list says `pencil = false`
     const PENCIL: &str = "engine/packages/pencil/schemas";
+    // A standard package (#1982): in unless a list says `ascii = false`
+    const ASCII: &str = "engine/packages/ascii/schemas";
     /// A standard package's: in unless a list sets it `false` (#1622)
     const PARTICLES: &str = "engine/packages/particles/schemas";
     // A standard package (#1617): in unless a list says `physics = false`
@@ -1901,6 +1903,7 @@ mod tests {
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
                 CONTOUR,
                 FIRST_PERSON,
@@ -1933,6 +1936,7 @@ mod tests {
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
                 CONTOUR,
                 FIRST_PERSON,
@@ -1968,6 +1972,7 @@ mod tests {
                 && !k.starts_with(&format!("{TERRAIN}/"))
                 && !k.starts_with(&format!("{WATERCOLOR}/"))
                 && !k.starts_with(&format!("{PENCIL}/"))
+                && !k.starts_with(&format!("{ASCII}/"))
         }));
 
         // A scene packed alone reads the same list
@@ -1992,6 +1997,7 @@ mod tests {
                 && !k.contains("packages/terrain/")
                 && !k.contains("packages/watercolor/")
                 && !k.contains("packages/pencil/")
+                && !k.contains("packages/ascii/")
         };
         assert!(!gathered.files.keys().any(feature));
         assert!(!gathered.schemas.iter().any(feature));
@@ -2059,6 +2065,7 @@ mod tests {
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
                 CONTOUR,
                 FIRST_PERSON,

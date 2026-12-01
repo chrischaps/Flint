@@ -301,7 +301,7 @@ pub(super) fn run_stages(
                 }
             }
             if wants_text || wants_flips || report_file.is_some() || reads_glyphs {
-                texts.push(stage.renderer.style_text(&ctx.device, "ascii"));
+                texts.push(stage.renderer.drawn_text(&ctx.device));
             }
             if report_json {
                 let (column, row) = cells[i];

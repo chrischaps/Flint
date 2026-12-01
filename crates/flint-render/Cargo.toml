@@ -89,6 +89,8 @@ flint-watercolor = { workspace = true }
 # The frame's GPU tests that draw pencil beside ASCII and contour
 # (`tests/stylize.rs`), the pencil package's since #1980
 flint-pencil = { workspace = true }
+# ... and ASCII (#1982), which most of them draw
+flint-ascii = { workspace = true }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

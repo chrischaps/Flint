@@ -558,8 +558,11 @@ pub struct SceneRenderer {
     fog_veil: fog_veil::FogVeilState,
     /// The `style` debug view switched `mask_view` on, so it switches it off.
     mask_view_forced: bool,
-    /// Whether the `edges` view switched ASCII on itself (#349).
-    ascii_forced: bool,
+    /// The style the `edges` view (#349) switched on itself: the one that
+    /// draws it (`StyleRegistry::debug_view`, #1982).
+    debug_view_forced: Option<&'static str>,
+    /// Whether the `edges` view has said that no style draws it (once).
+    debug_view_missing_said: bool,
     /// The frame's look clock in seconds (`FrameInputs::look_time`, else
     /// `time`): the sky's, the post time's and the features' (#1741: the
     /// ocean's waves, `PrepareCx::time`). The player hands the game clock
@@ -786,7 +789,8 @@ impl SceneRenderer {
             style_frame: Default::default(),
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,
-            ascii_forced: false,
+            debug_view_forced: None,
+            debug_view_missing_said: false,
             look_clock: 0.0,
             motion_hold: Default::default(),
             style_dt: 1.0 / 60.0,

@@ -277,7 +277,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
             Some(world),
         );
         if wants_text || wants_flips {
-            let text = renderer.style_text(&ctx.device, "ascii");
+            let text = renderer.drawn_text(&ctx.device);
             if wants_flips {
                 let Some(text) = &text else {
                     anyhow::bail!(

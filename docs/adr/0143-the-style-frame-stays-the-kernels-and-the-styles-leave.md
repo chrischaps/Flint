@@ -499,6 +499,83 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1982, family 8 of 8): ASCII is the `ascii` package's, and
+the frame draws no family of its own.** `packages/ascii/` (standard tier,
+crate `flint-ascii`) holds the style's descriptor and passes (`ascii.rs`,
+`ascii/{cells,pass,state,uniforms}.rs`), its seventeen WGSL files,
+`ascii_style`'s schema and the looks `ascii_noir` and `matrix`. With it
+gone, `stylize::register_styles!` lists the frame's two views alone
+(`mask_view`, `edges_view`), and `look.rs`'s `BUILTIN` is empty.
+
+- **The kernel asked ASCII two things by name; both are descriptor
+  answers now** (decision 4):
+  - `StyleDescriptor::debug_view(DebugView { mode, legend, thresholds })`
+    names the style that draws a debug view. `--debug-mode edges` runs
+    `StyleRegistry::debug_view(DebugMode::StyleEdges)`'s style alone, and
+    the CLI's legend card and F4's legend come from it too. With no such
+    style registered, the frame is the plain scene and the renderer warns
+    once (`debug_view_missing_said`). `EDGE_VIEW_LEGEND` and
+    `edge_view_thresholds` are the package's.
+  - `.keeps_text()` marks a style whose glyph grid reads back as text.
+    `StyleRegistry::text_styles()` lists them, and
+    `SceneRenderer::drawn_text(device)` reads the first that drew. That
+    covers `--ascii-text`, `--reference-text`, the text goldens and
+    `look_measure`'s font and ramp.
+- **Staying with the frame** (decision 1): the glyph atlas, the palettes
+  (`palette::BUILTIN_PALETTES`, `palette_choices`) and the text read-back
+  (`text::TEXT_NONE`, `unpack_rgb`, now `pub`), which the sprite package's
+  text and the palette style read too, and `frame::swap_view_state`.
+- **The kernel's tests**: `style_swatch::GLYPH` (`glyph_swatch`) stands
+  where ASCII stood, a display style with ASCII's params and options, its
+  place 2 and a `glyph_swatch_style` component.
+  - The chain test now holds the built-in chain to the two views.
+  - `style_mask`'s `#492` range test is the package's
+    `tests/schema.rs`, along with the palette and font asset fields. The
+    kernel holds instead that no built-in has a component.
+  - A unit test holds the two registry answers on a toy.
+  - flint-render's GPU tests take flint-ascii as a dev-dependency, as most
+    of them draw it. They bind their scenes over it
+    (`SceneBinding::over`), since `for_scene` starts from the kernel's
+    registry.
+- **Goldens**: 61 cases draw ASCII. 49 of them sit on the shared fixtures
+  and move with their goldens, byte for byte, to five lists:
+  - `ascii` (the kernel's 6, its `ascii_edges` bench);
+  - `ascii-with-rig` (32);
+  - `ascii-with-grass-rig`, `ascii-with-pencil-rig` and
+    `ascii-with-reality-rig` (3, 5 and 3).
+
+  The other 12 sit on their own package's scenes and stay with them:
+  - six lists whose every case draws ASCII add it to their `with`
+    (`living`, `living-with-rig`, `particles`, `pencil-with-sprite`,
+    `sprite`, `display-bloom-with-rig`);
+  - terrain's two go to `terrain-with-ascii` beside its scene.
+- **Names**: rule 4 now passes over Rust's own `ascii` words
+  (`RUST_WORDS`: `to_ascii_lowercase`, `eq_ignore_ascii_case`, ...).
+  `printable_ascii` (the glyph atlas's character range) and
+  `render_retired.rs`'s `--ascii-*` table are excused with their reasons.
+- **2d template**: `ascii = false` (seventeen lines).
+- **Measured** (RTX 4070, Vulkan, debug): every golden list, with the
+  base commit's binary on the base commit's tree, then this branch's on
+  its own. 148 cases pass on both sides, and **314 of 314 render files are
+  SHA-identical**, with the same 89 pipelines built and ASCII's glyph
+  pipeline built once and reused 63 times. Six cases drift identically on
+  both sides (main's: `panels-page`, `panels-scripted-cut`, the four
+  terrain ones). A flint with no package runs the kernel's 3 cases with no
+  drift and skips the other 145 by package name. In a `flint init`
+  project with `ascii = false`:
+  - `flint check` says `error[unlisted-package]` for the
+    `[post_process.styles.ascii]` table and for an `ascii_style` entity,
+    and warns that a `style_mask { style = "ascii" }` draws nothing;
+  - `flint playtest` says once that they `draw as the plain scene`;
+  - `flint render --debug-mode edges` warns that no style the scene can
+    see draws the view, and draws the plain scene.
+- **Not done**:
+  - The look gap #1973 noted: a left-out package's looks are still found
+    by name.
+  - The flint-book half of all eight families.
+  - The `--ascii-text*` flags keep their names, though any style that
+    `keeps_text` answers them.
+
 **As built (#1980, family 7 of 8): pencil is the `pencil` package's.**
 `packages/pencil/` (standard tier, crate `flint-pencil`) holds the style's
 descriptor and passes (`style.rs`: prep, the tensor flow's blur, the draw

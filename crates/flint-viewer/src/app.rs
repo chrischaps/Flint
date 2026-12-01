@@ -628,10 +628,21 @@ fn stage_scene(
     (bound, ground)
 }
 
-/// The packages' scene binders (#1623): what the CLI registered from the
-/// player's registry (`flint_package::cli::points()`), or none.
-fn scene_binders() -> SceneBinders {
+/// The run's points: what the CLI registered from the player's registry
+/// (`flint_package::cli::points()`), or none. A unit test's are the test
+/// run's (`binding_tests::run_points`), made before anything reads them,
+/// since no launcher made any.
+pub(crate) fn run_points() -> &'static flint_package::cli::Points {
+    #[cfg(test)]
+    return flint_package::cli::points_or(binding_tests::run_points);
+    #[cfg(not(test))]
     flint_package::cli::points()
+}
+
+/// The packages' scene binders (#1623): the run's points' ([`run_points`]),
+/// or none.
+fn scene_binders() -> SceneBinders {
+    run_points()
         .get::<SceneBinders>()
         .cloned()
         .unwrap_or_default()
@@ -643,7 +654,7 @@ fn scene_binders() -> SceneBinders {
 /// registry, with their looks handed to the look search. The viewer names
 /// no style package.
 pub(crate) fn base_styles() -> flint_render::stylize::StyleRegistry {
-    let styles = flint_package::styles::PackageStyles::of_points(flint_package::cli::points());
+    let styles = flint_package::styles::PackageStyles::of_points(run_points());
     static LOOKS: std::sync::Once = std::sync::Once::new();
     LOOKS.call_once(|| styles.install_looks());
     styles.base(None)
@@ -832,7 +843,7 @@ impl ViewerApp {
             motion_hold: None,
             motion_clock: Instant::now(),
             window_opts: ViewerWindow::default(),
-            particles: flint_package::cli::points()
+            particles: run_points()
                 .get::<flint_package::particles::Particles>()
                 .map(|p| (p.new)()),
             show_particles: true,
@@ -945,10 +956,8 @@ impl ViewerApp {
 
         self.camera.update_orbit();
 
-        let mut scene_renderer = render_context.scene_renderer(renderer_config(
-            flint_package::cli::points(),
-            self.window_opts.grid,
-        ));
+        let mut scene_renderer =
+            render_context.scene_renderer(renderer_config(run_points(), self.window_opts.grid));
 
         // Load models and update meshes from world
         {

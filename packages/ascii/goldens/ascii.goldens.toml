@@ -1,0 +1,68 @@
+# The ascii package's goldens (#1982, ADR 0143): cases that were the kernel's stylize list's,
+# their goldens moved byte for byte. A case draws ASCII by a scene's
+# `[post_process.styles.ascii]`, an `ascii_style` component or a
+# `style_mask` naming ascii (a prefab override's too), its own
+# `--style ascii`, or a look the package ships (`--look ascii_noir`,
+# `--look matrix`: `golden_lists::arg_uses`), so a build without the
+# package skips it.
+#
+# Their scene draws no other package's, so the list needs no other.
+#
+#   cargo run --bin flint -- goldens packages/ascii/goldens/ascii.goldens.toml
+
+[suite]
+name = "ascii"
+package = "ascii"
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A styled sphere and box: their outlines must be unbroken glyph lines
+# (the scene turns the style on itself)
+[[case]]
+name = "ascii-edges"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid"]
+
+# Edge pixels come from the single-sample depth and mask under MSAA
+[[case]]
+name = "ascii-edges-msaa4"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid", "--msaa", "4"]
+
+# Under a render scale the edges run at the scene's resolution, so a line
+# stays one cell wide
+[[case]]
+name = "ascii-edges-scale05"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid", "--render-scale", "0.5"]
+
+# The edge debug view (#349): edge pixels by source, each cell's decision
+# and its length bar, with the legend card the render draws
+[[case]]
+name = "ascii-edges-view"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid", "--debug-mode", "edges"]
+
+# Corners (#348): ascii-edges above draws the pillar's top corners `┌ ┐`
+# and the tees where the horizon and the box's edges meet it. A font with
+# no corner glyphs (halftone names only the four lines) keeps the line
+# glyphs it drew before, exactly as with the corner test off
+[[case]]
+name = "ascii-edges-no-corner-glyphs"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid", "--style", "ascii:font=halftone"]
+matches = ["--no-grid", "--style", "ascii:font=halftone,edge_corner=0"]
+
+# Edges in an ink of their own (#351): amber outlines over a green tint
+# fill, never the fill's colour
+[[case]]
+name = "ascii-edge-ink-color"
+scene = "tests/fixtures/scenes/ascii_edges.scene.toml"
+args = ["--no-grid", "--style", "ascii:color=tint,edge_ink=color,edge_color=#ffb347"]

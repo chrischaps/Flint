@@ -17,12 +17,15 @@
 # (tests/fixtures/scenes/models/): the same bytes twice is a duplicate
 # scripts/size-check.py refuses.
 
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
 [suite]
 name = "living-with-rig"
 package = "living"
 # Its cases draw a skinned YBot too (#1811): a build runs them only with
 # the rig as well
-with = ["rig"]
+with = ["rig", "ascii"]
 root = "../../.."
 width = 640
 height = 360
