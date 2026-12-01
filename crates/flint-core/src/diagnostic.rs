@@ -1073,18 +1073,48 @@ mod tests {
         assert!(text.contains("tried = [\"models/whale.glb\"]"), "{text}");
     }
 
+    /// `codes::ALL` lists every code `codes` declares, each once, kebab-case
+    /// and with what it means. The declarations are read off this file, so a
+    /// new code needs no count bumped here: a pinned count went stale with
+    /// `bad-effect` (#1724) and nobody saw, as CI ran no unit test (#1404).
     #[test]
     fn every_code_is_listed_once() {
-        let mut seen = std::collections::HashSet::new();
+        let mut listed = std::collections::BTreeSet::new();
         for (code, _, what) in codes::ALL {
-            assert!(seen.insert(*code), "{code} is listed twice");
-            assert!(!what.is_empty());
+            assert!(listed.insert(*code), "{code} is listed twice");
+            assert!(!what.is_empty(), "{code} says nothing of what it means");
             assert!(
                 code.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
                 "{code} is not kebab-case"
             );
         }
-        assert_eq!(seen.len(), 61);
+
+        // `pub const NAME: &str = "code";` between the module's brace and
+        // `ALL`; split on `pub const `, not lines, so rustfmt may wrap one.
+        let source = include_str!("diagnostic.rs");
+        let module = source.split_once("pub mod codes {").unwrap().1;
+        let module = module.split_once("pub const ALL").unwrap().0;
+        let declared: std::collections::BTreeSet<&str> = module
+            .split("pub const ")
+            .skip(1)
+            .map(|item| {
+                let item = item.split_once(';').unwrap().0;
+                assert!(item.contains(": &str"), "not a code: {item}");
+                let quoted = item.split_once('"').unwrap().1;
+                quoted.rsplit_once('"').unwrap().0
+            })
+            .collect();
+
+        let unlisted: Vec<_> = declared.difference(&listed).collect();
+        assert!(
+            unlisted.is_empty(),
+            "declared, not in codes::ALL: {unlisted:?}"
+        );
+        let undeclared: Vec<_> = listed.difference(&declared).collect();
+        assert!(
+            undeclared.is_empty(),
+            "in codes::ALL, not declared: {undeclared:?}"
+        );
     }
 
     /// A problem in a scene-level table names the table as its header is

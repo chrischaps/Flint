@@ -40,6 +40,16 @@ base and new in turns (base, new, base) and a `--control` are what make a
 smaller change believable. A worst frame (`max_ms`) is one frame: it is
 listed with `--all`, never on its own as a finding.
 
+**Throughput** (#1414): a report's `throughput` is the run's mean frame
+(`throughput.mean_ms`) and the mean without its hitch frames
+(`throughput.steady_ms`), with the perf line's GPU-bound guess (#1318) made
+over the run. When a report reads GPU-bound its means are the GPU's time a
+frame, and are compared as `gpu.throughput.mean_ms` / `steady_ms` too, only
+when both reports read GPU-bound: so a scripted A/B on an adapter whose
+timestamps read zero (the Pixel's Mali, #568) still has a GPU number. A pair
+where only one read GPU-bound is warned of, since its frames were held by
+different things. Each header names the guess.
+
 **Refusals** (exit 2): reports whose adapter, backend, resolution, build
 profile or pass knobs differ, or of two kinds (a player report and a
 `--gpu-time` file), unless `--force`. A debug and a release frame time
@@ -143,6 +153,16 @@ def metrics(doc: dict) -> dict[str, float]:
         if gpu.get("timed_frames"):
             out["gpu.mean_ms"] = float(gpu["mean_ms"])
         gpu_passes(gpu, out)
+    # The run's throughput (#1414), and as the GPU's time a frame when the
+    # run read GPU-bound: a pair has a gpu.throughput row only if both did
+    t = doc.get("throughput")
+    if isinstance(t, dict):
+        bound = isinstance(t.get("gpu_bound"), dict)
+        for key in ("mean_ms", "steady_ms"):
+            if isinstance(t.get(key), (int, float)):
+                out[f"throughput.{key}"] = float(t[key])
+                if bound:
+                    out[f"gpu.throughput.{key}"] = float(t[key])
     hitches = doc.get("hitches") or {}
     for key in ("after_start", "per_minute", "startup"):
         if isinstance(hitches.get(key), (int, float)):
@@ -192,6 +212,9 @@ def describe(path: str, doc: dict) -> str:
         mode = (doc.get("machine") or {}).get("present_mode")
         if mode:
             extra = f", present {mode}"
+    guess = gpu_bound(doc)
+    if guess:
+        extra += f", GPU-bound (guess: {guess})"
     runs = doc.get("runs")
     if runs:
         extra += f", least of {runs['count']} runs"
@@ -202,6 +225,16 @@ def describe(path: str, doc: dict) -> str:
         f"{path}: {who} {m['build profile'] or '?'}{at}, {m['adapter'] or '?'} "
         f"({m['backend'] or '?'}), {m['resolution']}{extra}"
     )
+
+
+def gpu_bound(doc: dict) -> str | None:
+    """The run's GPU-bound guess in the perf line's words (#1414), or None:
+    a report from before #1414, or of a paced, CPU-bound, refresh-held or
+    OS-held run."""
+    g = (doc.get("throughput") or {}).get("gpu_bound")
+    if isinstance(g, dict):
+        return g.get("guess") or "yes"
+    return None
 
 
 def lower_is_better(name: str) -> bool:
@@ -413,6 +446,7 @@ def compare(args: argparse.Namespace) -> int:
                     "control_change": control_rel,
                     "tolerance": args.tolerance,
                     "gated": gated,
+                    "gpu_bound": {"base": gpu_bound(base), "new": gpu_bound(new)},
                     "single_runs": single,
                     "disturbed_runs": disturbed,
                     "metrics": rows,
@@ -440,8 +474,18 @@ def compare(args: argparse.Namespace) -> int:
         print(
             "  one run each: run-to-run noise is unmeasured; scripts/perf-run.sh takes several"
         )
+    bound = {which: gpu_bound(doc) for which, doc in (("base", base), ("new", new))}
+    if bool(bound["base"]) != bool(bound["new"]):
+        held = "base" if bound["base"] else "new"
+        other = "new" if held == "base" else "base"
+        print(
+            f"  warning: only {held} read GPU-bound: {other}'s frames were held by something "
+            "else (a pacer, the CPU, the refresh or the OS), so gpu.throughput is not compared"
+        )
     for which, path, doc in (("base", args.base, base), ("new", args.new, new)):
-        why = (doc.get("gpu") or {}).get("timestamps_unavailable")
+        # A --gpu-time-json file carries it at its top, a perf report under gpu (#1410)
+        where = doc if kind_of(doc) == GPU_TIME else (doc.get("gpu") or {})
+        why = where.get("timestamps_unavailable")
         if why:
             print(
                 f"  warning: {which}'s GPU pass times are unavailable on its adapter ({why}): "

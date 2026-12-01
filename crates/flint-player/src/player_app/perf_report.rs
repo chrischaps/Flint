@@ -52,14 +52,26 @@ pub(crate) struct RunTotals {
     /// By the history's script index (`FrameHistory::script_names`)
     script_sum: Vec<f64>,
     script_max: Vec<f32>,
+    /// Each frame's wall time, begin to begin, summed (#1414)
+    frame_ms_sum: f64,
+    /// The frames the hitch detector judged hitches, and their wall time
+    hitch_frames: u64,
+    hitch_ms_sum: f64,
     /// The newest frame already added
     seen: Option<u64>,
 }
 
 impl RunTotals {
     /// Add the frames closed since the last call (one, in the player)
-    /// whose game time is at least `from`.
-    pub(crate) fn add_closed(&mut self, history: &FrameHistory, from: f64) {
+    /// whose game time is at least `from`. `is_hitch` says which frames the
+    /// detector judged hitches: it judges each frame as it closes, before
+    /// this is called, so a frame is never added before it was judged.
+    pub(crate) fn add_closed(
+        &mut self,
+        history: &FrameHistory,
+        from: f64,
+        is_hitch: impl Fn(u64) -> bool,
+    ) {
         let frames = history.frames();
         let Some(newest) = frames.back() else {
             return;
@@ -75,6 +87,11 @@ impl RunTotals {
                 continue;
             }
             self.frames += 1;
+            self.frame_ms_sum += f.ms as f64;
+            if is_hitch(f.index) {
+                self.hitch_frames += 1;
+                self.hitch_ms_sum += f.ms as f64;
+            }
             for (i, &ms) in f.phases.iter().enumerate() {
                 self.phase_sum[i] += ms as f64;
                 self.phase_max[i] = self.phase_max[i].max(ms);
@@ -128,6 +145,106 @@ impl RunTotals {
             scripts,
         }
     }
+
+    /// The run's throughput (#1414): the mean frame over the frames the
+    /// totals hold, the mean without the hitch frames, and the perf line's
+    /// GPU-bound guess (#1318) made over the run instead of ten seconds.
+    /// `display` is what the guess needs beyond the frames: the present
+    /// mode, the refresh, whether a pacer set the rate, the GPU's own time
+    /// where its timestamps read, and whether the OS held the presents.
+    /// `None` before a frame was added.
+    pub(crate) fn throughput(&self, cpu: &Cpu, display: Display) -> Option<Throughput> {
+        if self.frames == 0 {
+            return None;
+        }
+        let mean_ms = self.frame_ms_sum / self.frames as f64;
+        let steady = self.frames - self.hitch_frames;
+        let steady_ms =
+            (steady > 0).then(|| (self.frame_ms_sum - self.hitch_ms_sum) / steady as f64);
+        let t = super::perf::throughput_of(&super::perf::FramesSeen {
+            ms: mean_ms as f32,
+            work_ms: cpu.work_ms as f32,
+            present: display.present,
+            refresh_ms: display.refresh_ms,
+            paced: display.paced,
+            gpu_ms: display.gpu_ms,
+        })?;
+        Some(Throughput {
+            mean_ms,
+            frames: self.frames,
+            steady_ms,
+            hitch_frames: self.hitch_frames,
+            held_by_os: display.held_by_os,
+            // A hidden window's throttled presents miss the refresh with
+            // little work in them, which the guess alone takes for the GPU
+            gpu_bound: t
+                .gpu_bound
+                .filter(|_| !display.held_by_os)
+                .map(|g| GpuBound {
+                    guess: g.inputs(),
+                    work_ms: g.work_ms as f64,
+                    refresh_ms: g.refresh_ms.map(f64::from),
+                    gpu_ms: display.gpu_ms.map(f64::from),
+                }),
+        })
+    }
+}
+
+/// What the run's GPU-bound guess needs beyond its frames.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Display {
+    pub present: Option<wgpu::PresentMode>,
+    /// The refresh period, ms, under vsync pacing
+    pub refresh_ms: Option<f32>,
+    /// A `--fps` / `?fps=` pacer set the frames' rate
+    pub paced: bool,
+    /// The OS held most presents (#1200, `OsPacing::is_held`: a window
+    /// hidden or behind others under vsync)
+    pub held_by_os: bool,
+    /// The GPU's mean time a frame, ms (`[perf] avg GPU`), where the
+    /// adapter's timestamps read; a GPU busy under half the frame vetoes
+    /// the flag
+    pub gpu_ms: Option<f32>,
+}
+
+/// The run's mean frame and whether it read GPU-bound (#1414): the perf
+/// line's `mean N ms a frame` and `GPU-bound (guess: ...)` (#1318), over
+/// every frame after the start. Where the GPU holds the frames this is the
+/// GPU's time a frame, which a phone whose timestamps read zero has no
+/// other way to give (#568).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Throughput {
+    /// The wall time between frames' begins, the run's mean, ms
+    pub mean_ms: f64,
+    /// The frames it is over: the history's, after the start
+    pub frames: u64,
+    /// The mean without the frames judged hitches, ms; `None` when every
+    /// frame was one. A 389 ms hitch moved one 10 s window of the tavern
+    /// from 6.98 to 7.79 ms (#1318)
+    pub steady_ms: Option<f64>,
+    pub hitch_frames: u64,
+    /// The OS held most of the run's presents (#1200: the exit report's
+    /// `frames held by the OS` line), so the mean is the OS's, and no
+    /// GPU-bound guess is made
+    pub held_by_os: bool,
+    /// Set when the frames read GPU-bound, with what the guess was made
+    /// from; `null` for a paced, CPU-bound, refresh-held or OS-held run
+    pub gpu_bound: Option<GpuBound>,
+}
+
+/// Why the run read GPU-bound: the perf line's guess, word for word, and
+/// its two numbers.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct GpuBound {
+    /// `unpaced, player 2.10 ms, refresh 8.33 ms` or `..., no vsync`
+    pub guess: String,
+    /// The mean frame's own work, ms: `cpu.work_ms`
+    pub work_ms: f64,
+    /// The refresh the frames missed, ms; `null` without vsync
+    pub refresh_ms: Option<f64>,
+    /// The GPU timestamps' mean a frame, which agreed, ms; `null` where
+    /// the adapter's timestamps read nothing (the case the flag is for)
+    pub gpu_ms: Option<f64>,
 }
 
 /// What the `[perf]` lines of `--exit-after` say, gathered once.
@@ -336,6 +453,9 @@ pub(crate) struct PerfReport {
     /// figures (#1429); `null` with no renderer
     pub gpu_memory: Option<GpuMemory>,
     pub cpu: Cpu,
+    /// The run's mean frame and whether it read GPU-bound (#1414); `null`
+    /// before a frame was added
+    pub throughput: Option<Throughput>,
     pub gpu: Option<Gpu>,
     pub hitches: Hitches,
 }
@@ -494,6 +614,7 @@ impl PerfReport {
             gpu_objects: numbers.gpu_objects,
             gpu_memory: numbers.gpu_memory,
             cpu: RunTotals::default().cpu(&[]),
+            throughput: None,
             gpu: None,
             hitches: Hitches::default(),
         }
@@ -571,6 +692,31 @@ impl super::PlayerApp {
         Some(knobs.describe()).filter(|words| !words.is_empty())
     }
 
+    /// What the GPU-bound guess needs of the display, as the perf line
+    /// reads it (`perf_snapshot`): the present mode, the monitor's refresh
+    /// under vsync pacing, the pacer, the run's GPU time where the
+    /// timestamps can be read, and whether the OS held the run.
+    fn report_display(&self, numbers: &ExitNumbers) -> Display {
+        Display {
+            present: self
+                .render_context
+                .as_ref()
+                .map(|c| c.present_mode_in_use()),
+            refresh_ms: self
+                .core
+                .clock
+                .vsync_period()
+                .map(|secs| (secs * 1000.0) as f32),
+            paced: self.frame_rate_line().is_some(),
+            held_by_os: self.stats.watch.os_pacing.is_held(),
+            gpu_ms: numbers
+                .gpu
+                .filter(|_| self.gpu_timestamps_unusable().is_none())
+                .map(|g| g.mean_ms as f32)
+                .filter(|&ms| ms > 0.0),
+        }
+    }
+
     /// The machine the run is on, as far as the player can say.
     fn report_machine(&self) -> Machine {
         let engine = crate::provenance::engine();
@@ -646,6 +792,9 @@ impl super::PlayerApp {
         report.pass_knobs = self.report_pass_knobs();
         if let Some(to) = &self.stats.report {
             report.cpu = to.totals.cpu(self.stats.perf.script_names());
+            report.throughput = to
+                .totals
+                .throughput(&report.cpu, self.report_display(numbers));
         }
         report.gpu = self.report_gpu(numbers);
         report.hitches = Hitches::of(&self.stats.watch);
@@ -759,6 +908,19 @@ mod tests {
         };
         let mut r = PerfReport::new(&n, "a.scene.toml".into(), run, Machine::default());
         r.pass_knobs = Some("repeating SSAO x4".into());
+        r.throughput = Some(Throughput {
+            mean_ms: 7.1,
+            frames: 280,
+            steady_ms: Some(6.98),
+            hitch_frames: 1,
+            held_by_os: false,
+            gpu_bound: Some(GpuBound {
+                guess: "unpaced, player 2.10 ms, no vsync".into(),
+                work_ms: 2.1,
+                refresh_ms: None,
+                gpu_ms: None,
+            }),
+        });
         r.gpu = Some(Gpu {
             mean_ms: 2.345,
             timed_frames: 118,
@@ -887,6 +1049,17 @@ mod tests {
             "cpu.phases[].mean_ms",
             "cpu.phases[].max_ms",
             "cpu.scripts",
+            "throughput",
+            "throughput.mean_ms",
+            "throughput.frames",
+            "throughput.steady_ms",
+            "throughput.hitch_frames",
+            "throughput.held_by_os",
+            "throughput.gpu_bound",
+            "throughput.gpu_bound.guess",
+            "throughput.gpu_bound.work_ms",
+            "throughput.gpu_bound.refresh_ms",
+            "throughput.gpu_bound.gpu_ms",
             "gpu",
             "gpu.mean_ms",
             "gpu.timed_frames",
@@ -1061,12 +1234,151 @@ mod tests {
         }
         history.begin_frame_at(t0 + std::time::Duration::from_millis(60));
         let mut totals = RunTotals::default();
-        totals.add_closed(&history, 2.0);
+        totals.add_closed(&history, 2.0, |_| false);
         // Adding again adds nothing new
-        totals.add_closed(&history, 2.0);
+        totals.add_closed(&history, 2.0, |_| false);
         let cpu = totals.cpu(&[]);
         assert_eq!(cpu.frames, 4, "frames at game time 2, 3, 4 and 5");
         let render = cpu.phases.iter().find(|p| p.name == "render").unwrap();
         assert!(render.mean_ms > 3.0 && render.max_ms > 3.0, "{render:?}");
+    }
+
+    const FIFO_60: Display = Display {
+        present: Some(wgpu::PresentMode::Fifo),
+        refresh_ms: Some(1000.0 / 60.0),
+        paced: false,
+        held_by_os: false,
+        gpu_ms: None,
+    };
+    const IMMEDIATE: Display = Display {
+        present: Some(wgpu::PresentMode::Immediate),
+        refresh_ms: None,
+        paced: false,
+        held_by_os: false,
+        gpu_ms: None,
+    };
+
+    /// The totals of `n` frames after the start, `frame_ms` apart with
+    /// `work_ms` of each the player's (its render phase), and frame
+    /// `hitch` (when given) `hitch_ms` long and judged a hitch
+    fn run_of(n: u64, frame_ms: f64, work_ms: f64, hitch: Option<(u64, f64)>) -> RunTotals {
+        let mut history = FrameHistory::new(n as usize + 2);
+        let ms = |ms: f64| std::time::Duration::from_secs_f64(ms / 1000.0);
+        let mut at = web_time::Instant::now();
+        for i in 0..n {
+            history.begin_frame_at(at);
+            history.mark_at(Phase::Render, at + ms(work_ms));
+            history.game_time(10.0 + i as f64);
+            at += ms(match hitch {
+                Some((h, long)) if h == i => long,
+                _ => frame_ms,
+            });
+        }
+        history.begin_frame_at(at);
+        let mut totals = RunTotals::default();
+        let hitch_at = hitch.map(|(h, _)| h);
+        totals.add_closed(&history, 2.0, |i| Some(i) == hitch_at);
+        totals
+    }
+
+    fn throughput_of(totals: &RunTotals, display: Display) -> Throughput {
+        totals.throughput(&totals.cpu(&[]), display).unwrap()
+    }
+
+    /// #1414's first box: a run whose frames the GPU holds (unpaced, light
+    /// on the CPU, no vsync or missing the refresh) carries the mean and the
+    /// flag with the guess's inputs, the perf line's words
+    #[test]
+    fn a_gpu_bound_run_carries_its_mean_and_the_flag() {
+        let run = run_of(200, 7.0, 2.0, None);
+        let t = throughput_of(&run, IMMEDIATE);
+        assert!((t.mean_ms - 7.0).abs() < 0.01, "{t:?}");
+        assert_eq!(t.frames, 200);
+        let g = t.gpu_bound.as_ref().expect("GPU-bound");
+        assert!((g.work_ms - 2.0).abs() < 0.01, "{g:?}");
+        assert_eq!(g.refresh_ms, None);
+        assert_eq!(g.guess, "unpaced, player 2.00 ms, no vsync");
+        // Under vsync at 60 Hz, 25 ms frames miss the refresh: the GPU's
+        let t = throughput_of(&run_of(100, 25.0, 3.0, None), FIFO_60);
+        let g = t.gpu_bound.expect("GPU-bound under vsync");
+        assert_eq!(g.guess, "unpaced, player 3.00 ms, refresh 16.67 ms");
+        assert!((g.refresh_ms.unwrap() - 1000.0 / 60.0).abs() < 1e-3);
+        let v = serde_json::to_value(throughput_of(&run, IMMEDIATE)).unwrap();
+        assert!(v["gpu_bound"]["guess"].is_string(), "{v}");
+    }
+
+    /// #1414's second box: a paced, CPU-bound, refresh-held or OS-held run
+    /// has the mean and no flag
+    #[test]
+    fn a_paced_or_cpu_bound_run_has_the_mean_and_no_flag() {
+        let cpu_bound = throughput_of(&run_of(200, 7.0, 6.0, None), IMMEDIATE);
+        let paced = throughput_of(
+            &run_of(200, 7.0, 2.0, None),
+            Display {
+                paced: true,
+                ..IMMEDIATE
+            },
+        );
+        let held = throughput_of(&run_of(200, 1000.0 / 60.0, 2.0, None), FIFO_60);
+        // A window behind others under vsync: 400 ms presents with 3 ms of
+        // work in them miss the refresh, but the OS held them (#1200)
+        let hidden = throughput_of(
+            &run_of(20, 400.0, 3.0, None),
+            Display {
+                held_by_os: true,
+                ..FIFO_60
+            },
+        );
+        assert!(hidden.held_by_os);
+        // Frames held in `acquire` with the GPU busy 0.25 ms of 38: the
+        // timestamps say it wasn't the GPU (a real run on this laptop)
+        let idle_gpu = throughput_of(
+            &run_of(100, 38.0, 18.0, None),
+            Display {
+                gpu_ms: Some(0.25),
+                ..FIFO_60
+            },
+        );
+        let busy = throughput_of(
+            &run_of(100, 95.0, 44.0, None),
+            Display {
+                gpu_ms: Some(89.4),
+                ..IMMEDIATE
+            },
+        );
+        assert_eq!(busy.gpu_bound.unwrap().gpu_ms, Some(89.4f32 as f64));
+        let unseen = throughput_of(&run_of(20, 400.0, 3.0, None), FIFO_60);
+        assert!(
+            unseen.gpu_bound.is_some(),
+            "the guess alone takes it for the GPU"
+        );
+        for (what, t) in [
+            ("cpu-bound", cpu_bound),
+            ("paced", paced),
+            ("held", held),
+            ("hidden", hidden),
+            ("idle GPU", idle_gpu),
+        ] {
+            assert!(t.mean_ms > 6.9, "{what}: {t:?}");
+            assert!(t.gpu_bound.is_none(), "{what}: {t:?}");
+            let v = serde_json::to_value(&t).unwrap();
+            assert!(v["gpu_bound"].is_null(), "{what}: {v}");
+        }
+    }
+
+    /// The steady mean leaves the hitch's frame out; the mean keeps it, as
+    /// the perf line's does
+    #[test]
+    fn the_steady_mean_leaves_out_the_hitch_frames() {
+        let t = throughput_of(&run_of(100, 7.0, 2.0, Some((50, 389.0))), IMMEDIATE);
+        assert_eq!(t.hitch_frames, 1);
+        assert!(
+            (t.mean_ms - (99.0 * 7.0 + 389.0) / 100.0).abs() < 0.01,
+            "{t:?}"
+        );
+        assert!((t.steady_ms.unwrap() - 7.0).abs() < 0.01, "{t:?}");
+        // No frame yet: no throughput
+        let none = RunTotals::default();
+        assert!(none.throughput(&none.cpu(&[]), IMMEDIATE).is_none());
     }
 }

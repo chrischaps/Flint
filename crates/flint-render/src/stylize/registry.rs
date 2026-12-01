@@ -426,6 +426,15 @@ impl StyleRegistry {
             .map(|(_, package, why)| format!("the `{package}` package's style, and {why}"))
     }
 
+    /// [`missing`](Self::missing) as a clause for an unknown style's
+    /// message (#1917): ` (the `ascii` package's style, and [packages] in
+    /// flint.toml leaves it out)`, or nothing when no host noted it.
+    pub fn missing_clause(&self, name: &str) -> String {
+        self.missing(name)
+            .map(|why| format!(" ({why})"))
+            .unwrap_or_default()
+    }
+
     /// The style that draws debug view `mode` ([`StyleDescriptor::debug_view`],
     /// #1982), the first registered, with its view; `None` when no style
     /// this registry holds draws it.

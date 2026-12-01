@@ -668,11 +668,17 @@ impl PlayerApp {
                 .clock_ticked(super::frame_history::ClockSample::of(&self.core.clock));
             self.stats.perf.game_time(self.core.clock.total_time);
             found = self.stats.hitches.observe(&self.stats.perf);
-            // `--perf-report`'s phase and script totals (#1093)
+            // `--perf-report`'s phase and script totals (#1093), and its
+            // mean frame with the hitch frames apart (#1414): the `found`
+            // hitches are the newest the detector holds
             if let Some(report) = &mut self.stats.report {
+                let hitches = self.stats.hitches.hitches();
+                let found_at = || hitches.iter().rev().take(found).map(|h| h.index);
                 report
                     .totals
-                    .add_closed(&self.stats.perf, super::PERF_SKIP_SECS);
+                    .add_closed(&self.stats.perf, super::PERF_SKIP_SECS, |i| {
+                        found_at().any(|h| h == i)
+                    });
             }
             // The hitch log, the exit report's counts and the gate (#1079)
             self.stats

@@ -263,7 +263,8 @@ fn describe(gpu: &Gpu, renderer: &mut SceneRenderer, world: &FlintWorld) -> Fram
             .collect();
         let scopes: Vec<&str> = t.passes.iter().map(|p| p.label).collect();
         assert_eq!(timed, scopes, "described passes and GPU rows differ");
-        d.lay_gpu_times(&t);
+        let verdict = renderer.gpu_timestamps();
+        d.lay_gpu_times(&t, verdict);
     }
     d
 }

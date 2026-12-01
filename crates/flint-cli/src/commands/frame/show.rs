@@ -135,6 +135,7 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
         },
         "time": {
             "gpu_frame_ms": f.gpu_frame_ms,
+            "gpu_timestamps_unavailable": f.gpu_timestamps_unavailable,
             "cpu_frame_ms": d.cpu.as_ref().and_then(|c| c.frame.as_ref()).map(|f| f.ms).or(cpu_frame_ms),
             "cpu_phases_ms": d.cpu.as_ref().and_then(|c| c.frame.as_ref()).map(|f| &f.phases_ms),
         },
@@ -319,9 +320,15 @@ fn summary_text(shown: &str, s: &Value) -> String {
         line(&mut out, "Camera", c);
     }
     let t = &s["time"];
-    let mut time = match t["gpu_frame_ms"].as_f64() {
-        Some(g) => format!("GPU {g:.3} ms"),
-        None => "GPU untimed".to_string(),
+    let mut time = match (
+        t["gpu_frame_ms"].as_f64(),
+        t["gpu_timestamps_unavailable"].as_str(),
+    ) {
+        (Some(g), _) => format!("GPU {g:.3} ms"),
+        // The adapter's timestamps read zero ticks (#1410): no pass is
+        // ranked below, and this says why
+        (None, Some(why)) => format!("{} ({why})", flint_render::TIMESTAMPS_UNAVAILABLE),
+        (None, None) => "GPU untimed".to_string(),
     };
     if let Some(c) = t["cpu_frame_ms"].as_f64() {
         let _ = write!(time, ", CPU frame {c:.3} ms");
@@ -987,6 +994,37 @@ mod tests {
         assert_eq!(s["top_passes"][0]["triangles"], 914);
         let rows = pass_rows(&frame());
         assert!(passes_text(&rows).contains("skipped: bloom_enabled is false"));
+    }
+
+    /// A capture whose adapter's timestamps read zero ticks (#1410): no pass
+    /// is ranked, and the Time line says why in place of "GPU untimed".
+    #[test]
+    fn unusable_timestamps_rank_no_pass_and_say_why() {
+        let mut d = frame();
+        d.passes[0].gpu_ms = None;
+        let t = |label: &'static str, ms: f32| flint_render::GpuPassTime { label, ms };
+        d.lay_gpu_times(
+            &flint_render::GpuTimings {
+                passes: vec![t("Scene", 0.0)],
+                frame_ms: 0.0,
+            },
+            flint_render::TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 60,
+            },
+        );
+        let s = summary(&d, 10);
+        assert_eq!(s["top_passes"].as_array().map(Vec::len), Some(0));
+        let text = summary_text("x", &s);
+        assert!(
+            text.contains(
+                "GPU pass times unavailable on this adapter (5 of 7 scopes read 0 ticks for 60 frames)"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Most expensive passes"), "{text}");
+        assert!(summary_text("x", &summary(&frame(), 10)).contains("GPU untimed"));
     }
 
     #[test]

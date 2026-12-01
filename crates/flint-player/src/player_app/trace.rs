@@ -1300,7 +1300,12 @@ mod tests {
         assert_eq!(names, ["Scene", "Composite"]);
         assert!(real["otherData"].get("gpu_pass_times").is_none());
 
-        let why = flint_render::TimestampHealth::Unusable { zero: 5, scopes: 7 }.why();
+        let why = flint_render::TimestampHealth::Unusable {
+            zero: 5,
+            scopes: 7,
+            frames: 60,
+        }
+        .why();
         let zeros = read(&job(why));
         let events = gpu_events(&zeros);
         assert_eq!(events.len(), 1, "{events:?}");
