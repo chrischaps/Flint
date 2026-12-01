@@ -318,7 +318,7 @@ cmd_assemble() {
     # Only what isn't in a month file yet: a month with nothing new is left as it is.
     fresh=$(fragment_records "$stamped")
     mkdir -p "$month_dir"
-    for month in $(printf '%s\n' "$fresh" | awk -F '\t' 'NF { print substr($2, 1, 7) }' | LC_ALL=C sort -u); do
+    for month in $(printf '%s\n' "$fresh" | awk -F '\t' 'NF { print substr($1, 1, 7) }' | LC_ALL=C sort -u); do
         out="$month_dir/$month.md"
         tmp=$(mktemp)
         {
