@@ -52,7 +52,7 @@ pub static STYLE: StyleDescriptor =
         .draws_blend(reality::always);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(d, "Underwater Pass", reality::shader(OWN), fill)
+    reality::create(d, reality::names!("Underwater"), reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {
