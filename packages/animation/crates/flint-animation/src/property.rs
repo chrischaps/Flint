@@ -1,8 +1,7 @@
 //! Animation clip registry and per-entity playback state
 
-use crate::clip::{AnimationClip, AnimationEvent};
+use crate::clip::{AnimationClip, AnimationEvent, PropertyValue};
 use crate::playback_state::{Advanced, ClipPlaybackState};
-use crate::sampler::sample_track;
 use std::collections::HashMap;
 
 /// Clip registry — holds all loaded animation clips by name.
@@ -41,8 +40,8 @@ impl AnimationPlayer {
 
 /// Result of advancing a playback: sampled values per track + fired events.
 pub struct AdvanceResult {
-    /// One sampled [f32; 3] per track in the clip
-    pub samples: Vec<[f32; 3]>,
+    /// One sampled value per track in the clip, in its field's type
+    pub samples: Vec<PropertyValue>,
     /// Events that fired during this advance
     pub events: Vec<AnimationEvent>,
 }
@@ -57,11 +56,8 @@ pub fn advance(
 ) -> Option<AdvanceResult> {
     if state.advance_time(clip.duration, dt) == Advanced::Held {
         // Still sample at current time so static poses work
-        let samples: Vec<[f32; 3]> = clip
-            .tracks
-            .iter()
-            .map(|t| sample_track(t, state.time))
-            .collect();
+        let samples: Vec<PropertyValue> =
+            clip.tracks.iter().map(|t| t.sample(state.time)).collect();
         return Some(AdvanceResult {
             samples,
             events: vec![],
@@ -69,11 +65,7 @@ pub fn advance(
     }
 
     // Sample all tracks
-    let samples: Vec<[f32; 3]> = clip
-        .tracks
-        .iter()
-        .map(|t| sample_track(t, state.time))
-        .collect();
+    let samples: Vec<PropertyValue> = clip.tracks.iter().map(|t| t.sample(state.time)).collect();
 
     // Collect newly-fired events
     let mut events = Vec::new();
@@ -93,29 +85,30 @@ pub fn advance(
 mod tests {
     use super::*;
     use crate::clip::*;
+    use crate::track::{Key, Track};
+
+    fn y(v: &PropertyValue) -> f32 {
+        match v {
+            PropertyValue::Vec3(v) => v[1],
+            other => panic!("not a vec3: {other:?}"),
+        }
+    }
 
     fn simple_clip() -> AnimationClip {
         AnimationClip {
             name: "test_bob".into(),
             duration: 2.0,
-            tracks: vec![AnimationTrack {
-                target: TrackTarget::Position,
-                interpolation: Interpolation::Linear,
-                keyframes: vec![
-                    Keyframe {
-                        time: 0.0,
-                        value: [0.0, 0.0, 0.0],
-                        in_tangent: None,
-                        out_tangent: None,
-                    },
-                    Keyframe {
-                        time: 2.0,
-                        value: [0.0, 4.0, 0.0],
-                        in_tangent: None,
-                        out_tangent: None,
-                    },
-                ],
-            }],
+            tracks: vec![AnimationTrack::new(
+                TrackTarget::Position,
+                Curve::Vec3(Track::new(
+                    Interpolation::Linear,
+                    vec![
+                        Key::new(0.0, [0.0, 0.0, 0.0]),
+                        Key::new(2.0, [0.0, 4.0, 0.0]),
+                    ],
+                )),
+            )
+            .unwrap()],
             events: vec![AnimationEvent {
                 time: 1.0,
                 event_name: "halfway".into(),
@@ -129,7 +122,7 @@ mod tests {
         let mut state = ClipPlaybackState::new("test_bob".into(), 1.0, false, true);
         let result = advance(&mut state, &clip, 1.0).unwrap();
         // After 1.0s of a 2.0s linear track: halfway
-        assert!((result.samples[0][1] - 2.0).abs() < 1e-4);
+        assert!((y(&result.samples[0]) - 2.0).abs() < 1e-4);
     }
 
     #[test]
@@ -173,6 +166,6 @@ mod tests {
         // Time should NOT advance (paused)
         assert_eq!(state.time, 1.0);
         // But it should still return a sample
-        assert!((result.samples[0][1] - 2.0).abs() < 1e-4);
+        assert!((y(&result.samples[0]) - 2.0).abs() < 1e-4);
     }
 }

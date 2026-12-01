@@ -162,7 +162,7 @@ Every module of `crates/flint-animation/src/`:
 | `playback_state.rs` | `animation` | the cursor, and the layer and crossfade state |
 | `sequence.rs` | `animation` | sequences and cues; `seek_sequence` steps every clip kind (section 5) |
 | `clip.rs` | `animation` | clips, tracks, keyframes, `Interpolation`, clip events |
-| `sampler.rs` | `animation` | track sampling |
+| `sampler.rs` | `animation` | track sampling (`track.rs` since #1664: every kind's) |
 | `player.rs` | `animation` | the property clip registry and `advance` |
 | `sync.rs` | `animation` | the property clip kind |
 | `loader.rs` | `animation` | `.anim.toml` |
@@ -173,8 +173,8 @@ Every module of `crates/flint-animation/src/`:
 | `node_clip.rs` | `rig` | node clips |
 | `node_sync.rs` | `rig` | the node clip kind |
 | `skeleton.rs` | `rig` | skeletons |
-| `skeletal_clip.rs` | `rig` | skeletal clips and the joint track types nodes share (until #1664) |
-| `skeletal_sampler.rs` | `rig` | joint track sampling (until #1664) |
+| `skeletal_clip.rs` | `rig` | skeletal clips and the joint track types nodes share (on the core's `Track` since #1664) |
+| `skeletal_sampler.rs` | `rig` | joint track sampling (gone in #1664: the core's sampler) |
 | `skeletal_sync.rs` | `rig` | the skeletal clip kind, with layer composition and bone probes' `joint_position` |
 | `blend.rs` | `rig` | pose blending |
 | `ik_pass.rs` | `rig` | two-bone IK |
@@ -376,6 +376,24 @@ and typed property targets (an `i32`, a `vec4`, a string). Without it, the
 core's "keyframes" would be the property kind's alone, and `rig` would keep
 a second track system for good. It isn't a blocker for #1620 or #1621; it
 comes before #1625 needs typed targets.
+
+**As built (#1664).** `flint_animation::track` is the one track:
+`Track<V>` of `Key<V>`s (a time, a value, optional tangents) and an
+`Interpolation`, sampled by `Track::sample`. The value type says how it moves
+(`TrackValue`): `f32` and `[f32; N]` blend per component, `Quat` slerps the
+short way and normalises its cubic curve, `Stepped<T>` holds each key whatever
+the interpolation. A property track's `curve` is one of these in its target's
+type: `Position`, `Rotation` (Euler degrees, still a vec3 blended per axis)
+and `Scale` are vec3s, `CustomFloat` a float, and the new `Field` target names
+its `kind` (`float`, `vec2`..`vec4`, `int`, `bool`, `string`; the last three
+step), so a stepped track writes `sprite.layer` as an integer. The rig's
+`JointTrack` and `NodeTrack` hold a `JointCurve` (a vec3 translation or scale
+track, or a `Quat` rotation track); `skeletal_sampler.rs` is gone. The
+Hermite keeps the joint sampler's product order, so the skeletal and node
+goldens are byte-identical; a property cubic track can move in an `f32`'s
+last bit. A cubic key without tangents is flat (the property rule); a glTF
+channel the importer found too few outputs for is read as linear, as the joint
+sampler did.
 
 ### 11. Skinning: in `rig` until a second deform client; GPU skinning in `flint-render` until Phase 4
 

@@ -17,9 +17,9 @@ pub mod kind;
 pub mod loader;
 pub mod playback_state;
 pub mod property;
-pub mod sampler;
 pub mod sequence;
 pub mod sync;
+pub mod track;
 pub mod tween;
 
 #[cfg(feature = "player")]

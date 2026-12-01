@@ -10,12 +10,13 @@
 
 use flint_animation::animator::{self, Animator};
 use flint_animation::clip::Interpolation;
+use flint_animation::track::{Key, Track};
 use flint_animation::AnimationSystem;
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_rig::node_clip::{NodeClip, NodeTrack};
-use flint_rig::skeletal_clip::{JointKeyframe, JointProperty};
+use flint_rig::skeletal_clip::JointCurve;
 use flint_rig::Rig;
 use flint_runtime::RuntimeSystem;
 use std::collections::HashMap;
@@ -25,22 +26,17 @@ const DT: f64 = 1.0 / 60.0;
 /// A clip sliding the `sail` node along `axis` from 0 to `reach` over
 /// `duration` seconds.
 fn slide(name: &str, duration: f64, axis: usize, reach: f32) -> NodeClip {
-    let mut end = vec![0.0; 3];
+    let mut end = [0.0; 3];
     end[axis] = reach;
-    let key = |time: f64, value: Vec<f32>| JointKeyframe {
-        time,
-        value,
-        in_tangent: vec![],
-        out_tangent: vec![],
-    };
     NodeClip {
         name: name.into(),
         duration,
         node_tracks: vec![NodeTrack {
             node_name: "sail".into(),
-            property: JointProperty::Translation,
-            interpolation: Interpolation::Linear,
-            keyframes: vec![key(0.0, vec![0.0; 3]), key(duration, end)],
+            curve: JointCurve::Translation(Track::new(
+                Interpolation::Linear,
+                vec![Key::new(0.0, [0.0; 3]), Key::new(duration, end)],
+            )),
         }],
     }
 }
