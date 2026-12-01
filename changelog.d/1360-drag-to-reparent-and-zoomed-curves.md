@@ -1,4 +1,0 @@
-### `flint edit`: drag a scene-tree row to reparent it; the curve and gradient editors zoom (#1360)
-**Package.** engine
-**What changed.** A scene-tree row drags onto another row to become its child, or onto the "Drop here: no parent" strip to become a root. A cycle is refused. It is a field edit: Ctrl+S writes `parent` into `[entities.<name>]`, or into `[prefabs.<instance>.overrides.<entity>]` for a prefab's entity. Undo takes it back. The entity keeps its local transform. A prefab instance's overrides now take `parent`: the parent's name in the scene, `""` for none. Before, that key was merged as a component. New: `FlintWorld::clear_parent(id)`. `flint_widgets::CurveEditor` and `GradientEditor` (the particle editor's) zoom about the pointer with the wheel or a pinch, up to 256x. A drag in empty space pans, and the `×n` chip resets the view. Keys stay their size, and a key dragged while zoomed lands on the value under the pointer.
-**What to do.** Nothing.
