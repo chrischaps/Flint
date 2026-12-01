@@ -981,7 +981,8 @@ impl CustomPass {
             bytemuck::cast_slice(&[uniforms]),
         );
         let frame_bg = self.frame_bind(frame, last);
-        kit::fullscreen_pass(
+        // A user's WGSL may discard, so its passes keep their clear (#1358)
+        kit::fullscreen_pass_cleared(
             encoder,
             self.loaded.names.passes[last].pass,
             output,
@@ -1328,16 +1329,26 @@ impl StylePass for CustomPass {
                 // (#538): the last pass inside that, its passthrough (the
                 // same prelude and epilogue around `return p.color`, so
                 // the pixels it returns there) around it
-                Some(reach) => kit::scissored_pass_around(
+                // the user's WGSL may discard, so every pass keeps its
+                // clear (#1358)
+                Some(reach) => crate::tiler::keeping_clears(|| {
+                    kit::scissored_pass_around(
+                        encoder,
+                        names.passes[i].pass,
+                        out,
+                        [frame.width, frame.height],
+                        (pipeline, &groups),
+                        frame.styled_rect(reach_pixels(reach, frame.pixels_per_point)),
+                        (&self.passthrough, &[&frame_bg, &input_bg]),
+                    )
+                }),
+                None => kit::fullscreen_pass_cleared(
                     encoder,
                     names.passes[i].pass,
                     out,
-                    [frame.width, frame.height],
-                    (pipeline, &groups),
-                    frame.styled_rect(reach_pixels(reach, frame.pixels_per_point)),
-                    (&self.passthrough, &[&frame_bg, &input_bg]),
+                    pipeline,
+                    &groups,
                 ),
-                None => kit::fullscreen_pass(encoder, names.passes[i].pass, out, pipeline, &groups),
             }
         }
         if source.has_history() {

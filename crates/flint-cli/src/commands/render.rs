@@ -131,6 +131,21 @@ pub struct RenderHost {
     styles: Option<flint_render::stylize::StyleRegistry>,
 }
 
+impl Drop for RenderHost {
+    /// The driver's pipeline cache, when `FLINT_DRIVER_CACHE` keeps one, is
+    /// written before the device goes (#1358): `flint render` and the whole
+    /// of `flint goldens` alike.
+    fn drop(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            let bytes = flint_render::driver_cache::save();
+            if bytes > 0 {
+                eprintln!("Driver pipeline cache: saved {bytes} bytes");
+            }
+            flint_render::driver_cache::forget(&ctx.device);
+        }
+    }
+}
+
 impl RenderHost {
     /// Every user style error the last render met, as `flint render` warns
     /// of them: a `.shader.toml` that didn't load, or a shader that didn't
@@ -142,6 +157,11 @@ impl RenderHost {
     /// Let the device go; the next render makes a new one. For after a
     /// panic, when the device may be in no state to trust.
     pub fn drop_device(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            // The driver's cache holds the device too (#1358); after a
+            // panic it isn't written
+            flint_render::driver_cache::forget(&ctx.device);
+        }
         self.ctx = None;
         // What was kept holds the old device; none of it is the next one's
         flint_render::pipeline_cache::clear();
@@ -191,6 +211,7 @@ pub fn run(args: RenderArgs) -> Result<()> {
     if !flint_render::dxil_cache::flush(std::time::Duration::from_secs(10)) {
         eprintln!("warning: the DXIL cache was still writing after 10 s; the next render compiles the rest");
     }
+    // (the Vulkan driver's pipelines are written as the host drops, #1358)
     done
 }
 

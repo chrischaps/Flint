@@ -1,4 +1,4 @@
-# Phone perf: the web player on the Pixel 8 Pro over adb (#378)
+# Phone perf: the web and native players on the Pixel 8 Pro over adb (#378, #1358)
 
 How `docs/design/web.md`'s phone tables for the stylize passes were taken.
 First take the shared phone's lock (`mkdir C:/Users/chris/dev/.pixel-lock`),
@@ -61,6 +61,29 @@ frames miss the refresh. `phoneperf.mjs`'s `?perf=1` rows carry it, and
 `perfline.mjs` parses it as `throughput`. How the guess is made and where it
 goes wrong: `../web-perf/README.md`, "GPU-bound pages". `submits.mjs` stays
 the independent count, from outside the player.
+
+## The native player: pipeline cache, DontCare, transient MSAA (#1358)
+
+`native_ab.sh` plays an installed debug APK of a game (`scripts/android-build.sh
+<game>`) over adb, a dev profile a run (`dev_profile.toml`, `perf = true`, the
+variant's `[env]`), and pulls each run's `perf.log`. It takes the lock itself
+and refuses to start while another session holds it.
+
+```bash
+SCENE=scenes/x.scene.toml tools/phone-perf/native_ab.sh <work>/ab com.flint.game 3 35
+python -I tools/phone-perf/native_ab_summary.py <work>/ab     # the issue's tables
+```
+
+- **Cache**: the cache folder emptied, then two launches; the second's
+  `[perf] pipeline builds: N ms, driver cache on|off` line is the number
+  (`FLINT_DRIVER_CACHE=0` is `off`; Android keeps it in `files/driver-cache`
+  unless told otherwise).
+- **Post chain**: `base`, `dontcare` (`FLINT_DONT_CARE_LOADS=1`),
+  `transient` (`FLINT_TRANSIENT_MSAA=1`) and `both`, at `msaa = 4` and vsync
+  off, in that order each round. Medians of the 10 s windows but the first:
+  frame p50, the mean, the GPU frame and the post passes' GPU times where
+  the device times them. Read them against each other, not as absolutes,
+  and against the thermal state each run logs.
 
 ## Notes
 

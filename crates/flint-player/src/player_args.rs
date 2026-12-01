@@ -490,6 +490,9 @@ fn start(args: PlayerArgs, bundle: Option<&Path>) -> Result<()> {
     // short run (`--exit-after`, a capture's take) exits soon after its
     // pipelines are built, while their files are still being written
     flint_render::dxil_cache::flush(std::time::Duration::from_secs(5));
+    // and the driver's pipeline cache, whatever it built since its last
+    // quiet save (#1358)
+    flint_render::driver_cache::save();
     // A failed start or a screenshot that never reached the disk exits
     // non-zero, never as a clean run (#639), as does a script error under
     // --strict-scripts (#693) or a hitch gate (#1079).

@@ -624,12 +624,17 @@ impl SceneRenderer {
         // depth consumer stays single-sample. Requires the HDR chain (`build`
         // always makes it).
         let msaa_active = self.pipelines.samples() > 1 && has_postprocess;
+        // A frame drawn in one scene pass reads its MSAA colour only in that
+        // pass's resolve, so on a tiler it may stay in tile memory and never
+        // be written out (#1358); a split frame loads it again
+        let transient_color = msaa_active && !grab && !fog_veiled && crate::tiler::transient_msaa();
         if msaa_active {
             let (w, h) = {
                 let res = self.postprocess_resources.as_ref().unwrap();
                 (res.width, res.height)
             };
-            self.msaa.prepare(device, self.pipelines.samples(), w, h);
+            self.msaa
+                .prepare(device, self.pipelines.samples(), w, h, transient_color);
         }
 
         // Choose render target: HDR buffer or direct to surface
@@ -641,7 +646,13 @@ impl SceneRenderer {
 
         // Scene-pass attachments: MSAA views with a color resolve when
         // active, the plain single-sample pair otherwise.
-        let (pass_color_view, pass_resolve_target, pass_depth_view) = if msaa_active {
+        let (pass_color_view, pass_resolve_target, pass_depth_view) = if transient_color {
+            (
+                self.msaa.transient_color_view().unwrap(),
+                Some(scene_target_view),
+                self.msaa.depth_view().unwrap(),
+            )
+        } else if msaa_active {
             (
                 self.msaa.color_view().unwrap(),
                 Some(scene_target_view),
@@ -651,6 +662,12 @@ impl SceneRenderer {
             (scene_target_view, None, depth_view)
         };
 
+        // The one-pass frame's transient colour is resolved and discarded
+        let color_store = if transient_color {
+            wgpu::StoreOp::Discard
+        } else {
+            wgpu::StoreOp::Store
+        };
         // Every scene pass clears what it draws into, so a repeat is the
         // same work again (#1317)
         let scene_times = scopes.times("Scene");
@@ -684,6 +701,7 @@ impl SceneRenderer {
                     pass_resolve_target,
                     pass_depth_view,
                     Some(clear_color),
+                    color_store,
                 );
                 self.render_main_pass(
                     &mut render_pass,
@@ -710,6 +728,7 @@ impl SceneRenderer {
                         pass_resolve_target,
                         pass_depth_view,
                         None,
+                        wgpu::StoreOp::Store,
                     );
                     self.render_main_pass(
                         &mut render_pass,
@@ -737,6 +756,7 @@ impl SceneRenderer {
                         pass_resolve_target,
                         pass_depth_view,
                         Some(clear_color),
+                        wgpu::StoreOp::Store,
                     );
                     self.render_main_pass(
                         &mut pass_a,
@@ -778,6 +798,7 @@ impl SceneRenderer {
                         pass_resolve_target,
                         pass_depth_view,
                         None,
+                        wgpu::StoreOp::Store,
                     );
                     self.render_main_pass(
                         &mut pass_b,
@@ -804,6 +825,7 @@ impl SceneRenderer {
                         pass_resolve_target,
                         pass_depth_view,
                         None,
+                        wgpu::StoreOp::Store,
                     );
                     self.render_main_pass(
                         &mut pass_c,
@@ -1176,8 +1198,10 @@ impl SceneRenderer {
     }
 }
 
-/// Begin one of the frame's scene passes: cleared to `clear` (and depth to
-/// 1) for the first, loading what's there for the ones after a split.
+/// Begin one of the frame's scene passes: cleared to `clear` (and depth
+/// to 1) for the first, loading what's there for the ones after a split.
+/// Its colour is stored, or discarded after the resolve (`color_store`:
+/// a one-pass frame's transient MSAA colour, #1358).
 fn scene_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
@@ -1185,6 +1209,7 @@ fn scene_pass<'e>(
     resolve_target: Option<&wgpu::TextureView>,
     depth: &wgpu::TextureView,
     clear: Option<wgpu::Color>,
+    color_store: wgpu::StoreOp,
 ) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -1194,7 +1219,7 @@ fn scene_pass<'e>(
             depth_slice: None,
             ops: wgpu::Operations {
                 load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
-                store: wgpu::StoreOp::Store,
+                store: color_store,
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
