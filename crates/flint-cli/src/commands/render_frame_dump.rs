@@ -184,8 +184,12 @@ pub(super) fn write(
     // The frame's timestamps, resolved and read back now: nothing waits on
     // a headless frame
     renderer.finish_gpu_timings(&ctx.device, &ctx.queue);
+    let mut timestamps = flint_render::TimestampHealth::Unchecked;
     let timings = renderer.gpu_timer_mut().and_then(|timer| {
         timer.flush(&ctx.device);
+        // The timer's own verdict (#1410): a timer on for this frame alone
+        // has none, and its times are laid as they read
+        timestamps = timer.timestamps();
         let last = timer.recorded().last().cloned();
         timer.record(false);
         last
@@ -201,13 +205,13 @@ pub(super) fn write(
         .describe_frame(world, &host)
         .context("the frame wasn't described (nothing was drawn)")?;
     if let Some(timings) = &timings {
-        description.lay_gpu_times(timings);
+        description.lay_gpu_times(timings, timestamps);
     }
     origin.lay(&mut description);
-    let timed = if timings.is_some() {
-        ", GPU-timed"
-    } else {
-        " (untimed: the adapter has no TIMESTAMP_QUERY)"
+    let timed = match (&timings, &description.frame.gpu_timestamps_unavailable) {
+        (_, Some(why)) => format!(" ({}: {why})", flint_render::TIMESTAMPS_UNAVAILABLE),
+        (Some(_), None) => ", GPU-timed".to_string(),
+        (None, None) => " (untimed: the adapter has no TIMESTAMP_QUERY)".to_string(),
     };
     let mut said = Vec::new();
     if let (Some(dir), Some(captured)) = (wanted.capture, captured) {
