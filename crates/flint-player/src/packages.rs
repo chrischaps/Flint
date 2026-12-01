@@ -20,12 +20,14 @@
 //! (and `flint`, and the web player) list [`stock`]: every package this
 //! build has, as "no `[packages]` key means every package" says (ADR 0136
 //! decision 3). A host that never calls [`launch`] (a test, a game binary
-//! that hasn't yet) gets the stock list.
+//! that hasn't yet) gets the stock list. A game's own binary with packages
+//! of the game's own calls [`launch_with`] with them (#1607): the stock
+//! list, then the game's.
 //!
 //! Also here: the binaries `flint build` set aside on Windows
 //! ([`sweep_set_aside`]).
 
-use flint_core::package::{InUse, Package as Manifest, Packages};
+use flint_core::package::{InUse, Package as Manifest, Packages, Tier};
 use flint_core::project::{shown, SchemaDirs};
 pub use flint_package::{Package, Registry};
 use std::path::{Path, PathBuf};
@@ -178,6 +180,19 @@ pub fn launch(packages: &[&dyn Package]) -> bool {
     set
 }
 
+/// [`launch`] with the [`stock`] list, then `own`: what a game's own
+/// binary calls first in `main` with its game packages' parts (#1607), as
+/// the launcher `flint build` writes does.
+///
+/// ```ignore
+/// flint_player::packages::launch_with(&[&toy_package::player::PACKAGE]);
+/// ```
+pub fn launch_with(own: &[&dyn Package]) -> bool {
+    let mut packages: Vec<&dyn Package> = stock();
+    packages.extend_from_slice(own);
+    launch(&packages)
+}
+
 /// The run's registry: the launcher's list, or [`stock`] when no launcher
 /// named one.
 pub fn registry() -> &'static Registry {
@@ -320,6 +335,10 @@ pub struct Unbuilt {
     pub unsynced: Vec<String>,
     /// The engine those launchers are in, where the sync runs.
     pub engine: PathBuf,
+    /// Those of [`packages`](Self::packages) that are the game's own (`tier
+    /// = "game"`) with a player part, each with that part's crate: what a
+    /// game's own binary hands [`launch_with`] (#1607).
+    pub own: Vec<(String, String)>,
 }
 
 impl Unbuilt {
@@ -330,6 +349,21 @@ impl Unbuilt {
         let build = "run `flint build` in the project: it builds a flint, a flint-player and \
              the game's own binary with the packages flint.toml lists (`flint build \
              --dry-run` shows the cargo commands)";
+        // A game's own binary is the game's code: `flint build` can't hand
+        // its packages over for it (#1607)
+        let stock = ["flint", "flint-player"].contains(&self.binary.as_str());
+        if !stock && !self.own.is_empty() && self.unsynced.is_empty() {
+            let parts: Vec<String> = self
+                .own
+                .iter()
+                .map(|(_, krate)| format!("&{}::player::PACKAGE", krate.replace('-', "_")))
+                .collect();
+            return format!(
+                "this binary's `main` hands the kernel its packages: call \
+                 `flint_player::packages::launch_with(&[{}])` first in it, then {build}",
+                parts.join(", ")
+            );
+        }
         if self.unsynced.is_empty() {
             return build.to_string();
         }
@@ -463,8 +497,17 @@ pub fn unbuilt(
             .collect(),
         None => Vec::new(),
     };
+    let own = packages
+        .iter()
+        .filter_map(|name| {
+            let m = manifests.get(name)?;
+            let krate = m.player.as_ref().filter(|_| m.tier == Tier::Game)?;
+            Some((name.clone(), krate.clone()))
+        })
+        .collect();
     Some(Unbuilt {
         binary: binary.to_string(),
+        own,
         packages,
         manifest: in_use.manifest.clone(),
         unsynced,
@@ -582,6 +625,7 @@ mod tests {
             manifest: PathBuf::from("game/flint.toml"),
             unsynced: Vec::new(),
             engine: PathBuf::from("engine"),
+            own: Vec::new(),
         };
         let one = u.to_string();
         assert!(
@@ -595,6 +639,32 @@ mod tests {
                 .contains("without the `living`, `music` and `rhythm` packages"),
             "{u}"
         );
+    }
+
+    /// #1607: a game's own binary lacking a game package is told the call
+    /// its `main` makes, since `flint build` can't make it for it; the
+    /// stock binaries still hear `flint build` alone.
+    #[test]
+    fn a_games_own_binary_lacking_its_package_is_told_the_call_to_make() {
+        let mut u = Unbuilt {
+            binary: "spin-game".into(),
+            packages: vec!["toy".into()],
+            manifest: PathBuf::from("game/flint.toml"),
+            unsynced: Vec::new(),
+            engine: PathBuf::from("engine"),
+            own: vec![("toy".into(), "toy-package".into())],
+        };
+        let hint = u.hint();
+        assert!(
+            hint.starts_with(
+                "this binary's `main` hands the kernel its packages: call \
+                 `flint_player::packages::launch_with(&[&toy_package::player::PACKAGE])`"
+            ),
+            "{hint}"
+        );
+        assert!(hint.contains("then run `flint build`"), "{hint}");
+        u.binary = "flint-player".into();
+        assert!(u.hint().starts_with("run `flint build`"), "{}", u.hint());
     }
 
     /// A copy of this tree's engine as far as [`unbuilt`] reads it: its
