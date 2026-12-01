@@ -316,7 +316,7 @@ fn a_literal_no_declaration_takes_is_an_error() {
     let c = checker();
     let codes = codes_of(
         &c,
-        "fn on_init() { set_position(\"crate\", 0.0, 1.0, 0.0); play_sound(3); \
+        "fn on_init() { set_position(\"crate\", 0.0, 1.0, 0.0); get_entity(3); \
          set_position(get_entity(\"crate\"), 0, 1, 0); }\n",
     );
     assert_eq!(codes, [codes::BAD_ARGUMENT, codes::BAD_ARGUMENT]);
@@ -422,11 +422,11 @@ fn the_renamed_draw_calls_check_as_the_convention_says() {
             &c,
             "fn on_draw_ui() {\n    draw_rect_ex(0.0, 0.0, 9.0, 9.0, 1.0, 1.0, 1.0, 1.0, 4.0, 2);\n    \
              draw_rect(0.0, 0.0, 9.0, 9.0, #{ color: \"#ff8800\", rounding: 4.0, layer: 2 });\n    \
-             sprite_play(self_entity(), \"run\");\n}\n"
+             draw_text_ex(0.0, 0.0, \"hi\", 12.0, 1.0, 1.0, 1.0, 1.0, 2);\n}\n"
         ),
         vec![
             "2:5 deprecated-function `draw_rect_ex` is deprecated",
-            "4:5 deprecated-function `sprite_play` is deprecated",
+            "4:5 deprecated-function `draw_text_ex` is deprecated",
         ]
     );
     let d = c.check_source(
@@ -463,7 +463,9 @@ fn the_builtins_are_rhais_packages() {
         "Flint's own are declared"
     );
     assert!(api.declared.contains_key("draw_rect"));
-    assert!(api.len() > 300);
+    // The kernel's own and Rhai's: 295 at #1520, once the packages took
+    // their script modules out (physics #1617, sprite #1665, audio, ...)
+    assert!(api.len() > 250, "{}", api.len());
 }
 
 #[test]

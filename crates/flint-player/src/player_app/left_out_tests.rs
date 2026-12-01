@@ -216,6 +216,8 @@ fn a_left_out_packages_component_is_unlisted_in_the_load_summary() {
             .lines()
             .map(str::trim)
             .filter(|l| !l.starts_with("[living] "))
+            // The machine's, not the scene's: a CI runner has no sound card
+            .filter(|l| !l.starts_with("No audio device available"))
             .collect();
         assert_eq!(
             summary,
