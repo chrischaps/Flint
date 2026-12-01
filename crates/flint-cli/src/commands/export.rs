@@ -498,7 +498,7 @@ fn refuse_own_player_parts(root: &Path, on: Option<&BTreeSet<String>>) -> Result
                 "`{}` ([rust] player = \"{}\" in {})",
                 p.name,
                 p.player.as_deref().unwrap_or_default(),
-                flint_core::project::shown(&p.file)
+                flint_core::project::shown(&flint_core::project::clean_path(&p.file))
             )
         })
         .collect();
