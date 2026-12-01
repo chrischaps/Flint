@@ -499,6 +499,71 @@ named is the one most worth his weighing.
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
 
+**As built (#1917, 4b-H): the gate. flint-render names no built-in
+style, and the style script modules stay the kernel's.**
+
+- **Rule 7 of `scripts/package-names-check.py`** reads the built-in
+  styles off the packages (`built_in_styles`): every style a manifest
+  gives a table (`post_process.styles.<name>` in `[provides] fields`),
+  the components of a package with styles, and every look under
+  `packages/<p>/styles/`. That is 23 names today, and a new family is held
+  with no edit. It checks three things:
+  - In flint-render, such a name as a word of any name outside test code
+    fails, as rule 4 reads a package's name. A name rule 4 already reads
+    as a package's is rule 4's. What stays is `STYLE_WORDS`, by file and
+    identifier, with why: `matrix` (a camera's, a model's, a light's, a
+    bone's; 18 files) and `palette` (the kernel's palettes, decision 1; 6
+    files).
+  - In every kernel crate, a string literal that is one (and no
+    package's name) fails, as rule 3 reads a package's. Three `palette`
+    strings are excused by file: the palettes asset kind's noun, the toy's
+    colour mode, and the retired `--ascii-palette` row.
+  - `register_styles!` lists `FRAME_VIEWS` (`mask_view`, `edges_view`)
+    and nothing else, and an `include_str!` of a `.look.toml` in a kernel
+    crate fails. `look.rs`'s empty `BUILTIN` went: `PACKAGE_LOOKS` is
+    every compiled-in look. Its test of the old list is flint-player's
+    `tests/package_looks.rs`, over every package's looks.
+- **Rule 4 reads Rust's own `*_ascii_*` names as Rust's** (`RUST_WORDS`,
+  #1982), and each `RENDERER_WORDS` excuse the style packages added
+  (invert's three, ASCII's `printable_ascii`) carries its reason.
+- **Planted**, every one failed:
+  - reality's `tron.rs` and `tron.wgsl` copied back into `stylize/` and
+    registered (six failures: the file names, `tron_step`, the
+    registration, the descriptor's `"tron"`, and rule 4 on `reality`);
+  - `find("blood")` in flint-player;
+  - an `include_str!` of pencil's `graphite.look.toml` in `look.rs`;
+  - a `MatrixUniforms` in `camera.rs`.
+
+  An `"ink_wash"` under `#[cfg(test)]` passed. The PR names the CI run
+  of the same plant.
+- **The script modules with no style package**: flint-player's
+  `tests/style_script_no_package.rs` takes the base registry of a game
+  whose `[packages]` holds the kernel alone. That registry is the two
+  views; a game's style (the toy's `GLYPH`) is registered over it. A
+  script then sets, tunes, reads back (through `StyleReader`) and clears
+  that style, and draws a style-field disc. Asking for `ascii` is refused
+  with the package's name: `StyleRegistry::missing_clause` now ends
+  `set_entity_style`'s and `set_post_style`'s unknown-style errors with
+  `(the `ascii` package's style, and [packages] in flint.toml leaves it
+  out)`.
+- **The `style` command stays the kernel's**: `list` for good, `new`,
+  `check` and `prelude` until #1929 (decision 6). The engine manifest
+  says so beside `commands`.
+- **CI's no-package step** (`Kernel goldens with no package`, the WARP
+  job) now also asks the built flint's `render --list-styles --json` and
+  fails unless it is the two views.
+- **Measured.** Every golden list ran on main's binary and on this branch's (RTX 4070, Vulkan, debug): 148 cases pass on both, and 314 of 314 render files are SHA-identical between the two. The same 6 cases drift from their blessed files on both (panels-page, panels-scripted-cut, style-terrain, terrain-forest, terrain-lod-seams, terrain-range-ridge): the machine, not the change. With no package, the kernel's 3 cases pass with no drift, 145 are skipped by package, and the built flint registers `edges_view` and `mask_view` alone. By git blob, 134 of the 142 golden files from
+  before the phase (`af5b60d7a^`, this ADR's parent) hold their bytes on
+  `main`: 26 in place and 108 moved into packages. The 8 that changed came
+  from #1960 (the terrain's splat map, 7) and #1833 (instanced boxes,
+  `vehicle-mid-corner`), not from a style PR.
+- **Sizes, as context** (decision 8 of ADR 0138: no budget):
+  - flint-render's `stylize/` went from 31,140 lines of Rust and 54 WGSL
+    files to 22,360 and 16. What is left is the frame, and user styles'
+    `custom/` (#1929).
+  - The nine packages' crates hold 11,529 lines and 38 shaders.
+  - flint-render's `src/` went from 88,835 lines of Rust to 82,137.
+
 **As built (#1982, family 8 of 8): ASCII is the `ascii` package's, and
 the frame draws no family of its own.** `packages/ascii/` (standard tier,
 crate `flint-ascii`) holds the style's descriptor and passes (`ascii.rs`,

@@ -75,16 +75,24 @@ pub fn run(args: EnvArgs) -> Result<()> {
         .filter(|s| args.group.is_none_or(|g| s.group == g))
         .filter(|s| !args.set || s.value.is_some())
         .collect();
+    // wgpu's own (#1357): the renderer's, so shown with it
+    let wgpu: Vec<env::PassedStatus> = env::wgpu_statuses()
+        .into_iter()
+        .filter(|_| args.group.is_none_or(|g| g == Group::Render))
+        .filter(|p| !args.set || p.value.is_some())
+        .collect();
     if args.json {
         let doc = serde_json::json!({
             "valid": bad == 0,
             "set": all.iter().filter(|s| s.value.is_some()).count(),
             "problems": bad,
             "switches": shown,
+            "wgpu": wgpu,
         });
         println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
         print!("{}", text(&shown));
+        print!("{}", wgpu_text(&wgpu));
     }
     if bad > 0 {
         std::process::exit(1);
@@ -131,6 +139,25 @@ fn text(shown: &[&Status]) -> String {
             String::new()
         }
     ));
+    out
+}
+
+/// wgpu's own variables (#1357): wgpu reads them by its own rule, so they
+/// have no problem line and don't count as switches.
+fn wgpu_text(shown: &[env::PassedStatus]) -> String {
+    if shown.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("wgpu (read by wgpu itself):\n");
+    for p in shown {
+        let value = match &p.value {
+            Some(v) => format!("= {v:?}"),
+            None => "unset".to_string(),
+        };
+        out.push_str(&format!("  {} {value}\n", p.var.name));
+        out.push_str(&format!("      {}\n", p.var.help));
+        out.push_str(&format!("      accepts {}\n", p.var.accepts));
+    }
     out
 }
 

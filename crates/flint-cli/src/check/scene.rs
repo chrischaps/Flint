@@ -5,6 +5,7 @@
 //! `flint_core::vfs`, so a scene inside a packed bundle is checked as one on
 //! the disk is.
 
+use super::timing::{self, Pass};
 use super::{Checks, SceneSchemas};
 use flint_asset::HeldAssets;
 use flint_constraint::{ConstraintEvaluator, BAD_CONSTRAINT};
@@ -132,6 +133,7 @@ impl Memo {
             .style_dirs
             .entry(scene_dir.to_path_buf())
             .or_insert_with(|| {
+                let _span = timing::span(Pass::Styles);
                 let scope = flint_core::project::AssetScope::for_dir(scene_dir);
                 // The project's `[packages]` decides the base, as the
                 // player's and `flint render`'s (#1973): a style package it
@@ -211,6 +213,7 @@ fn check_all(
     // A user style's `<name>_style` has no schema file: the schema its
     // `.shader.toml` makes stands in for none or an open one (#556), so
     // the scene's entities are held to it as to a built-in's
+    let parse_span = timing::span(Pass::Parse);
     let with_styles = (checks.schema || checks.styles)
         .then(|| with_style_schemas(&schemas.registry, memo.styles_for(scene_dir)))
         .flatten();
@@ -240,6 +243,7 @@ fn check_all(
         let refused: Vec<&str> = refused.into_iter().map(|(table, _)| table).collect();
         Some((text, file, refused))
     });
+    drop(parse_span);
     let refused: &[&str] = parsed.as_ref().map_or(&[], |(_, _, refused)| refused);
     if !checks.schema {
         // A package the project leaves out is a line to add, in a bundle too
@@ -263,7 +267,7 @@ fn check_all(
         return out;
     };
 
-    let world = match load_scene_diagnosed(scene, registry) {
+    let world = match timing::timed(Pass::Build, || load_scene_diagnosed(scene, registry)) {
         // Said by field already
         _ if refused => None,
         Ok((world, _, _)) => Some(world),
@@ -292,11 +296,13 @@ fn check_all(
     // player doesn't, so nothing is refused (#1543, #1557)
     let tables = crate::points().get::<flint_package::cli::TableChecks>();
     if let Some(tables) = tables {
+        let _span = timing::span(Pass::Tables);
         for (table, said) in (tables.refused)(&file) {
             refuses_the_load(&mut out.diagnostics, scene, table, &said);
         }
     }
     if checks.schema {
+        let effects_span = timing::span(Pass::Effects);
         if let Some(world) = &world {
             particle_emitters(scene, world, &mut out.diagnostics);
         }
@@ -310,11 +316,15 @@ fn check_all(
             &mut memo.effects,
             &mut out.diagnostics,
         );
-        spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics);
+        drop(effects_span);
+        timing::timed(Pass::Specs, || {
+            spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics)
+        });
         // The components packages read beyond their schemas (#1697: a
         // terrain against its recipe), each package's if the project lets
         // it in
         if let Some(found) = crate::points().get::<flint_package::cli::SceneChecks>() {
+            let _span = timing::span(Pass::Packages);
             let at = flint_package::cli::TableCheck {
                 scene,
                 file: &file,
@@ -335,11 +345,16 @@ fn check_all(
         }
     }
     if checks.files {
-        assets(scene, scene_dir, &file, project, memo, &mut out);
+        timing::timed(Pass::Assets, || {
+            assets(scene, scene_dir, &file, project, memo, &mut out)
+        });
     }
     if checks.styles {
-        styles(scene, scene_dir, &file, &text, memo, &mut out.diagnostics);
+        timing::timed(Pass::Styles, || {
+            styles(scene, scene_dir, &file, &text, memo, &mut out.diagnostics)
+        });
     }
+    let tables_span = timing::span(Pass::Tables);
     // `[wooze]` and `[living.species]` held to the field and the props
     // through the living package's types: without it (#1543, #1557) the
     // scene pass's schema half is what is said of them, as the player built
@@ -369,7 +384,9 @@ fn check_all(
     if checks.tables {
         out.diagnostics.extend(fields(scene, &file));
     }
+    drop(tables_span);
     if checks.constraints {
+        let _span = timing::span(Pass::Constraints);
         out.diagnostics.extend(schemas.problems.iter().cloned());
         if let Some(world) = &world {
             out.diagnostics.extend(constraints(scene, world, schemas));

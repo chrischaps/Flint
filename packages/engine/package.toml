@@ -8,9 +8,15 @@
 # panels #1739, terrain's #1740, the ocean #1741, grass #1742, GPU skinning
 # #1744 and sprites #1665. Wooze's vertex stage is the core's for good
 # (#1743). scripts/package-names-check.py holds flint-render to naming no
-# feature (#1746). Stylize is still the kernel's: Phase 4b (ADR 0143, epic
-# #1909) keeps the style frame here and moves each built-in style family to
-# a package of its own, so its lines stay grouped for that move.
+# feature (#1746). Phase 4b (ADR 0143, epic #1909) kept the style frame
+# here and moved each built-in style family to a package of its own (#1915,
+# #1916): the kernel registers only the frame's two views, compiles in no
+# look and names no built-in style (#1917, names-check rule 7). What
+# stays grouped under `stylize` is the frame's: the `style_mask`
+# component, the `style` and `style_field` script modules (they name styles
+# through the registry; flint-player's tests/style_script_no_package.rs
+# runs them with no style package in) and the `style` command (`list` for
+# good; `new`, `check` and `prelude` until user styles leave, #1929).
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
 
@@ -63,6 +69,7 @@ commands = [
     "init", "entity", "scene", "query", "schema", "script", "edit",
     "validate", "check", "frame", "profile", "examples", "env", "bundle",
     "export", "goldens", "prefab", "play", "playtest", "capture", "render",
+    # `style`: the kernel's (ADR 0143 decision 6, #1917)
     "dxc", "style", "package", "build",
     "asset import", "asset list", "asset info", "asset resolve", "asset where",
     # hidden aliases of `flint edit` (`preview`, the model previewer, is

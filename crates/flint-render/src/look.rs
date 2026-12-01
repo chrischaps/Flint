@@ -23,40 +23,32 @@ use flint_core::vfs;
 use flint_scene::PostProcessDef;
 use std::path::{Path, PathBuf};
 
-/// The engine's looks, compiled in so a look works from a game repo, an
-/// installed binary or the web as well as from the engine checkout.
-const BUILTIN: &[(&str, &str)] = &[
-    // None since #1982: each look is its family's package's
-    // (packages/<p>/styles/<name>.look.toml, `Registry::look`): ink_wash
-    // kuwahara's (#1957), watercolor watercolor's (#1973), graphite,
-    // coloured_pencil, blueprint, charcoal and rotoscope pencil's (#1980),
-    // ascii_noir and matrix ascii's (#1982)
-];
-
 /// The looks style packages brought (ADR 0143 decision 4, #1915), each
 /// once by name: a host adds the package list's at launch
-/// ([`add_package_look`]), so a look goes with its family's package.
+/// ([`add_package_look`]), so a look goes with its family's package. The
+/// kernel compiles in none (#1917): its list went with #1982's last look
+/// (packages/<p>/styles/<name>.look.toml, `Registry::look`), and
+/// `scripts/package-names-check.py` fails an `include_str!` of a
+/// `.look.toml` in any kernel crate.
 static PACKAGE_LOOKS: std::sync::RwLock<Vec<(&'static str, &'static str)>> =
     std::sync::RwLock::new(Vec::new());
 
 /// Add a look a style package brings (`Registry::look`), from the run's
-/// launch: found by name as a compiled-in look is, after the engine's own.
-/// The same name again keeps the first.
+/// launch: found by name before any file is searched. The same name again
+/// keeps the first.
 pub fn add_package_look(name: &'static str, text: &'static str) {
     let mut looks = PACKAGE_LOOKS.write().unwrap_or_else(|e| e.into_inner());
-    if !BUILTIN.iter().chain(looks.iter()).any(|(n, _)| *n == name) {
+    if !looks.iter().any(|(n, _)| *n == name) {
         looks.push((name, text));
     }
 }
 
-/// The compiled-in looks: the engine's, then the style packages'.
+/// The compiled-in looks: the style packages', in the order they came.
 fn builtins() -> Vec<(&'static str, &'static str)> {
-    let packages = PACKAGE_LOOKS.read().unwrap_or_else(|e| e.into_inner());
-    BUILTIN
-        .iter()
-        .copied()
-        .chain(packages.iter().copied())
-        .collect()
+    PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// The names of the looks compiled in, the style packages' after the
@@ -538,35 +530,20 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn every_builtin_look_parses_and_checks() {
-        for (name, text) in BUILTIN {
-            let look =
-                Look::parse(name, text, "built-in").unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(look.name, *name, "[look] name matches the file");
-            assert!(!look.description.is_empty(), "{name} says what it is");
-            assert!(!look.tune.is_empty(), "{name} suggests a sweep");
-        }
-    }
-
-    #[test]
     #[allow(clippy::disallowed_methods)] // a test reads its own files off the disk
-    fn the_shipped_files_are_the_builtins() {
-        // A new styles/*.look.toml is compiled in, or a game repo (or the
-        // web) can't find it.
+    fn the_engine_ships_no_look_of_its_own() {
+        // Every look is its family's package's (#1982, #1917): a look file
+        // in the engine's styles/ would be one no package brings, which a
+        // game repo (or the web) can't find.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
-        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+        let on_disk: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.to_string_lossy().ends_with(".look.toml"))
             .map(|p| file_stem(&p))
             .collect();
-        on_disk.sort();
-        // The engine's own (a package's are its folder's, #1957; a test may
-        // have registered some, `package_looks`)
-        let mut builtin: Vec<String> = BUILTIN.iter().map(|(n, _)| n.to_string()).collect();
-        builtin.sort();
-        assert_eq!(on_disk, builtin);
+        assert_eq!(on_disk, Vec::<String>::new(), "a look goes in its package");
     }
 
     /// #1159: a look already read is laid from what was read, and the
@@ -748,7 +725,7 @@ mod tests {
         assert_eq!(out.exposure, 1.7);
         let swatch = &out.styles["style_swatch"];
         assert_eq!(
-            swatch["amount"].as_float(),
+            flint_core::toml_util::toml_f64(&swatch["amount"]),
             Some(0.9),
             "the scene's key wins"
         );

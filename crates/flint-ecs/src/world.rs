@@ -441,6 +441,13 @@ impl FlintWorld {
         }
     }
 
+    /// Make `child` a root: no parent, its transform now in world space as
+    /// written (#1360: undoing a drag that gave a root a parent). Nothing
+    /// happens for a root or an id that names nothing.
+    pub fn clear_parent(&mut self, child: EntityId) {
+        self.unlink_from_parent(child);
+    }
+
     /// Set parent by name
     pub fn set_parent_by_name(&mut self, child: &str, parent: &str) -> Result<()> {
         let child_id = self
@@ -1575,6 +1582,24 @@ intensity = 1.0
         let other = world.spawn("other").unwrap();
         world.set_parent(a, other).unwrap();
         assert_eq!(world.get_parent(a), Some(other));
+    }
+
+    /// #1360: a child made a root leaves its parent's children, and its
+    /// stamp moves; a root made a root again is no write
+    #[test]
+    fn clearing_a_parent_makes_a_root() {
+        let mut world = FlintWorld::new();
+        let a = world.spawn("a").unwrap();
+        let b = world.spawn("b").unwrap();
+        world.set_parent(b, a).unwrap();
+        let before = world.write_stamp(b);
+        world.clear_parent(b);
+        assert_eq!(world.get_parent(b), None);
+        assert!(world.children(a).is_empty());
+        assert_ne!(world.write_stamp(b), before);
+        let root = world.write_stamp(b);
+        world.clear_parent(b);
+        assert_eq!(world.write_stamp(b), root);
     }
 
     /// The loop that replaced the recursion multiplies in the order the

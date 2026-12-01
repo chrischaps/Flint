@@ -1,4 +1,0 @@
-### A terrain draws the blend its `splat_map` stores, and its edges no longer bleed: `flint_render::MapKind` (#1835)
-**Package.** terrain
-**What changed.** The splat map was read as sRGB colour on a repeating sampler, so an uneven mix drew lopsided (0.25 / 0.75 drew as 0.09 / 0.91) and each edge mixed with the opposite one. It is now read as weights, as stored and held at the edge, from a file, a bake and a streamed tile alike: what `terrain_surface` reads. Rule-made fades draw as gently as their recipe asks. A splat of only 0 and 1, or even mixes, draws as before but for its border. In Rust, `TextureCache::upload_rgba` and `reserve_rgba` take a `MapKind` (`Colour`, `Data`, `Weights`) in place of `is_normal_map`, and `load_file_as` loads a file as a kind.
-**What to do.** Nothing, unless a splat was painted by eye under the old curve: its minor layer may now read lighter. Rust passes `MapKind::Colour` for `false`, `MapKind::Data` for `true`.
