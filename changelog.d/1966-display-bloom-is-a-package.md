@@ -1,4 +1,0 @@
-### The display bloom style is a package: `display-bloom = false`, `kit::fullscreen_pass_over` (#1966)
-**Package.** engine
-**What changed.** The display bloom style (`[post_process.styles.display_bloom]`, `--style display_bloom:..`) left the renderer for a standard package, `display-bloom`, the fifth style family to go (ADR 0143). The style keeps its name, `display_bloom`; only `[packages]` says `display-bloom`. Scenes, flags and scripts draw the same pixels in the same chain place. It is on unless `flint.toml` writes `display-bloom = false` under `[packages]`; the 2d template now does. Left out, a display bloom table draws no glow, `flint check` names the package and the player says so once. For a Rust style of your own, `stylize::kit::fullscreen_pass_over` is `fullscreen_pass` without the clear, for a blended pipeline that adds into its target.
-**What to do.** Nothing. A 2d game that wants the glow deletes its `display-bloom = false` line.
