@@ -457,15 +457,29 @@ fn the_engines_packages_are_the_subtrees_then_the_checkouts() {
     });
 }
 
-/// The repo's own manifests read with no mistake. flint-cli's completeness
-/// test holds what they list to the tree.
+/// The repo's own manifests read with no mistake, every folder's. flint-cli's
+/// completeness test holds what they list to the tree. The folders are
+/// counted off the disk: a pinned 21 went stale as the style families became
+/// packages and nobody saw, as CI ran no unit test (#1404).
 #[test]
 fn the_engines_manifests_read() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let read = Packages::read(&dir);
     let lines: Vec<String> = read.problems.iter().map(Diagnostic::one_line).collect();
     assert!(lines.is_empty(), "{lines:#?}");
-    assert_eq!(read.packages.len(), 21);
+    let folders = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .join("package.toml")
+                .is_file()
+        })
+        .count();
+    assert!(folders > 1, "{} holds {folders} manifests", dir.display());
+    assert_eq!(read.packages.len(), folders);
     assert_eq!(read.packages[0].name, "engine");
     assert_eq!(read.packages[0].tier, Tier::Kernel);
 }

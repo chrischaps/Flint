@@ -23,7 +23,8 @@ use crate::stylize::{self, StyleDescriptor, StyleRegistry, StyleStage};
 fn style<'s>(styles: &'s StyleRegistry, name: &str) -> Result<&'s StyleDescriptor, String> {
     styles.find(name).ok_or_else(|| {
         format!(
-            "no style named `{name}`; styles: {}",
+            "no style named `{name}`{}; styles: {}",
+            styles.missing_clause(name),
             styles.names().join(", ")
         )
     })

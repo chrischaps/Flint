@@ -15,7 +15,10 @@
 //! The run ends at the first of: a script's `test_pass()` or `test_fail()`,
 //! `quit_game()`, a failed scene transition, `exit_after` (the end of a
 //! run that passes if nothing failed) or `timeout` (the end of a run that
-//! was meant to end itself first, a failure). It fails on a failed
+//! was meant to end itself first, a failure). With neither given the run
+//! ends at [`DEFAULT_EXIT_AFTER`]: an `exit_after`, unless a test script
+//! may call `test_pass()`, when it is a `timeout` (#1663): that script
+//! decides the run, so reaching the end without its verdict fails. It fails on a failed
 //! assertion, `test_fail`, an input-script `expect` or `wait` that didn't
 //! hold, any script error, a failed transition, a timeout, and under
 //! `strict` any warning while the scene loaded. The [`PlaytestReport`] is
@@ -36,8 +39,60 @@ use super::PlayerApp;
 
 /// The step when none is given: the player's fixed physics step.
 pub const DEFAULT_STEP: f64 = 1.0 / 60.0;
-/// How long a run lasts when it says neither `exit_after` nor `timeout`.
+/// How long a run lasts when it says neither `exit_after` nor `timeout`:
+/// its `exit_after`, or its `timeout` when a test script may call
+/// `test_pass()` ([`EndRule`]).
 pub const DEFAULT_EXIT_AFTER: f64 = 10.0;
+
+/// When a run ends, from `exit_after`, `timeout` and its test scripts.
+#[derive(Debug, Clone, PartialEq)]
+struct EndRule {
+    exit_after: Option<f64>,
+    timeout: Option<f64>,
+    /// The test scripts that may call `test_pass()`, as shown, when the
+    /// run gave neither time: the default end is then a timeout (#1663).
+    awaits_verdict: Vec<String>,
+}
+
+impl EndRule {
+    /// `exit_after` and `timeout` as given; with neither, the default end,
+    /// a timeout when `awaits_verdict` names a script.
+    fn of(options: &PlaytestOptions, awaits_verdict: Vec<String>) -> Self {
+        match (options.exit_after, options.timeout) {
+            (None, None) if !awaits_verdict.is_empty() => Self {
+                exit_after: None,
+                timeout: Some(DEFAULT_EXIT_AFTER),
+                awaits_verdict,
+            },
+            (None, None) => Self {
+                exit_after: Some(DEFAULT_EXIT_AFTER),
+                timeout: None,
+                awaits_verdict: Vec::new(),
+            },
+            (exit_after, timeout) => Self {
+                exit_after,
+                timeout,
+                awaits_verdict: Vec::new(),
+            },
+        }
+    }
+
+    /// The timeout failure's words.
+    fn timeout_message(&self, now: f64) -> String {
+        let at = self.timeout.unwrap_or(now);
+        if self.awaits_verdict.is_empty() {
+            format!(
+                "the run did not end itself (test_pass(), test_fail() or quit_game()) by {at} s"
+            )
+        } else {
+            format!(
+                "no verdict by the default end, {at} s: {} calls test_pass(), so the run waits for it; \
+                 give --timeout for longer, or --exit-after to pass at the end without one",
+                self.awaits_verdict.join(", ")
+            )
+        }
+    }
+}
 
 /// What to play and how.
 #[derive(Debug, Clone)]
@@ -302,6 +357,12 @@ pub struct PlaytestReport {
     pub checks: Vec<CheckOutcome>,
     pub script_errors: Vec<ScriptErrorReport>,
     pub warnings: WarningsReport,
+    /// The test scripts whose verdict the run waited for (#1663): with
+    /// neither `exit_after` nor `timeout` given, a test script that may
+    /// call `test_pass()` makes the default end a timeout, and this names
+    /// it. Empty (and left out) otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub awaits_verdict: Vec<String>,
     /// What scripts gave `test_log`, each key's last value.
     pub log: BTreeMap<String, Value>,
     /// The `persist_*` store at the end.
@@ -360,6 +421,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
         checks: Vec::new(),
         script_errors: Vec::new(),
         warnings: warnings_report(messages),
+        awaits_verdict: Vec::new(),
         log: BTreeMap::new(),
         persist: BTreeMap::new(),
         entities: BTreeMap::new(),
@@ -541,6 +603,24 @@ pub fn test_entity_name(n: usize) -> String {
 pub const TEST_ENTITY: &str = "playtest";
 
 impl PlayerApp {
+    /// The `--test-script`s that may call `test_pass()` (#1663), as shown:
+    /// a call or the name as a string anywhere in the file, read from the
+    /// AST each attached script loaded with. Asked once, after the start.
+    fn test_scripts_awaited(&self, options: &PlaytestOptions) -> Vec<String> {
+        options
+            .test_scripts
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| {
+                self.core
+                    .world
+                    .get_id(&test_entity_name(*n))
+                    .is_some_and(|id| self.core.script.may_call(id, "test_pass"))
+            })
+            .map(|(_, path)| flint_core::project::shown(path))
+            .collect()
+    }
+
     /// Spawn an entity for each of `launch.test_scripts` (#1192) and attach
     /// the script to it, as given (not searched for), after the scene's
     /// scripts are pointed at and before they initialize, so its top level
@@ -614,10 +694,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     };
     warnings::set_phase(Phase::Run);
 
-    let exit_after = match (options.exit_after, options.timeout) {
-        (None, None) => Some(DEFAULT_EXIT_AFTER),
-        (e, _) => e,
-    };
+    let end = EndRule::of(options, app.test_scripts_awaited(options));
     let mut frames = 0u64;
     let mut fixed_steps = 0u64;
     let mut drawn = options.render.then(|| {
@@ -634,12 +711,12 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         // The run's clock (#1760): --exit-after and --timeout count from
         // the first frame, as a take's do
         let now = app.core.run_time();
-        if let Some(t) = exit_after {
+        if let Some(t) = end.exit_after {
             if now + 1e-9 >= t {
                 break Ended::ExitAfter;
             }
         }
-        if let Some(t) = options.timeout {
+        if let Some(t) = end.timeout {
             if now + 1e-9 >= t {
                 break Ended::Timeout;
             }
@@ -682,7 +759,16 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     }
     let wall_ms = wall.elapsed().as_secs_f64() * 1000.0;
     let messages = warnings::end();
-    let mut report = report(&app, options, ended, frames, fixed_steps, messages, wall_ms);
+    let mut report = report(
+        &app,
+        options,
+        &end,
+        ended,
+        frames,
+        fixed_steps,
+        messages,
+        wall_ms,
+    );
     report.render = drawn;
     report.save = save_report(&app, options);
     if let Some(save) = report.save.as_ref().filter(|s| !s.untouched) {
@@ -698,9 +784,11 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     report
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report(
     app: &PlayerApp,
     options: &PlaytestOptions,
+    end: &EndRule,
     ended: Ended,
     frames: u64,
     fixed_steps: u64,
@@ -786,10 +874,7 @@ fn report(
     if ended == Ended::Timeout {
         failures.push(Failure {
             kind: "timeout",
-            message: format!(
-                "the run did not end itself (test_pass(), test_fail() or quit_game()) by {} s",
-                options.timeout.unwrap_or(now)
-            ),
+            message: end.timeout_message(now),
             file: None,
             line: None,
             at: Some(now),
@@ -888,6 +973,7 @@ fn report(
         checks,
         script_errors,
         warnings: warnings_report(messages),
+        awaits_verdict: end.awaits_verdict.clone(),
         log: record.logged.clone(),
         persist,
         entities,

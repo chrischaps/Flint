@@ -7,7 +7,7 @@ use flint_animation::clip::Interpolation;
 use flint_animation::AnimationSystem;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_rig::skeletal_clip::{JointKeyframe, JointProperty, JointTrack, SkeletalClip};
+use flint_rig::skeletal_clip::{JointTrack, SkeletalClip};
 use flint_rig::skeleton::{JointPose, Skeleton};
 use flint_rig::Rig as _;
 use flint_scene::load_scene_string;
@@ -38,21 +38,14 @@ fn one_joint() -> Skeleton {
 
 /// Slides the joint along +X, one unit a second, for `duration` seconds.
 fn slide(name: &str, duration: f64) -> SkeletalClip {
-    let key = |t: f64| JointKeyframe {
-        time: t,
-        value: vec![t as f32, 0.0, 0.0],
-        in_tangent: vec![],
-        out_tangent: vec![],
-    };
     SkeletalClip {
         name: name.into(),
         duration,
-        joint_tracks: vec![JointTrack {
-            joint_index: 0,
-            property: JointProperty::Translation,
-            interpolation: Interpolation::Linear,
-            keyframes: vec![key(0.0), key(duration)],
-        }],
+        joint_tracks: vec![JointTrack::translation(
+            0,
+            Interpolation::Linear,
+            &[(0.0, [0.0; 3]), (duration, [duration as f32, 0.0, 0.0])],
+        )],
     }
 }
 

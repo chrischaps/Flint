@@ -16,7 +16,7 @@
 //! render modes' looks (matrix, blood, tron) tear into the frame now.
 
 use super::{kit, StyleFrame, StyleInput};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -53,7 +53,7 @@ struct TearShared {
     module: kit::Shader,
     input_layout: wgpu::BindGroupLayout,
     uniform_layout: wgpu::BindGroupLayout,
-    uniform: wgpu::Buffer,
+    uniform: CountedBuffer,
     uniform_group: wgpu::BindGroup,
 }
 

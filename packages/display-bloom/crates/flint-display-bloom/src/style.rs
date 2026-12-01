@@ -28,7 +28,7 @@
 //! place the index it had as a built-in ([`ORDER`]).
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::stylize::kit::{self, Wgsl};
 use flint_render::stylize::prelude::{self, Piece};
 use flint_render::stylize::{
@@ -189,7 +189,7 @@ struct DisplayBloom {
     down: std::sync::Arc<wgpu::RenderPipeline>,
     up: std::sync::Arc<wgpu::RenderPipeline>,
     composite: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
 }

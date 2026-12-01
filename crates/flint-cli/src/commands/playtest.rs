@@ -45,7 +45,8 @@ pub struct PlaytestArgs {
     pub seed: Option<u64>,
 
     /// End at this game time, passing if nothing failed (default 10 when
-    /// neither this nor --timeout is given)
+    /// neither this nor --timeout is given; then a --test-script that calls
+    /// test_pass() makes that end a timeout, a failure)
     #[arg(long, value_name = "SECONDS")]
     pub exit_after: Option<f64>,
 

@@ -135,6 +135,35 @@ fn show_prints_the_summary_and_its_json_carries_the_same_numbers() {
     );
 }
 
+/// #1412: a frame drawn with pass knobs names them under `Frame`, and its
+/// JSON carries them; the frozen capture, drawn without, says nothing.
+#[test]
+fn show_names_the_pass_knobs_a_frame_was_drawn_with() {
+    let plain = ok(&flint(&[&"frame", &"show", &two()]));
+    assert!(!plain.contains("Knobs"), "{plain}");
+    let doc = json(&flint(&[&"--json", &"frame", &"show", &two()]));
+    assert!(
+        doc["summary"]["frame"]["pass_knobs"].is_null(),
+        "{}",
+        doc["summary"]["frame"]
+    );
+
+    let mut m = manifest(&two());
+    m["frame"]["pass_knobs"] = "skipping Style edges; repeating Scene x8".into();
+    let dump = tmp("knobs").join("frame.json");
+    std::fs::write(&dump, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+    let text = ok(&flint(&[&"frame", &"show", &dump]));
+    assert!(
+        text.contains("skipping Style edges; repeating Scene x8: not the game's frame"),
+        "{text}"
+    );
+    let doc = json(&flint(&[&"--json", &"frame", &"show", &dump]));
+    assert_eq!(
+        doc["summary"]["frame"]["pass_knobs"],
+        "skipping Style edges; repeating Scene x8"
+    );
+}
+
 #[test]
 fn each_view_answers_in_text_and_json() {
     let m = manifest(&two());

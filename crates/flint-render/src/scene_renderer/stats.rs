@@ -254,9 +254,11 @@ impl SceneRenderer {
     }
 
     /// The texture memory this renderer knows it holds, by class, and its
-    /// mesh buffers (#1091). A walk of its own fields, no GPU call and no
-    /// allocation: cheap enough to ask every frame F2 shows. What it
-    /// doesn't know (uniform buffers, a style's own small textures, egui's)
+    /// mesh buffers (#1091): a walk of its own fields. Every buffer,
+    /// by class, is the process's live total
+    /// ([`gpu_counts::live_buffers`](crate::gpu_counts::live_buffers), #1403).
+    /// No GPU call and no allocation: cheap enough to ask every frame F2
+    /// shows. What it doesn't know (a style's own small textures, egui's)
     /// is in [`gpu_counts::device_memory`](crate::gpu_counts::device_memory).
     pub fn gpu_memory(&self) -> crate::gpu_counts::GpuMemory {
         use crate::gpu_counts::bytes_of;
@@ -282,6 +284,7 @@ impl SceneRenderer {
                 .map(|b| b.vertex_buffer.size() + b.index_buffer.size())
                 .sum::<u64>();
         crate::gpu_counts::GpuMemory {
+            buffers: crate::gpu_counts::live_buffers(),
             scene_targets,
             style_targets: self.style_target_summary().bytes,
             shadow_maps: self

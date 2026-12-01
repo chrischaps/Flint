@@ -13,7 +13,7 @@
 //! example for one that does: `uses_mask: MaskUse::Always`, and
 //! [`StyleFrame::mask_bind`] for the bind group.
 
-use crate::gpu_counts::CountedQueue;
+use crate::gpu_counts::{CountedBuffer, CountedQueue};
 use super::kit;
 use super::{
     StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
@@ -72,7 +72,7 @@ struct MaskViewUniforms {
 
 struct MaskView {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     mask_bgl: wgpu::BindGroupLayout,

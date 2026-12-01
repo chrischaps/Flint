@@ -61,6 +61,9 @@ pub fn text(report: &Report) -> String {
         out.push('\n');
     }
     out.push_str(&format!("{}\n", summary(report)));
+    if let Some(times) = &report.times {
+        out.push_str(&format!("\n{}\n", times.table()));
+    }
     out
 }
 
@@ -77,9 +80,10 @@ pub fn summary(report: &Report) -> String {
 
 /// The report as one JSON document, in the shape `flint validate --format
 /// json` has (`valid`, `summary`, `errors`, `warnings`, `diagnostics`), with
-/// the scenes that were checked.
+/// the scenes that were checked, and `load` when `--load-report` timed the
+/// run (#1402: the key `flint render --report json` gives its load report).
 pub fn json(report: &Report) -> serde_json::Value {
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "valid": !report.has_errors(),
         "summary": summary(report),
         "errors": diagnostic::count(&report.diagnostics, diagnostic::Severity::Error),
@@ -89,7 +93,11 @@ pub fn json(report: &Report) -> serde_json::Value {
         "files": report.files,
         "scripts": report.scripts,
         "diagnostics": report.diagnostics,
-    })
+    });
+    if let Some(times) = &report.times {
+        out["load"] = serde_json::json!(times);
+    }
+    out
 }
 
 /// `flint check` and `flint script check` answer with it; an error fails

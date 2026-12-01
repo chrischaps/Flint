@@ -1,4 +1,0 @@
-### The post chain owns its targets: `wgsl::TEAR_MASK` and `StyleRegistry::empty()` for Rust styles (#1912)
-**Package.** engine
-**What changed.** The post chain no longer holds the style frame's textures or built passes. The textures it hands from pass to pass across a style stage are its own: the HDR stage's ping-pong, and the composite's output when display styles follow it. The style frame borrows them. A game's Rust style sees nothing new: `StyleInput` and `StyleTexture` are now aliases of the chain's `flint_render::post_targets::PostInput` and `PostTexture`, and `frame.target(..)` works as before. The frame's tear is in the public WGSL prelude as `flint_render::wgsl::TEAR_MASK`, so a style composed outside the renderer can tear with the frame. `StyleRegistry::empty()` is a registry with no style in it; drawing with it makes no style target. Every frame draws byte for byte what it did.
-**What to do.** Nothing.

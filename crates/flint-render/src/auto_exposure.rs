@@ -28,7 +28,7 @@
 //! builds no pipeline and makes no buffer, and its composite takes the
 //! branch it always did (`params.exposure`), so it draws byte-identical.
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -269,9 +269,9 @@ impl ExposurePipelines {
 /// it next settles at once. Held by the view's `PostProcessResources`, so a
 /// resize (which makes them anew) settles too.
 pub(crate) struct ExposureTargets {
-    params: wgpu::Buffer,
-    histogram: wgpu::Buffer,
-    pub(crate) state: wgpu::Buffer,
+    params: CountedBuffer,
+    histogram: CountedBuffer,
+    pub(crate) state: CountedBuffer,
 }
 
 impl ExposureTargets {

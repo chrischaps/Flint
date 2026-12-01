@@ -133,6 +133,13 @@ jobs:
       - name: 'cargo test -p flint-cli --no-default-features --lib package:: absent::'
         run: 'cargo test -p flint-cli --no-default-features --lib -- package:: absent::'
 
+      # flint-core's unit tests (#1404): about 300 of them, built in seconds
+      # since the kernel has no device crate. Two of them pinned a count
+      # (codes::ALL, packages/) that went stale on main with nobody seeing,
+      # since CI ran no unit test. Its integration tests are not here yet.
+      - name: cargo test -p flint-core --lib
+        run: cargo test -p flint-core --lib
+
       # The book is its own repository since #1753 (chrischaps/flint-book),
       # and its CI checks it against this repository's main: the script API
       # reference and tables (`flint script api --check-book`), the
@@ -320,6 +327,16 @@ jobs:
       # the device), and flint_render::wait_for_gpu gives every wait this
       # one. The longest whole test here held the device 15 s
       FLINT_GPU_WAIT_TIMEOUT: "120"
+      # The web player's features and limits on WARP (#1357): wgpu holds
+      # every device here to WebGPU's set (gpu_select::instance_flags reads
+      # it), so a feature only native GPUs have (immediates, subgroups,
+      # binding arrays, timestamps inside passes, LoadOp::DontCare) fails
+      # this job instead of a browser. Measured before landing: all 148
+      # golden cases' 311 PNGs byte-identical with and without it (RTX 5070
+      # Laptop, Vulkan). A native-only path adopted on purpose is gated on
+      # the device's features, so here it takes its web path; to test the
+      # native path too, give it a short second step with this set to 0
+      WGPU_STRICT_WEBGPU_COMPLIANCE: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -363,6 +380,15 @@ jobs:
       - name: cargo test -p flint-render --test feature_seam
         if: success() || failure()
         run: cargo test -p flint-render --test feature_seam
+
+      # The guard itself (#1357): under strict mode WARP offers nothing past
+      # WebGPU's features, a device asked for every native-only one gets
+      # none, the draw times are gated off, LoadOp::DontCare is refused,
+      # and a frame draws with no validation error. The goldens' adapter
+      # line says `strict WebGPU` too
+      - name: cargo test -p flint-render --test strict_webgpu
+        if: success() || failure()
+        run: cargo test -p flint-render --test strict_webgpu
 
       # Even when the GPU tests failed: one regression should show in both,
       # and the goldens' numbers are the cross-adapter record
@@ -419,7 +445,10 @@ jobs:
       # Phase 4a's gate (#1746): flint-render has no render feature in it
       # here, and the player builds that way too, beside the CLI that draws
       # the kernel's cases. scripts/package-names-check.py (the rustfmt job)
-      # holds flint-render's source to naming none
+      # holds flint-render's source to naming none. Phase 4b's gate (#1917):
+      # no style package is in either, so the kernel's cases draw with the
+      # style frame alone, and the built flint lists the frame's two views
+      # and no other style (rule 7 of the names check holds the source)
       - name: Kernel goldens with no package (--no-default-features)
         if: success() || failure()
         shell: bash
@@ -430,6 +459,8 @@ jobs:
             --out-dir target/tmp/kernel-goldens 2>&1 | tee target/kernel-goldens.txt
           grep -q "^  list  the kernel's" target/kernel-goldens.txt
           ! grep -q "^  list  \`" target/kernel-goldens.txt
+          target/debug/flint.exe render --list-styles --json > target/kernel-styles.json
+          python -c "import json; names = sorted(s['name'] for s in json.load(open('target/kernel-styles.json'))); assert names == ['edges_view', 'mask_view'], names; print('the kernel registers', names)"
 
       - name: Goldens summary
         if: always()

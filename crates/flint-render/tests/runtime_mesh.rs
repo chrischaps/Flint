@@ -2935,5 +2935,99 @@ fn the_renderer_knows_the_memory_it_holds_by_class() {
     let vertex = std::mem::size_of::<Vertex>() as u64;
     assert!(m.mesh_buffers >= 4 * vertex + 12 * 4, "mesh buffers: {m:?}");
     assert_eq!(m.glyph_atlases, 0, "no glyph style is on");
-    assert_eq!(renderer.collect_stats().gpu_memory, m);
+    // The stats carry the same walk. The buffers are the process's live
+    // totals (#1403), which the tests beside this one move between two
+    // readings, so they are held alone, by
+    // `the_live_buffers_are_the_devices_less_wgpus_own_*`
+    let stats = renderer.collect_stats().gpu_memory;
+    assert_eq!(
+        flint_render::gpu_counts::GpuMemory {
+            buffers: m.buffers,
+            ..stats
+        },
+        m
+    );
+}
+
+#[test]
+fn the_live_buffers_are_the_devices_less_wgpus_own_and_leave_with_the_renderer() {
+    // #1403: every counted buffer adds its size as it's made and takes it
+    // off as it drops, so the web, with no device total, still reads the
+    // renderer's buffers. Alone: it reads the whole device.
+    use flint_render::gpu_counts::{device_memory, live_buffers};
+    let gpu = gpu_or_skip!(alone);
+    let (vertices, indices) = square(1.0, [0.6, 0.6, 0.6, 1.0]);
+    let draw = |renderer: &mut SceneRenderer| {
+        let mut world = FlintWorld::new();
+        renderer.load_procedural_mesh(
+            gpu.device,
+            "tile",
+            &vertices,
+            &indices,
+            ImportedMaterial::vertex_colored("tile"),
+        );
+        spawn(&mut world, "tile", "tile", [0.0; 3]);
+        gpu.frame(renderer, &world, &Camera::default());
+    };
+    // A first renderer leaves what the pipeline cache keeps for the next
+    drop({
+        let mut r = gpu.renderer();
+        draw(&mut r);
+        r
+    });
+    // The device's buffers once freed ones have reached its total (a poll)
+    let device = || {
+        let _ = flint_render::wait_for_gpu(gpu.device);
+        device_memory(gpu.device).map(|(buffers, _)| buffers)
+    };
+    let before = (live_buffers(), device());
+
+    let mut renderer = gpu.renderer();
+    draw(&mut renderer);
+    let m = renderer.gpu_memory();
+    let live = live_buffers();
+    let during = device();
+    assert_eq!(m.buffers, live, "the renderer reads the live totals");
+    let made = live.total() - before.0.total();
+    assert!(made > 0, "{:?} -> {live:?}", before.0);
+    assert!(
+        m.buffers.geometry >= m.mesh_buffers,
+        "meshes are geometry: {m:?}"
+    );
+    assert!(m.buffers.uniform > 0, "lights, transforms, post: {m:?}");
+
+    // On a device with a total, the count moves as the device does. The
+    // device also holds what the count never sees (wgpu-core's 512 KB zero
+    // buffer, its 2 MB of indirect validation once a draw on the device
+    // was indirect, what earlier tests on this shared device left), so the
+    // change is compared, not the totals.
+    if let (Some(then), Some(now)) = (before.1, during) {
+        let grew = now.saturating_sub(then);
+        eprintln!(
+            "renderer's buffers: counted {} KB, device grew {} KB (device {} KB, counted {} KB)",
+            made / 1024,
+            grew / 1024,
+            now / 1024,
+            live.total() / 1024
+        );
+        assert!(live.total() <= now, "{live:?} over the device's {now}");
+        assert!(
+            grew.abs_diff(made) <= (64 << 10) + made / 20,
+            "the device grew {grew} bytes, the count {made}"
+        );
+    }
+
+    // Dropped, the renderer takes every buffer it made with it
+    drop(renderer);
+    assert_eq!(
+        live_buffers(),
+        before.0,
+        "the renderer's buffers left with it"
+    );
+    if let (Some(then), Some(after)) = (before.1, device()) {
+        assert!(
+            after.abs_diff(then) <= 64 << 10,
+            "the device went from {then} to {after} bytes across the renderer"
+        );
+    }
 }

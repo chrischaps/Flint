@@ -14,6 +14,10 @@ pub struct SpriteAnimFrame {
     pub col: u32,
     pub row: u32,
     pub duration_ms: u32,
+    /// What the frame says when it is shown while playing (`"footstep"`):
+    /// the entity's script hears `on_animation_event(clip, event)` (#1656)
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 /// How a clip behaves when it reaches the end.
@@ -206,6 +210,23 @@ frames = [
 "#;
         let result = load_sprite_clips_from_str(toml_str, &PathBuf::from("bad.sprite.toml"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_frame_may_name_an_event() {
+        let toml_str = r#"
+[animation.walk]
+texture = "sheet.png"
+frame_size = [16, 16]
+frames = [
+    { col = 0, row = 0, duration_ms = 100, event = "footstep" },
+    { col = 1, row = 0, duration_ms = 100 },
+]
+"#;
+        let clips =
+            load_sprite_clips_from_str(toml_str, &PathBuf::from("test.sprite.toml")).unwrap();
+        let events: Vec<_> = clips[0].frames.iter().map(|f| f.event.as_deref()).collect();
+        assert_eq!(events, [Some("footstep"), None]);
     }
 
     #[test]

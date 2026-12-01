@@ -1,4 +1,0 @@
-### `[post_process] ssao_max_distance` stops SSAO past a distance, as for the sky (#1890)
-**Package.** engine
-**What changed.** A new SSAO key: past `ssao_max_distance` metres from the eye, no occlusion is looked for and the pixel is treated as the sky's. Far away the radius is far under a pixel and finds nothing, but the pass still ran its whole kernel there: with a far ring's mountains where the sky had been, that was 0.8 ms a frame at 1080p on a laptop RTX 5070 for no visible change. 0, the default, is no limit, and every frame without the key is byte for byte what it was. `--set post.ssao_max_distance=2000`, `set_post` and F4 take it as they take any post key.
-**What to do.** Nothing. A scene that draws ground to the horizon (a far ring, a big open map) should set it: about 2000 for the default 0.5 m radius at 1080p.

@@ -1,6 +1,7 @@
 //! Bridges ECS `animator` components to the animation player
 
 use crate::animator::{self, Animator};
+use crate::kind::ClipNews;
 use crate::playback_state::ClipPlaybackState;
 use crate::property::{advance, AnimationPlayer};
 use flint_core::components as comp;
@@ -52,8 +53,16 @@ impl AnimationSync {
         }
     }
 
-    /// Advance all playbacks and write sampled values back to ECS components.
-    pub fn advance_and_write(&mut self, world: &mut FlintWorld, player: &AnimationPlayer, dt: f64) {
+    /// Advance all playbacks, write sampled values back to ECS components,
+    /// and report to `news` each event a clip passed (#1656: they were found
+    /// and dropped here before), then a one-shot's end.
+    pub fn advance_and_write(
+        &mut self,
+        world: &mut FlintWorld,
+        player: &AnimationPlayer,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
         for (entity_id, state) in &mut self.states {
             let Some(clip) = player.get_clip(&state.clip_name) else {
                 continue;
@@ -62,6 +71,12 @@ impl AnimationSync {
             let Some(result) = advance(state, clip, dt) else {
                 continue;
             };
+            for event in &result.events {
+                news.passed(*entity_id, &clip.name, &event.event_name);
+            }
+            if result.finished {
+                news.ended(*entity_id, &clip.name);
+            }
 
             // Write sampled values back to the entity's components
             let Some(mut components) = world.get_components_mut(*entity_id) else {
@@ -72,41 +87,10 @@ impl AnimationSync {
             // the next sync reads the stale `playing` as a script's.
             animator::publish(state, &mut components);
 
-            for (i, track) in clip.tracks.iter().enumerate() {
-                if i >= result.samples.len() {
-                    break;
-                }
-                let value = result.samples[i];
-
-                match &track.target {
-                    crate::clip::TrackTarget::Position => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "position", arr);
-                    }
-                    crate::clip::TrackTarget::Rotation => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "rotation", arr);
-                    }
-                    crate::clip::TrackTarget::Scale => {
-                        let arr = toml::Value::Array(vec![
-                            toml::Value::Float(value[0] as f64),
-                            toml::Value::Float(value[1] as f64),
-                            toml::Value::Float(value[2] as f64),
-                        ]);
-                        components.set_field(comp::TRANSFORM, "scale", arr);
-                    }
-                    crate::clip::TrackTarget::CustomFloat { component, field } => {
-                        components.set_field(component, field, toml::Value::Float(value[0] as f64));
-                    }
-                }
+            // Each track writes its field in the field's own type (#1664)
+            for (track, value) in clip.tracks.iter().zip(&result.samples) {
+                let (component, field) = track.target.field();
+                components.set_field(component, field, value.to_toml());
             }
         }
     }

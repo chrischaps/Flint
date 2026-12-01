@@ -114,7 +114,7 @@
 //! has no root, so a table's `local` is `world`.
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::stylize::images::{image_entry, image_stack_entry, paper_choices};
 pub use flint_render::stylize::images::{names_image, NO_IMAGE};
 use flint_render::stylize::images::{
@@ -921,7 +921,7 @@ struct Pencil {
     draw_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     /// The drawing pass while some row draws on (#879, [`DRAW_ON_SHADER`])
     draw_on_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     prep_bgl: wgpu::BindGroupLayout,

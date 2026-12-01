@@ -154,7 +154,10 @@ impl SceneRenderer {
                 post_process,
                 styles,
                 gpu_frame_ms: None,
+                gpu_timestamps_unavailable: None,
                 capturing: false,
+                // A knobbed frame says so, whoever captured it (#1412)
+                pass_knobs: self.pass_knobs().map(|k| k.describe()),
             },
             stats,
             lights: fc::LightsDescription {
@@ -417,7 +420,9 @@ impl SceneRenderer {
         culled: Option<&str>,
         pipeline: &str,
     ) -> LoggedDraw {
-        let key = |b: &Arc<wgpu::Buffer>| Some(Arc::as_ptr(b) as usize);
+        fn key<T>(b: &Arc<T>) -> Option<usize> {
+            Some(Arc::as_ptr(b) as usize)
+        }
         let material = |m: &Arc<MaterialBuffer>| Some(Arc::as_ptr(m) as usize);
         let (mesh_key, material_key, triangles, instances, double_sided, mesh) = match &item.draw {
             Draw::Static(d) => (

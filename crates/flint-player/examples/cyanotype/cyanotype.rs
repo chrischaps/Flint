@@ -77,7 +77,7 @@ struct Uniforms {
 struct Cyanotype {
     dose: wgpu::RenderPipeline,
     print: wgpu::RenderPipeline,
-    uniforms: wgpu::Buffer,
+    uniforms: flint_render::gpu_counts::CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     sampled_bgl: wgpu::BindGroupLayout,
 }

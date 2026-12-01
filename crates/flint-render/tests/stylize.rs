@@ -316,7 +316,7 @@ struct V { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> };
     struct TwoPass {
         fill: wgpu::RenderPipeline,
         draw: wgpu::RenderPipeline,
-        uniforms: wgpu::Buffer,
+        uniforms: flint_render::gpu_counts::CountedBuffer,
         uniform_bgl: wgpu::BindGroupLayout,
         sampled_bgl: wgpu::BindGroupLayout,
     }

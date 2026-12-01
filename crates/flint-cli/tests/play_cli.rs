@@ -305,15 +305,23 @@ fn a_perf_report_holds_the_numbers_the_lines_print() {
     let mem = &r["gpu_memory"];
     let mb = |k: &str| format!("{:.1}", mem[k].as_f64().unwrap());
     let mut words = format!(
-        "[perf] GPU memory at exit: textures {} MB (scene {} style {} shadow {} model {} glyph {}) meshes {} MB",
+        "[perf] GPU memory at exit: textures {} MB (scene {} style {} shadow {} model {} glyph {}) buffers {} MB (geometry {} storage {} uniform {} staging {} other {}) meshes {} MB",
         mb("textures_mb"),
         mb("scene_targets_mb"),
         mb("style_targets_mb"),
         mb("shadow_maps_mb"),
         mb("model_textures_mb"),
         mb("glyph_atlases_mb"),
+        mb("buffers_mb"),
+        mb("geometry_buffers_mb"),
+        mb("storage_buffers_mb"),
+        mb("uniform_buffers_mb"),
+        mb("staging_buffers_mb"),
+        mb("other_buffers_mb"),
         mb("meshes_mb")
     );
+    // The renderer's buffers are live (#1403): a scene draws from some
+    assert!(mem["buffers_mb"].as_f64().unwrap() > 0.0, "{mem}");
     if mem["device_buffers_mb"].is_number() {
         words.push_str(&format!(
             " device {}/{} MB",
@@ -324,6 +332,20 @@ fn a_perf_report_holds_the_numbers_the_lines_print() {
     assert_eq!(line("[perf] GPU memory at exit:"), words);
     // A plain run names no knobs
     assert!(r.get("pass_knobs").is_none(), "{text}");
+    // The run's mean frame, and the GPU-bound guess over it (#1414): a
+    // stepped run on a small window may read either way, but the flag is
+    // the perf line's guess or nothing
+    let t = &r["throughput"];
+    assert!(t["mean_ms"].as_f64().unwrap() > 0.0, "{text}");
+    assert!(t["frames"].as_u64().unwrap() > 0, "{text}");
+    assert!(t["steady_ms"].as_f64().unwrap() > 0.0, "{text}");
+    match &t["gpu_bound"] {
+        Value::Null => {}
+        g => assert!(
+            g["guess"].as_str().unwrap().starts_with("unpaced, player "),
+            "{text}"
+        ),
+    }
 
     // A run with a pass knob says so, and the compare won't put it beside
     // the plain run (#1429)
@@ -391,6 +413,67 @@ fn a_perf_report_holds_the_numbers_the_lines_print() {
             .any(|l| l.starts_with("new ") && l.ends_with("pass knobs: repeating Scene x3")),
         "{out}"
     );
+
+    // The throughput as a GPU metric (#1414): the real report, once as a
+    // GPU-bound run and once as a CPU-bound one, so the test doesn't hang
+    // on how this machine's run read
+    let as_run = |name: &str, bound: bool, mean: f64| {
+        let mut doc = r.clone();
+        doc["throughput"]["mean_ms"] = mean.into();
+        doc["throughput"]["gpu_bound"] = if bound {
+            serde_json::json!({
+                "guess": "unpaced, player 1.20 ms, no vsync",
+                "work_ms": 1.2,
+                "refresh_ms": null
+            })
+        } else {
+            Value::Null
+        };
+        let path = game.join("out").join(name);
+        std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+        path
+    };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/perf-compare.py");
+    let compare_two = |a: &Path, b: &Path| {
+        let out = Command::new(&python)
+            .arg(&script)
+            .args([a.as_os_str(), b.as_os_str()])
+            .arg("--json")
+            .output()
+            .expect("perf-compare runs");
+        let v: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        let rows: Vec<String> = v["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["metric"].as_str().unwrap().to_string())
+            .collect();
+        (v, rows)
+    };
+    let (bound_a, bound_b) = (
+        as_run("bound_a.json", true, 7.0),
+        as_run("bound_b.json", true, 8.0),
+    );
+    let (v, rows) = compare_two(&bound_a, &bound_b);
+    assert!(rows.contains(&"gpu.throughput.mean_ms".to_string()), "{v}");
+    let row = v["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["metric"] == "gpu.throughput.mean_ms")
+        .unwrap();
+    assert_eq!(row["verdict"], "slower", "{row}");
+    assert_eq!(
+        v["gpu_bound"]["base"], "unpaced, player 1.20 ms, no vsync",
+        "{v}"
+    );
+    // One side CPU-bound: the mean is still compared, not as the GPU's
+    let cpu = as_run("cpu.json", false, 8.0);
+    let (v, rows) = compare_two(&bound_a, &cpu);
+    assert!(rows.contains(&"throughput.mean_ms".to_string()), "{v}");
+    assert!(!rows.iter().any(|r| r.starts_with("gpu.throughput")), "{v}");
+    assert!(v["gpu_bound"]["new"].is_null(), "{v}");
 }
 
 /// The Python that runs the repo's scripts, if there is one

@@ -291,6 +291,16 @@ pub(crate) struct Row {
     pub(crate) tone: Tone,
 }
 
+/// The line above F2's numbers while pass knobs are on (#1412), in the
+/// alert colour: the times under it are a knobbed frame's, not the game's.
+/// `None` without knobs, so a plain run's overlay is as it was.
+pub(crate) fn pass_knobs_row(knobs: Option<&str>) -> Option<Row> {
+    knobs.map(|k| Row {
+        text: format!("Pass knobs: {k}"),
+        tone: Tone::Alert,
+    })
+}
+
 /// How long the last frame that created GPU objects stays named under
 /// `Alloc/frame`, seconds of game time.
 pub(crate) const LAST_ALLOC_SECS: f64 = 10.0;
@@ -358,12 +368,45 @@ pub(crate) fn gpu_alloc_rows(
     if m.glyph_atlases > 0 {
         rows.push(row(format!("  glyphs {}", b(m.glyph_atlases)), Tone::Quiet));
     }
-    rows.push(row(format!("  meshes {}", b(m.mesh_buffers)), Tone::Quiet));
-    if let Some((buffers, textures)) = stats.device_memory {
-        rows.push(row(
-            format!("Device: {} buffers, {} textures", b(buffers), b(textures)),
+    // Every buffer flint-render holds, by class (#1403)
+    let k = &m.buffers;
+    rows.push(row(format!("Buffers: {}", b(k.total())), Tone::Calm));
+    rows.push(row(
+        format!("  geometry {}  storage {}", b(k.geometry), b(k.storage)),
+        Tone::Quiet,
+    ));
+    rows.push(row(
+        format!("  uniform {}  staging {}", b(k.uniform), b(k.staging)),
+        Tone::Quiet,
+    ));
+    if k.other > 0 {
+        rows.push(row(format!("  other {}", b(k.other)), Tone::Quiet));
+    }
+    rows.push(row(
+        format!("  meshes {} of the geometry", b(m.mesh_buffers)),
+        Tone::Quiet,
+    ));
+    match stats.device_memory {
+        Some((buffers, textures)) => {
+            rows.push(row(
+                format!("Device: {} buffers, {} textures", b(buffers), b(textures)),
+                Tone::Quiet,
+            ));
+            // wgpu's own (its zero buffer, indirect validation a frame in
+            // flight) and egui's
+            rows.push(row(
+                format!(
+                    "  {} of its buffers not flint-render's",
+                    b(buffers.saturating_sub(k.total()))
+                ),
+                Tone::Quiet,
+            ));
+        }
+        // The web has no device total: say whose buffers those are
+        None => rows.push(row(
+            "  flint-render's own; no device total".to_string(),
             Tone::Quiet,
-        ));
+        )),
     }
     rows
 }
@@ -383,10 +426,43 @@ mod gpu_alloc_tests {
                 model_textures: 20 << 20,
                 glyph_atlases: 0,
                 mesh_buffers: 3 << 20,
+                buffers: flint_render::gpu_counts::BufferMemory {
+                    geometry: 7 << 20,
+                    storage: 1 << 20,
+                    uniform: 2 << 20,
+                    ..Default::default()
+                },
             },
             device_memory: Some((12 << 20, 96 << 20)),
             ..Default::default()
         }
+    }
+
+    /// #1403: the buffers by class, and on a device with no total (the
+    /// web) whose they are
+    #[test]
+    fn the_buffers_read_by_class_with_or_without_a_device_total() {
+        let mut s = stats(GpuCalls::default());
+        let rows = gpu_alloc_rows(&s, None);
+        let text: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+        let at = text.iter().position(|t| *t == "Buffers: 10.0 MB").unwrap();
+        assert_eq!(
+            &text[at..],
+            [
+                "Buffers: 10.0 MB",
+                "  geometry 7.0 MB  storage 1.0 MB",
+                "  uniform 2.0 MB  staging 0 KB",
+                "  meshes 3.0 MB of the geometry",
+                "Device: 12.0 MB buffers, 96.0 MB textures",
+                "  2.0 MB of its buffers not flint-render's",
+            ]
+        );
+        s.device_memory = None;
+        let rows = gpu_alloc_rows(&s, None);
+        assert_eq!(
+            rows.last().unwrap().text,
+            "  flint-render's own; no device total"
+        );
     }
 
     #[test]
@@ -411,10 +487,9 @@ mod gpu_alloc_tests {
             steady.iter().all(|r| !r.text.contains("glyphs")),
             "no atlas, no row"
         );
-        assert_eq!(
-            steady.last().unwrap().text,
-            "Device: 12.0 MB buffers, 96.0 MB textures"
-        );
+        assert!(steady
+            .iter()
+            .any(|r| r.text == "Device: 12.0 MB buffers, 96.0 MB textures"));
 
         let spawned = GpuCalls {
             buffers: 2,
@@ -438,6 +513,16 @@ mod gpu_alloc_tests {
             !later[1].text.contains("last"),
             "forgotten after {LAST_ALLOC_SECS} s"
         );
+    }
+
+    /// #1412: knobs on, a line in the alert colour above the GPU rows;
+    /// off, none.
+    #[test]
+    fn the_gpu_section_says_when_pass_knobs_are_on() {
+        let row = pass_knobs_row(Some("repeating Scene x8")).expect("a row");
+        assert_eq!(row.text, "Pass knobs: repeating Scene x8");
+        assert_eq!(row.tone, Tone::Alert);
+        assert_eq!(pass_knobs_row(None), None);
     }
 }
 

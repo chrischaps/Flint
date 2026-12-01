@@ -30,7 +30,7 @@
 //!
 //! [`SceneRenderer::capture_replay_state`]: crate::SceneRenderer::capture_replay_state
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use flint_ecs::FlintWorld;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -178,14 +178,14 @@ pub struct ReplayRenderer {
 /// A palette copied in the frame's encoder, not yet read.
 struct Staged {
     entry: PaletteEntry,
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
 }
 
 /// A buffer a render feature copied for one of its files
 /// ([`CaptureCx::copy`](crate::feature::CaptureCx::copy)), not yet read.
 pub struct StagedFile {
     file: String,
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
 }
 
 impl StagedFile {

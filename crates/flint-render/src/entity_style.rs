@@ -47,7 +47,8 @@ fn per_entity<'s>(styles: &'s StyleRegistry, style: &str) -> Result<&'s StyleDes
             list()
         )),
         None => Err(format!(
-            "no style named `{style}`; styles an entity can take: {}",
+            "no style named `{style}`{}; styles an entity can take: {}",
+            styles.missing_clause(style),
             list()
         )),
     }

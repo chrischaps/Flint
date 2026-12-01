@@ -403,6 +403,94 @@ fn a_clean_project_exits_zero() {
     );
 }
 
+/// `--load-report` times the check's own passes (#1402): a row for each
+/// pass that ran, rows and the unnamed time adding to the whole, the
+/// slowest scenes and scripts by name; the findings are the same as
+/// without it, and without it there is no `load`.
+#[test]
+fn the_load_report_times_the_checks_own_passes() {
+    let dir = clean("load_report");
+    std::fs::write(
+        dir.join("scenes/quay.scene.toml"),
+        "[scene]\nname = \"Quay\"\n\n[entities.post]\narchetype = \"prop\"\n",
+    )
+    .unwrap();
+
+    let plain = json(&flint(&dir, &["check", "--json"]));
+    assert!(plain.get("load").is_none(), "{plain}");
+
+    let o = flint(&dir, &["check", "--json", "--load-report"]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+    let doc = json(&o);
+    assert_eq!(doc["diagnostics"], plain["diagnostics"]);
+    let load = &doc["load"];
+    assert_eq!(load["kind"], "check", "{load}");
+    let row = |pass: &str| {
+        load["passes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pass"] == pass)
+            .unwrap_or_else(|| panic!("no `{pass}` row: {load}"))
+            .clone()
+    };
+    // A scene a span, for each pass a scene makes
+    for pass in ["parse + diagnose", "scene build", "assets", "constraints"] {
+        assert_eq!(row(pass)["count"], 2, "{pass}: {load}");
+    }
+    for pass in [
+        "project",
+        "schemas",
+        "references",
+        "script search",
+        "scripts",
+    ] {
+        row(pass);
+    }
+    let total = load["total_ms"].as_f64().unwrap();
+    let named: f64 = load["passes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ms"].as_f64().unwrap())
+        .sum();
+    let unnamed = load["unnamed_ms"].as_f64().unwrap();
+    assert!(
+        total > 0.0 && (named + unnamed - total).abs() < 0.01,
+        "{load}"
+    );
+
+    let names = |key: &str| -> Vec<String> {
+        load[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut scenes = names("slowest_scenes");
+    scenes.sort();
+    assert_eq!(scenes, ["scenes/dock.scene.toml", "scenes/quay.scene.toml"]);
+    assert_eq!(names("slowest_scripts"), ["scripts/sign.rhai"]);
+
+    // The text is the report, then the table
+    let o = flint(&dir, &["check", "--load-report"]);
+    let text = stdout(&o);
+    assert!(
+        text.starts_with("checked 2 scenes and 4 files: no problems\n\ncheck .: "),
+        "{text}"
+    );
+    for line in [
+        "  pass ",
+        "  parse + diagnose ",
+        "  not named ",
+        "  slowest scenes: ",
+    ] {
+        assert!(text.contains(line), "no `{line}`:\n{text}");
+    }
+    assert!(text.contains("ms  scripts/sign.rhai"), "{text}");
+}
+
 /// A UI document with a bad `type` is an error naming the file and the
 /// element (#731), as `load_ui` refuses it; mended, the project is clean.
 #[test]

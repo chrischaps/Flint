@@ -573,15 +573,15 @@ fn draw_caster<'p>(
     bound.set(pass, pipeline);
     pass.set_bind_group(0, bind, &[offset]);
     let (vertex, index, count) = match caster {
-        Caster::Mesh(d) => (&*d.vertex_buffer, &*d.index_buffer, d.index_count),
+        Caster::Mesh(d) => (&**d.vertex_buffer, &**d.index_buffer, d.index_count),
         Caster::Skinned(m) => {
             let bones = m.shadow_bones.as_ref().or(m.bones.as_ref());
             if let Some(bones) = bones {
                 pass.set_bind_group(1, &**bones, &[]);
             }
-            (&*m.vertex, &*m.index, m.index_count)
+            (&**m.vertex, &**m.index, m.index_count)
         }
-        Caster::Feature(m, _) => (&*m.vertex, &*m.index, m.index_count),
+        Caster::Feature(m, _) => (&**m.vertex, &**m.index, m.index_count),
     };
     pass.set_vertex_buffer(0, vertex.slice(..));
     pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);

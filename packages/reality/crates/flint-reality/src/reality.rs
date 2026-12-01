@@ -19,7 +19,7 @@
 //! `blend_source = "tear"` shows one only inside `[post_process] tear`.
 
 use bytemuck::{Pod, Zeroable};
-use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::stylize::kit::{self, Wgsl};
 use flint_render::stylize::prelude::{self, Piece};
 use flint_render::stylize::{StyleDevice, StyleFrame, StyleInput, StylePass};
@@ -74,7 +74,7 @@ pub(crate) struct RealityPass {
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     depth_bgl: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     depth_sampler: wgpu::Sampler,
     label: &'static str,
     fill: Fill,
