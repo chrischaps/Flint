@@ -2005,9 +2005,13 @@ mod tests {
         let real_line = summary_line(&s, &c);
         let real_text = readout(&s, &c);
         c.gpu = GpuSource::Unusable {
-            why: flint_render::TimestampHealth::Unusable { zero: 5, scopes: 7 }
-                .why()
-                .unwrap(),
+            why: flint_render::TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 60,
+            }
+            .why()
+            .unwrap(),
         };
         let line = summary_line(&s, &c);
         assert!(

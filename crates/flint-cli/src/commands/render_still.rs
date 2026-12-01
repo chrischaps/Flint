@@ -636,16 +636,20 @@ pub(super) fn time_gpu(
         renderer.frame_submitted();
         let _ = flint_render::wait_for_gpu(&ctx.device);
     }
-    let spread = match renderer.gpu_timer_mut() {
+    let (spread, timestamps) = match renderer.gpu_timer_mut() {
         Some(timer) => {
             timer.flush(&ctx.device);
             let recorded = timer.recorded();
             let spread = flint_render::gpu_timer::spread(recorded, gpu_warmup(recorded.len()));
+            // Every frame drawn, as one window (#1410): the player's rule,
+            // so zeros an adapter reads for every frame aren't a table
+            let timestamps = flint_render::gpu_timer::TimestampCheck::over(recorded);
             timer.record(false);
-            spread
+            (spread, timestamps)
         }
         None => Default::default(),
     };
+    let unavailable = timestamps.why();
     let (sw, sh) = renderer.scene_size();
     let adapter = &ctx.adapter_info;
     say!(
@@ -663,11 +667,17 @@ pub(super) fn time_gpu(
         spread.frames + spread.dropped,
         spread.dropped
     );
-    for line in spread_lines(&spread) {
+    for line in timing_lines(&spread, unavailable.as_deref()) {
         say!("{line}");
     }
     if let Some(path) = json {
         let mut doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        // The perf report's key (#1316), so `scripts/perf-compare.py`
+        // warns of both alike; the spread stays for whoever wants the
+        // scopes that did read
+        if let (Some(why), Some(doc)) = (&unavailable, doc.as_object_mut()) {
+            doc.insert("timestamps_unavailable".into(), why.clone().into());
+        }
         // What `--skip-pass` / `--repeat-pass` did to the frame, so the
         // compare won't read a knobbed run as the scene's (#1429)
         if let (Some(knobs), Some(doc)) = (renderer.pass_knobs(), doc.as_object_mut()) {
@@ -700,6 +710,16 @@ pub(super) fn time_gpu(
         }
     }
     Ok(())
+}
+
+/// What `--gpu-time` prints under its header: the table, or, when the
+/// adapter's timestamps read zero ticks for every frame drawn (#1410), the
+/// line the player's readers say in its place, with why.
+fn timing_lines(spread: &flint_render::GpuSpread, unavailable: Option<&str>) -> Vec<String> {
+    match unavailable {
+        Some(why) => vec![format!("  {}: {why}", flint_render::TIMESTAMPS_UNAVAILABLE)],
+        None => spread_lines(spread),
+    }
 }
 
 /// `--gpu-time`'s table: a header, a row a pass, then the frame total's.
@@ -1099,6 +1119,46 @@ pub(super) fn write_measures(
         .context(format!("Failed to write {path}"))?;
     say!("Wrote measures to {path}");
     Ok(())
+}
+
+/// `--gpu-time`'s lines when the adapter's timestamps read zero (#1410).
+#[cfg(test)]
+mod gpu_time_tests {
+    use super::*;
+    use flint_render::gpu_timer::{spread, TimestampCheck};
+    use flint_render::{GpuPassTime, GpuTimings};
+
+    fn frames(later_ms: f32) -> Vec<GpuTimings> {
+        let t = |label: &'static str, ms: f32| GpuPassTime { label, ms };
+        (0..20)
+            .map(|_| GpuTimings {
+                passes: vec![
+                    t("Shadows", 0.8),
+                    t("Scene", 6.0),
+                    t("Bloom", later_ms),
+                    t("Composite", later_ms),
+                    t("UI", later_ms),
+                ],
+                frame_ms: 6.8 + 3.0 * later_ms,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn zeros_for_every_frame_are_said_in_place_of_the_table() {
+        let zeros = frames(0.0);
+        let why = TimestampCheck::over(&zeros).why();
+        let lines = timing_lines(&spread(&zeros, 2), why.as_deref());
+        assert_eq!(
+            lines,
+            ["  GPU pass times unavailable on this adapter: 3 of 5 scopes read 0 ticks for 20 frames"]
+        );
+        let real = frames(0.1);
+        assert_eq!(TimestampCheck::over(&real).why(), None);
+        let lines = timing_lines(&spread(&real, 2), None);
+        assert!(lines[0].contains("p50"), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("Bloom")), "{lines:?}");
+    }
 }
 
 /// The render's half of `--ai-refine` (#1572): what [`LookHost`] lends the
