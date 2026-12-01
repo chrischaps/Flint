@@ -43,6 +43,10 @@ const MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../../../packages/particles/package.toml"),
     ),
     (
+        "pencil",
+        include_str!("../../../../packages/pencil/package.toml"),
+    ),
+    (
         "procgen",
         include_str!("../../../../packages/procgen/package.toml"),
     ),
@@ -129,9 +133,29 @@ fn game(packages: &str) -> Arc<MemorySource> {
     files.insert("game/scenes/grove.scene.toml", GROVE);
     files.insert(SEA_SCENE, SEA);
     files.insert("game/scenes/grassy.scene.toml", GRASSY);
+    files.insert(LANTERNS_SCENE, LANTERNS);
+    files.insert("game/scripts/sketcher.rhai", SKETCHER);
     files.insert("game/scripts/keeper.rhai", KEEPER);
     Arc::new(files)
 }
+
+/// A scene whose script asks for one of pencil's looks (#2017).
+const LANTERNS: &str = r#"
+[scene]
+name = "Lanterns"
+
+[entities.sketcher]
+[entities.sketcher.script]
+source = "sketcher.rhai"
+"#;
+
+const LANTERNS_SCENE: &str = "game/scenes/lanterns.scene.toml";
+
+const SKETCHER: &str = r#"
+fn on_init() {
+    set_look("graphite");
+}
+"#;
 
 /// A hill whose terrain turns its grass on (#1896): the grass's keys
 /// (`[provides] fields = ["terrain.grass.*"]`) on the terrain package's
@@ -216,6 +240,8 @@ fn a_left_out_packages_component_is_unlisted_in_the_load_summary() {
             .lines()
             .map(str::trim)
             .filter(|l| !l.starts_with("[living] "))
+            // The machine's, not the scene's: a CI runner has no sound card
+            .filter(|l| !l.starts_with("No audio device available"))
             .collect();
         assert_eq!(
             summary,
@@ -388,5 +414,41 @@ fn the_ocean_debug_panel_comes_with_the_ocean_package_and_goes_without_it() {
     vfs::scoped(game("ocean = false\n"), || {
         let (app, _log) = warned(|| play_scene(SEA_SCENE));
         assert!(!has_ocean_panel(&app));
+    });
+}
+
+/// #2017: a script's `set_look` of a look whose package `[packages]` leaves
+/// out says which package it is, as `set_entity_style` does (#1917), not
+/// that no file was found; listed (here by default, a standard package),
+/// the look is drawn.
+#[test]
+fn set_look_of_a_left_out_packages_look_names_the_package() {
+    if crate::packages::lacks("pencil") {
+        return; // a launcher without pencil has no look of it to leave out
+    }
+    vfs::scoped(game("pencil = false\n"), || {
+        let (app, log) = warned(|| play_scene(LANTERNS_SCENE));
+        let line = log
+            .lines()
+            .find(|l| l.contains("set_look:"))
+            .unwrap_or_else(|| panic!("no set_look line: {log}"));
+        assert!(
+            line.contains(
+                "set_look: unknown look 'graphite' (the `pencil` package's look, and \
+                 [packages] in flint.toml leaves it out); "
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("No file of that name either. Tried:"),
+            "{line}"
+        );
+        assert!(!line.contains("Not built in, and no file"), "{line}");
+        assert_eq!(app.current_look(), None, "drawn without it");
+    });
+    vfs::scoped(game(""), || {
+        let (app, log) = warned(|| play_scene(LANTERNS_SCENE));
+        assert!(!log.contains("set_look:"), "{log}");
+        assert_eq!(app.current_look(), Some("graphite"));
     });
 }

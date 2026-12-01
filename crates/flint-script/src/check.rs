@@ -195,6 +195,40 @@ impl Api {
         self.declared.get(name)?.first().map(|e| e.module)
     }
 
+    /// The styles and looks `call` names with string literals: each literal
+    /// in a parameter [`names_a`] reads, in a declared form at the call's
+    /// arity (#2018). An empty or blank string names nothing, as
+    /// `set_look("")` takes the look off.
+    fn named_by(&self, call: &CallSite) -> Vec<Named> {
+        let Some(entries) = self.declared.get(&call.name) else {
+            return Vec::new();
+        };
+        let n = call.args.len();
+        let native = if call.method { n + 1 } else { n };
+        let skip = native - n;
+        let mut out = Vec::new();
+        for e in entries.iter().filter(|e| e.params.len() == native) {
+            for (i, given) in call.strs.iter().enumerate() {
+                let (Some(given), Some(kind)) = (given, names_a(e, e.params[i + skip].name)) else {
+                    continue;
+                };
+                let name = given.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let named = Named {
+                    kind,
+                    name: name.to_string(),
+                    function: call.name.clone(),
+                };
+                if !out.contains(&named) {
+                    out.push(named);
+                }
+            }
+        }
+        out
+    }
+
     /// Know `name` at `arity`: a function from a game's own `flint script
     /// api --json` listing.
     pub fn add(&mut self, name: &str, arity: usize) {
@@ -313,6 +347,44 @@ pub struct Checked {
     /// Each file's modules of the API its calls name (#1334): what `flint
     /// package used` maps to packages.
     pub modules: BTreeMap<PathBuf, BTreeSet<String>>,
+    /// Each file's styles and looks named by a string literal where a
+    /// declared function takes one (#2018): `set_entity_style(e, "ascii")`,
+    /// `set_look("graphite")`. What `flint package used` maps to the
+    /// packages whose style or look the name is.
+    pub names: BTreeMap<PathBuf, BTreeSet<Named>>,
+}
+
+/// What a string literal a script passes names, by the parameter it fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NameKind {
+    /// A style: `set_entity_style`'s and `set_post_style`'s `style`.
+    Style,
+    /// A look: `set_look`'s `name`.
+    Look,
+}
+
+/// A style or look a script names with a literal, and the function it
+/// passes the name to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Named {
+    pub kind: NameKind,
+    pub name: String,
+    pub function: String,
+}
+
+/// The parameters that name a look, by function. Every declared parameter
+/// called `style` names a style; a look's is `set_look`'s `name`.
+const NAMES_A_LOOK: &[(&str, &str)] = &[("set_look", "name")];
+
+/// What `param` of `entry` names when a script fills it with a string.
+fn names_a(entry: &ApiEntry, param: &str) -> Option<NameKind> {
+    if param == "style" {
+        Some(NameKind::Style)
+    } else if NAMES_A_LOOK.contains(&(entry.name, param)) {
+        Some(NameKind::Look)
+    } else {
+        None
+    }
 }
 
 /// Holds scripts to an [`Api`]. Compiles as the player does, with the
@@ -530,6 +602,20 @@ impl Run<'_> {
                         .or_default()
                         .insert(module.to_string());
                 }
+                // A style or look it names by a literal (#2018)
+                let named = self.checker.api.named_by(call);
+                for n in &named {
+                    if let Some(d) = self.left_out_name(file, n) {
+                        found.push(d.file(path).at(call.line, call.col));
+                    }
+                }
+                if !named.is_empty() {
+                    self.out
+                        .names
+                        .entry(path.clone())
+                        .or_default()
+                        .extend(named);
+                }
             }
             if let Some(d) = self.judge(call, &own, &modules, &seen, fast) {
                 found.extend(d.into_iter().map(|d| d.file(path).at(call.line, call.col)));
@@ -541,6 +627,37 @@ impl Run<'_> {
         }
         found.sort_by_key(|d| (d.line, d.column));
         next
+    }
+
+    /// A style or look the call names that only a package `[packages]`
+    /// leaves out brings (#2018): the call does nothing in that game's
+    /// build. A look the project keeps a file of is its own.
+    fn left_out_name(&self, file: &ScriptFile, named: &Named) -> Option<Diagnostic> {
+        let in_use = self.checker.api.packages.as_ref()?;
+        let (package, what) = match named.kind {
+            NameKind::Style => (in_use.left_out_style(&named.name)?, "style"),
+            NameKind::Look => {
+                let package = in_use.left_out_look(&named.name)?;
+                if let ModuleBase::Project { project, scene_dir } = &file.base {
+                    let kind = flint_core::project::AssetKind::Looks;
+                    if project.resolve(kind, &named.name, scene_dir).is_ok() {
+                        return None;
+                    }
+                }
+                (package, "look")
+            }
+        };
+        Some(
+            Diagnostic::error(
+                codes::UNLISTED_PACKAGE,
+                format!(
+                    "`{}` asks for the {what} `{}`, the `{}` package's, and [packages] \
+                     doesn't list it",
+                    named.function, named.name, package.name
+                ),
+            )
+            .hint(in_use.hint_for(&package.name)),
+        )
     }
 
     /// What is wrong with one call, if anything.

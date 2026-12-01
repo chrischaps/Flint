@@ -512,6 +512,7 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     crate::settle_scene(&mut scene_file, scene_path)
         .with_context(|| flint_scene::load_failed(scene_path))?;
 
+    let scene_at = scene_path.to_path_buf();
     let mut app = PlayerApp::with_audio(
         world,
         scene,
@@ -528,6 +529,8 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     // An unattended run writes nothing beside the game
     launch.procgen_disk_cache = false;
     launch.scene_file_writable = false;
+    // The scene's own `look` of a left-out package names it (#2017)
+    crate::packages::leave_out_looks(&scene_at, &schema_dirs);
     app.apply_scene_settings(&scene_file);
     app.capture.input_script = input_script;
     app.launch.test_scripts = options.test_scripts.clone();

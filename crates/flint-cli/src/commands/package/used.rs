@@ -12,6 +12,13 @@
 //! - a scene's top-level table (`[living]`, `[wooze]`);
 //! - a script's call of a function in a package's script module (the
 //!   script checker's walk, so a comment or a string is no call);
+//! - a style or look a script names by a string literal to the kernel's
+//!   style functions (#2018): `set_entity_style(e, "ascii")` is ascii's
+//!   (the package whose `[provides] fields` gives `post_process.styles.ascii`),
+//!   `set_look("graphite")` pencil's (the package keeping
+//!   `styles/graphite.look.toml`), unless the game keeps a look of that name;
+//! - a game's own look file's `[post_process.styles.<style>]` table, as a
+//!   scene's;
 //! - a model or texture named by a spec (a string that names one of the
 //!   project's spec files, or a path one of them is spelled by): the
 //!   package whose `[provides] specs` names the file (`*.procgen.toml`,
@@ -36,6 +43,7 @@ use crate::output::{self, Answer};
 use anyhow::{Context, Result};
 use flint_core::package::{spec_ending, Kind, Package, PackageList, Tier, Wanted};
 use flint_core::project::{shown, Project};
+use flint_script::check::NameKind;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -135,7 +143,8 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
 
     for file in files {
         let is_scene = file.ends_with(".scene.toml") || file.ends_with(".chunk.toml");
-        if !(is_scene || file.ends_with(".prefab.toml")) {
+        let is_look = file.ends_with(LOOK_ENDING);
+        if !(is_scene || is_look || file.ends_with(".prefab.toml")) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(root.join(file)) else {
@@ -144,6 +153,18 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
         let Ok(doc) = text.parse::<toml::Table>() else {
             continue;
         };
+        // A game's own look is a `[post_process]` block as a scene's is
+        // (#2018): its `[post_process.styles.pencil]` is pencil's
+        if is_look {
+            for p in &packages.packages {
+                for entry in p.provides.of(Kind::Field) {
+                    if flint_core::package::table_writes_field(entry, &doc) {
+                        add(Kind::Field, entry, file, &mut found);
+                    }
+                }
+            }
+            continue;
+        }
         if is_scene {
             for key in doc.keys() {
                 if !matches!(key.as_str(), "scene" | "prefabs" | "entities") {
@@ -267,6 +288,37 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                 add(Kind::ScriptModule, &module, &file, &mut found);
             }
         }
+        // A style or look a script asks for by name (#2018): the kernel's
+        // `set_entity_style(e, "ascii")` draws with the ascii package, and
+        // `set_look("graphite")` lays pencil's look, unless the game keeps a
+        // look of that name itself (its tables are read above)
+        let own_looks: BTreeSet<&str> = files
+            .iter()
+            .filter_map(|f| {
+                Path::new(f)
+                    .file_name()?
+                    .to_str()?
+                    .strip_suffix(LOOK_ENDING)
+            })
+            .collect();
+        for (file, names) in checked.names {
+            let file = from_root(root, &file);
+            for named in names {
+                let (owner, kind) = match named.kind {
+                    NameKind::Style => (packages.style_owner(&named.name), "style"),
+                    NameKind::Look if own_looks.contains(named.name.as_str()) => continue,
+                    NameKind::Look => (packages.look_owner(&named.name), "look"),
+                };
+                let Some(p) = owner.filter(|p| p.tier != Tier::Kernel) else {
+                    continue;
+                };
+                found.entry(p.name.clone()).or_default().uses.insert(Use {
+                    file: file.clone(),
+                    kind,
+                    item: format!("{}(\"{}\")", named.function, named.name),
+                });
+            }
+        }
     }
 
     // What the found packages need comes with them
@@ -327,6 +379,9 @@ pub(crate) fn model_parts(path: &Path) -> Vec<&'static str> {
         .filter(|part| *part == "skin" && skinned)
         .collect()
 }
+
+/// A look file's ending (`styles/<name>.look.toml`).
+const LOOK_ENDING: &str = ".look.toml";
 
 /// The comment a line that leaves a package out ends with.
 const NOTHING_USES_IT: &str = "# nothing scanned uses it";
@@ -676,6 +731,71 @@ mod tests {
                 "watercolor"
             ]
         );
+    }
+
+    /// #2018: a script that asks for a style or a look by name uses the
+    /// package that brings it, so neither is named to leave out; a look the
+    /// game keeps itself is its own, and its `[post_process.styles]` tables
+    /// are read as a scene's.
+    #[test]
+    fn a_style_or_look_a_script_names_uses_its_package() {
+        let packages = engine_packages();
+        let root = std::env::temp_dir().join(format!("flint-used-2018-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::create_dir_all(root.join("styles")).unwrap();
+        std::fs::write(
+            root.join("scripts/styled.rhai"),
+            "fn on_init() {\n    set_entity_style(self_entity(), \"ascii\");\n    \
+             set_look(\"graphite\");\n    set_look(\"blueprint\");\n}\n",
+        )
+        .unwrap();
+        // The game's own blueprint, drawn with watercolor, not pencil's
+        std::fs::write(
+            root.join("styles/blueprint.look.toml"),
+            "[look]\nname = \"blueprint\"\n\n[post_process.styles.watercolor]\nwet = 0.5\n",
+        )
+        .unwrap();
+        let files = vec![
+            "scripts/styled.rhai".to_string(),
+            "styles/blueprint.look.toml".to_string(),
+        ];
+        let found = scan(&root, &files, &packages);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            found.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["ascii", "pencil", "watercolor"]
+        );
+        let uses = |p: &str| -> Vec<(&str, &str, &str)> {
+            found[p]
+                .uses
+                .iter()
+                .map(|u| (u.file.as_str(), u.kind, u.item.as_str()))
+                .collect()
+        };
+        assert_eq!(
+            uses("ascii"),
+            [(
+                "scripts/styled.rhai",
+                "style",
+                "set_entity_style(\"ascii\")"
+            )]
+        );
+        assert_eq!(
+            uses("pencil"),
+            [("scripts/styled.rhai", "look", "set_look(\"graphite\")")]
+        );
+        assert_eq!(
+            uses("watercolor"),
+            [(
+                "styles/blueprint.look.toml",
+                "field",
+                "post_process.styles.watercolor"
+            )]
+        );
+        let left_out = left_out_lines(&packages, &found, None);
+        for p in ["ascii", "pencil", "watercolor"] {
+            assert!(!left_out.iter().any(|l| l == p), "{left_out:?}");
+        }
     }
 
     /// #1536: a scene that names no procgen spec gives `procgen = false`

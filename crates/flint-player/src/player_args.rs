@@ -609,6 +609,9 @@ impl PlayerArgs {
         };
         flint_render::stylize::check_style_specs(&args.styles, &styles)
             .map_err(anyhow::Error::msg)?;
+        // A look of a package `[packages]` leaves out is refused naming the
+        // package (#2017): `--look` here, the scene's own `look` below
+        crate::packages::leave_out_looks(Path::new(&scene), &schema_dirs);
         if let Some(name) = &args.look {
             let look = flint_render::look::find(name, &scene)
                 .map_err(|e| anyhow::anyhow!("--look: {e}"))?;

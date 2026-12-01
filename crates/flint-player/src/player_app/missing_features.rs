@@ -21,6 +21,7 @@ use flint_core::package::InUse;
 use flint_core::project::{AssetKind, Project};
 use flint_ecs::FlintWorld;
 use flint_package::{SceneCtx, Subsystem};
+use flint_render::style_mask::STYLE_MASK_COMPONENT;
 
 use crate::packages::Without;
 
@@ -66,8 +67,9 @@ pub(crate) fn build_hint(package: &str, left_out: Option<&InUse>) -> String {
 /// What of `without`'s package a scene uses, in the order the line names
 /// them: each of its components some entity carries, then each of its
 /// fields of another's component some entity writes (`terrain.grass.*`,
-/// a family once, #1896), then each of its scene tables the scene writes
-/// (`[wooze]`).
+/// a family once, #1896), then each style of its own some entity's
+/// `style_mask` names (`style_mask "ascii"`, #2016), then each of its
+/// scene tables the scene writes (`[wooze]`).
 pub(crate) fn uses(without: &Without, world: &FlintWorld, tables: &toml::Table) -> Vec<String> {
     let components = without
         .components
@@ -85,12 +87,33 @@ pub(crate) fn uses(without: &Without, world: &FlintWorld, tables: &toml::Table) 
             None
         }
     });
+    // A style mask naming a style whose table the package gives
+    // (`style_mask { style = "ascii" }`, #2016): a value, not a key, so the
+    // manifest's field entry `post_process.styles.ascii` is how it's found
+    let masks = without
+        .fields
+        .iter()
+        .filter_map(|entry| flint_core::package::style_of_field(entry))
+        .filter(|style| masks_name(style, world))
+        .map(|style| format!("style_mask \"{style}\""));
     let scene_tables = without
         .scene_tables
         .iter()
         .filter(|t| tables.contains_key(**t))
         .map(|t| format!("[{t}]"));
-    components.chain(fields).chain(scene_tables).collect()
+    components
+        .chain(fields)
+        .chain(masks)
+        .chain(scene_tables)
+        .collect()
+}
+
+/// Whether some entity of `world` carries a `style_mask` naming `style`.
+fn masks_name(style: &str, world: &FlintWorld) -> bool {
+    world
+        .entities_with_component(STYLE_MASK_COMPONENT)
+        .iter()
+        .any(|&id| world.view(id, STYLE_MASK_COMPONENT).opt_str("style") == Some(style))
 }
 
 /// Whether some entity of `world` writes a field the `[provides] fields`
@@ -267,6 +290,7 @@ mod tests {
         fields: &["model.grove.*"],
         does: Some("stand still"),
         policies: &["grove"],
+        looks: &[],
     };
 
     #[test]
@@ -330,6 +354,69 @@ mod tests {
             .contains("the scene's model.grove.* stand still; "));
     }
 
+    /// A style package: its style's table under the kernel's
+    /// `[post_process.styles]`, as the style packages' manifests give it.
+    const GLYPHS: Without = Without {
+        package: "glyphs",
+        components: &["glyphs_style"],
+        scene_tables: &[],
+        archetypes: &[],
+        fields: &["post_process.styles.glyphs"],
+        does: Some("draws as the plain scene"),
+        policies: &[],
+    };
+
+    /// #2016: a `style_mask` naming the package's style is a use, found
+    /// through its `post_process.styles.<name>` entry (the value, not a
+    /// key, is what names it); a mask naming another style is none.
+    #[test]
+    fn a_style_mask_naming_the_packages_style_is_a_use() {
+        let other = world_with(&[("style_mask", "style = \"pencil\"")]);
+        assert!(uses(&GLYPHS, &other, &toml::Table::new()).is_empty());
+        let masked = world_with(&[
+            ("style_mask", "style = \"pencil\""),
+            ("style_mask", "style = \"glyphs\""),
+            ("style_mask", "style = \"glyphs\""),
+        ]);
+        assert_eq!(
+            uses(&GLYPHS, &masked, &toml::Table::new()),
+            ["style_mask \"glyphs\""]
+        );
+        let tables: toml::Table = "[post_process.styles.glyphs]\nscale = 2.0\n"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            unbuilt_line(&GLYPHS, &masked, &tables, None).unwrap(),
+            "[glyphs] this player is built without the `glyphs` package: the scene's \
+             [post_process.styles.glyphs], style_mask \"glyphs\" draws as the plain scene; run \
+             `flint build` in the project for a player with it"
+        );
+    }
+
+    /// The real table: every style package this crate has a part of hears
+    /// of a mask naming its style, from its manifest alone.
+    #[test]
+    fn every_style_package_hears_of_a_mask_naming_its_style() {
+        let mut styles = 0;
+        for without in crate::packages::WITHOUT {
+            for style in without
+                .fields
+                .iter()
+                .filter_map(|e| flint_core::package::style_of_field(e))
+            {
+                styles += 1;
+                let world = world_with(&[("style_mask", &format!("style = \"{style}\""))]);
+                let line =
+                    unbuilt_line(without, &world, &toml::Table::new(), None).unwrap_or_else(|| {
+                        panic!("{}: no line for style_mask {style}", without.package)
+                    });
+                assert!(line.contains(&format!("style_mask \"{style}\"")), "{line}");
+            }
+        }
+        // nine style families, each with a style or more (ADR 0143)
+        assert!(styles >= 9, "{styles} styles found in the manifests");
+    }
+
     /// A list that leaves the package out is told the line to add before
     /// `flint build`, which alone would build without it again.
     #[test]
@@ -355,6 +442,7 @@ mod tests {
     /// of, each with its `[provides]` and `[without]`, read again here
     /// through flint-core's parser.
     #[test]
+    #[allow(clippy::disallowed_methods)] // a test reads the tree's own folders off the disk
     fn the_table_is_the_manifests() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         let manifests = flint_core::package::Packages::read(&folder);
@@ -368,7 +456,25 @@ mod tests {
             assert_eq!(without.fields, m.provides.fields);
             assert_eq!(without.does, m.without.does.as_deref());
             assert_eq!(without.policies, m.without.policies);
+            // Its looks are its folder's `styles/*.look.toml` (#2017)
+            let styles = folder.join(without.package).join("styles");
+            let mut looks: Vec<String> = std::fs::read_dir(&styles)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            name.strip_suffix(".look.toml").map(String::from)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            looks.sort();
+            assert_eq!(without.looks, looks, "{}", without.package);
         }
+        let pencil = crate::packages::WITHOUT
+            .iter()
+            .find(|w| w.package == "pencil");
+        assert!(pencil.is_some_and(|w| w.looks.contains(&"graphite")));
     }
 
     #[test]
