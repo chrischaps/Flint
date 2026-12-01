@@ -7,6 +7,14 @@
 //! `cli::extensions()`. Cargo runs in the engine, so its crates stay
 //! compiled and its `.cargo/config.toml` applies (the 8 MB stack), and
 //! `Cargo.lock` is put back byte for byte after, so a subtree stays clean.
+//!
+//! Only while cargo runs (#1608): after the build the launcher is parked in
+//! the engine's target folder (`<target>/flint-launch/<id>/`, outside the
+//! workspace) and moved back by the next, its files' times kept, so cargo
+//! finds it compiled. The engine is left as the build found it: a launcher
+//! left in `launch/` would join the lock of every cargo command run there,
+//! which in a dev checkout a game's `--engine path` names is `git status`
+//! noise, and `flint-arch-analyzer --check-book` would count it.
 
 use super::*;
 use flint_core::package::Package;
@@ -155,6 +163,62 @@ pub(super) fn plan(
 /// Where the game's launcher goes: `<engine>/launch/<id>`.
 pub(super) fn dir_for(project: &Project, engine: &Path) -> PathBuf {
     engine.join("launch").join(id_of(project))
+}
+
+/// Where the launcher for `project` waits between builds: the engine's
+/// target folder, which no `members` glob reaches and git ignores.
+pub(super) fn parked_in(target: &Path, project: &Project) -> PathBuf {
+    target.join("flint-launch").join(id_of(project))
+}
+
+/// Move the launcher at `dir` to `parked`, out of the workspace. A rename
+/// keeps each file's time; across volumes the files are copied with theirs.
+pub(super) fn park(dir: &Path, parked: &Path) -> Result<()> {
+    move_launcher(dir, parked).with_context(|| {
+        format!(
+            "parking the launcher {} out of the workspace",
+            project::shown(dir)
+        )
+    })
+}
+
+/// Move a launcher parked by [`park`] back to `dir`, unless one is there
+/// already (a build that stopped before parking): that one is newer.
+pub(super) fn unpark(parked: &Path, dir: &Path) -> Result<()> {
+    if !parked.is_dir() {
+        return Ok(());
+    }
+    if dir.exists() {
+        return std::fs::remove_dir_all(parked)
+            .with_context(|| format!("removing {}", project::shown(parked)));
+    }
+    move_launcher(parked, dir)
+        .with_context(|| format!("moving the launcher back to {}", project::shown(dir)))
+}
+
+/// `from`'s files to `to`, replacing it: a launcher's folder holds files only.
+fn move_launcher(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        std::fs::remove_dir_all(to)?;
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let file = entry?.path();
+        let into = to.join(file.file_name().unwrap_or_default());
+        std::fs::copy(&file, &into)?;
+        let modified = std::fs::metadata(&file)?.modified()?;
+        std::fs::File::options()
+            .write(true)
+            .open(&into)?
+            .set_modified(modified)?;
+    }
+    std::fs::remove_dir_all(from)
 }
 
 /// Take away the launcher an earlier build wrote at `dir`, once the game

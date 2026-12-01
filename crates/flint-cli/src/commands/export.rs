@@ -26,7 +26,10 @@
 //!    mismatch says so instead of drawing nothing). Either way the player's
 //!    `player.json` (none: every package) is held to each game's list, and a
 //!    player that lacks a package one of them needs is refused, naming the
-//!    game, before anything is moved into place.
+//!    game, before anything is moved into place. So is a game whose list
+//!    lets in one of its own packages with Rust for the player (#1608):
+//!    `flint build` builds that into the game's launcher, and no web player
+//!    holds it.
 //! 3. **The listing.** `games.json`: this game's entry (from `bundle.toml`'s
 //!    `[web]`, then `--meta`, and `packages`, what its list lets in),
 //!    replacing one of the same id and keeping the rest. A folder holding one
@@ -64,6 +67,7 @@ use super::build::{self, web};
 use super::bundle::{self, BundleArgs, WebMeta};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
+use flint_core::package::{Package, Packages, Tier};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -197,6 +201,9 @@ fn web(args: WebArgs) -> Result<()> {
         meta.title = Some(scene_title(&root.join(&packed.scene)).unwrap_or_else(|| id.clone()));
     }
     copy_media(&mut meta, root, &staging, &id).inspect_err(|_| unstage())?;
+    // A game package's Rust runs only in the game's own launcher (#1608),
+    // whichever player this export would copy
+    refuse_own_player_parts(root, packed.packages.as_ref()).inspect_err(|_| unstage())?;
 
     // The player: one for every game the folder will list (#1537), built
     // from their package lists unless --player gives one, and held to them
@@ -456,6 +463,58 @@ fn check_player(dir: &Path) -> Result<()> {
         bail!("{} has an index.html but no .wasm", dir.display());
     }
     Ok(())
+}
+
+/// The game's own packages (#1562) that `on` lets in (`None`, no
+/// `[packages]` table: all of them) with Rust for the player.
+fn own_player_parts(root: &Path, on: Option<&BTreeSet<String>>) -> Vec<Package> {
+    let Some(dir) = flint_core::project::game_packages_beside(&root.join("schemas")) else {
+        return Vec::new();
+    };
+    // Read alone, a game package's requirement on an engine package is a
+    // problem across files: only the manifests that read matter here
+    Packages::read(&dir)
+        .packages
+        .into_iter()
+        .filter(|p| p.tier == Tier::Game && p.player.is_some())
+        .filter(|p| on.is_none_or(|on| on.contains(&p.name)))
+        .collect()
+}
+
+/// Refuse a game that lets in one of its own packages with a player part
+/// (#1608): `flint build` builds that crate into the game's launcher, and
+/// the web player is flint-player's own page, which holds none of it, so
+/// the scenes that use it would play without it.
+fn refuse_own_player_parts(root: &Path, on: Option<&BTreeSet<String>>) -> Result<()> {
+    let own = own_player_parts(root, on);
+    if own.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = own.iter().map(|p| format!("`{}`", p.name)).collect();
+    let each: Vec<String> = own
+        .iter()
+        .map(|p| {
+            format!(
+                "`{}` ([rust] player = \"{}\" in {})",
+                p.name,
+                p.player.as_deref().unwrap_or_default(),
+                flint_core::project::shown(&p.file)
+            )
+        })
+        .collect();
+    let leave = match on {
+        Some(_) => "take its line out of [packages] to export the game without it",
+        None => "list the packages the game needs under [packages], without it, to export the rest",
+    };
+    bail!(
+        "the web player can't run {}: {} {} the game's own, with Rust for the player, which \
+         `flint build` builds into the game's own flint-player; the web player is \
+         flint-player's stock page and holds no game's crate. Play it natively (`flint build`, \
+         then `flint play`), or {leave}",
+        names.join(" and "),
+        each.join(", "),
+        if own.len() == 1 { "is" } else { "are" },
+    )
 }
 
 /// Build the web player with trunk for the packages in `on` (`None`: every

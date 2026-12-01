@@ -985,6 +985,83 @@ fn a_game_package_is_planned_into_a_launcher_and_named_when_unlisted() {
     assert_eq!(plan["launcher"]["crate"], "crates/flint-player", "{plan:#}");
 }
 
+/// #1608's done-when: `flint package list` and `used` name a game's own
+/// package by tier `game`, `used --write` adds its line back for the scene
+/// that uses its component, and `flint export web` says the web player
+/// can't run a game package with a player part, even with a `--player` it
+/// would otherwise copy, before anything is written.
+#[test]
+fn a_game_package_is_listed_used_and_refused_by_the_web() {
+    let dir = scratch("package_toy_seen");
+    let game = game_with_toy(&dir);
+
+    let list = json_of(&game, &["--json", "package", "list"]);
+    assert_eq!(list["game_dir"], "packages", "{list:#}");
+    let toy = list["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "toy")
+        .unwrap_or_else(|| panic!("toy is listed: {list:#}"));
+    assert_eq!(toy["tier"], "game");
+    assert_eq!(toy["file"], "packages/toy/package.toml");
+    assert_eq!(toy["components"], serde_json::json!(["toy_spin"]));
+    let text = ok(&flint(&game, &["package", "list"]));
+    assert!(text.contains("\ntoy "), "{text}");
+    assert!(
+        text.contains(", 1 of them the game's own in packages\n"),
+        "{text}"
+    );
+
+    let used = json_of(&game, &["--json", "package", "used"]);
+    let toy = used["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "toy")
+        .unwrap_or_else(|| panic!("toy is used: {used:#}"));
+    assert_eq!(toy["tier"], "game");
+    assert!(
+        toy["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["kind"] == "component" && u["item"] == "toy_spin"),
+        "{toy:#}"
+    );
+    let manifest = game.join("flint.toml");
+    let listed = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, listed.replace("toy = \"*\"\n", "")).unwrap();
+    let wrote = ok(&flint(&game, &["package", "used", "--write"]));
+    let after = std::fs::read_to_string(&manifest).unwrap();
+    assert!(after.contains("toy = \"*\""), "{wrote}\n{after}");
+
+    // A player that would do for any engine package: its page and a wasm
+    let player = dir.join("stand-in-player");
+    std::fs::create_dir_all(&player).unwrap();
+    std::fs::write(player.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(player.join("player_bg.wasm"), [0u8, 97, 115, 109]).unwrap();
+    let out = dir.join("site");
+    let o = flint(
+        &game,
+        &[
+            "export",
+            "web",
+            ".",
+            "--player",
+            player.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let said = stderr(&o);
+    assert!(said.contains("the web player can't run `toy`"), "{said}");
+    assert!(said.contains("[rust] player = \""), "{said}");
+    assert!(said.contains("take its line out of [packages]"), "{said}");
+    assert!(!out.join("games.json").exists() && !out.join("index.html").exists());
+}
+
 /// Removes the launcher a test's build wrote into the engine, whatever
 /// the test did: a member naming a crate that is gone fails the workspace.
 struct Launcher(PathBuf);
@@ -999,7 +1076,9 @@ impl Drop for Launcher {
 /// the `flint` the other tests run is never replaced): the game's flint
 /// runs the package's command and checks the scene clean, its playtest
 /// hears the package's script function, and with the folder and its line
-/// deleted the game builds again. Minutes; run it with `--ignored`.
+/// deleted the game builds again. Between builds the launcher is parked
+/// out of the engine (#1608), the lock as it was, and a second build with
+/// nothing changed compiles nothing. Minutes; run it with `--ignored`.
 #[test]
 #[ignore = "a real flint build into its own target folder"]
 fn a_game_package_builds_into_the_games_flint_and_player() {
@@ -1018,6 +1097,8 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
     )
     .unwrap();
     let target = scratch("package_build_target");
+    let lock = repo().join("Cargo.lock");
+    let lock_before = std::fs::read(&lock).unwrap();
     let build = || {
         let o = Command::new(FLINT)
             .args(["build"])
@@ -1025,9 +1106,27 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
             .env("CARGO_TARGET_DIR", &target)
             .output()
             .unwrap();
-        ok(&o)
+        ok(&o);
+        stderr(&o)
     };
-    build();
+    let first = build();
+    assert!(first.contains("Compiling flint-launch-game"), "{first}");
+    // The engine as the build found it, the launcher waiting in the target
+    assert!(
+        !repo().join("launch/game").exists(),
+        "the launcher is parked, not left in the workspace"
+    );
+    assert!(target.join("flint-launch/game/Cargo.toml").is_file());
+    assert!(
+        std::fs::read(&lock).unwrap() == lock_before,
+        "the lock as it was"
+    );
+    let again = build();
+    assert!(
+        !again.contains("Compiling flint-launch-game"),
+        "the parked launcher comes back compiled:
+{again}"
+    );
     let exe = format!("flint{}", std::env::consts::EXE_SUFFIX);
     let built = target.join("debug").join(exe);
     let run = |args: &[&str]| {
@@ -1050,5 +1149,9 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
     assert!(
         !repo().join("launch/game").exists(),
         "the old launcher is gone"
+    );
+    assert!(
+        !target.join("flint-launch/game").exists(),
+        "and its parked copy"
     );
 }
