@@ -7,6 +7,8 @@
 //! [font]
 //! file = "Hack-Regular.ttf"   # beside this file; omit it for the built-in 8x8 set
 //! size = 16                   # TTF: line height in pixels (default 16)
+//! # weight = 700              # TTF: a variable font's `wght` axis (#1359)
+//! # hinting = true            # TTF: snap outlines to the pixel grid (#1359)
 //! # A bitmap grid instead of a TTF:
 //! # file = "terminal.png"
 //! # cell = [8, 12]            # the grid's cell, in pixels
@@ -42,7 +44,7 @@
 //! emoji or cuneiform font may have none) plus every glyph the set's ramps
 //! and edges name; a missing one of those is an error naming it.
 
-use super::{printable_ascii, GlyphAtlas, GlyphError};
+use super::{printable_ascii, GlyphAtlas, GlyphError, TtfOptions};
 use crate::file_watch::FileStamps;
 use flint_core::project::{shown, AssetKind, AssetScope};
 use flint_core::vfs;
@@ -75,6 +77,11 @@ struct GlyphsFile {
 struct FontDef {
     file: Option<String>,
     size: Option<f32>,
+    /// A variable TTF's `wght` axis value (#1359).
+    weight: Option<f32>,
+    /// Hint a TTF's outlines to the pixel grid (#1359).
+    #[serde(default)]
+    hinting: bool,
     cell: Option<[u32; 2]>,
     first_char: Option<u32>,
     chars: Option<String>,
@@ -640,15 +647,12 @@ fn build_atlas(
         "ttf" | "otf" => {
             let bytes = vfs::read(&path)
                 .map_err(|e| GlyphError::Read(format!("{}: {e}", path.display())))?;
-            let font_ref = ab_glyph::FontRef::try_from_slice(&bytes)
-                .map_err(|e| GlyphError::Font(e.to_string()))?;
+            let has = super::font_chars(&bytes)?;
             // Printable ASCII where the font has it (#935): a font of
             // another script, or of emoji, may have no letters at all, and
             // the style draws only what the ramps and edges name, which
             // must all be there.
-            let mut chars: BTreeSet<char> = printable_ascii()
-                .filter(|c| ab_glyph::Font::glyph_id(&font_ref, *c).0 != 0)
-                .collect();
+            let mut chars: BTreeSet<char> = printable_ascii().filter(|c| has(*c)).collect();
             for ramp in file.ramps.values() {
                 chars.extend(ramp.glyphs.chars());
             }
@@ -656,14 +660,19 @@ fn build_atlas(
             if file.ramps.is_empty() {
                 // The built-in ramps it may inherit, where the font has them.
                 for ramp in GlyphSet::builtin().ramps() {
-                    chars.extend(
-                        ramp.glyphs()
-                            .iter()
-                            .filter(|c| ab_glyph::Font::glyph_id(&font_ref, **c).0 != 0),
-                    );
+                    chars.extend(ramp.glyphs().iter().filter(|c| has(**c)));
                 }
             }
-            GlyphAtlas::from_ttf(&bytes, font.size.unwrap_or(DEFAULT_FONT_SIZE), chars)
+            let options = TtfOptions {
+                weight: font.weight,
+                hinting: font.hinting,
+            };
+            GlyphAtlas::from_ttf_with(
+                &bytes,
+                font.size.unwrap_or(DEFAULT_FONT_SIZE),
+                chars,
+                options,
+            )
         }
         "png" | "jpg" | "jpeg" => {
             let cell = font.cell.ok_or_else(|| {

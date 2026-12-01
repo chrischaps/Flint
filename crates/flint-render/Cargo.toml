@@ -36,7 +36,10 @@ toml = { workspace = true }
 serde = { workspace = true }
 # A frame's description (#1084): the drawn post config's values by key
 serde_json = { workspace = true }
-ab_glyph = { workspace = true }
+# TTF glyph sets (#1359): skrifa reads the outlines, vello_cpu fills them, the
+# versions egui's epaint draws text with (both opt-level 3 in dev, #1129)
+skrifa = { workspace = true }
+vello_cpu = { workspace = true }
 # `counters`: the device's live buffer and texture memory for F2 and
 # `--perf` (#1091, `gpu_counts::device_memory`); a few relaxed atomics in
 # wgpu-hal, and nothing on the web, where wgpu-core isn't built.
