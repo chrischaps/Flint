@@ -2261,6 +2261,7 @@ dependencies = [
  "flint-sprite",
  "flint-terrain",
  "flint-vehicle",
+ "flint-watercolor",
  "flint-wooze",
  "getrandom 0.3.4",
  "hound",
@@ -2409,6 +2410,7 @@ dependencies = [
  "flint-schema",
  "flint-sprite",
  "flint-terrain",
+ "flint-watercolor",
  "image",
  "libloading",
  "mach-dxcompiler-rs",
@@ -2658,6 +2660,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-watercolor"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "flint-schema",
+ "naga",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-widgets"
 version = "0.1.0"
 dependencies = [
@@ -2667,6 +2687,7 @@ dependencies = [
  "flint-render",
  "flint-scene",
  "flint-schema",
+ "flint-watercolor",
  "toml",
  "tracing",
 ]

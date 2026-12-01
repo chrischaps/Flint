@@ -49,6 +49,7 @@
     ["rig", "standard"],
     ["sprite", "standard"],
     ["terrain", "standard"],
+    ["watercolor", "standard"],
     ["ai", "feature"],
     ["living", "feature"],
     ["music", "feature"],

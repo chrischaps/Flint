@@ -1,0 +1,56 @@
+# The watercolor package's goldens with the rig (#1973, ADR 0143): the
+# whole frame painted, on a paper image, and the package's look, which were
+# the rig's list's (the kernel's stylize list's before #1811), their goldens
+# moved byte for byte. A case is the package's when it draws watercolor, by
+# a scene's table or `watercolor_style` component, its own `--style
+# watercolor`, or the look the package ships (`--look watercolor`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scene, the plain props bench, draws the skinned YBot too, which is
+# the rig's, so the list runs only in a build with both.
+#
+#   cargo run --bin flint -- goldens packages/watercolor/goldens/watercolor-with-rig.goldens.toml
+
+[suite]
+name = "watercolor-with-rig"
+package = "watercolor"
+# The props bench draws a skinned YBot (#1811)
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Watercolor (#272): the whole frame painted (on the plain bench, so every
+# prop is paint). Its paper and glaze edges are fine detail everywhere, so
+# it takes the smooth styles' tolerance with a little more share. Over
+# Kuwahara is watercolor-with-kuwahara.goldens.toml, per entity
+# watercolor-with-grass.goldens.toml, beside this
+[[case]]
+name = "watercolor"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "watercolor"]
+tolerance = { level = 8, share = 0.005, mean = 0.3 }
+
+# On the same paper image as pencil-paper-image (#390), a texel every 1.5
+# points, its relief the grain the pigment settles in
+[[case]]
+name = "watercolor-paper-image"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "watercolor:paper_image=./papers/cold_press.png,grain_scale=1.5,grain=0.6"]
+tolerance = { level = 8, share = 0.005, mean = 0.3 }
+
+# Its look (#279), the watercolor package's since #1973
+[[case]]
+name = "look-watercolor"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--look", "watercolor"]
+tolerance = { level = 8, share = 0.005, mean = 0.3 }

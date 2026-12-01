@@ -105,8 +105,8 @@ fn json_parses_and_has_ranges() {
     assert_eq!(palette["source"], "package");
     assert_eq!(palette["package"], "palette-style");
     assert_eq!(palette["options"][0]["name"], "palette");
-    // Contour, Kuwahara, display bloom and the reality five are their
-    // packages' since #1916
+    // Contour, Kuwahara, display bloom, the reality five and watercolor
+    // are their packages' since #1916
     for (name, package) in [
         ("contour", "contour"),
         ("kuwahara", "kuwahara"),
@@ -116,6 +116,7 @@ fn json_parses_and_has_ranges() {
         ("drunk", "reality"),
         ("tron", "reality"),
         ("underwater", "reality"),
+        ("watercolor", "watercolor"),
     ] {
         let s = style(name);
         assert_eq!(s["source"], "package", "{name}");

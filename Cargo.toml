@@ -274,6 +274,9 @@ flint-display-bloom = { path = "packages/display-bloom/crates/flint-display-bloo
 # The reality package (#1971, ADR 0143): the five reality styles and the
 # render modes' style half; `player` registers them
 flint-reality = { path = "packages/reality/crates/flint-reality", default-features = false }
+# The watercolor package (#1973, ADR 0143): the watercolor style, its
+# watercolor_style component and its look; `player` registers them
+flint-watercolor = { path = "packages/watercolor/crates/flint-watercolor", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

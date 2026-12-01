@@ -631,7 +631,8 @@ mod tests {
                 "reality",
                 "rig",
                 "sprite",
-                "terrain"
+                "terrain",
+                "watercolor"
             ]
         );
     }
@@ -666,7 +667,8 @@ mod tests {
                 "reality",
                 "rig",
                 "sprite",
-                "terrain"
+                "terrain",
+                "watercolor"
             ]
         );
         assert_eq!(
@@ -726,7 +728,8 @@ mod tests {
                 "reality",
                 "rig",
                 "sprite",
-                "terrain"
+                "terrain",
+                "watercolor"
             ]
         );
     }

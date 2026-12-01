@@ -891,7 +891,7 @@ impl StyleSet {
         if !config.enabled {
             return Vec::new();
         }
-        let mut on: Vec<(f32, (&StyleDescriptor, &dyn StylePass))> = styles
+        let mut on: Vec<((f32, f32), (&StyleDescriptor, &dyn StylePass))> = styles
             .styles()
             .iter()
             .enumerate()
@@ -904,14 +904,16 @@ impl StyleSet {
                     return None;
                 }
                 let pass = slot.built.as_deref()?;
+                let rank = styles.rank(i);
                 Some((
-                    chain_order(styles.rank(i), s, config),
+                    (chain_order(rank, s, config), unordered_place(rank, s)),
                     (s.descriptor(), pass),
                 ))
             })
             .collect();
-        // Stable: equal orders keep registration order
-        on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Equal orders keep the places they'd have with none given
+        // ([`unordered_place`]), then registration order (stable)
+        on.sort_by(|a, b| by_chain_key(a.0, b.0));
         on.into_iter().map(|(_, style)| style).collect()
     }
 }
@@ -939,8 +941,23 @@ pub fn chain_order(rank: usize, descriptor: &StyleDescriptor, config: &PostProce
     config
         .styles
         .order(descriptor.name)
-        .or(descriptor.default_order)
-        .unwrap_or(rank as f32)
+        .unwrap_or_else(|| unordered_place(rank, descriptor))
+}
+
+/// Where a style runs when no table orders it: its descriptor's
+/// `default_order`, else its rank. Two styles a scene gives one `order`
+/// run in this order (#1973): a style a package brings registers after
+/// the kernel's, so by registration alone watercolor at `order = 2` would
+/// follow pencil at `order = 2`, where as a built-in it ran first. With it,
+/// a tie means what it did before the style left (ADR 0143 decision 4).
+pub fn unordered_place(rank: usize, descriptor: &StyleDescriptor) -> f32 {
+    descriptor.default_order.unwrap_or(rank as f32)
+}
+
+/// The chain's sort: by [`chain_order`], then [`unordered_place`], each
+/// key `(order, place)`. A stable sort keeps registration order past both.
+pub fn by_chain_key(a: (f32, f32), b: (f32, f32)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
 }
 
 /// Where game and user styles' ranks start ([`StyleRegistry::rank`]): the

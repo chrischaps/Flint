@@ -37,10 +37,8 @@ const BUILTIN: &[(&str, &str)] = &[
         "graphite",
         include_str!("../../../styles/graphite.look.toml"),
     ),
-    (
-        "watercolor",
-        include_str!("../../../styles/watercolor.look.toml"),
-    ),
+    // watercolor is the watercolor package's since #1973
+    // (packages/watercolor/styles/watercolor.look.toml, `Registry::look`)
     (
         "coloured_pencil",
         include_str!("../../../styles/coloured_pencil.look.toml"),
@@ -688,7 +686,7 @@ mod tests {
     fn a_looks_user_style_tables_are_judged_against_the_registries_given() {
         let look = Look::parse(
             "t",
-            "[post_process.styles.watercolour]\nenabled = true\n\
+            "[post_process.styles.pencl]\nenabled = true\n\
              [post_process.styles.style_swatch]\nenabled = true",
             "test",
         )
@@ -697,8 +695,8 @@ mod tests {
         let warnings = look.style_warnings(&[&styles]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("unknown style 'watercolour'")
-                && warnings[0].contains("did you mean `watercolor`?"),
+            warnings[0].contains("unknown style 'pencl'")
+                && warnings[0].contains("did you mean `pencil`?"),
             "{warnings:?}"
         );
         // No registry at all: both named (the swatch is no built-in)
@@ -765,10 +763,10 @@ mod tests {
     fn resolving_again_starts_from_the_scene() {
         let scene = authored("look = \"matrix\"\nexposure = 1.2");
         let matrix = resolve(&scene, Some("matrix"), "x.scene.toml").unwrap();
-        // (watercolor, a built-in look still: ink_wash is the kuwahara
-        // package's since #1957)
-        let ink = resolve(&matrix, Some("watercolor"), "x.scene.toml").unwrap();
-        let ink_direct = resolve(&scene, Some("watercolor"), "x.scene.toml").unwrap();
+        // (graphite, a built-in look still: ink_wash and watercolor are
+        // their packages' since #1957 and #1973)
+        let ink = resolve(&matrix, Some("graphite"), "x.scene.toml").unwrap();
+        let ink_direct = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
         assert_eq!(
             toml::Table::try_from(&ink).unwrap(),
             toml::Table::try_from(&ink_direct).unwrap(),
@@ -788,7 +786,7 @@ mod tests {
     #[test]
     fn a_scenes_unknown_key_doesnt_stop_a_look() {
         let scene = authored("enabled = true\nvignette = 0.18\nexposure = 1.3");
-        for look in [Some("graphite"), Some("watercolor"), None] {
+        for look in [Some("graphite"), Some("charcoal"), None] {
             let out =
                 resolve(&scene, look, "x.scene.toml").unwrap_or_else(|e| panic!("{look:?}: {e}"));
             assert_eq!(out.exposure, 1.3, "{look:?}: the scene's own key stays");

@@ -40,12 +40,8 @@ scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "kuwahara:radius=5,blend=0"]
 matches = ["--no-grid"]
 
-# Over Kuwahara: the two chain (HDR brush pools, then display-stage paint)
-[[case]]
-name = "watercolor-kuwahara"
-scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
-args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "watercolor:layers=3"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
+# Watercolor over Kuwahara is the watercolor package's since #1973:
+# packages/watercolor/goldens/watercolor-with-kuwahara.goldens.toml
 
 # Kuwahara under it: the smooth styles' tolerance
 [[case]]

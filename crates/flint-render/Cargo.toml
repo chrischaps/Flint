@@ -83,6 +83,9 @@ flint-kuwahara = { workspace = true }
 # The preload test's styles (`tests/pipeline_cache.rs`), the reality
 # package's since #1971
 flint-reality = { workspace = true }
+# The scissor and variant-table GPU tests' per-entity watercolor
+# (`tests/stylize.rs`), the watercolor package's since #1973
+flint-watercolor = { workspace = true }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

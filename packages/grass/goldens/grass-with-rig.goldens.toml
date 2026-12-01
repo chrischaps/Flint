@@ -64,21 +64,8 @@ name = "ascii-silhouette-cell"
 scene = "tests/fixtures/scenes/ascii_entities.scene.toml"
 args = ["--no-grid", "--style", "ascii:silhouette=cell"]
 
-# Per entity, as authored: a static mesh, a skinned one (by style_mask), two
-# variants of their own, an inherited one and an opt-out, the meadow and
-# grass left as they are
-[[case]]
-name = "watercolor-entities"
-scene = "tests/fixtures/scenes/watercolor.scene.toml"
-args = ["--no-grid"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
-
-# Three props on three paper images in one frame (#547)
-[[case]]
-name = "watercolor-papers"
-scene = "tests/fixtures/scenes/watercolor_papers.scene.toml"
-args = ["--no-grid"]
-tolerance = { level = 8, share = 0.005, mean = 0.3 }
+# Watercolor per entity (#266, #547) is the watercolor package's since
+# #1973: packages/watercolor/goldens/watercolor-with-grass.goldens.toml
 
 # Hologram on the barrel and YBot, as the scene authors it: the mask
 # binding and `flint_style_blend`. The two props are about a twentieth of
