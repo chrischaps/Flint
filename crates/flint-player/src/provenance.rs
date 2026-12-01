@@ -222,15 +222,20 @@ mod tests {
     /// one such line rebuilds this crate and flint-cli on every build, a
     /// change or none: 2 minutes a release build here, until #1338 (a
     /// package's `schemas/archetypes`, which git keeps no folder for). The
-    /// build script's own record of what it asked for is `output`, beside
-    /// `OUT_DIR`.
+    /// build script's own record of what it asked for is `output` beside
+    /// `OUT_DIR`, or since cargo 1.100's build-dir layout `run/stdout`
+    /// (#1520: CI's stable took the new one first).
     #[test]
     fn the_build_script_watches_only_paths_that_are_there() {
-        let output = Path::new(env!("OUT_DIR"))
+        let build = Path::new(env!("OUT_DIR"))
             .parent()
-            .expect("OUT_DIR is <build dir>/out")
-            .join("output");
-        let text = std::fs::read_to_string(&output).expect("the build script's output");
+            .expect("OUT_DIR is <build dir>/out");
+        let records = [build.join("output"), build.join("run").join("stdout")];
+        let output = records
+            .iter()
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("the build script's output: none of {records:?}"));
+        let text = std::fs::read_to_string(output).expect("the build script's output");
         let watched: Vec<&str> = text
             .lines()
             .filter_map(|l| {
