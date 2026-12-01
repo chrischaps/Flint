@@ -656,8 +656,9 @@ impl super::PlayerApp {
     }
 
     /// The pass knobs the run drew with, in `PassKnobs::describe`'s words
-    /// (#1429): the renderer's, else the launch's; `None` for none.
-    fn report_pass_knobs(&self) -> Option<String> {
+    /// (#1429): the renderer's, else the launch's; `None` for none. The
+    /// report, the perf line, F2 and a trace all say these (#1412).
+    pub(super) fn pass_knob_words(&self) -> Option<String> {
         let knobs = match &self.scene_renderer {
             Some(r) => r.pass_knobs(),
             None => self.launch.pass_knobs.as_ref(),
@@ -762,7 +763,7 @@ impl super::PlayerApp {
         };
         let scene = self.core.scene_path.clone();
         let mut report = PerfReport::new(numbers, scene, run, self.report_machine());
-        report.pass_knobs = self.report_pass_knobs();
+        report.pass_knobs = self.pass_knob_words();
         if let Some(to) = &self.stats.report {
             report.cpu = to.totals.cpu(self.stats.perf.script_names());
             report.throughput = to

@@ -156,6 +156,8 @@ impl SceneRenderer {
                 gpu_frame_ms: None,
                 gpu_timestamps_unavailable: None,
                 capturing: false,
+                // A knobbed frame says so, whoever captured it (#1412)
+                pass_knobs: self.pass_knobs().map(|k| k.describe()),
             },
             stats,
             lights: fc::LightsDescription {

@@ -123,3 +123,20 @@ test("the renderer's own GPU count and memory are read (#1091)", () => {
   const web = parsePerfLine('gpu mem textures 1.0 MB (scene 1.0 style 0.0 shadow 0.0 model 0.0 glyph 0.0) meshes 0.5 MB');
   assert.equal(web.memory.deviceTexturesMB, undefined);
 });
+
+test('the knobs part names what the frames skipped and repeated (#1412)', () => {
+  const knobbed = parsePerfLine(
+    'scene 1920x1080 scale 1 | knobs: skipping Style edges, Bloom; repeating Scene x8, Style mask x2 | ' +
+      'frame p50 33.4 p90 33.5 p99 34.0 max 35.1 ms (300 frames/10s)',
+  );
+  assert.deepEqual(knobbed.knobs, {
+    said: 'skipping Style edges, Bloom; repeating Scene x8, Style mask x2',
+    skip: ['Style edges', 'Bloom'],
+    repeat: { Scene: 8, 'Style mask': 2 },
+  });
+  assert.equal(knobbed.frame.p50, 33.4);
+  assert.deepEqual(parsePerfLine('knobs: repeating SSAO x4').knobs, { said: 'repeating SSAO x4', skip: [], repeat: { SSAO: 4 } });
+  // A line with no knobs part has none: its frames are the game's own
+  assert.equal(parsePerfLine(LINE).knobs, undefined);
+  assert.equal(parsePerfLine(REAL).knobs, undefined);
+});

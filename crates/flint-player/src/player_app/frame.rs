@@ -1061,6 +1061,10 @@ impl PlayerApp {
         self.load_pending_sprites();
         // The F1 card's table (#717), while the subsystems are here to ask
         let key_table = self.hud.key_table_open.then(|| self.debug_key_table());
+        // The pass knobs, worded only while F2's full overlay shows (#1412)
+        let pass_knobs = (view == super::StatsView::Full)
+            .then(|| self.pass_knob_words())
+            .flatten();
 
         // The window's target, or a rendered playtest's (#1191), which has
         // no window: egui's input is then the target's size and no events
@@ -1272,8 +1276,11 @@ impl PlayerApp {
                             ctx,
                             stats,
                             last_gpu_objects,
-                            &style_target_rows,
-                            &gpu_label,
+                            OverlayWords {
+                                style_targets: &style_target_rows,
+                                gpu: &gpu_label,
+                                pass_knobs: pass_knobs.as_deref(),
+                            },
                             graph.as_mut(),
                             debug_width,
                         ),
@@ -1741,19 +1748,34 @@ fn render_graph_overlay(ctx: &egui::Context, graph: Option<&mut GraphPart>, righ
     });
 }
 
+/// What the full F2 overlay says beside the renderer's stats, worded by the
+/// frame before the pass.
+struct OverlayWords<'a> {
+    /// A row for each of the style chain's textures
+    /// (`stats_view::style_target_rows`).
+    style_targets: &'a [String],
+    /// The adapter, and on DX12 its shader compiler (#912).
+    gpu: &'a str,
+    /// The pass knobs, `PassKnobs::describe`'s words (#1412).
+    pass_knobs: Option<&'a str>,
+}
+
 /// `right_inset`: width the debug columns take at the right edge, so the
-/// overlay sits beside them rather than over them. `style_targets`: a row
-/// for each of the style chain's textures (`stats_view::style_target_rows`).
+/// overlay sits beside them rather than over them.
 fn render_stats_overlay(
     ctx: &egui::Context,
     stats: &flint_render::RenderStats,
     last_gpu_objects: Option<(f64, flint_render::gpu_counts::GpuCalls)>,
-    style_targets: &[String],
-    gpu: &str,
+    words: OverlayWords<'_>,
     graph: Option<&mut GraphPart>,
     right_inset: f32,
 ) {
     use flint_render::format_count;
+    let OverlayWords {
+        style_targets,
+        gpu,
+        pass_knobs,
+    } = words;
 
     overlay_area("render_stats_overlay", right_inset).show(ctx, |ui| {
         overlay_frame().show(ui, |ui| {
@@ -1771,6 +1793,17 @@ fn render_stats_overlay(
             if let Some(graph) = graph {
                 show_graph(ui, graph, true);
                 ui.separator();
+            }
+
+            let tone = |tone: super::stats_view::Tone| match tone {
+                super::stats_view::Tone::Calm => egui::Color32::from_gray(200),
+                super::stats_view::Tone::Quiet => egui::Color32::from_gray(136),
+                super::stats_view::Tone::Alert => egui::Color32::from_rgb(245, 166, 35),
+            };
+            // The pass knobs, above every number they change (#1412): the
+            // FPS and the GPU's times are a knobbed frame's, not the game's
+            if let Some(row) = super::stats_view::pass_knobs_row(pass_knobs) {
+                ui.colored_label(tone(row.tone), row.text);
             }
 
             // Core metrics
@@ -1793,12 +1826,7 @@ fn render_stats_overlay(
             // GPU objects created this frame (#1091): zero on a steady
             // frame, amber when not, and the last frame that made any
             for row in super::stats_view::gpu_alloc_rows(stats, last_gpu_objects) {
-                let color = match row.tone {
-                    super::stats_view::Tone::Calm => egui::Color32::from_gray(200),
-                    super::stats_view::Tone::Quiet => egui::Color32::from_gray(136),
-                    super::stats_view::Tone::Alert => egui::Color32::from_rgb(245, 166, 35),
-                };
-                ui.colored_label(color, row.text);
+                ui.colored_label(tone(row.tone), row.text);
             }
 
             ui.separator();

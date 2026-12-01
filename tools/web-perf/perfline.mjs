@@ -3,7 +3,8 @@
 // line is parts joined by " | "; each part starts with its own word.
 //
 //   flint perf · <game> · t=31s | Chrome 156 · <adapter> | 1920x1080 DPR 1 |
-//   scene 1920x1080 scale 1 | frame p50 16.7 p90 16.8 p99 17.1 max 18.0 ms (600 frames/10s) |
+//   scene 1920x1080 scale 1 | [knobs: skipping Style edges; repeating Scene x8 |]
+//   frame p50 16.7 p90 16.8 p99 17.1 max 18.0 ms (600 frames/10s) |
 //   cpu 1.20 ms: ... | gpu 2.31 ms: Scene 0.80, SSAO 0.91, ASCII 0.11 |
 //   41 draws 120.3k tris | webgpu/frame submit 2.0 pass 20.0 bindgroup 3.0 write 31.0 (12.1 KB) buffer 0.0 |
 //   gpu/frame create 0.0 (buffer 0.0 bindgroup 0.0 texture 0.0 pipeline 0.0) in 0 frames write 17.0 (27.4 KB) |
@@ -26,6 +27,11 @@ export function parsePerfLine(line) {
     } else if ((m = /^scene (\d+)x(\d+) scale ([\d.]+)$/.exec(part))) {
       out.scene = [num(m[1]), num(m[2])];
       out.scale = num(m[3]);
+    } else if ((m = /^knobs: (.+)$/.exec(part))) {
+      // since #1412: the pass knobs the frames drew with (`?skip_pass=`,
+      // `?repeat_pass=`), as `PassKnobs::describe` words them. Absent, the
+      // frames are the game's own.
+      out.knobs = parseKnobs(m[1]);
     } else if ((m = /^frame p50 ([\d.]+) p90 ([\d.]+) p99 ([\d.]+) max ([\d.]+) ms \((\d+) frames\/(\d+)s\)$/.exec(part))) {
       out.frame = { p50: num(m[1]), p90: num(m[2]), p99: num(m[3]), max: num(m[4]), frames: num(m[5]), secs: num(m[6]) };
     } else if ((m = /^mean ([\d.]+) ms a frame(?:, GPU-bound \(guess: unpaced, player ([\d.]+) ms, (?:refresh ([\d.]+) ms|no vsync)\))?$/.exec(part))) {
@@ -78,6 +84,27 @@ export function parsePerfLine(line) {
     }
   }
   return out;
+}
+
+/**
+ * `skipping Style edges, Bloom; repeating Scene x8, SSAO x2` into
+ * `{ said, skip: ['Style edges', 'Bloom'], repeat: { Scene: 8, SSAO: 2 } }`.
+ * A label may hold spaces; its count is the last word.
+ */
+export function parseKnobs(said) {
+  const knobs = { said, skip: [], repeat: {} };
+  for (const clause of said.split('; ')) {
+    let m;
+    if ((m = /^skipping (.+)$/.exec(clause))) {
+      knobs.skip = m[1].split(', ');
+    } else if ((m = /^repeating (.+)$/.exec(clause))) {
+      for (const word of m[1].split(', ')) {
+        const r = /^(.*) x(\d+)$/.exec(word);
+        if (r) knobs.repeat[r[1]] = num(r[2]);
+      }
+    }
+  }
+  return knobs;
 }
 
 /** "0.09--0.12" over several readouts, one number when they agree. */
