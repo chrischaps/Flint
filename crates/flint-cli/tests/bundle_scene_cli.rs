@@ -159,14 +159,32 @@ fn a_scene_packs_alone_with_what_it_reaches() {
         Some("levels/meadow.scene.toml")
     );
     // The engine's, named by path, at `engine/schemas`, and the packages'
-    // it brings beside it, where a subtree keeps them (#1332)
+    // it brings beside it, where a subtree keeps them (#1332); a package's
+    // part with another (#1863) inside its package's place, never
+    // `external/N` (#1521)
+    let listed = &main.manifest.schemas;
+    assert_eq!(listed[0], "engine/schemas", "{listed:?}");
+    assert!(
+        listed[1..]
+            .iter()
+            .all(|s| s.starts_with("engine/packages/")),
+        "{listed:?}"
+    );
+    for package in ["living", "music", "terrain"] {
+        let dir = format!("engine/packages/{package}/schemas");
+        assert!(listed.contains(&dir), "{dir} not listed: {listed:?}");
+    }
+    let terrain = listed
+        .iter()
+        .position(|s| s == "engine/packages/terrain/schemas")
+        .unwrap();
     assert_eq!(
-        main.manifest.schemas,
-        [
-            "engine/schemas",
-            "engine/packages/living/schemas",
-            "engine/packages/music/schemas"
-        ]
+        listed[terrain + 1],
+        "engine/packages/grass/schemas/with/terrain"
+    );
+    assert!(
+        !files.iter().any(|f| f.starts_with("external/")),
+        "{files:?}"
     );
     assert!(files.contains("engine/packages/living/schemas/components/living_prop.toml"));
     for reached in [
