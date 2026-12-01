@@ -180,6 +180,16 @@ pub enum ProjectError {
         message: String,
     },
 
+    /// `[build]` that can't be read (#1531): a key other than `without`, or
+    /// a `without` that is no list of names.
+    #[error("{}: `{key}`: {message}", file.display())]
+    BadBuild {
+        file: PathBuf,
+        /// `build`, `build.without`, `build.without[1]`, or the unknown key.
+        key: String,
+        message: String,
+    },
+
     /// An entry of `[project.diagnostics] allow` that names no code a
     /// project may allow (#795), or a key of `[project.diagnostics]` other
     /// than `allow`.
@@ -237,6 +247,12 @@ pub struct Project {
     /// doesn't say its own (`[physics] gravity`). `None` when the manifest
     /// doesn't say: Earth's, 9.81 down.
     pub physics_gravity: Option<Gravity>,
+    /// `[build] without` (#1531): the build options `flint build` leaves
+    /// out of the binaries it builds (`sound`, `gamepad`, `dialogs`,
+    /// `frame-history`), as written. `flint build` checks each name against
+    /// the engine's crates, which only it reads. Empty when the manifest
+    /// doesn't say: every option is kept.
+    pub build_without: Vec<String>,
 }
 
 /// A world's gravity, metres a second a second (`[project.physics] gravity`,
@@ -365,6 +381,7 @@ impl Project {
             allow: Vec::new(),
             physics_layers: Vec::new(),
             physics_gravity: None,
+            build_without: Vec::new(),
         }
     }
 
@@ -401,6 +418,9 @@ impl Project {
                     message: e.message,
                 }
             })?);
+        }
+        if let Some(value) = doc.get("build") {
+            self.build_without = read_build_without(file, value)?;
         }
         let Some(section) = doc.get("project") else {
             return Ok(());
@@ -1272,6 +1292,57 @@ const PHYSICS_KEYS: [&str; 2] = ["layers", "gravity"];
 /// `[project.physics] gravity` (#1774): three finite numbers, metres a
 /// second a second (`[0, -1.62, 0]` is the Moon's). The table is known to
 /// be one: [`read_physics_layers`] reads it first.
+/// `[build] without = ["sound", "gamepad"]` (#1531): a list of names, each
+/// once. Whether a name is an option is `flint build`'s to say.
+fn read_build_without(file: &Path, value: &toml::Value) -> Result<Vec<String>, ProjectError> {
+    let bad = |key: String, message: String| ProjectError::BadBuild {
+        file: file.to_path_buf(),
+        key,
+        message,
+    };
+    let table = value.as_table().ok_or_else(|| {
+        bad(
+            "build".into(),
+            format!("must be a table, found {}", kind_of(value)),
+        )
+    })?;
+    if let Some(key) = table.keys().find(|k| k.as_str() != "without") {
+        return Err(bad(
+            format!("build.{key}"),
+            "unknown key (the one key is `without`, the build options to leave out)".into(),
+        ));
+    }
+    let Some(list) = table.get("without") else {
+        return Ok(Vec::new());
+    };
+    let list = list.as_array().ok_or_else(|| {
+        bad(
+            "build.without".into(),
+            format!("must be a list of option names, found {}", kind_of(list)),
+        )
+    })?;
+    let mut names: Vec<String> = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        let key = format!("build.without[{i}]");
+        match entry {
+            toml::Value::String(s) if !s.trim().is_empty() => {
+                if names.contains(s) {
+                    return Err(bad(key, format!("`{s}` is named twice")));
+                }
+                names.push(s.clone());
+            }
+            toml::Value::String(_) => return Err(bad(key, "an empty name".into())),
+            other => {
+                return Err(bad(
+                    key,
+                    format!("must be an option's name, found {}", kind_of(other)),
+                ))
+            }
+        }
+    }
+    Ok(names)
+}
+
 fn read_physics_gravity(file: &Path, value: &toml::Value) -> Result<Option<Gravity>, ProjectError> {
     let Some(gravity) = value.get("gravity") else {
         return Ok(None);
@@ -1919,6 +1990,44 @@ gravity = [0, nan, 0]
                 assert!(said.contains("schemas"), "it lists the real keys: {said}");
             },
         );
+    }
+
+    /// #1531: `[build] without` is read as written, and a key or entry that
+    /// can't be one is refused naming it.
+    #[test]
+    fn build_without_is_read_and_a_mistake_names_its_key() {
+        with_files(
+            &[(
+                "game/flint.toml",
+                "[project]\nid = \"x\"\n\n[build]\nwithout = [\"sound\", \"frame-history\"]\n",
+            )],
+            || {
+                let project = discover("game").unwrap();
+                assert_eq!(project.build_without, ["sound", "frame-history"]);
+            },
+        );
+        with_files(&[("game/flint.toml", "[project]\nid = \"x\"\n")], || {
+            assert!(discover("game").unwrap().build_without.is_empty());
+        });
+        for (text, key) in [
+            ("[build]\nwithot = [\"sound\"]\n", "build.withot"),
+            ("[build]\nwithout = \"sound\"\n", "build.without"),
+            ("[build]\nwithout = [\"sound\", 3]\n", "build.without[1]"),
+            (
+                "[build]\nwithout = [\"sound\", \"sound\"]\n",
+                "build.without[1]",
+            ),
+            ("build = 1\n", "build"),
+        ] {
+            with_files(&[("game/flint.toml", text)], || {
+                let err = discover("game").unwrap_err();
+                assert!(
+                    matches!(&err, ProjectError::BadBuild { key: k, .. } if k == key),
+                    "{text}: {err}"
+                );
+                assert!(err.to_string().contains(&format!("`{key}`")), "{err}");
+            });
+        }
     }
 
     #[test]

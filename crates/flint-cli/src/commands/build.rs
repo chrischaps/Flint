@@ -6,6 +6,7 @@
 //! flint build --release       # an optimized pair
 //! flint build --dry-run       # the cargo command(s) and where the binaries land
 //! flint build --engine-path ../Flint   # another engine checkout
+//! flint build --without sound,gamepad  # leave build options out
 //! flint build --web           # the web player from the same list (build_web.rs, #1537)
 //! ```
 //!
@@ -13,10 +14,14 @@
 //! (`packages/<name>/package.toml`), turns each package that is in into
 //! the Cargo features its `[build] features` names (on flint-player,
 //! flint-cli, or both: whichever crate has the feature), keeps each crate's
-//! build options (the default features that are no package's: `audio`,
-//! `gamepad`, `frame-history`, `dialogs`), and runs `cargo build
+//! build options (the default features that are no package's: `sound`,
+//! `gamepad`, `frame-history`, `dialogs`) but those flint.toml's `[build]
+//! without` and `--without` leave out (#1531), and runs `cargo build
 //! --no-default-features --features ...` in the engine workspace. With no
-//! `[packages]` table every package is in, which is the default build.
+//! `[packages]` table every package is in, which is the default build. A
+//! name that is no option is refused naming the options there are (a
+//! package's name says `<name> = false` instead), and a game's binary that
+//! would turn a left-out option back on is refused naming the line.
 //!
 //! **One cargo run, or two.** Cargo unifies a crate's features across what
 //! one run builds, and flint-cli turns on flint-player's `frame-history`
@@ -97,6 +102,10 @@ pub struct BuildArgs {
     #[arg(long, value_name = "DIR")]
     pub engine_path: Option<PathBuf>,
 
+    /// Build options to leave out, comma-separated: sound, gamepad, dialogs,
+    /// frame-history (added to flint.toml's `[build] without`)
+    #[arg(long, value_name = "OPTIONS", value_delimiter = ',')]
+    pub without: Vec<String>,
     /// Build the web player instead: trunk's build of flint-player's page
     /// with the listed packages, in the site's web-release profile
     #[arg(long, conflicts_with = "target")]
@@ -162,6 +171,8 @@ struct Plan {
     /// Each crate's package features, then its build options.
     player: Features,
     cli: Features,
+    /// The build options left out (#1531), each with who named it.
+    without: Vec<Without>,
     /// The game's own binary crates at the project root, each built in a
     /// run of its own after the engine's (#1532).
     games: Vec<Game>,
@@ -180,6 +191,17 @@ struct Plan {
 pub(crate) struct Features {
     packages: Vec<String>,
     options: Vec<String>,
+    /// The crate's build options this build leaves out (#1531), so not in
+    /// `options`.
+    without: Vec<String>,
+}
+
+/// A build option left out (#1531), and who named it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Without {
+    name: String,
+    /// `--without`, `flint.toml`, or both.
+    by: &'static str,
 }
 
 impl Features {
@@ -384,6 +406,8 @@ fn plan(
     }
     player.options = build_options(&player_toml, &package_features);
     cli.options = build_options(&cli_toml, &package_features);
+    let without = without(project, args);
+    leave_out_options(&without, &mut player, &mut cli, &packages)?;
     // The game's own packages with Rust, which a generated launcher lists
     let own: Vec<&flint_core::package::Package> = included
         .iter()
@@ -501,6 +525,20 @@ fn plan(
     // The game's own binaries, each from the same features (#1532)
     let launchers = [(PLAYER, &player_toml, &player), (CLI, &cli_toml, &cli)];
     let (games, game_target) = games(&project.root, &engine, &launchers, &package_features)?;
+    // A game's binary on flint-cli is one run, which turns the player's
+    // option back on (#1531)
+    if let Some((game, f)) = games.iter().find_map(|g| {
+        let on_cli = g.launchers.iter().any(|(k, _)| *k == CLI);
+        let back = forced.iter().find(|f| player.without.contains(f));
+        on_cli.then_some(back).flatten().map(|f| (g, f))
+    }) {
+        bail!(
+            "{}: it depends on flint-cli, which turns on flint-player's `{f}`, so its \
+             own binary can't be built without it. Keep `{f}`, or build the game's \
+             binary on flint-player alone",
+            project::shown(&game.manifest)
+        );
+    }
     if let Some(target) = game_target {
         let game_out = out_dir(&target, args);
         for game in &games {
@@ -524,6 +562,7 @@ fn plan(
         launcher,
         player,
         cli,
+        without,
         games,
         runs,
         split,
@@ -643,6 +682,11 @@ fn game_of(
                 package_features.contains(p) && has_feature(toml, p) && !plan.packages.contains(p)
             })
         };
+        // A build option `flint build` leaves out that `f` turns back on (#1531)
+        let dropped = |f: &str| -> Option<String> {
+            let on = closure(toml, &[f.to_string()]);
+            plan.without.iter().find(|o| on.contains(*o)).cloned()
+        };
         if dep["uses_default_features"].as_bool().unwrap_or(true) {
             bail!(
                 "{shown}: its `{krate}` dependency takes the crate's default features, \
@@ -659,8 +703,15 @@ fn game_of(
                  that list: `flint build` turns on each listed package itself"
             );
         }
+        if let Some((pin, o)) = strs(&dep["features"]).find_map(|f| Some((f, dropped(f)?))) {
+            bail!(
+                "{shown}: its `{krate}` dependency pins `features = [\"{pin}\"]`, which \
+                 turns on `{o}`, a build option this build leaves out. Take `{pin}` out \
+                 of that list: `flint build` turns on the options it keeps itself"
+            );
+        }
         features.extend(plan.all().iter().map(|f| format!("{named}/{f}")));
-        off_by_name.push((named.clone(), off));
+        off_by_name.push((named.clone(), off, dropped));
         found.push((*krate, named));
     }
     if found.is_empty() || bins.is_empty() {
@@ -681,11 +732,15 @@ fn game_of(
                 continue;
             };
             let dep = dep.trim_end_matches('?');
-            if let Some(p) = off_by_name
-                .iter()
-                .find(|(n, _)| n == dep)
-                .and_then(|(_, off)| off(feat))
-            {
+            let launcher = off_by_name.iter().find(|(n, _, _)| n == dep);
+            if let Some(o) = launcher.and_then(|(_, _, dropped)| dropped(feat)) {
+                bail!(
+                    "{shown}: its default feature `{f}` turns on `{g}`, which turns on \
+                     `{o}`, a build option this build leaves out. Take `{f}` out of \
+                     `default`, or keep `{o}`"
+                );
+            }
+            if let Some(p) = launcher.and_then(|(_, off, _)| off(feat)) {
                 bail!(
                     "{shown}: its default feature `{f}` turns on `{g}`, which builds in \
                      `{p}`, a package flint.toml leaves out. Take `{f}` out of \
@@ -808,6 +863,100 @@ fn build_options(toml: &toml::Table, package_features: &BTreeSet<String>) -> Vec
         })
         .cloned()
         .collect()
+}
+
+/// The build options to leave out (#1531): flint.toml's `[build] without`,
+/// then `--without`'s, each once, with who named it.
+fn without(project: &Project, args: &BuildArgs) -> Vec<Without> {
+    let mut out: Vec<Without> = project
+        .build_without
+        .iter()
+        .map(|name| Without {
+            name: name.clone(),
+            by: "flint.toml",
+        })
+        .collect();
+    for name in args
+        .without
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+    {
+        match out.iter_mut().find(|w| w.name == name) {
+            Some(w) if w.by == "flint.toml" => w.by = "flint.toml and --without",
+            Some(_) => {}
+            None => out.push(Without {
+                name: name.to_string(),
+                by: "--without",
+            }),
+        }
+    }
+    out
+}
+
+/// Take each of `without` out of the crates' build options, into their
+/// `without`. A name that is no crate's option is refused naming the options
+/// there are, and a package's name says how a package is left out.
+fn leave_out_options(
+    without: &[Without],
+    player: &mut Features,
+    cli: &mut Features,
+    packages: &Packages,
+) -> Result<()> {
+    let mut options: Vec<&str> = Vec::new();
+    for o in player.options.iter().chain(&cli.options) {
+        if !options.contains(&o.as_str()) {
+            options.push(o);
+        }
+    }
+    let where_named = |w: &Without| match w.by {
+        "--without" => format!("--without {}", w.name),
+        _ => format!("[build] without's `{}` in flint.toml", w.name),
+    };
+    for w in without {
+        if options.contains(&w.name.as_str()) {
+            continue;
+        }
+        let named = where_named(w);
+        let listed = format!("the build options are {}", options.join(", "));
+        if let Some(p) = packages.get(&w.name) {
+            // The options its devices are, by its manifest's `[rust.devices]`
+            // (the audio package's sound card is `sound`, #1707)
+            let devices: Vec<String> = options
+                .iter()
+                .filter(|o| p.devices.contains_key(**o))
+                .map(|o| format!("`{o}`"))
+                .collect();
+            let devices = match devices.len() {
+                0 => String::new(),
+                1 => format!(" (its device alone is the {} option)", devices[0]),
+                _ => format!(
+                    " (its devices alone are the {} options)",
+                    devices.join(" and ")
+                ),
+            };
+            bail!(
+                "{named}: `{}` is a package, not a build option: leave it out with \
+                 `{} = false` under [packages] in flint.toml{devices}; {listed}",
+                w.name,
+                w.name
+            );
+        }
+        let hint = flint_core::diagnostic::did_you_mean(&w.name, options.iter().copied())
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        bail!(
+            "{named}: no build option of flint-player or flint-cli is called that{hint}; {listed}"
+        );
+    }
+    for f in [player, cli] {
+        let (out, kept): (Vec<String>, Vec<String>) = std::mem::take(&mut f.options)
+            .into_iter()
+            .partition(|o| without.iter().any(|w| &w.name == o));
+        f.options = kept;
+        f.without = out;
+    }
+    Ok(())
 }
 
 /// `features` and every crate feature they turn on, by the crate's own
@@ -1011,6 +1160,9 @@ fn features_line(f: &Features) -> String {
     if !f.options.is_empty() {
         line.push_str(&format!(" + {}", f.options.join(", ")));
     }
+    if !f.without.is_empty() {
+        line.push_str(&format!(" (without {})", f.without.join(", ")));
+    }
     line
 }
 
@@ -1042,6 +1194,14 @@ fn plan_text(plan: &Plan) -> String {
             "launcher  {PLAYER}, its stock list from these features: {}\n",
             plan.launcher.join(", ")
         )),
+    }
+    if !plan.without.is_empty() {
+        let named: Vec<String> = plan
+            .without
+            .iter()
+            .map(|w| format!("{} ({})", w.name, w.by))
+            .collect();
+        out.push_str(&format!("without   {}\n", named.join(", ")));
     }
     out.push_str(&format!("player    {}\n", features_line(&plan.player)));
     out.push_str(&format!("flint     {}\n", features_line(&plan.cli)));
@@ -1141,9 +1301,21 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
             }),
         },
         "features": {
-            PLAYER: { "packages": plan.player.packages, "options": plan.player.options },
-            CLI: { "packages": plan.cli.packages, "options": plan.cli.options },
+            PLAYER: {
+                "packages": plan.player.packages,
+                "options": plan.player.options,
+                "without": plan.player.without,
+            },
+            CLI: {
+                "packages": plan.cli.packages,
+                "options": plan.cli.options,
+                "without": plan.cli.without,
+            },
         },
+        "without": plan.without.iter().map(|w| json!({
+            "name": w.name,
+            "by": w.by,
+        })).collect::<Vec<_>>(),
         "games": plan.games.iter().map(|g| json!({
             "package": g.package,
             "manifest": project::shown(&g.manifest),
@@ -1196,6 +1368,7 @@ mod tests {
             target: None,
             dry_run: true,
             engine_path: None,
+            without: Vec::new(),
             web: false,
         }
     }
@@ -1336,6 +1509,186 @@ mod tests {
         );
         let ok = ", default-features = false, features = [\"procgen\", \"audio\"]";
         assert!(game_plan("game_pin_ok", "procgen = \"*\"", ok, "").is_ok());
+    }
+
+    fn without_args(names: &[&str]) -> BuildArgs {
+        BuildArgs {
+            without: names.iter().map(|n| n.to_string()).collect(),
+            ..args()
+        }
+    }
+
+    /// #1531's first box: `--without sound,gamepad,dialogs` builds in one
+    /// run whose command names none of the three, and the text and JSON
+    /// say what was dropped.
+    #[test]
+    fn the_device_options_left_out_are_in_no_command() {
+        let project = project_with("without_devices", Some("procgen = \"*\""));
+        let a = without_args(&["sound", "gamepad", "dialogs"]);
+        let plan = plan(&project, engine(), "test", &a).unwrap();
+        assert_eq!(plan.runs.len(), 1, "{plan:#?}");
+        let line = command_line(&plan.runs[0].args);
+        for gone in ["sound", "gamepad", "dialogs"] {
+            assert!(!line.contains(gone), "{gone} in {line}");
+        }
+        assert!(line.contains("flint-player/frame-history"), "{line}");
+        assert_eq!(plan.player.options, ["frame-history"]);
+        assert_eq!(plan.player.without, ["sound", "gamepad"]);
+        assert!(plan.cli.options.is_empty(), "{:?}", plan.cli.options);
+        assert_eq!(plan.cli.without, ["sound", "gamepad", "dialogs"]);
+
+        let text = plan_text(&plan);
+        assert!(
+            text.contains("without   sound (--without), gamepad (--without), dialogs (--without)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("+ frame-history (without sound, gamepad)"),
+            "{text}"
+        );
+        let doc = answer(&plan, &Outcome::DryRun).json;
+        assert_eq!(
+            doc["features"][CLI]["without"],
+            json!(["sound", "gamepad", "dialogs"])
+        );
+        assert_eq!(doc["features"][PLAYER]["options"], json!(["frame-history"]));
+        assert_eq!(
+            doc["without"][2],
+            json!({ "name": "dialogs", "by": "--without" })
+        );
+    }
+
+    /// flint-cli turns on the player's `frame-history` in every build, so a
+    /// player without it is built in a run of its own.
+    #[test]
+    fn a_player_without_frame_history_builds_alone() {
+        let project = project_with("without_history", Some("procgen = \"*\""));
+        let plan = plan(
+            &project,
+            engine(),
+            "test",
+            &without_args(&["frame-history"]),
+        )
+        .unwrap();
+        assert_eq!(plan.runs.len(), 2, "{plan:#?}");
+        let player = command_line(&plan.runs[0].args);
+        assert!(
+            player.starts_with("cargo build -p flint-player --bin flint-player"),
+            "{player}"
+        );
+        assert!(!player.contains("frame-history"), "{player}");
+        assert!(player.contains("flint-player/sound"), "{player}");
+        let why = plan.split.as_deref().unwrap_or_default();
+        assert!(why.contains("`frame-history`"), "{why}");
+    }
+
+    /// flint.toml's `[build] without` and the flag add up, each named once
+    /// with who named it.
+    #[test]
+    fn flint_toml_and_the_flag_name_options_together() {
+        let project = project_with("without_manifest", Some("procgen = \"*\""));
+        let file = project.root.join("flint.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}\n[build]\nwithout = [\"gamepad\"]\n")).unwrap();
+        let project = Project::at(&project.root).unwrap();
+        let plan = plan(
+            &project,
+            engine(),
+            "test",
+            &without_args(&["gamepad", "dialogs"]),
+        )
+        .unwrap();
+        let by: Vec<(&str, &str)> = plan
+            .without
+            .iter()
+            .map(|w| (w.name.as_str(), w.by))
+            .collect();
+        assert_eq!(
+            by,
+            [
+                ("gamepad", "flint.toml and --without"),
+                ("dialogs", "--without")
+            ]
+        );
+        let line = command_line(&plan.runs[0].args);
+        assert!(
+            !line.contains("gamepad") && !line.contains("dialogs"),
+            "{line}"
+        );
+        assert!(line.contains("flint-cli/sound"), "{line}");
+    }
+
+    /// #1531's second half of the box: a name that is no option is refused
+    /// naming the options there are; a package's name says how a package
+    /// goes, and `audio` points at `sound`.
+    #[test]
+    fn a_name_that_is_no_option_is_refused_naming_the_options() {
+        let project = project_with("without_typo", Some("procgen = \"*\""));
+        let refused = |names: &[&str]| {
+            let e = plan(&project, engine(), "test", &without_args(names)).unwrap_err();
+            format!("{e:#}")
+        };
+        let e = refused(&["sound", "gampad"]);
+        assert!(e.starts_with("--without gampad: no build option"), "{e}");
+        assert!(e.contains("did you mean `gamepad`?"), "{e}");
+        assert!(
+            e.contains("the build options are sound, gamepad, frame-history, dialogs"),
+            "{e}"
+        );
+        let e = refused(&["audio"]);
+        assert!(
+            e.contains("`audio` is a package, not a build option"),
+            "{e}"
+        );
+        assert!(e.contains("`audio = false` under [packages]"), "{e}");
+        assert!(e.contains("its device alone is the `sound` option"), "{e}");
+        let e = refused(&["rhythm"]);
+        assert!(
+            e.contains("its devices alone are the `sound` and `gamepad` options"),
+            "{e}"
+        );
+        let e = refused(&["living"]);
+        assert!(
+            e.contains("`living = false`") && !e.contains("`sound` option"),
+            "{e}"
+        );
+    }
+
+    /// A game's binary can't take back an option the build leaves out: a
+    /// pin of it, or a dependency on flint-cli when the player's
+    /// `frame-history` is out.
+    #[test]
+    fn a_game_that_would_build_a_left_out_option_back_in_is_refused() {
+        let refused = |name, dep, extra, names: &[&str]| {
+            let project = game_with(name, "procgen = \"*\"", dep, extra);
+            let e = plan(&project, engine(), "test", &without_args(names)).unwrap_err();
+            format!("{e:#}")
+        };
+        let pin = ", default-features = false, features = [\"sound\"]";
+        let e = refused("game_pin_sound", pin, "", &["sound"]);
+        assert!(
+            e.contains("pins `features = [\"sound\"]`, which turns on `sound`, a build option"),
+            "{e}"
+        );
+        let own = "[features]\ndefault = [\"noise\"]\nnoise = [\"flint-player/sound\"]\n";
+        let e = refused("game_own_sound", NO_DEFAULTS, own, &["sound"]);
+        assert!(
+            e.contains("default feature `noise` turns on `flint-player/sound`"),
+            "{e}"
+        );
+        let cli = engine().join("crates").join(CLI);
+        let cli = cli.to_string_lossy().replace('\\', "/");
+        let on_cli = format!("flint-cli = {{ path = \"{cli}\"{NO_DEFAULTS} }}\n");
+        let e = refused("game_on_cli", NO_DEFAULTS, &on_cli, &["frame-history"]);
+        assert!(
+            e.contains("depends on flint-cli, which turns on flint-player's `frame-history`"),
+            "{e}"
+        );
+        // The same game keeping the option plans
+        let project = game_with("game_keeps", "procgen = \"*\"", NO_DEFAULTS, "");
+        let plan = plan(&project, engine(), "test", &without_args(&["sound"])).unwrap();
+        let line = command_line(&plan.runs.last().unwrap().args);
+        assert!(!line.contains("sound"), "{line}");
     }
 
     /// The engine checkout is no game: its own crates depend on the player.

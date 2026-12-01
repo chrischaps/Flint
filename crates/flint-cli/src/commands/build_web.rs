@@ -10,7 +10,8 @@
 //! builds from `crates/flint-player` (its `index.html`). So the plan is the
 //! player's half of `flint build`'s: each package that is in turns on the
 //! flint-player features its `[build] features` names, the crate's build
-//! options stay (`sound`, `gamepad`, `frame-history`), and trunk runs with
+//! options stay (`sound`, `gamepad`, `frame-history`) but those `--without`
+//! and flint.toml's `[build] without` leave out (#1531), and trunk runs with
 //! `--release --cargo-profile web-release --no-default-features --features
 //! ...`, the site's profile (docs/design/web.md, Size). There is no debug web
 //! player: `--release` changes nothing here.
@@ -73,6 +74,20 @@ pub(crate) fn plan(
     on: Option<&BTreeSet<String>>,
     game_packages: Option<&Path>,
 ) -> Result<WebPlan> {
+    plan_without(engine, on, game_packages, &[])
+}
+
+/// [`plan`], leaving out the build options `without` names (#1531): checked
+/// against both launchers' options, as the desktop build checks them (so a
+/// `dialogs` that flint.toml names for flint is no mistake here), and taken
+/// out of the player's. A player missing an option never lands in the
+/// every-package folder, which `flint export web` builds with all of them.
+pub(super) fn plan_without(
+    engine: &Path,
+    on: Option<&BTreeSet<String>>,
+    game_packages: Option<&Path>,
+    without: &[Without],
+) -> Result<WebPlan> {
     let packages = Packages::read_with_game(
         &engine.join(flint_core::package::PACKAGES_DIR),
         game_packages,
@@ -128,8 +143,16 @@ pub(crate) fn plan(
         }
     }
     features.options = build_options(&player_toml, &package_features);
+    if !without.is_empty() {
+        let cli_toml = cargo_toml(&engine.join("crates").join(CLI))?;
+        let mut cli = Features {
+            options: build_options(&cli_toml, &package_features),
+            ..Features::default()
+        };
+        leave_out_options(without, &mut features, &mut cli, &packages)?;
+    }
     let every = lacks.is_empty();
-    let dist = target_dir(engine).join(if every {
+    let dist = target_dir(engine).join(if every && features.without.is_empty() {
         EVERY.to_string()
     } else {
         format!("{EVERY}-{}", key(&features))
@@ -260,10 +283,12 @@ pub(super) fn run(
         })?),
         None => None,
     };
-    let web = plan(
+    let without = without(project, args);
+    let web = plan_without(
         &engine,
         in_use.as_ref().map(|u| &u.on),
         game_packages.as_deref(),
+        &without,
     )?;
     let text = plan_text(project, &engine, engine_from, in_use.as_ref(), &web);
     // `flint build`'s own keys where they mean the same (`dry_run`, `built`,
@@ -278,7 +303,12 @@ pub(super) fn run(
         "left_out": web.left_out,
         "lacks": web.lacks,
         "every_package": web.every,
-        "features": { PLAYER: { "packages": web.features.packages, "options": web.features.options } },
+        "features": { PLAYER: {
+            "packages": web.features.packages,
+            "options": web.features.options,
+            "without": web.features.without,
+        } },
+        "without": without.iter().map(|w| json!({ "name": w.name, "by": w.by })).collect::<Vec<_>>(),
         "commands": [trunk_line(&web.args)],
         "argv": [std::iter::once("trunk".to_string()).chain(web.args.iter().cloned()).collect::<Vec<_>>()],
         "dir": project::shown(&web.dir),
@@ -416,6 +446,42 @@ mod tests {
         assert_ne!(kart.dist, without_procgen.dist);
         let again = plan(&built_from(), Some(&on("procgen = false")), None).unwrap();
         assert_eq!(again.dist, without_procgen.dist);
+    }
+
+    /// #1531 on the web: the options `--without` names leave the trunk
+    /// command, `dialogs` (flint's alone) is no mistake, a name no crate has
+    /// is refused, and a player missing an option has a folder of its own.
+    #[test]
+    fn the_web_player_leaves_out_the_options_named() {
+        let named = |names: &[&str]| -> Vec<Without> {
+            names
+                .iter()
+                .map(|n| Without {
+                    name: n.to_string(),
+                    by: "--without",
+                })
+                .collect()
+        };
+        let web = plan_without(
+            &built_from(),
+            None,
+            None,
+            &named(&["sound", "dialogs", "frame-history"]),
+        )
+        .unwrap();
+        let line = trunk_line(&web.args);
+        for gone in ["sound", "frame-history", "dialogs"] {
+            assert!(!line.contains(gone), "{gone} in {line}");
+        }
+        assert!(line.contains("gamepad"), "{line}");
+        assert_eq!(web.features.without, ["sound", "frame-history"]);
+        assert!(web.every, "every package is still in");
+        let name = web.dist.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("web-player-"), "{name}");
+
+        let e = plan_without(&built_from(), None, None, &named(&["gampad"])).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("did you mean `gamepad`?"), "{e}");
     }
 
     #[test]
