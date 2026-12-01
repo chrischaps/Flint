@@ -1,7 +1,5 @@
 //! The one playback state for property, node and skeletal clips
 
-use std::collections::HashSet;
-
 use flint_core::tween::Easing;
 
 /// How an animation layer composes onto the pose beneath it.
@@ -97,7 +95,7 @@ impl AnimLayer {
 /// clips (`SkeletalSync`). What the animator asks of it is applied by
 /// [`crate::animator::Animator::apply_to`], with one rule set for all three
 /// (#733); the fields only a kind uses (the crossfade and layers are
-/// skeletal, fired events are property clips') stay empty in the others.
+/// skeletal) stay empty in the others.
 #[derive(Debug, Clone)]
 pub struct ClipPlaybackState {
     pub clip_name: String,
@@ -124,9 +122,6 @@ pub struct ClipPlaybackState {
     /// them ([`crate::animator::publish`]) `apply_to` leaves the two alone,
     /// or it would read the stale values as a `play_clip` / `stop_clip`.
     pub(crate) unpublished: bool,
-    /// Property clips' events fired this pass (by time bits), so each fires
-    /// once a loop.
-    pub(crate) fired_events: HashSet<u64>,
 }
 
 /// What one [`ClipPlaybackState::advance_time`] did to the clock.
@@ -156,7 +151,6 @@ impl ClipPlaybackState {
             blend_elapsed: 0.0,
             layers: Vec::new(),
             unpublished: false,
-            fired_events: HashSet::new(),
         }
     }
 
@@ -184,7 +178,6 @@ impl ClipPlaybackState {
         self.time = start_time(duration, self.speed);
         self.blend_target.clear();
         self.blend_elapsed = 0.0;
-        self.fired_events.clear();
         self.unpublished = true;
     }
 
@@ -197,11 +190,6 @@ impl ClipPlaybackState {
         self.blend_target.clear();
         self.blend_elapsed = 0.0;
         self.unpublished = true;
-    }
-
-    /// Clear fired event tracking so events can fire again on replay.
-    pub fn clear_fired_events(&mut self) {
-        self.fired_events.clear();
     }
 
     /// Move the clock `dt * speed` seconds through a clip of `duration`:
@@ -224,7 +212,6 @@ impl ClipPlaybackState {
             } else {
                 return Advanced::Moved;
             }
-            self.fired_events.clear();
             return Advanced::Wrapped;
         }
         if self.time >= duration {

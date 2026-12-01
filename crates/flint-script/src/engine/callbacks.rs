@@ -420,6 +420,32 @@ impl ScriptEngine {
         }
     }
 
+    /// Call on_animation_event(clip, event) on the owning entity's script
+    /// for each `(entity, clip, event)` a playing clip passed, of any kind
+    /// of clip (ADR 0139 section 8, #1656).
+    pub fn call_animation_events(
+        &mut self,
+        world: &mut FlintWorld,
+        events: &[(EntityId, String, String)],
+    ) {
+        if events.is_empty() {
+            return;
+        }
+
+        flint_core::scope!("script::on_animation_event", events.len());
+        let _world_scope = self.lend(world);
+
+        for (entity, clip, event) in events {
+            if self.defines(*entity, |s| s.defines(Callback::AnimationEvent)) {
+                self.call(
+                    *entity,
+                    cb::ON_ANIMATION_EVENT,
+                    (clip.clone(), event.clone()),
+                );
+            }
+        }
+    }
+
     /// Call on_animation_end(clip_name) for each `(entity, clip)` one-shot
     /// that ended, of any kind of clip (ADR 0139 section 8).
     pub fn call_animation_ends(&mut self, world: &mut FlintWorld, ends: &[(EntityId, String)]) {

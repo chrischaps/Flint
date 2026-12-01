@@ -57,7 +57,18 @@ Each track animates a specific property:
 
 ### Animation Events
 
-Clips can fire game events at specific times --- useful for triggering sounds (footstep at a specific frame), spawning particles, or notifying scripts. Events fire once per loop cycle.
+A clip's `[[events]]` name moments in it --- a door's creak, a footstep, the frame to spawn a puff of dust. When a playing clip passes one, the entity's script hears `on_animation_event(clip, event)`:
+
+```rust
+// scripts/door.rhai
+fn on_animation_event(clip, event) {
+    if event == "door_creak" {
+        play_sound("creak");
+    }
+}
+```
+
+Each event is heard once a pass, on the frame the clip reaches its time: a looping clip says it once a loop (the one at `0.0` as each loop starts, one just before the seam on the frame that wraps), a one-shot says one at its very end before `on_animation_end`, a clip played backwards (negative `speed`) passes its events in reverse, and a paused clip says nothing. A step long enough to pass several events says them in the order it met them. A [flipbook](sprites-2d.md#frame-events) frame can carry an `event` too, heard through the same callback.
 
 ### Attaching an Animation
 
@@ -506,6 +517,7 @@ Animations can be controlled from [Rhai scripts](scripting.md) by writing direct
 | `clear_anim_layer(entity_id, index)` | Leave an inactive slot |
 | `play_sequence(entity_id, name)` / `stop_sequence(entity_id)` | Drive the animator from a `*.sequence.toml` |
 | `on_sequence_cue(sequence, cue)` | Callback: a sequence passed a `cue` event |
+| `on_animation_event(clip, event)` | Callback: a playing clip passed one of its `events` (or a flipbook frame's `event`) |
 
 ```rust
 // In a Rhai script:

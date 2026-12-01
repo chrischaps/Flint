@@ -3065,6 +3065,11 @@ impl Editor for PreviewApp {
                 // Advance all animation tiers
                 self.animation
                     .advance_property_and_write(&mut state.world, dt_secs);
+                // The previewer has no scripts to hear a clip's events
+                // (#1656): said, as its sequence cues are, and let go
+                for e in self.animation.drain_clip_events() {
+                    tracing::debug!(target: "viewer", "[animation] '{}' event '{}'", e.clip_name, e.event);
+                }
                 self.animation.advance_skeletal(dt_secs);
                 // Retire finished blends/fades or they re-arm next frame
                 self.animation.write_back_skeletal(&mut state.world);
