@@ -277,6 +277,9 @@ flint-reality = { path = "packages/reality/crates/flint-reality", default-featur
 # The watercolor package (#1973, ADR 0143): the watercolor style, its
 # watercolor_style component and its look; `player` registers them
 flint-watercolor = { path = "packages/watercolor/crates/flint-watercolor", default-features = false }
+# The pencil package (#1980, ADR 0143): the pencil style, its pencil_style
+# component and its five looks; `player` registers them
+flint-pencil = { path = "packages/pencil/crates/flint-pencil", default-features = false }
 # Its `living` feature (the [wooze] table's field and knob checks) is the
 # living package's to turn on (#1516)
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

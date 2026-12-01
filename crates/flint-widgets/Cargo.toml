@@ -28,6 +28,8 @@ tracing = { workspace = true }
 # The chain line's and blend slider's tests draw watercolor, the watercolor
 # package's since #1973
 flint-watercolor = { workspace = true }
+# ... and pencil (#1980): its reveal rows, labels and the chain line
+flint-pencil = { workspace = true }
 
 # egui frames go through run_headless_frame in tests; the list is the
 # workspace clippy.toml (#944), denied workspace-wide (#979).

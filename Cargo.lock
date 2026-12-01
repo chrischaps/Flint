@@ -2184,6 +2184,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-pencil"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-import",
+ "flint-package",
+ "flint-render",
+ "flint-scene",
+ "flint-schema",
+ "naga",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-physics"
 version = "0.1.0"
 dependencies = [
@@ -2246,6 +2264,7 @@ dependencies = [
  "flint-palette-style",
  "flint-panels",
  "flint-particles",
+ "flint-pencil",
  "flint-physics",
  "flint-pixels",
  "flint-procgen",
@@ -2403,6 +2422,7 @@ dependencies = [
  "flint-invert",
  "flint-kuwahara",
  "flint-particles",
+ "flint-pencil",
  "flint-pixels",
  "flint-reality",
  "flint-rig",
@@ -2684,6 +2704,7 @@ dependencies = [
  "egui",
  "flint-core",
  "flint-package",
+ "flint-pencil",
  "flint-render",
  "flint-scene",
  "flint-schema",

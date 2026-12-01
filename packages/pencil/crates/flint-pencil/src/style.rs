@@ -58,7 +58,7 @@
 //! strip of `stroke_rows` strokes stacked top to bottom, each drawn left
 //! to right (`strokes/<name>.png` for a bare name); each dash is one of
 //! them, stretched along the dash, its ink the strip's dark or opaque
-//! texels. Both are read through [`images`](super::images) with no
+//! texels. Both are read through [`images`](flint_render::stylize::images) with no
 //! sampler; with none named the procedural paper and dashes draw exactly
 //! as before. Each entity may name its own (#547): the papers a frame
 //! uses are stacked as layers of one texture array, and the strips as
@@ -113,18 +113,87 @@
 //! need a rest-pose position from the scene pass). The whole frame's row
 //! has no root, so a table's `local` is `world`.
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
-pub use super::images::{names_image, NO_IMAGE};
-use super::images::{image_entry, image_stack_entry, paper_choices};
-use super::images::{ImageStack, ImageUse, LayerInfo, Stacked, StackedImages, MAX_LAYERS};
-use super::kit;
-use super::variant_table::{report_drop, storage_entry, VariantTable};
-use super::{
-    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam,
-    StylePass, StyleStage,
-};
 use bytemuck::{Pod, Zeroable};
+use flint_render::gpu_counts::{CountedDevice, CountedQueue};
+use flint_render::stylize::images::{image_entry, image_stack_entry, paper_choices};
+pub use flint_render::stylize::images::{names_image, NO_IMAGE};
+use flint_render::stylize::images::{
+    ImageStack, ImageUse, LayerInfo, Stacked, StackedImages, MAX_LAYERS,
+};
+use flint_render::stylize::kit::{self, Wgsl};
+use flint_render::stylize::prelude::{self, Piece};
+use flint_render::stylize::variant_table::{report_drop, storage_entry, VariantTable};
+use flint_render::stylize::{
+    StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleOption, StyleParam, StylePass,
+    StyleStage,
+};
 use std::sync::{Arc, Mutex};
+
+/// The package's name, as its manifest's `[package] name`: the style's
+/// own.
+pub const PACKAGE_NAME: &str = "pencil";
+
+/// The component an entity sketches itself with (#273), the package's
+/// schema's (`schemas/components/pencil_style.toml`).
+pub const COMPONENT: &str = "pencil_style";
+
+/// Where it ran in the display chain as a built-in: registration index 3.
+/// A scene's `order` counts against these (ADR 0143 decision 4).
+pub const ORDER: f32 = 3.0;
+
+/// Its five looks (#279, #391, #404), registered with the style
+/// (`Registry::look`).
+pub const LOOKS: [(&str, &str); 5] = [
+    (
+        "graphite",
+        include_str!("../../../styles/graphite.look.toml"),
+    ),
+    (
+        "coloured_pencil",
+        include_str!("../../../styles/coloured_pencil.look.toml"),
+    ),
+    (
+        "blueprint",
+        include_str!("../../../styles/blueprint.look.toml"),
+    ),
+    (
+        "charcoal",
+        include_str!("../../../styles/charcoal.look.toml"),
+    ),
+    (
+        "rotoscope",
+        include_str!("../../../styles/rotoscope.look.toml"),
+    ),
+];
+
+/// Its own WGSL: what every pass shares, the prep, the draw and its two
+/// heads (fading, drawing on), and the tensor flow's blur.
+const COMMON: Piece = Piece::own(
+    PACKAGE_NAME,
+    "pencil_common.wgsl",
+    include_str!("pencil_common.wgsl"),
+);
+const PREP: Piece = Piece::own(
+    PACKAGE_NAME,
+    "pencil_prep.wgsl",
+    include_str!("pencil_prep.wgsl"),
+);
+const DRAW: Piece = Piece::own(PACKAGE_NAME, "pencil.wgsl", include_str!("pencil.wgsl"));
+const FADE: Piece = Piece::own(
+    PACKAGE_NAME,
+    "pencil_fade.wgsl",
+    include_str!("pencil_fade.wgsl"),
+);
+const DRAW_ON: Piece = Piece::own(
+    PACKAGE_NAME,
+    "pencil_draw_on.wgsl",
+    include_str!("pencil_draw_on.wgsl"),
+);
+const FLOW: Piece = Piece::own(
+    PACKAGE_NAME,
+    "pencil_flow.wgsl",
+    include_str!("pencil_flow.wgsl"),
+);
 
 /// The stroke direction modes, by their option spelling.
 pub const DIRECTIONS: &[&str] = &["surface", "screen", "tensor"];
@@ -238,8 +307,8 @@ const PARAMS: &[StyleParam] = &[
 ];
 
 /// The stroke strips to offer: none, then every one in a `strokes/`.
-fn stroke_choices(scope: &super::ChoiceScope<'_>) -> Vec<String> {
-    super::choices_with(
+fn stroke_choices(scope: &flint_render::stylize::ChoiceScope<'_>) -> Vec<String> {
+    flint_render::stylize::choices_with(
         &[NO_IMAGE],
         scope.files(flint_core::project::AssetKind::Strokes),
     )
@@ -271,26 +340,27 @@ const OPTIONS: &[StyleOption] = &[
         .help("A strip of real strokes (strokes/<name>.png), one stretched along each dash; none = drawn bars"),
 ];
 
-pub(super) static STYLE: StyleDescriptor =
-    StyleDescriptor::new("pencil", "Pencil", StyleStage::Display, create)
+/// The pencil style (`--style pencil`, `[post_process.styles.pencil]`, a
+/// `pencil_style` entity).
+pub static STYLE: StyleDescriptor =
+    StyleDescriptor::new(PACKAGE_NAME, "Pencil", StyleStage::Display, create)
         .params(PARAMS)
         .options(OPTIONS)
-        .uses_albedo(super::MaskUse::When(reads_albedo))
+        .uses_albedo(flint_render::stylize::MaskUse::When(reads_albedo))
         // The contour's depth steps and creases (#743)
-        .needs(&[super::StyleNeed::Edges])
+        .needs(&[flint_render::stylize::StyleNeed::Edges])
         .draws_blend(draws_on)
-        .component("pencil_style")
-        // Its chain place since it was registered, kept as Kuwahara before
-        // it left the kernel (#1957, ADR 0143 decision 4)
-        .default_order(3.0);
+        .component(COMPONENT)
+        // Its chain place as a built-in (ADR 0143 decision 4)
+        .default_order(ORDER);
 
 /// Whether pencil draws this blend on itself (#879): the whole frame's
 /// (`None`) when its table says `transition = "draw"`, an entity variant's
 /// when the variant does (its own, else the table's). The stage's mix and
 /// the cross-fade leave those blends to the draw pass.
 fn draws_on(
-    config: &crate::postprocess::PostProcessConfig,
-    variant: Option<&crate::style_mask::StyleVariant>,
+    config: &flint_render::postprocess::PostProcessConfig,
+    variant: Option<&flint_render::style_mask::StyleVariant>,
 ) -> bool {
     let transition = match variant {
         None => STYLE.option(config, "transition"),
@@ -320,7 +390,7 @@ pub fn draws_on_now(rows: &[PencilRow], front: f32, mask_fades: bool) -> bool {
 
 /// The whole frame's draw front (#879): the table's blend while the table
 /// draws on, else 1, when the stage mixes the blend instead.
-pub fn whole_frame_front(config: &crate::postprocess::PostProcessConfig) -> f32 {
+pub fn whole_frame_front(config: &flint_render::postprocess::PostProcessConfig) -> f32 {
     if draws_on(config, None) {
         config.styles.blend(STYLE.name)
     } else {
@@ -332,8 +402,8 @@ pub fn whole_frame_front(config: &crate::postprocess::PostProcessConfig) -> f32 
 /// scene's table over the frame, or an entity's variant, so the renderer
 /// draws the style albedo only then.
 fn reads_albedo(
-    config: &crate::postprocess::PostProcessConfig,
-    ids: &crate::style_mask::StyleIds,
+    config: &flint_render::postprocess::PostProcessConfig,
+    ids: &flint_render::style_mask::StyleIds,
 ) -> bool {
     (STYLE.covers_frame(config) && STYLE.option(config, "tone") == "light")
         || ids
@@ -406,7 +476,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: crate::style_mask::STYLE_MASK_FORMAT,
+        format: flint_render::style_mask::STYLE_MASK_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -422,7 +492,7 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: crate::style_albedo::ALBEDO_FORMAT,
+        format: flint_render::ALBEDO_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
@@ -438,13 +508,13 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: super::edges::EDGE_FORMAT,
+        format: flint_render::stylize::edges::EDGE_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let no_edges_view = no_edges.create_view(&Default::default());
     let blit = kit::Blit::new(device, "Pencil Blit", &input_bgl, d.format);
-    let flow_shader = kit::shader(device, "Pencil Flow Shader", FLOW_SHADER);
+    let flow_shader = kit::shader(device, "Pencil Flow Shader", flow_shader());
     let flow_pipeline = |label: &str, entry: &str| {
         kit::fullscreen_pipeline_entry(
             device,
@@ -461,21 +531,21 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
         prep_pipeline: kit::fullscreen_pipeline(
             device,
             "Pencil Prep Pipeline",
-            &kit::shader(device, "Pencil Prep Shader", PREP_SHADER),
+            &kit::shader(device, "Pencil Prep Shader", prep_shader()),
             &[&uniform_bgl, &input_bgl, &geometry_bgl],
             PREP_FORMAT,
         ),
         draw_pipeline: kit::fullscreen_pipeline(
             device,
             "Pencil Pipeline",
-            &kit::shader(device, "Pencil Shader", DRAW_SHADER),
+            &kit::shader(device, "Pencil Shader", draw_shader()),
             &[&uniform_bgl, &input_bgl, &geometry_bgl, &prep_bgl],
             d.format,
         ),
         draw_on_pipeline: kit::fullscreen_pipeline(
             device,
             "Pencil Draw On Pipeline",
-            &kit::shader(device, "Pencil Draw On Shader", DRAW_ON_SHADER),
+            &kit::shader(device, "Pencil Draw On Shader", draw_on_shader()),
             &[&uniform_bgl, &input_bgl, &geometry_bgl, &prep_bgl],
             d.format,
         ),
@@ -503,49 +573,61 @@ fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     })
 }
 
-const PREP_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "edges_read.wgsl",
-    "style_image_layer.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "pencil_common.wgsl",
-    "pencil_prep.wgsl"
-);
-const DRAW_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "pencil_fade.wgsl",
-    "style_image_layer.wgsl",
-    "noise.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "pencil_common.wgsl",
-    "style_image.wgsl",
-    "pencil.wgsl"
-);
+/// The prep pass: `prelude_core.wgsl`, `edges_read.wgsl`,
+/// `style_image_layer.wgsl`, `mask_read.wgsl`, `mask_slot.wgsl`,
+/// `pencil_common.wgsl`, `pencil_prep.wgsl`, the built-in's order and bytes.
+pub fn prep_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::EDGES_READ,
+        prelude::STYLE_IMAGE_LAYER,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        COMMON,
+        PREP,
+    ])
+}
+
+/// The draw pass that fades (`pencil_fade.wgsl`: `DRAW_ON = false`, so the
+/// draw-on code folds out) and the one that draws on (#879), one
+/// `pencil.wgsl` behind each head.
+fn draw_with(head: Piece) -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        head,
+        prelude::STYLE_IMAGE_LAYER,
+        prelude::NOISE,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        COMMON,
+        prelude::STYLE_IMAGE,
+        DRAW,
+    ])
+}
+
+pub fn draw_shader() -> Wgsl {
+    draw_with(FADE)
+}
+
 /// The drawing pass with the draw-on code in (#879): its own module, so the
 /// one every other frame draws with compiles exactly as before (a draw-on
 /// path in the same function moved pencil-full's pixels by a level, the
 /// driver reassociating the strokes' products round it).
-const DRAW_ON_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "pencil_draw_on.wgsl",
-    "style_image_layer.wgsl",
-    "noise.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "pencil_common.wgsl",
-    "style_image.wgsl",
-    "pencil.wgsl"
-);
-const FLOW_SHADER: kit::Wgsl = kit::wgsl!(
-    "prelude_core.wgsl",
-    "style_image_layer.wgsl",
-    "mask_read.wgsl",
-    "mask_slot.wgsl",
-    "pencil_common.wgsl",
-    "pencil_flow.wgsl"
-);
+pub fn draw_on_shader() -> Wgsl {
+    draw_with(DRAW_ON)
+}
+
+/// The tensor flow's blur (#392).
+pub fn flow_shader() -> Wgsl {
+    Wgsl::compose(&[
+        prelude::CORE,
+        prelude::STYLE_IMAGE_LAYER,
+        prelude::MASK_READ,
+        prelude::MASK_SLOT,
+        COMMON,
+        FLOW,
+    ])
+}
 
 /// The drawing pass's group 3: the prep target and its sampler, and the
 /// blurred tensor flow (#392; the prep again while no row hatches by
@@ -579,9 +661,8 @@ fn prep_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 /// Whether any row in use hatches along the picture's edges, so the flow
 /// blur has to run. A row with no hatch layers draws no strokes (#404).
 pub fn any_tensor(rows: &[PencilRow]) -> bool {
-    rows.iter().any(|r| {
-        r.v[6][2] != PASS_THROUGH && r.v[4][3] == TENSOR && (r.v[0][2] + 0.5) as u32 > 0
-    })
+    rows.iter()
+        .any(|r| r.v[6][2] != PASS_THROUGH && r.v[4][3] == TENSOR && (r.v[0][2] + 0.5) as u32 > 0)
 }
 
 /// One variant's settings, thirteen vec4s (see `PencilRow` in the shader):
@@ -599,7 +680,7 @@ impl PencilRow {
     /// Only a world-grid row takes it, so a local grid is a world one plus
     /// the frame.
     ///
-    /// [`LocalFrame::inverse_rows`]: crate::style_mask::LocalFrame::inverse_rows
+    /// [`LocalFrame::inverse_rows`]: flint_render::style_mask::LocalFrame::inverse_rows
     pub fn set_local(&mut self, rows: [[f32; 4]; 3]) {
         let flags = self.v[6][2] as u32;
         if flags & WORLD_GRID as u32 == 0 {
@@ -696,13 +777,13 @@ pub fn tone_mode(name: &str) -> f32 {
 /// The seed a frame draws with: `seed`, moved on `boil` times a second of
 /// post time, so a still drawing (boil 0) never changes and a boiling one
 /// changes in steps, the same steps at the same `--style-time`. The steps
-/// are [`motion_hold::tick`](crate::motion_hold::tick)'s, so a pose held at
+/// are [`motion_hold::tick`](flint_render::motion_hold::tick)'s, so a pose held at
 /// `rate = boil` moves in the same frames the lines redraw (#405), and that
 /// is the stepped clock with no glide ([`flint_core::step_clock`], #747), the
 /// one a living prop holds and glides on.
 pub fn effective_seed(seed: f32, boil: f32, time: f32) -> f32 {
     let base = seed.max(0.0).floor();
-    match crate::motion_hold::tick(time, boil) {
+    match flint_render::motion_hold::tick(time, boil) {
         Some(step) => base + step as f32,
         None => base,
     }
@@ -871,7 +952,7 @@ impl Pencil {
         // Kept over the images, the albedo and the edges themselves (#960):
         // a new paper or stroke upload is a new view, and its group takes
         // the old one's place. With and without the mask side by side
-        let view = crate::bind_cache::Bound::View;
+        let view = flint_render::bind_cache::Bound::View;
         let over = [
             view(mask.unwrap_or(&self.no_mask_view)),
             view(&paper.view),
@@ -881,48 +962,50 @@ impl Pencil {
         ];
         let variant = mask.is_some() as u64;
         frame.depth_bind_over("Pencil Geometry BG", variant, &over, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Pencil Geometry BG"),
-                layout: &self.geometry_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(frame.depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            mask.unwrap_or(&self.no_mask_view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&paper.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&stroke.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(
-                            frame
-                                .albedo
-                                .as_ref()
-                                .map_or(&self.no_albedo_view, |a| &a.view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(
-                            frame
-                                .edges
-                                .as_ref()
-                                .map_or(&self.no_edges_view, |e| &e.view),
-                        ),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Pencil Geometry BG"),
+                    layout: &self.geometry_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(frame.depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                mask.unwrap_or(&self.no_mask_view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&paper.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&stroke.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(
+                                frame
+                                    .albedo
+                                    .as_ref()
+                                    .map_or(&self.no_albedo_view, |a| &a.view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(
+                                frame
+                                    .edges
+                                    .as_ref()
+                                    .map_or(&self.no_edges_view, |e| &e.view),
+                            ),
+                        },
+                    ],
+                })
         })
     }
 
@@ -1033,18 +1116,20 @@ impl Pencil {
         table.upload(frame.device, frame.queue, rows, slots);
         let [rows, slots] = table.entries(1);
         frame.bind("Pencil Uniform BG", table.generation(), || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Pencil Uniform BG"),
-                layout: &self.uniform_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniforms.as_entire_binding(),
-                    },
-                    rows,
-                    slots,
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Pencil Uniform BG"),
+                    layout: &self.uniform_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.uniforms.as_entire_binding(),
+                        },
+                        rows,
+                        slots,
+                    ],
+                })
         })
     }
 }
@@ -1099,8 +1184,14 @@ impl StylePass for Pencil {
                 0,
             ],
             edge: [
-                frame.config.edge_depth.max(super::edges::MIN_THRESHOLD),
-                frame.config.edge_normal.max(super::edges::MIN_THRESHOLD),
+                frame
+                    .config
+                    .edge_depth
+                    .max(flint_render::stylize::edges::MIN_THRESHOLD),
+                frame
+                    .config
+                    .edge_normal
+                    .max(flint_render::stylize::edges::MIN_THRESHOLD),
                 0.0,
                 0.0,
             ],
@@ -1164,24 +1255,26 @@ impl StylePass for Pencil {
         });
         let flow_view = flow.as_ref().map_or(&prep.view, |f| &f.view);
         let prep_bind = frame.bind("Pencil Prep BG", flow.is_some() as u64, || {
-            frame.device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Pencil Prep BG"),
-                layout: &self.prep_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&prep.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(frame.linear_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(flow_view),
-                    },
-                ],
-            })
+            frame
+                .device
+                .create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Pencil Prep BG"),
+                    layout: &self.prep_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&prep.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(frame.linear_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(flow_view),
+                        },
+                    ],
+                })
         });
         // Drawing on (#879) takes the other module, only while some front
         // is below 1: the whole frame's, or a drawing row's entity at a
@@ -1209,6 +1302,14 @@ impl StylePass for Pencil {
 mod tests {
     use super::*;
 
+    /// The kernel's styles and this one, as every host that lists the
+    /// package registers them.
+    fn registry() -> flint_render::stylize::StyleRegistry {
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.register_from(PACKAGE_NAME, &STYLE).unwrap();
+        styles
+    }
+
     fn validate(source: &str, name: &str) -> naga::Module {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
@@ -1224,10 +1325,10 @@ mod tests {
     #[test]
     fn both_shaders_validate_and_their_uniforms_match_rust() {
         for (source, name) in [
-            (PREP_SHADER, "prep"),
-            (DRAW_SHADER, "draw"),
-            (DRAW_ON_SHADER, "draw on"),
-            (FLOW_SHADER, "flow"),
+            (prep_shader(), "prep"),
+            (draw_shader(), "draw"),
+            (draw_on_shader(), "draw on"),
+            (flow_shader(), "flow"),
         ] {
             let module = validate(source.text, name);
             let (_, u) = module
@@ -1260,8 +1361,8 @@ mod tests {
     /// table, or one entity's variant, an opt-out's never.
     #[test]
     fn the_albedo_is_drawn_only_while_a_row_takes_its_tone_from_the_light() {
-        use crate::postprocess::PostProcessConfig;
-        use crate::style_mask::{StyleIds, StyleVariant};
+        use flint_render::postprocess::PostProcessConfig;
+        use flint_render::style_mask::{StyleIds, StyleVariant};
         let row_for = |tone: &str| {
             let tone = tone.to_string();
             row(
@@ -1285,30 +1386,33 @@ mod tests {
         let none = StyleIds::default();
         let mut config = PostProcessConfig::default();
         config.styles.set_enabled("pencil", true);
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &none), "picture is the default");
+        assert!(
+            !registry().any_uses_albedo(&config, &none),
+            "picture is the default"
+        );
         config.styles.set_option("pencil", "tone", "light");
-        assert!(crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &none));
+        assert!(registry().any_uses_albedo(&config, &none));
         // A preset for entities draws nothing by itself
         config.styles.set_option("pencil", "scope", "entities");
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &none));
+        assert!(!registry().any_uses_albedo(&config, &none));
 
         // An entity's variant: its own tone, else the preset's
         let mut ids = StyleIds::default();
         ids.set(vec![("pencil".to_string(), StyleVariant::plain("pencil"))]);
-        assert!(crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &ids), "inherits light");
+        assert!(registry().any_uses_albedo(&config, &ids), "inherits light");
         let mut own = StyleVariant::plain("pencil");
         own.options.insert("tone".into(), "picture".into());
         ids.set(vec![("pencil{tone=picture}".to_string(), own)]);
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &ids));
+        assert!(!registry().any_uses_albedo(&config, &ids));
         let mut off = StyleVariant::plain("pencil");
         off.off = true;
         ids.set(vec![("pencil{off}".to_string(), off)]);
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &ids), "an opt-out");
+        assert!(!registry().any_uses_albedo(&config, &ids), "an opt-out");
         // Post-processing off draws no style at all
         let mut ids = StyleIds::default();
         ids.set(vec![("pencil".to_string(), StyleVariant::plain("pencil"))]);
         config.enabled = false;
-        assert!(!crate::stylize::StyleRegistry::new().any_uses_albedo(&config, &ids));
+        assert!(!registry().any_uses_albedo(&config, &ids));
     }
 
     /// `transition = "draw"` (#879): the row carries it in `i.z` and the
@@ -1318,15 +1422,15 @@ mod tests {
     /// that variant to nobody.
     #[test]
     fn a_draw_transition_takes_its_blends_from_the_framework() {
-        use crate::postprocess::PostProcessConfig;
-        use crate::style_mask::{StyleIds, StyleVariant};
+        use flint_render::postprocess::PostProcessConfig;
+        use flint_render::style_mask::{StyleIds, StyleVariant};
         let mut config = PostProcessConfig::default();
         let p = |c: &PostProcessConfig, n: &str| STYLE.param(c, n);
         let r = row(
             &|n| p(&config, n),
             &|n| match n {
                 "transition" => "draw".into(),
-                o =>STYLE.option(&config, o).to_string(),
+                o => STYLE.option(&config, o).to_string(),
             },
             1.0,
             [0.0, 0.0],
@@ -1338,11 +1442,26 @@ mod tests {
         fade_row.v[8][2] = 0.0;
         let mut opted_out = r;
         opted_out.v[6][2] = PASS_THROUGH + WORLD_GRID;
-        assert!(!draws_on_now(&[fade_row, r], 1.0, false), "no blend below 1");
-        assert!(draws_on_now(&[fade_row, r], 1.0, true), "an entity drawing on");
-        assert!(!draws_on_now(&[r, fade_row], 1.0, true), "row 0 is the whole frame's");
-        assert!(!draws_on_now(&[fade_row, opted_out], 1.0, true), "an opt-out draws nothing");
-        assert!(draws_on_now(&[fade_row], 0.5, false), "the whole frame's front");
+        assert!(
+            !draws_on_now(&[fade_row, r], 1.0, false),
+            "no blend below 1"
+        );
+        assert!(
+            draws_on_now(&[fade_row, r], 1.0, true),
+            "an entity drawing on"
+        );
+        assert!(
+            !draws_on_now(&[r, fade_row], 1.0, true),
+            "row 0 is the whole frame's"
+        );
+        assert!(
+            !draws_on_now(&[fade_row, opted_out], 1.0, true),
+            "an opt-out draws nothing"
+        );
+        assert!(
+            draws_on_now(&[fade_row], 0.5, false),
+            "the whole frame's front"
+        );
         assert_eq!(transition_mode("fade"), 0.0);
         assert_eq!(transition_mode("smear"), 0.0, "an unknown name is fade");
 
@@ -1376,20 +1495,8 @@ mod tests {
         assert!(STYLE.draws_own_blend(&config, Some(&inherits)));
         assert!(!STYLE.draws_own_blend(&config, Some(&fades)));
 
-        let mut ids = StyleIds::default();
-        ids.set(vec![
-            ("pencil".into(), inherits),
-            ("pencil{transition=fade}".into(), fades),
-        ]);
-        let registry = crate::stylize::StyleRegistry::new();
-        let table = super::super::fade::owner_table(&config, &ids, &registry);
-        let me = registry.iter().position(|d| d.name == "pencil").unwrap() as u32 + 1;
-        assert_eq!(table[ids.id("pencil").unwrap() as usize], 0, "drawn by pencil");
-        assert_eq!(
-            table[ids.id("pencil{transition=fade}").unwrap() as usize],
-            me,
-            "cross-faded by the framework"
-        );
+        // (The cross-fade's owner table, which gives a variant that draws
+        // its own blend to nobody, is the frame's: `fade::tests` holds it)
     }
 
     #[test]
@@ -1426,7 +1533,7 @@ mod tests {
     #[test]
     fn the_component_schema_matches_the_descriptor() {
         let schema: toml::Table = toml::from_str(include_str!(
-            "../../../../schemas/components/pencil_style.toml"
+            "../../../schemas/components/pencil_style.toml"
         ))
         .unwrap();
         let fields = schema["component"]["pencil_style"]["fields"]
@@ -1439,8 +1546,8 @@ mod tests {
             assert!(field.get("default").is_none(), "{key} has a default");
             if [
                 "enabled",
-                crate::style_mask::BLEND_FIELD,
-                crate::style_mask::BLEND_SOURCE_FIELD,
+                flint_render::style_mask::BLEND_FIELD,
+                flint_render::style_mask::BLEND_SOURCE_FIELD,
             ]
             .contains(&key.as_str())
             {
@@ -1480,7 +1587,7 @@ mod tests {
     /// The flow blur (#392) runs only for a drawn row that hatches by tensor.
     #[test]
     fn the_flow_blur_runs_only_for_tensor_rows() {
-        let config = crate::postprocess::PostProcessConfig::default();
+        let config = flint_render::postprocess::PostProcessConfig::default();
         let p = |n: &str| STYLE.param(&config, n);
         let with = |dir: &'static str, flags: f32| {
             row(
@@ -1560,7 +1667,11 @@ mod tests {
         assert_eq!(local.v[6][2], WORLD_GRID + LOCAL_GRID);
         assert_eq!(&local.v[10..13], &frame);
         local.set_local(frame);
-        assert_eq!(local.v[6][2], WORLD_GRID + LOCAL_GRID, "set twice, one flag");
+        assert_eq!(
+            local.v[6][2],
+            WORLD_GRID + LOCAL_GRID,
+            "set twice, one flag"
+        );
 
         let mut screen = row(&p, &grid("screen"), 0.0, [0.0, 0.0], 0.0);
         screen.set_local(frame);
@@ -1582,7 +1693,7 @@ mod tests {
 
     #[test]
     fn a_row_carries_its_settings_where_the_shader_reads_them() {
-        let config = crate::postprocess::PostProcessConfig::default();
+        let config = flint_render::postprocess::PostProcessConfig::default();
         let p = |n: &str| STYLE.param(&config, n);
         let o = |n: &str| STYLE.option(&config, n).to_string();
         let r = row(&p, &o, 0.0, [3.0, 4.0], PASS_THROUGH);
@@ -1604,7 +1715,7 @@ mod tests {
     /// six contour widths, wider than a thin line's wobble.
     #[test]
     fn clutter_rides_in_the_row_and_widens_the_reach() {
-        let config = crate::postprocess::PostProcessConfig::default();
+        let config = flint_render::postprocess::PostProcessConfig::default();
         let cfg = &config;
         let o = |n: &str| STYLE.option(cfg, n).to_string();
         let with = |clutter: f32| {
@@ -1628,7 +1739,7 @@ mod tests {
     #[test]
     fn a_rows_image_flags_say_whether_it_names_one() {
         // Provisional, until the stacks give each row its layer (#547)
-        let config = crate::postprocess::PostProcessConfig::default();
+        let config = flint_render::postprocess::PostProcessConfig::default();
         let p = |n: &str| STYLE.param(&config, n);
         let named = |n: &str| match n {
             "paper_image" => "cold_press".to_string(),

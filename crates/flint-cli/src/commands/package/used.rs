@@ -160,8 +160,28 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                 }
             }
         }
-        if let Some(entities) = doc.get("entities").and_then(|e| e.as_table()) {
-            for entity in entities.values().filter_map(|e| e.as_table()) {
+        // Each entity, and each prefab instance's override of one
+        // (`[prefabs.<instance>.overrides.<entity>.<component>]`, #1980: the
+        // stylize props bench gives its props their styles there), which
+        // writes components as an entity does
+        let entities = doc
+            .get("entities")
+            .and_then(|e| e.as_table())
+            .into_iter()
+            .flat_map(|e| e.values());
+        let overrides = doc
+            .get("prefabs")
+            .and_then(|p| p.as_table())
+            .into_iter()
+            .flat_map(|p| p.values())
+            .filter_map(|instance| instance.get("overrides")?.as_table())
+            .flat_map(|o| o.values());
+        let tables: Vec<&toml::Table> = entities
+            .chain(overrides)
+            .filter_map(|e| e.as_table())
+            .collect();
+        {
+            for entity in tables {
                 for (key, value) in entity {
                     match (key.as_str(), value) {
                         ("archetype", toml::Value::String(a)) => {
@@ -180,6 +200,25 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                                     .iter()
                                     .find_map(|p| p.provides.entry_for(Kind::Field, &item));
                                 add(Kind::Field, entry.unwrap_or(&item), file, &mut found);
+                            }
+                            // A style the kernel's style mask names by its
+                            // name (`style_mask { style = "pencil" }`, #1980):
+                            // the package whose `[provides] fields` gives
+                            // the style's table, `post_process.styles.<name>`
+                            if key == "style_mask" {
+                                if let Some(style) = fields.get("style").and_then(|s| s.as_str()) {
+                                    let table = format!("post_process.styles.{style}");
+                                    if let Some(p) = packages
+                                        .owner(Kind::Field, &table)
+                                        .filter(|p| p.tier != Tier::Kernel)
+                                    {
+                                        found.entry(p.name.clone()).or_default().uses.insert(Use {
+                                            file: file.to_string(),
+                                            kind: Kind::Field.noun(),
+                                            item: format!("style_mask.style = \"{style}\""),
+                                        });
+                                    }
+                                }
                             }
                         }
                         _ => {}
@@ -628,6 +667,7 @@ mod tests {
                 "palette-style",
                 "panels",
                 "particles",
+                "pencil",
                 "reality",
                 "rig",
                 "sprite",
@@ -662,6 +702,7 @@ mod tests {
                 "palette-style",
                 "panels",
                 "particles",
+                "pencil",
                 "physics",
                 "procgen",
                 "reality",
@@ -723,6 +764,7 @@ mod tests {
                 "palette-style",
                 "panels",
                 "particles",
+                "pencil",
                 "physics",
                 "procgen",
                 "reality",

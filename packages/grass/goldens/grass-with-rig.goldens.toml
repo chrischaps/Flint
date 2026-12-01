@@ -1,8 +1,9 @@
 # The grass package's cases that also draw a skinned model (#1811, #1746): a
 # glTF with skins is the rig's (packages/rig/package.toml's
 # `model_parts`), which `grass` doesn't require, so they run only in a
-# build with both. They were grass.goldens.toml's; their goldens stay
-# in this folder, beside it. What follows is that list's header.
+# build with both. They were grass.goldens.toml's, whose last two cases
+# (the rotoscope meadows) are the pencil package's since #1980, so that list
+# is gone; their goldens stay in this folder. What follows was its header.
 #
 # The grass package's goldens (#1742): its cases and their goldens, beside
 # the package. Each case's scene has a `grass_ground`, which a build without
@@ -11,7 +12,7 @@
 # belongs). They were the kernel's stylize list's until the grass left the
 # renderer, blessed there: the bytes moved, not one pixel.
 #
-#   cargo run --bin flint -- goldens packages/grass/goldens/grass.goldens.toml
+#   cargo run --bin flint -- goldens packages/grass/goldens/grass-with-rig.goldens.toml
 #   cargo run --bin flint -- goldens            # every list the build has
 #
 # The scenes stay in tests/fixtures/scenes/, which other tests load too, and

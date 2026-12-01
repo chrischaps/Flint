@@ -156,8 +156,9 @@ register_styles!(
     // package's: it keeps that place as its `default_order`, and the three
     // after it carry theirs (1, 2, 3), so no chain moves. Watercolor (1)
     // stood here until #1973 made it the `watercolor` package's, with its
-    // `watercolor_style` component and its look
-    ascii, pencil,
+    // `watercolor_style` component and its look; pencil (3) until #1980
+    // made it the `pencil` package's, with `pencil_style` and five looks
+    ascii,
     // The palette style (index 4) and display bloom (5) stood here until
     // #1916 made them the `palette-style` and `display-bloom` packages'
     // (#1966): each keeps that place as its `default_order`
@@ -724,8 +725,11 @@ mod tests {
     #[test]
     fn order_keys_rearrange_a_stage_and_default_to_registration() {
         // Styles a package brings at the places they had as built-ins
-        // (watercolor's 1, #1973, and invert's 6, #1915), and the test
-        // style as a game's (rank 15)
+        // (watercolor's 1, #1973, pencil's 3, #1980, and invert's 6,
+        // #1915), and the test style as a game's (rank 15)
+        static SKETCH: StyleDescriptor =
+            StyleDescriptor::new("utest_sketch", "S", StyleStage::Display, never_built)
+                .default_order(3.0);
         static WASH: StyleDescriptor =
             StyleDescriptor::new("utest_wash", "W", StyleStage::Display, never_built)
                 .default_order(1.0);
@@ -734,11 +738,12 @@ mod tests {
                 .default_order(6.0);
         let mut registry = with_swatch();
         registry.register_from("utest_pkg", &WASH).unwrap();
+        registry.register_from("utest_pkg", &SKETCH).unwrap();
         registry.register_from("utest_pkg", &NEGATIVE).unwrap();
         let shown = [
             "utest_wash",
             "ascii",
-            "pencil",
+            "utest_sketch",
             "utest_negative",
             "style_swatch",
         ];
@@ -757,7 +762,7 @@ mod tests {
             [
                 "utest_wash",
                 "ascii",
-                "pencil",
+                "utest_sketch",
                 "utest_negative",
                 "style_swatch"
             ]
@@ -776,9 +781,9 @@ mod tests {
                 // The reality styles ran first here until #1971 made them the
                 // reality package's (`default_order` 0.5 still), and
                 // watercolor next until #1973 made it the watercolor
-                // package's (`default_order` 1 still)
+                // package's (`default_order` 1 still), and pencil after
+                // ASCII until #1980 (`default_order` 3 still)
                 "ascii",
-                "pencil",
                 "mask_view",
                 "edges_view",
             ]
@@ -786,9 +791,9 @@ mod tests {
         // Palette (#1916) and display bloom (#1966) are their packages'
         assert!(!is_builtin("palette"), "the palette-style package's");
         assert!(!is_builtin("display_bloom"), "the display-bloom package's");
-        // ASCII and pencil keep the places they had behind Kuwahara (#1957)
-        // and watercolor (#1973)
-        for (name, order) in [("ascii", 2.0), ("pencil", 3.0)] {
+        // ASCII keeps the place it had behind Kuwahara (#1957) and
+        // watercolor (#1973)
+        for (name, order) in [("ascii", 2.0)] {
             assert_eq!(builtin(name).unwrap().default_order, Some(order), "{name}");
         }
         // The ranks the registry gives: a built-in its index (ASCII is the
@@ -822,19 +827,20 @@ mod tests {
             names(&config),
             [
                 "ascii",
-                "pencil",
+                "utest_sketch",
                 "utest_negative",
                 "utest_wash",
                 "style_swatch"
             ]
         );
-        // A tie keeps registration order: pencil (3) and ascii at 3
+        // A tie keeps the places they'd have unordered: ASCII (2) and the
+        // sketch (3), both at 3
         config.styles.set_order("ascii", Some(3.0));
         assert_eq!(
             names(&config),
             [
                 "ascii",
-                "pencil",
+                "utest_sketch",
                 "utest_negative",
                 "utest_wash",
                 "style_swatch"
@@ -848,7 +854,7 @@ mod tests {
             [
                 "utest_wash",
                 "ascii",
-                "pencil",
+                "utest_sketch",
                 "utest_negative",
                 "style_swatch"
             ]
@@ -863,23 +869,24 @@ mod tests {
         config.styles.reset("utest_wash");
         config.styles.set_order("ascii", None);
         // Ordering a style it has no table for doesn't switch it on
-        config.styles.set_order("pencil", Some(0.0));
-        assert!(!config.styles.is_enabled("pencil"));
-        assert_eq!(names(&config)[0], "pencil");
+        config.styles.set_order("utest_sketch", Some(0.0));
+        assert!(!config.styles.is_enabled("utest_sketch"));
+        assert_eq!(names(&config)[0], "utest_sketch");
     }
 
     #[test]
     fn style_toml_keeps_the_order() {
-        let pencil = builtin("pencil").unwrap();
+        // The kernel's test style (pencil stood here until #1980)
+        let swatch = &crate::style_swatch::STYLE;
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("pencil", true);
-        config.styles.set_order("pencil", Some(5.0));
+        config.styles.set_enabled("style_swatch", true);
+        config.styles.set_order("style_swatch", Some(5.0));
         assert_eq!(
-            style_toml(pencil, &config),
-            "[post_process.styles.pencil]\norder = 5\n"
+            style_toml(swatch, &config),
+            "[post_process.styles.style_swatch]\norder = 5\n"
         );
-        config.styles.set_order("pencil", Some(0.5));
-        assert!(style_toml(pencil, &config).contains("order = 0.5\n"));
+        config.styles.set_order("style_swatch", Some(0.5));
+        assert!(style_toml(swatch, &config).contains("order = 0.5\n"));
     }
 
     #[test]
@@ -1030,7 +1037,7 @@ mod tests {
     #[test]
     fn a_whole_frame_style_follows_the_tear_by_its_table() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[pencil]\nblend_source = \"torn\"\n",
+            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[ascii]\nblend_source = \"torn\"\n",
         )
         .unwrap();
         let (settings, warnings) =
@@ -1039,7 +1046,7 @@ mod tests {
         assert!(!settings.follows_tear("hdr_swatch"));
         assert_eq!(
             warnings,
-            ["styles.pencil.blend_source must be \"own\" or \"tear\""]
+            ["styles.ascii.blend_source must be \"own\" or \"tear\""]
         );
 
         let mut config = PostProcessConfig {
@@ -1203,11 +1210,10 @@ mod tests {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
             "[ascii]\ncolor = \"palette\"\nramp = \"runes\"\n\
              palette = \"palettes/dusk.palette.toml\"\nfont = \"mono\"\n\
-             [pencil]\ndirection = \"tensor\"\n",
+             [style_swatch]\nmode = \"add\"\n",
         )
         .unwrap();
-        let (_, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+        let (_, warnings) = StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 

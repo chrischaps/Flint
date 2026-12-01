@@ -2484,9 +2484,10 @@ mod tests {
             assert_eq!(range(BLEND_FIELD), Some(blend), "{component}.blend");
             checked.push(component);
         }
-        // watercolor_style is the watercolor package's since #1973, held to
-        // its descriptor by that crate's `tests/schema.rs`
-        for c in ["ascii_style", "pencil_style"] {
+        // watercolor_style and pencil_style are their packages' since #1973
+        // and #1980, each held to its descriptor by its crate's
+        // `tests/schema.rs`
+        for c in ["ascii_style"] {
             assert!(checked.contains(&c), "{c} checked: {checked:?}");
         }
     }
@@ -2508,10 +2509,10 @@ mod tests {
         registry
             .load_directory(&root.join("packages/sprite/schemas"))
             .unwrap();
-        let none = [crate::stylize::images::NO_IMAGE];
         let glyphs = [crate::glyph_atlas::BUILTIN_SET];
-        // watercolor_style's paper is its package's test since #1973
-        let fields: [(&str, &str, &[AssetKind], &[&str]); 5] = [
+        // watercolor_style's and pencil_style's images are their packages'
+        // tests' since #1973 and #1980
+        let fields: [(&str, &str, &[AssetKind], &[&str]); 3] = [
             (
                 "ascii_style",
                 "palette",
@@ -2519,8 +2520,6 @@ mod tests {
                 crate::palette::BUILTIN_PALETTES,
             ),
             ("ascii_style", "font", &[AssetKind::GlyphSets], &glyphs),
-            ("pencil_style", "paper_image", &[AssetKind::Papers], &none),
-            ("pencil_style", "stroke_image", &[AssetKind::Strokes], &none),
             (
                 "ui_text",
                 "font",
@@ -2542,16 +2541,9 @@ mod tests {
             assert_eq!(kinds.as_slice(), want_kinds, "{component}.{field}'s kinds");
             assert_eq!(builtins, want_builtins, "{component}.{field}'s builtins");
         }
-        // Each image option's no-file name is the one the schema lists
-        let mut images = 0;
-        for style in ["pencil"] {
-            let d = crate::stylize::builtin(style).unwrap();
-            for option in d.options.iter().filter(|o| o.name.ends_with("_image")) {
-                assert_eq!(option.default, crate::stylize::images::NO_IMAGE);
-                images += 1;
-            }
-        }
-        assert_eq!(images, 2, "pencil's paper and strokes");
+        // The image options' no-file names (pencil's paper and strokes,
+        // watercolor's paper) are their packages' tests' since #1973 and
+        // #1980: no kernel style has one
     }
 
     #[test]
@@ -2752,8 +2744,34 @@ mod tests {
     }
 
     /// The kernel's styles and [`INK`].
-    fn with_ink() -> crate::stylize::StyleRegistry {
+    /// A per-entity display style with pencil's anchors (`grid` = screen,
+    /// object, world or local) and a component, `sketch_style`: what these
+    /// tests drew beside ASCII as pencil until #1980 made it the pencil
+    /// package's. The mask's anchors and local frames are read by option
+    /// name, so they work for any style that offers them.
+    static SKETCH: crate::stylize::StyleDescriptor = crate::stylize::StyleDescriptor::new(
+        "sketch",
+        "Sketch",
+        crate::stylize::StyleStage::Display,
+        never_built,
+    )
+    .params(&[crate::stylize::StyleParam::new("spacing", 4.0, 1.0..=16.0)])
+    .options(&[crate::stylize::StyleOption::new(
+        "grid",
+        "screen",
+        &["screen", "object", "world", "local"],
+    )])
+    .component("sketch_style");
+
+    /// The kernel's styles and [`SKETCH`].
+    fn with_sketch() -> crate::stylize::StyleRegistry {
         let mut styles = crate::stylize::StyleRegistry::new();
+        styles.register(&SKETCH).unwrap();
+        styles
+    }
+
+    fn with_ink() -> crate::stylize::StyleRegistry {
+        let mut styles = with_sketch();
         styles.register(&INK).unwrap();
         // The HDR swatch beside it, a second whole-frame style that yields
         // (Kuwahara was, until #1957)
@@ -2765,7 +2783,7 @@ mod tests {
         world: &FlintWorld,
         config: &PostProcessConfig,
     ) -> (StyleIds, HashMap<EntityId, u16>) {
-        resolved_in(world, config, &crate::stylize::StyleRegistry::new())
+        resolved_in(world, config, &with_sketch())
     }
 
     fn resolved_in(
@@ -2859,48 +2877,28 @@ mod tests {
         with_component(&mut world, "lamp", "ascii_style", "cell = 12");
         let ascii = crate::stylize::builtin("ascii").unwrap();
         let mut config = PostProcessConfig::default();
-        crate::stylize::apply_style_spec(
-            &mut config,
-            "pencil",
-            &crate::stylize::StyleRegistry::new(),
-        )
-        .unwrap();
+        crate::stylize::apply_style_spec(&mut config, "sketch", &with_sketch()).unwrap();
         let (ids, out) = resolved(&world, &config);
         let barrel = out[&world.get_id("barrel").unwrap()];
         assert!(ids.requests("ascii") && ascii.is_on(&config, &ids));
-        let ascii_index = crate::stylize::StyleRegistry::new()
-            .index_of(ascii.name)
-            .unwrap() as u32;
+        let ascii_index = with_sketch().index_of(ascii.name).unwrap() as u32;
         assert_eq!(
-            crate::stylize::StyleRegistry::new().owner_table(&config, &ids)[barrel as usize],
+            with_sketch().owner_table(&config, &ids)[barrel as usize],
             ascii_index
         );
 
-        crate::stylize::apply_style_spec(
-            &mut config,
-            "ascii:off",
-            &crate::stylize::StyleRegistry::new(),
-        )
-        .unwrap();
+        crate::stylize::apply_style_spec(&mut config, "ascii:off", &with_sketch()).unwrap();
         assert!(config.styles.is_off_everywhere("ascii"));
         assert!(!ascii.is_on(&config, &ids), "the props still asked");
         assert!(!ascii.reads_mask(&config, &ids));
         assert_eq!(
-            crate::stylize::StyleRegistry::new().owner_table(&config, &ids)[barrel as usize],
+            with_sketch().owner_table(&config, &ids)[barrel as usize],
             crate::stylize::ownership::NONE,
-            "pencil yields to a style that isn't drawn"
+            "the sketch yields to a style that isn't drawn"
         );
-        let pencil = crate::stylize::builtin("pencil").unwrap();
-        assert!(crate::stylize::StyleRegistry::new()
-            .foreign_ids(pencil, &config, &ids)
-            .is_empty());
+        assert!(with_sketch().foreign_ids(&SKETCH, &config, &ids).is_empty());
 
-        crate::stylize::apply_style_spec(
-            &mut config,
-            "ascii",
-            &crate::stylize::StyleRegistry::new(),
-        )
-        .unwrap();
+        crate::stylize::apply_style_spec(&mut config, "ascii", &with_sketch()).unwrap();
         assert!(!config.styles.is_off_everywhere("ascii"));
         assert!(ascii.is_on(&config, &ids), "a later word switches it back");
 
@@ -2974,20 +2972,19 @@ mod tests {
         resolve_at(&world, &mut ids);
         assert!(ascii.is_on(&preset, &ids));
 
-        // Under a whole-frame pencil a faded prop is still ASCII's (#384's
-        // ownership): pencil leaves it as it came, a hole, and draws the
+        // Under a whole-frame sketch a faded prop is still ASCII's (#384's
+        // ownership): the sketch leaves it as it came, a hole, and draws the
         // mask for it, though ASCII itself is off
         with_component(&mut world, "crate", "ascii_style", "blend = 0.0");
         resolve_at(&world, &mut ids);
-        let mut pencil_frame = PostProcessConfig::default();
-        pencil_frame.styles.set_enabled("pencil", true);
-        let pencil = crate::stylize::builtin("pencil").unwrap();
-        assert!(!ascii.is_on(&pencil_frame, &ids));
+        let mut sketch_frame = PostProcessConfig::default();
+        sketch_frame.styles.set_enabled("sketch", true);
+        assert!(!ascii.is_on(&sketch_frame, &ids));
         assert_eq!(
-            crate::stylize::StyleRegistry::new().foreign_ids(pencil, &pencil_frame, &ids),
+            with_sketch().foreign_ids(&SKETCH, &sketch_frame, &ids),
             vec![barrel, lamp]
         );
-        assert!(crate::stylize::StyleRegistry::new().any_uses_mask(&pencil_frame, &ids));
+        assert!(with_sketch().any_uses_mask(&sketch_frame, &ids));
     }
 
     #[test]
@@ -3009,7 +3006,7 @@ mod tests {
     #[test]
     fn a_local_grid_carries_its_roots_frame_and_its_inverse() {
         let mut world = FlintWorld::new();
-        with_component(&mut world, "cask", "pencil_style", "grid = \"local\"");
+        with_component(&mut world, "cask", "sketch_style", "grid = \"local\"");
         with_component(
             &mut world,
             "cask",
@@ -3022,7 +3019,7 @@ mod tests {
         let cask_id = world.get_id("cask").unwrap();
         let id = out[&cask_id];
         assert_eq!(out[&hoop], id, "a child rides on its root's frame");
-        assert_eq!(ids.name(id), Some("pencil@cask{grid=local}"));
+        assert_eq!(ids.name(id), Some("sketch@cask{grid=local}"));
         let v = ids.variant(id).unwrap();
         assert_eq!(v.anchor, None, "no screen anchor");
         let f = v.local.expect("a local frame");
@@ -3101,12 +3098,12 @@ mod tests {
     #[test]
     fn a_style_component_beats_a_style_mask_on_the_same_entity() {
         let mut world = FlintWorld::new();
-        with_component(&mut world, "barrel", "style_mask", "style = \"pencil\"");
+        with_component(&mut world, "barrel", "style_mask", "style = \"sketch\"");
         with_component(&mut world, "barrel", "ascii_style", "ramp = \"blocks\"");
         let (ids, out) = resolved(&world, &PostProcessConfig::default());
         let id = out[&world.get_id("barrel").unwrap()];
         assert_eq!(ids.variant(id).unwrap().style, "ascii");
-        assert!(!ids.mentions("pencil"));
+        assert!(!ids.mentions("sketch"));
     }
 
     #[test]
@@ -3177,29 +3174,31 @@ mod tests {
     #[test]
     fn a_whole_frame_style_leaves_another_styles_entities() {
         let ascii = crate::stylize::builtin("ascii").unwrap();
-        let pencil = crate::stylize::builtin("pencil").unwrap();
         let styles = with_ink();
         let mut config = PostProcessConfig::default();
         config.styles.set_enabled("ascii", true);
         config.styles.set_param("ascii", "edges", 0.0);
         let mut world = FlintWorld::new();
         with_component(&mut world, "barrel", "style_mask", "style = \"ascii\"");
-        with_component(&mut world, "cask", "style_mask", "style = \"pencil\"");
-        with_component(&mut world, "crate", "pencil_style", "spacing = 6.0");
-        with_component(&mut world, "tag", "pencil_style", "enabled = false");
+        with_component(&mut world, "cask", "style_mask", "style = \"sketch\"");
+        with_component(&mut world, "crate", "sketch_style", "spacing = 6.0");
+        with_component(&mut world, "tag", "sketch_style", "enabled = false");
         with_component(&mut world, "box", "style_mask", "style = \"ink\"");
         let (ids, out) = resolved_in(&world, &config, &styles);
         let id = |name: &str| out[&world.get_id(name).unwrap()];
 
         let foreign = styles.foreign_ids(ascii, &config, &ids);
-        assert!(foreign.contains(&id("cask")), "a style_mask naming pencil");
-        assert!(foreign.contains(&id("crate")), "a pencil_style");
+        assert!(
+            foreign.contains(&id("cask")),
+            "a style_mask naming the sketch"
+        );
+        assert!(foreign.contains(&id("crate")), "a sketch_style");
         assert!(!foreign.contains(&id("barrel")), "its own");
         assert!(!foreign.contains(&id("tag")), "an opt-out is nobody's");
         assert!(!foreign.contains(&id("box")), "ink isn't on");
-        // And the other way round, pencil leaves ASCII's barrel
+        // And the other way round, the sketch leaves ASCII's barrel
         assert_eq!(
-            styles.foreign_ids(pencil, &config, &ids),
+            styles.foreign_ids(&SKETCH, &config, &ids),
             vec![id("barrel")]
         );
 
@@ -3349,15 +3348,9 @@ mod tests {
             "ascii_style",
             "blend_source = \"sideways\"",
         );
-        with_component(&mut world, "d", "pencil_style", "blend_source = \"tear\"");
+        with_component(&mut world, "d", "sketch_style", "blend_source = \"tear\"");
         with_component(&mut world, "e", "ascii_style", "blend_source = \"field\"");
-        let follows = |n: &str| {
-            blend_source(
-                &world,
-                &crate::stylize::StyleRegistry::new(),
-                world.get_id(n).unwrap(),
-            )
-        };
+        let follows = |n: &str| blend_source(&world, &with_sketch(), world.get_id(n).unwrap());
         assert_eq!(follows("a"), BlendSource::Tear);
         assert_eq!(
             follows("b"),

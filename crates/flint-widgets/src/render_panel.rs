@@ -951,6 +951,11 @@ mod tests {
     /// #356: F4 offers the scene's looks and a pick reaches the host.
     #[test]
     fn the_look_picker_lists_looks_and_raises_a_flag() {
+        // Pencil's looks, the pencil package's since #1980, handed to the
+        // look search as every host that lists the package hands them
+        for (name, text) in flint_pencil::LOOKS {
+            flint_render::look::add_package_look(name, text);
+        }
         let mut panel = RenderDebugPanel::new(true);
         let looks = flint_render::look::list("nowhere/a.scene.toml");
         panel.set_looks(&looks, Some("graphite"));

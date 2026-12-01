@@ -207,6 +207,7 @@ impl Template {
                 "display-bloom = false  # the display bloom style, a glow across glyph cells: delete to get it back\n",
                 "reality = false        # the reality styles (matrix, blood, drunk, tron, underwater): delete to get them back\n",
                 "watercolor = false     # the watercolor style, its watercolor_style component and its look: delete to get them back\n",
+                "pencil = false         # the pencil style, its pencil_style component and its five looks: delete to get them back\n",
                 "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
             ),
             _ => "",
@@ -742,12 +743,12 @@ mod tests {
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
     /// first-person, rig, particles, terrain, grass (#1742), panels, ocean,
     /// invert (#1915, the first style package), palette-style, contour,
-    /// kuwahara, display-bloom, reality and watercolor (#1916), each a standard package of the engine's manifests, and lists sprite
+    /// kuwahara, display-bloom, reality, watercolor and pencil (#1916), each a standard package of the engine's manifests, and lists sprite
     /// (#1665); walk and blank list nothing, so every standard package is
     /// in. CI's `kernel 2d` job builds and plays the 2d project with the
     /// rest of the tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_fifteen_standard_packages() {
+    fn the_2d_template_leaves_out_sixteen_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -777,6 +778,7 @@ mod tests {
                 "palette-style",
                 "panels",
                 "particles",
+                "pencil",
                 "physics",
                 "reality",
                 "rig",
@@ -784,7 +786,7 @@ mod tests {
                 "watercolor"
             ]
         );
-        assert_eq!(two_d.len(), 16, "{two_d:?}");
+        assert_eq!(two_d.len(), 17, "{two_d:?}");
         assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
@@ -916,8 +918,24 @@ mod tests {
             .map(str::to_owned)
             .collect();
         let count = [
-            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
         ][off.len()];
         assert!(
             file("AGENTS.md").contains(&format!("{count} `= false` lines")),

@@ -75,8 +75,8 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 packages = [
     "ai", "animation", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
-    "panels", "particles", "physics", "procgen", "reality", "rhythm", "rig", "sprite",
-    "terrain", "vehicle", "watercolor",
+    "panels", "particles", "pencil", "physics", "procgen", "reality", "rhythm", "rig",
+    "sprite", "terrain", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -98,6 +98,7 @@ ocean = ["flint-player/ocean"]
 palette-style = ["flint-player/palette-style"]
 panels = ["flint-player/panels"]
 particles = ["flint-player/particles", "dep:flint-particles", "flint-particles?/cli"]
+pencil = ["flint-player/pencil"]
 physics = ["flint-player/physics"]
 procgen = ["flint-player/procgen", "dep:flint-procgen-cli", "flint-procgen-cli?/cli"]
 reality = ["flint-player/reality"]
