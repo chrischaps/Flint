@@ -1166,6 +1166,24 @@ pub fn writes_field<'v>(entry: &str, component: impl Fn(&str) -> Option<&'v toml
         .is_some_and(|t| t.keys().any(|k| field_names(entry, &format!("{name}.{k}"))))
 }
 
+/// The style whose table a `[provides] fields` entry names (#2016):
+/// `ascii` of `post_process.styles.ascii`, the table of a style a package
+/// brings under the kernel's `[post_process.styles]`. A `style_mask`
+/// names that style by the same name (`style = "ascii"`), so the entry is
+/// how a host that lacks the package finds a mask that uses it. `None` for
+/// any other entry, a family (`post_process.styles.*`) among them.
+pub fn style_of_field(entry: &str) -> Option<&str> {
+    entry
+        .strip_prefix("post_process.styles.")
+        .filter(|style| is_style_name(style))
+}
+
+/// A style's name as a `post_process.styles.<name>` key gives it: one part,
+/// letters, digits and `_`.
+fn is_style_name(style: &str) -> bool {
+    !style.is_empty() && style.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Whether a scene's top-level tables (`tables`, as written) write what a
 /// `[provides] fields` entry on a scene table names (#1915): the invert
 /// package's `post_process.styles.invert`, the table of a style it brings

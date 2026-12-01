@@ -242,6 +242,22 @@ fn a_scene_tables_field_is_followed_through_its_nested_tables() {
     ));
 }
 
+/// #2016: an entry naming a style's table gives that style's name, the one
+/// a `style_mask` writes; a family, a deeper key or another table none.
+#[test]
+fn a_style_tables_entry_names_its_style() {
+    assert_eq!(style_of_field("post_process.styles.ascii"), Some("ascii"));
+    assert_eq!(
+        style_of_field("post_process.styles.display_bloom"),
+        Some("display_bloom")
+    );
+    assert_eq!(style_of_field("post_process.styles.*"), None);
+    assert_eq!(style_of_field("post_process.styles.ascii.scale"), None);
+    assert_eq!(style_of_field("post_process.styles."), None);
+    assert_eq!(style_of_field("post_process.bloom"), None);
+    assert_eq!(style_of_field("terrain.grass.*"), None);
+}
+
 /// #1581: a `[provides] fields` entry is a component and one field.
 #[test]
 fn a_field_entry_is_a_component_and_one_of_its_fields() {
