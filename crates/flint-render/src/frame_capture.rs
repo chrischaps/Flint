@@ -312,6 +312,12 @@ pub struct FrameInfo {
     /// out as it drew, so its GPU time holds those copies, and a hitch
     /// detector (#1076) should pass over it.
     pub capturing: bool,
+    /// The pass knobs the frame drew with (#1317, #1412), in
+    /// `PassKnobs::describe`'s words (`skipping Style edges; repeating
+    /// Scene x8`): the frame did less or more work than the game's. Left
+    /// out when none were set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_knobs: Option<String>,
 }
 
 /// The engine a capture was drawn with.

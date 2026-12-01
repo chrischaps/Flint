@@ -291,6 +291,16 @@ pub(crate) struct Row {
     pub(crate) tone: Tone,
 }
 
+/// The line above F2's numbers while pass knobs are on (#1412), in the
+/// alert colour: the times under it are a knobbed frame's, not the game's.
+/// `None` without knobs, so a plain run's overlay is as it was.
+pub(crate) fn pass_knobs_row(knobs: Option<&str>) -> Option<Row> {
+    knobs.map(|k| Row {
+        text: format!("Pass knobs: {k}"),
+        tone: Tone::Alert,
+    })
+}
+
 /// How long the last frame that created GPU objects stays named under
 /// `Alloc/frame`, seconds of game time.
 pub(crate) const LAST_ALLOC_SECS: f64 = 10.0;
@@ -438,6 +448,16 @@ mod gpu_alloc_tests {
             !later[1].text.contains("last"),
             "forgotten after {LAST_ALLOC_SECS} s"
         );
+    }
+
+    /// #1412: knobs on, a line in the alert colour above the GPU rows;
+    /// off, none.
+    #[test]
+    fn the_gpu_section_says_when_pass_knobs_are_on() {
+        let row = pass_knobs_row(Some("repeating Scene x8")).expect("a row");
+        assert_eq!(row.text, "Pass knobs: repeating Scene x8");
+        assert_eq!(row.tone, Tone::Alert);
+        assert_eq!(pass_knobs_row(None), None);
     }
 }
 

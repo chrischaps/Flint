@@ -498,6 +498,10 @@ pub(crate) struct PerfContext {
     /// unpaced page's rAF intervals (#1318). It tells a frame the display
     /// holds from one the GPU holds.
     pub refresh_ms: Option<f32>,
+    /// The pass knobs the frames drew with (#1317), in `PassKnobs::describe`'s
+    /// words: with them a frame does less or more work than the game's, so
+    /// the line and the readout say so (#1412). `None` for none.
+    pub pass_knobs: Option<String>,
 }
 
 /// The mean frame's calls into WebGPU, counted by the page (`?perf`
@@ -847,6 +851,10 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
         out.push('\n');
     };
     let f = &s.frames;
+    // First, above the numbers it changes (#1412)
+    if let Some(knobs) = &c.pass_knobs {
+        line(format!("knobs  {knobs}: not the game's frame"));
+    }
     line(format!(
         "frame  {:5.1} p50  {:5.1} p90  {:5.1} p99  {:5.1} max ms",
         f.p50, f.p90, f.p99, f.max
@@ -1030,6 +1038,12 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
     out
 }
 
+/// The copied line's part for the pass knobs (#1412), which
+/// `tools/web-perf/perfline.mjs` reads back as `knobs`.
+pub(crate) fn knobs_part(knobs: &str) -> String {
+    format!("knobs: {knobs}")
+}
+
 /// The copyable line: one row of plain text a visitor can paste into an
 /// issue, every number the readout has.
 pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
@@ -1080,6 +1094,11 @@ pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
     if let Some(h) = &c.hitches {
         let at = parts.len() - 1;
         parts.insert(at, h.part());
+    }
+    // Before the frame times, which the knobs make the knobs' (#1412): a
+    // line from `?repeat_pass=Scene:8` must not read as a slow scene
+    if let Some(knobs) = &c.pass_knobs {
+        parts.insert(4, knobs_part(knobs));
     }
     if let Some(mode) = c.present {
         parts.push(format!("present {}", present_name(mode)));
@@ -1283,6 +1302,7 @@ impl super::PlayerApp {
                     .clock
                     .vsync_period()
                     .map(|secs| (secs * 1000.0) as f32),
+                pass_knobs: self.pass_knob_words(),
             },
         ))
     }
@@ -1546,6 +1566,7 @@ mod tests {
                 worst: Some((84.2, "script whale.rhai:on_update 80.1 ms".into())),
             }),
             refresh_ms: Some(1000.0 / 60.0),
+            pass_knobs: None,
             gpu_calls: Some(GpuCallsPerFrame {
                 buffers: 0.0,
                 bind_groups: 0.5,
@@ -1791,6 +1812,31 @@ mod tests {
         }
         // A phase that never ran isn't listed.
         assert!(!line.contains("physics"), "{line}");
+        // No knobs, no knobs part (#1412)
+        assert!(!line.contains("knobs"), "{line}");
+        assert!(!readout(&s, &c).contains("knobs"));
+    }
+
+    /// #1412: a run with pass knobs says so in the copied line, before the
+    /// frame times they change, and first in the readout.
+    #[test]
+    fn a_knobbed_run_names_its_knobs_in_the_line_and_the_readout() {
+        let (s, mut c) = sample();
+        c.pass_knobs = Some("skipping Style edges; repeating Scene x8".into());
+        let line = summary_line(&s, &c);
+        assert!(
+            line.contains(
+                " | scene 1920x1080 scale 0.75 | knobs: skipping Style edges; repeating Scene x8 | frame p50 "
+            ),
+            "{line}"
+        );
+        let text = readout(&s, &c);
+        assert!(
+            text.starts_with(
+                "knobs  skipping Style edges; repeating Scene x8: not the game's frame\nframe "
+            ),
+            "{text}"
+        );
     }
 
     #[test]

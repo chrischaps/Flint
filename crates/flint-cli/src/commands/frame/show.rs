@@ -132,6 +132,7 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "present_mode": f.present_mode,
             "debug_mode": f.debug_mode,
             "capturing": f.capturing,
+            "pass_knobs": f.pass_knobs,
         },
         "time": {
             "gpu_frame_ms": f.gpu_frame_ms,
@@ -315,6 +316,14 @@ fn summary_text(shown: &str, s: &Value) -> String {
         let _ = write!(frame, ", debug {}", f["debug_mode"].as_str().unwrap_or(""));
     }
     line(&mut out, "Frame", frame);
+    // The frame did less or more work than the game's (#1412)
+    if let Some(knobs) = f["pass_knobs"].as_str() {
+        line(
+            &mut out,
+            "Knobs",
+            format!("{knobs}: not the game's frame (--skip-pass / --repeat-pass)"),
+        );
+    }
     if let Some(c) = camera_words(&s["camera"]) {
         line(&mut out, "Camera", c);
     }

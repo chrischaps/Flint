@@ -292,6 +292,50 @@ fn diff_names_what_moved_and_marks_what_the_spread_explains() {
     assert_eq!(same["scopes"].as_array().unwrap().len(), 0, "{same}");
 }
 
+/// #1412: a trace from a run with pass knobs says so under its first line
+/// and in the JSON, and a diff against a plain run notes that the knobs
+/// differ; the plain trace says nothing of knobs.
+#[test]
+fn a_knobbed_trace_names_its_knobs_and_a_diff_notes_them() {
+    let text_of = std::fs::read_to_string(calm()).unwrap();
+    let knobbed_text = text_of.replacen(
+        r#""reason":"exit","#,
+        r#""reason":"exit","pass_knobs":"repeating Scene x8","#,
+        1,
+    );
+    assert_ne!(knobbed_text, text_of, "the fixture's header moved");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("profile_cli_knobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let knobbed = dir.join("knobbed.trace.json");
+    std::fs::write(&knobbed, knobbed_text).unwrap();
+    let knobbed = knobbed.display().to_string();
+
+    let top = text(&["profile", "top", &knobbed]);
+    assert!(
+        top.contains(
+            "  pass knobs: repeating Scene x8: these frames did more or less work than the game's"
+        ),
+        "{top}"
+    );
+    let doc = json(&["profile", "top", &knobbed]);
+    assert_eq!(
+        doc["trace"]["pass_knobs"], "repeating Scene x8",
+        "{}",
+        doc["trace"]
+    );
+
+    let plain = text(&["profile", "top", &calm()]);
+    assert!(!plain.contains("pass knobs"), "{plain}");
+
+    let diff = text(&["profile", "diff", &calm(), &knobbed]);
+    assert!(
+        diff.contains("note: the pass knobs differ: none against repeating Scene x8"),
+        "{diff}"
+    );
+    let same = text(&["profile", "diff", &calm(), &calm()]);
+    assert!(!same.contains("pass knobs"), "{same}");
+}
+
 #[test]
 fn bad_input_is_refused_with_what_was_wanted() {
     let refused = |args: &[&str], says: &str| {
