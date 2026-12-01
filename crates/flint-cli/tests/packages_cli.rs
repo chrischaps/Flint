@@ -575,6 +575,77 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
     }
 }
 
+/// #1537: `flint build --web --dry-run` in a project that leaves procgen out
+/// (Float's and Kandinski's list) prints one trunk command in the site's
+/// profile with only the listed packages' player features, names what the
+/// player lacks, lands in a folder of its own, and builds nothing; with no
+/// list it is every package in `web-player`.
+#[test]
+fn build_web_dry_run_builds_the_web_player_from_the_list() {
+    let game = game("build_web");
+    set_packages(&game, "procgen = false\n");
+    let o = flint(&game, &["build", "--web", "--dry-run"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let text = stdout(&o);
+    let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("trunk ")).collect();
+    assert_eq!(commands.len(), 1, "{text}");
+    let line = commands[0];
+    assert!(
+        line.starts_with(
+            "trunk build --release --cargo-profile web-release --no-default-features --features "
+        ),
+        "{line}"
+    );
+    let features = line
+        .split(" --features ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap();
+    let features: Vec<&str> = features.split(',').collect();
+    for out in ["procgen", "living", "music", "rhythm"] {
+        assert!(!features.contains(&out), "{out}: {line}");
+    }
+    for kept in ["physics", "debug-hud", "frame-history", "sound"] {
+        assert!(features.contains(&kept), "{kept}: {line}");
+    }
+    assert!(
+        text.contains("left out  procgen, ai, living, music, rhythm, vehicle"),
+        "{text}"
+    );
+    assert!(text.contains("--dry-run built nothing"), "{text}");
+    assert!(!text.contains("cargo build"), "no desktop build: {text}");
+
+    let doc = json(&flint(&game, &["build", "--web", "--dry-run", "--json"]));
+    assert_eq!(doc["web"], true);
+    assert_eq!(doc["dry_run"], true);
+    assert_eq!(doc["commands"][0], line);
+    assert_eq!(doc["every_package"], false);
+    let lacks: Vec<&str> = doc["lacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        lacks,
+        ["procgen", "living", "music", "rhythm", "vehicle"],
+        "ai has no part in the player, so the player never lacks it"
+    );
+    let dist = doc["dist"].as_str().unwrap();
+    assert!(dist.contains("/web-player-"), "{dist}");
+
+    // The same list twice is the same folder; no list is the plain one
+    let again = json(&flint(&game, &["build", "--web", "--dry-run", "--json"]));
+    assert_eq!(again["dist"], doc["dist"]);
+    remove_packages(&game);
+    let every = json(&flint(&game, &["build", "--web", "--dry-run", "--json"]));
+    assert_eq!(every["every_package"], true, "{every}");
+    assert!(
+        every["dist"].as_str().unwrap().ends_with("/web-player"),
+        "{every}"
+    );
+}
+
 /// #1552's done-when: a project that lists only `procgen` (its standard
 /// package set false) is planned a player whose launcher holds only that
 /// package, after the kernel, and the plan says so in its text and JSON.

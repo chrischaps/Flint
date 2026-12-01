@@ -692,6 +692,10 @@ pub struct Packed {
     /// How many diagnostics `[project.diagnostics] allow` left out of the
     /// check, counted as `flint check` counts them (#1060).
     pub allowed: usize,
+    /// The packages the project's `[packages]` lets in, by name; `None` with
+    /// no list, which is every package. `flint export web` builds the web
+    /// player from it (#1537).
+    pub packages: Option<BTreeSet<String>>,
 }
 
 pub fn run(args: BundleArgs) -> Result<()> {
@@ -1415,6 +1419,7 @@ fn write(gathered: Gathered, list: bool, dry_run: bool) -> Result<Packed> {
             .collect(),
         out_dir: out_dir.clone(),
         allowed: report.allowed,
+        packages: packages.map(|u| u.on),
     };
     if dry_run {
         crate::output::say!("(dry run: nothing written)");
