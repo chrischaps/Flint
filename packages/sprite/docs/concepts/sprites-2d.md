@@ -223,10 +223,6 @@ The `animated_sprite` archetype bundles `transform`, `sprite` (mode = `sprite2d`
 
 A sprite's animator is the one every clip uses (see [Animation](animation.md)): `clip`, `playing`, `speed` (`-10..10`, negative plays backwards), `loop`, `autoplay` and `sequence` all work on it. A `blend_target` (or a sequence's `blend` step) is a cut on a sprite: frames don't crossfade.
 
-### `sprite_animator` is `animator` now
-
-Before #1620 a sprite played through its own `sprite_animator` component, with rules of its own. Its three fields are retired for one release: a scene that still writes them keeps animating (the animator reads an entity's `sprite_animator` when it has no `animator`), and `flint check` and the load say, for each field, ``sprite_animator` has no field `clip` any more``, with what to write instead. Rename the table: `[entities.player.sprite_animator]` becomes `[entities.player.animator]`, with the same keys.
-
 ### How Playback Works
 
 The flipbook is a clip kind on the animation package's clock, at the end of the frame's animation (after property clips, sequences and skeletal clips):

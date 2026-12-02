@@ -223,17 +223,9 @@ impl ClipKind for FlipbookKind {
         sheets.into_iter().map(str::to_string).collect()
     }
 
-    /// Every sprite with an animator (or, for one release, the retired
-    /// `sprite_animator`, which `Animator::of` reads as one) whose clip is a
-    /// flipbook.
+    /// Every sprite with an animator whose clip is a flipbook.
     fn sync_from_world(&mut self, world: &FlintWorld) {
-        let entities: BTreeSet<EntityId> = world
-            .entities_with_component(comp::ANIMATOR)
-            .iter()
-            .chain(world.entities_with_component(comp::SPRITE_ANIMATOR))
-            .copied()
-            .collect();
-        for entity in entities {
+        for &entity in world.entities_with_component(comp::ANIMATOR) {
             if !world
                 .get_components(entity)
                 .is_some_and(|c| c.has(comp::SPRITE))

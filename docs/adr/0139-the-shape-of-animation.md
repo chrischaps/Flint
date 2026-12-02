@@ -324,7 +324,7 @@ The migration, for #1620:
   reads an entity's `sprite_animator` when it has no `animator`, so old
   scenes keep animating while they warn. #1620 checks that a retired
   field's value survives the load for the alias to find. A follow-up
-  removes the schema and the alias after the release.
+  removes the schema and the alias after the release (done in #1670).
 - **The sprite clip functions keep their names** and move to `flipbook`'s
   script module, as the 2D names for the same calls. `play_sprite` is
   `play_clip`, `stop_sprite` is `stop_clip`, `set_sprite_speed` is
