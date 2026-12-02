@@ -39,7 +39,7 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-54-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+55-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
@@ -63,7 +63,7 @@ flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-particles Emitters, effects
   ├── flint-animation Clips, sequences, tween
   ├── flint-flipbook Sprite-sheet clips
-  ├── flint-rig      Skeletons, clips, IK, skins, previewer
+  ├── flint-rig, flint-rig-2d Skeletons, IK, skins, 2D rigs
   ├── flint-audio    Kira spatial audio
   ├── flint-audio-worklet Kira in a worklet
   ├── flint-terrain  Heightmap ground, its editor

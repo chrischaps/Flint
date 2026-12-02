@@ -1,3 +1,3 @@
 # launch/
 
-`flint build` writes a game's launcher here, `launch/<game id>/`, when a package the game lists has Rust of its own (#1562, ADR 0137 decision 6). It is a member of this workspace, so the engine's crates it builds on stay compiled, and it is gitignored. This file keeps the folder there: a `members` glob whose folder is missing fails every cargo command.
+`flint build` writes a game's launcher here, `launch/<game id>/`, when a package the game lists has Rust of its own (#1562, ADR 0137 decision 6). It is a member of this workspace while cargo runs, so the engine's crates it builds on stay compiled, and it is gitignored. After the build it is parked in the target folder (`target/flint-launch/<game id>/`) and moved back by the next build with its files' times, so this folder is empty between builds and the engine's `Cargo.lock` never names it (#1608). This file keeps the folder there: a `members` glob whose folder is missing fails every cargo command.

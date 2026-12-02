@@ -872,7 +872,9 @@ impl ParticleSync {
         id: EntityId,
         inst: &mut EffectInstance,
     ) {
-        if let Some(m) = world.get_world_matrix(id) {
+        // From where the frame draws it: an emitter on a body physics moves
+        // goes with the body as drawn between steps (#1683)
+        if let Some(m) = world.drawn_matrix(id) {
             match hold.matrix(world, id, m) {
                 Some(held) => {
                     let (pos, basis, scale) = decompose(&held);

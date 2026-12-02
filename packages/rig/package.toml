@@ -39,7 +39,9 @@ cli = "flint-rig"
 
 [provides]
 crates = ["flint-rig"]
-components = ["skeleton", "ik_two_bone", "bone_probe"]
+# `bone` (#1625): a joint of a skeleton of entities, the rig a cutout
+# character is (bones.rs); rig-2d plays its clips
+components = ["skeleton", "ik_two_bone", "bone_probe", "bone"]
 # `flint edit` on a `.glb` / `.gltf` opens its previewer, the hidden alias
 # below
 commands = ["preview"]

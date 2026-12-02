@@ -42,6 +42,10 @@ crates = ["flint-terrain"]
 components = ["terrain"]
 archetypes = ["terrain"]
 script_modules = ["terrain"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "terrain_height", "terrain_live_fields", "terrain_normal", "terrain_slope", "terrain_surface"
+]
 commands = ["terrain-edit"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a

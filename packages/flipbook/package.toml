@@ -37,6 +37,11 @@ crates = ["flint-flipbook"]
 components = ["sprite_animator"]
 archetypes = ["animated_sprite"]
 script_modules = ["flipbook"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "is_sprite_playing", "play_sprite", "set_sprite_speed", "sprite_is_playing", "sprite_play",
+    "sprite_set_speed", "sprite_stop", "stop_sprite"
+]
 
 # What a player built without it still knows (ADR 0137 decision 8).
 [without]

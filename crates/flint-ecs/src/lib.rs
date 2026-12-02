@@ -7,6 +7,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))] // unit tests read their files off the disk and assert on TOML as written; the lib build still holds the rules (#761)
 
 mod component;
+mod drawn;
 mod entity;
 pub mod motion_hold;
 mod view;

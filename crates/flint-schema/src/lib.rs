@@ -10,6 +10,7 @@ pub mod lint;
 pub mod panel;
 pub mod post_effects;
 mod registry;
+pub mod scene_rules;
 mod validation;
 
 pub use archetype::{ArchetypeSchema, ArchetypeVisual};

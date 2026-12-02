@@ -524,6 +524,27 @@ control row (`scripts/perf-compare.py`), as #1549's risk table asks.
   listed they refuse with `unbuilt-package` (`packages::unbuilt`: a game
   package with a player part the run's registry lacks). A game's own binary
   (#1532) still links only the engine's packages.
+- A game package's `[rust.devices]` and `[with.<other>]` (#1633) are read
+  by the launcher, not `package-sync.py`: its crate is the generated crate's
+  own dependency, so they go on that line, plain, where an engine package's
+  are weak lines in the launchers' features. A device line is on when
+  flint-player's or flint-cli's options for the build have the device (the
+  two bins are one cargo run, so either has it for both), a `[with]` line
+  when the build includes `<other>` (a standard package unless `= false`; a
+  feature package only listed). A crate of the package only such a line
+  names joins the dependencies while it is on. A device no launcher has as
+  an option, or a line that isn't `crate/feature` of the package's own
+  crates, is refused naming the file. `flint build --dry-run` lists each
+  crate's features (text under `launcher`, JSON `launcher.crates`).
+- **Between builds the launcher is parked** (#1608): left in `launch/`, it
+  joined the lock of every cargo command in the engine, which in a dev
+  checkout a game's `--engine path` names is `git status` noise, and
+  `flint-arch-analyzer --check-book` counted it. `flint build` moves it to
+  `<engine target>/flint-launch/<id>/` after the build and back before the
+  next, by rename, so its files keep their times and cargo finds it
+  `Fresh`: the engine is left as the build found it. `flint package list`
+  and `used` read the game's packages too, and `flint export web` refuses a
+  game package with a player part, which no web player holds.
 
 ## As built: the CLI launcher (#1553)
 

@@ -1,0 +1,128 @@
+# One ribbon bent the two ways (#1625): on the left cut into three sprites,
+# each hung from its bone, and on the right one `sprite_mesh` skinned to
+# three bones posed the same, turned 40 degrees at each joint. The cutout
+# cracks open at each joint; the mesh bends through it, its stripes fanning
+# smoothly across the blend.
+
+[scene]
+name = "Bend"
+version = "1.0"
+description = "A cutout ribbon and a mesh-deform ribbon on the same bones"
+
+[camera]
+projection = "orthographic"
+ortho_height = 1.6
+position = [0.0, 0.0, 50.0]
+target = [0.0, 0.0, 0.0]
+
+[entities.backdrop]
+archetype = "sprite"
+[entities.backdrop.transform]
+position = [0.0, 0.0, 0.0]
+[entities.backdrop.sprite]
+mode = "sprite2d"
+width = 8.0
+height = 4.0
+anchor_y = 0.5
+layer = 0
+tint = [0.012, 0.012, 0.03, 1.0]
+
+# --- the cutout: three sprites, a third of the ribbon each ---
+
+[entities.cut_1]
+[entities.cut_1.transform]
+position = [-2.5, -0.8, 0.0]
+
+[entities.cut_1_art]
+archetype = "sprite"
+parent = "cut_1"
+[entities.cut_1_art.transform]
+position = [0.4, 0.0, 0.0]
+[entities.cut_1_art.sprite]
+mode = "sprite2d"
+texture = "ribbon.png"
+source_rect = [0, 0, 32, 32]
+width = 0.8
+height = 0.4
+anchor_y = 0.5
+layer = 1
+
+[entities.cut_2]
+parent = "cut_1"
+[entities.cut_2.transform]
+position = [0.8, 0.0, 0.0]
+rotation = [0.0, 0.0, 40.0]
+
+[entities.cut_2_art]
+archetype = "sprite"
+parent = "cut_2"
+[entities.cut_2_art.transform]
+position = [0.4, 0.0, 0.0]
+[entities.cut_2_art.sprite]
+mode = "sprite2d"
+texture = "ribbon.png"
+source_rect = [32, 0, 32, 32]
+width = 0.8
+height = 0.4
+anchor_y = 0.5
+layer = 1
+
+[entities.cut_3]
+parent = "cut_2"
+[entities.cut_3.transform]
+position = [0.8, 0.0, 0.0]
+rotation = [0.0, 0.0, 40.0]
+
+[entities.cut_3_art]
+archetype = "sprite"
+parent = "cut_3"
+[entities.cut_3_art.transform]
+position = [0.4, 0.0, 0.0]
+[entities.cut_3_art.sprite]
+mode = "sprite2d"
+texture = "ribbon.png"
+source_rect = [64, 0, 32, 32]
+width = 0.8
+height = 0.4
+anchor_y = 0.5
+layer = 1
+
+# --- the mesh: one ribbon, skinned to three bones posed the same ---
+
+[entities.ribbon_root]
+[entities.ribbon_root.transform]
+position = [0.4, -0.8, 0.0]
+
+[entities.bend_1]
+parent = "ribbon_root"
+[entities.bend_1.transform]
+position = [0.0, 0.0, 0.0]
+
+[entities.bend_2]
+parent = "bend_1"
+[entities.bend_2.transform]
+position = [0.8, 0.0, 0.0]
+rotation = [0.0, 0.0, 40.0]
+
+[entities.bend_3]
+parent = "bend_2"
+[entities.bend_3.transform]
+position = [0.8, 0.0, 0.0]
+rotation = [0.0, 0.0, 40.0]
+
+[entities.ribbon]
+parent = "ribbon_root"
+[entities.ribbon.transform]
+position = [0.0, 0.0, 0.0]
+[entities.ribbon.sprite_mesh]
+texture = "ribbon.png"
+width = 2.4
+height = 0.4
+anchor_x = 0.0
+anchor_y = 0.5
+columns = 36
+rows = 2
+bones = ["bend_1", "bend_2", "bend_3"]
+joints = [0.0, 0.33333, 0.66667]
+blend = 0.2
+layer = 1

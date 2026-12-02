@@ -4,9 +4,19 @@
 //! engine's workspace (the `launch/*` members glob, gitignored) whose bins
 //! are the game's `flint-player` and `flint`: the stock list of the build's
 //! features, then each game package's `player::PACKAGE` and
-//! `cli::extensions()`. Cargo runs in the engine, so its crates stay
+//! `cli::extensions()`, each crate's line turning on its parts and the
+//! package's device and `[with]` features this build has (#1633). Cargo
+//! runs in the engine, so its crates stay
 //! compiled and its `.cargo/config.toml` applies (the 8 MB stack), and
 //! `Cargo.lock` is put back byte for byte after, so a subtree stays clean.
+//!
+//! Only while cargo runs (#1608): after the build the launcher is parked in
+//! the engine's target folder (`<target>/flint-launch/<id>/`, outside the
+//! workspace) and moved back by the next, its files' times kept, so cargo
+//! finds it compiled. The engine is left as the build found it: a launcher
+//! left in `launch/` would join the lock of every cargo command run there,
+//! which in a dev checkout a game's `--engine path` names is `git status`
+//! noise, and `flint-arch-analyzer --check-book` would count it.
 
 use super::*;
 use flint_core::package::Package;
@@ -20,8 +30,24 @@ pub(super) struct Launch {
     pub krate: String,
     /// The game packages it builds in, by name.
     pub packages: Vec<String>,
+    /// Each of their crates it depends on, with the features its line
+    /// turns on (#1633).
+    pub crates: Vec<Crate>,
     /// Each file, by its name in `dir`, and its text.
     pub files: Vec<(&'static str, String)>,
+}
+
+/// A game package's crate in the launcher's `[dependencies]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Crate {
+    /// The package it is of.
+    pub package: String,
+    pub name: String,
+    /// What its line turns on: its parts (`player`, `cli`), then the
+    /// features its package's `[rust.devices]` names for a device this
+    /// build has, then those of each `[with.<other>]` whose other package
+    /// the build lists.
+    pub features: Vec<String>,
 }
 
 /// The id a launcher is named by: the project's `[project] id`, else its
@@ -48,13 +74,16 @@ fn slashed(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// The launcher for `own`, the game packages with Rust the build lists.
+/// The launcher for `own`, the game packages with Rust the build lists;
+/// `listed` says whether a package is in the build (a `[with]` part's
+/// other package).
 pub(super) fn plan(
     project: &Project,
     engine: &Path,
     own: &[&Package],
     player: &Features,
     cli: &Features,
+    listed: &dyn Fn(&str) -> bool,
 ) -> Result<Launch> {
     let id = id_of(project);
     let krate = format!("flint-launch-{id}");
@@ -69,11 +98,11 @@ pub(super) fn plan(
         quoted(player),
         quoted(cli)
     );
-    let (mut players, mut commands) = (String::new(), String::new());
+    let (mut players, mut commands) = (Vec::new(), String::new());
+    let mut crate_lines = Vec::new();
     for p in own {
-        let crates: BTreeSet<&String> = p.player.iter().chain(&p.cli).collect();
-        for name in crates {
-            let dir = normal(&p.dir().join("crates").join(name));
+        for (name, features) in crate_features(p, player, cli, listed)? {
+            let dir = normal(&p.dir().join("crates").join(&name));
             if !dir.join("Cargo.toml").is_file() {
                 bail!(
                     "{}'s [rust] names `{name}`, and {} has no Cargo.toml: a package's crate \
@@ -82,22 +111,19 @@ pub(super) fn plan(
                     project::shown(&dir)
                 );
             }
-            let parts: Vec<&str> = [("player", &p.player), ("cli", &p.cli)]
-                .into_iter()
-                .filter(|(_, c)| c.as_ref() == Some(name))
-                .map(|(part, _)| part)
-                .collect();
             deps.push_str(&format!(
-                "{name} = {{ path = \"{}\", features = {parts:?} }}\n",
+                "{name} = {{ path = \"{}\", features = {features:?} }}\n",
                 slashed(&dir)
             ));
+            crate_lines.push(Crate {
+                package: p.name.clone(),
+                name,
+                features,
+            });
         }
         let lib = |c: &String| c.replace('-', "_");
         if let Some(c) = &p.player {
-            players.push_str(&format!(
-                "    packages.push(&::{}::player::PACKAGE);\n",
-                lib(c)
-            ));
+            players.push(format!("&::{}::player::PACKAGE", lib(c)));
         }
         if let Some(c) = &p.cli {
             commands.push_str(&format!(
@@ -110,9 +136,10 @@ pub(super) fn plan(
         "// Written by `flint build` for {id} (#1562); written again each build.\n\
          // The stock list of this build's features, then the game's own packages.\n"
     );
+    // The call a game's own binary makes too (#1607)
     let list = format!(
-        "    let mut packages = flint_player::packages::stock();\n{players}    \
-         flint_player::packages::launch(&packages);\n"
+        "    flint_player::packages::launch_with(&[{}]);\n",
+        players.join(", ")
     );
     let files = vec![
         (
@@ -148,13 +175,152 @@ pub(super) fn plan(
         dir: dir_for(project, engine),
         krate,
         packages: own.iter().map(|p| p.name.clone()).collect(),
+        crates: crate_lines,
         files,
     })
+}
+
+/// Each crate of `p` the launcher depends on, with what its line turns on
+/// (#1633). An engine package's devices and parts with others are weak
+/// lines in the launchers' features (`scripts/package-sync.py`); a game
+/// package's crate is the generated launcher's own dependency, so they go
+/// on its line, worked out here: a `[rust.devices]` line when the build
+/// has that device (flint-player's option or flint-cli's: the launcher's
+/// two bins are one cargo run, so a device either has is on for both), a
+/// `[with.<other>]` line when the build lists `<other>`. A crate of the
+/// package only such a line names joins the dependencies while it is on.
+fn crate_features(
+    p: &Package,
+    player: &Features,
+    cli: &Features,
+    listed: &dyn Fn(&str) -> bool,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let mut crates: Vec<(String, Vec<String>)> = Vec::new();
+    let mut turn_on = |krate: &str, feature: &str| {
+        let at = match crates.iter().position(|(c, _)| c == krate) {
+            Some(at) => at,
+            None => {
+                crates.push((krate.to_string(), Vec::new()));
+                crates.len() - 1
+            }
+        };
+        let features = &mut crates[at].1;
+        if !features.iter().any(|f| f == feature) {
+            features.push(feature.to_string());
+        }
+    };
+    for (part, krate) in [("player", &p.player), ("cli", &p.cli)] {
+        if let Some(krate) = krate {
+            turn_on(krate, part);
+        }
+    }
+    let shown = project::shown(&p.file);
+    let split = |entry: &str, table: &str| -> Result<(String, String)> {
+        match entry.split_once('/') {
+            Some((krate, feature))
+                if !feature.is_empty()
+                    && !feature.contains('/')
+                    && p.provides.crates.iter().any(|c| c == krate) =>
+            {
+                Ok((krate.to_string(), feature.to_string()))
+            }
+            _ => bail!(
+                "{shown}'s {table} names `{entry}`: write `crate/feature`, the crate one of \
+                 its [provides] crates"
+            ),
+        }
+    };
+    let options: BTreeSet<&String> = [player, cli]
+        .into_iter()
+        .flat_map(|f| f.options.iter().chain(&f.without))
+        .collect();
+    for (device, entries) in &p.devices {
+        if !options.contains(device) {
+            let names: Vec<&str> = options.iter().map(|o| o.as_str()).collect();
+            bail!(
+                "{shown}'s [rust.devices] names `{device}`, which is no build option of \
+                 {PLAYER} or {CLI}: they are {}",
+                names.join(", ")
+            );
+        }
+        let on = player.options.contains(device) || cli.options.contains(device);
+        for entry in entries {
+            let (krate, feature) = split(entry, &format!("[rust.devices] {device}"))?;
+            if on {
+                turn_on(&krate, &feature);
+            }
+        }
+    }
+    for (other, entries) in &p.with {
+        for entry in entries {
+            let (krate, feature) = split(entry, &format!("[with.{other}]"))?;
+            if listed(other) {
+                turn_on(&krate, &feature);
+            }
+        }
+    }
+    Ok(crates)
 }
 
 /// Where the game's launcher goes: `<engine>/launch/<id>`.
 pub(super) fn dir_for(project: &Project, engine: &Path) -> PathBuf {
     engine.join("launch").join(id_of(project))
+}
+
+/// Where the launcher for `project` waits between builds: the engine's
+/// target folder, which no `members` glob reaches and git ignores.
+pub(super) fn parked_in(target: &Path, project: &Project) -> PathBuf {
+    target.join("flint-launch").join(id_of(project))
+}
+
+/// Move the launcher at `dir` to `parked`, out of the workspace. A rename
+/// keeps each file's time; across volumes the files are copied with theirs.
+pub(super) fn park(dir: &Path, parked: &Path) -> Result<()> {
+    move_launcher(dir, parked).with_context(|| {
+        format!(
+            "parking the launcher {} out of the workspace",
+            project::shown(dir)
+        )
+    })
+}
+
+/// Move a launcher parked by [`park`] back to `dir`, unless one is there
+/// already (a build that stopped before parking): that one is newer.
+pub(super) fn unpark(parked: &Path, dir: &Path) -> Result<()> {
+    if !parked.is_dir() {
+        return Ok(());
+    }
+    if dir.exists() {
+        return std::fs::remove_dir_all(parked)
+            .with_context(|| format!("removing {}", project::shown(parked)));
+    }
+    move_launcher(parked, dir)
+        .with_context(|| format!("moving the launcher back to {}", project::shown(dir)))
+}
+
+/// `from`'s files to `to`, replacing it: a launcher's folder holds files only.
+fn move_launcher(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        std::fs::remove_dir_all(to)?;
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let file = entry?.path();
+        let into = to.join(file.file_name().unwrap_or_default());
+        std::fs::copy(&file, &into)?;
+        let modified = std::fs::metadata(&file)?.modified()?;
+        std::fs::File::options()
+            .write(true)
+            .open(&into)?
+            .set_modified(modified)?;
+    }
+    std::fs::remove_dir_all(from)
 }
 
 /// Take away the launcher an earlier build wrote at `dir`, once the game

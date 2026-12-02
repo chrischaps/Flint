@@ -8,7 +8,8 @@ use crate::blend::{
 use crate::skeletal_clip::{JointSample, SkeletalClip};
 use crate::skeleton::{JointPose, Skeleton};
 use flint_animation::animator::{self, Animator};
-use flint_animation::playback_state::{AnimLayer, ClipPlaybackState, LayerMode};
+use flint_animation::playback_state::{Advanced, AnimLayer, ClipPlaybackState, LayerMode};
+use flint_animation::ClipNews;
 use flint_core::components as comp;
 use flint_core::tween::{Easing, Tween};
 use flint_core::EntityId;
@@ -290,13 +291,22 @@ impl SkeletalSync {
     /// and layers are dials.
     pub fn sync_from_world(&mut self, world: &FlintWorld) {
         for entity_id in world.entities_with_components(&[comp::ANIMATOR, comp::SKELETON]) {
+            self.sync_entity(world, entity_id);
+        }
+    }
+
+    /// [`Self::sync_from_world`] for one entity, whatever components it has
+    /// beside its `animator` (#1625: a bone rig's root carries no
+    /// `skeleton`): followed when a skeleton is registered for it.
+    pub fn sync_entity(&mut self, world: &FlintWorld, entity_id: EntityId) {
+        {
             let view = world.view(entity_id, comp::ANIMATOR);
             if !view.exists() {
-                continue;
+                return;
             }
             // Must also have a skeleton registered for this entity
             if !self.skeletons.contains_key(&entity_id) {
-                continue;
+                return;
             }
             let animator = Animator::read(&view);
             let clips = &self.clips;
@@ -307,7 +317,7 @@ impl SkeletalSync {
                 state
             } else {
                 let Some(state) = animator.start(duration_of) else {
-                    continue;
+                    return;
                 };
                 // A resolved clip that is not playing holds its first frame
                 // forever. Both flags default to false, and TOML makes it
@@ -337,7 +347,12 @@ impl SkeletalSync {
 
     /// Advance all skeletal playbacks and compute bone matrices.
     /// Handles crossfade blending when `blend_target` is set.
-    pub fn advance_and_compute(&mut self, dt: f64) {
+    ///
+    /// A one-shot that reaches its end is told to `news` (#1685), unless a
+    /// crossfade away from it is under way: the script already chose what
+    /// plays next. A crossfade that settles and a loop that wraps say
+    /// nothing.
+    pub fn advance_and_compute(&mut self, dt: f64, news: &mut ClipNews) {
         // Sampling, crossfades, layers and the bone matrices, for every
         // skinned entity: one scope, the count its detail (#1096)
         flint_core::scope!("animation::sample_and_skin", self.states.len());
@@ -352,7 +367,11 @@ impl SkeletalSync {
                 continue;
             };
 
-            state.advance_time(clip.duration, dt);
+            if state.advance_time(clip.duration, dt) == Advanced::Finished
+                && state.blend_target.is_empty()
+            {
+                news.ended(entity_id, &clip.name);
+            }
 
             // Start from the rest pose every frame. Clips are sparse (an
             // exporter drops tracks that hold the rest value), so a joint
@@ -557,6 +576,9 @@ impl SkeletalSync {
                 apply_joint_offsets(skeleton, offsets);
             }
             skeleton.compute_bone_matrices();
+            // What a bone rig writes onto its bones (#1625): the pose with
+            // its layers, before they're un-applied
+            skeleton.posed.clone_from(&skeleton.local_poses);
 
             // Un-apply the layers from the persistent pose buffer (see
             // the accumulation note above).
@@ -755,6 +777,7 @@ mod tests {
             rest_poses: vec![JointPose::default()],
             bone_matrices: vec![IDENT],
             global_matrices: vec![IDENT],
+            posed: Vec::new(),
         }
     }
 
@@ -845,7 +868,7 @@ mod tests {
         // Run 1 second at 60 Hz — far past the 0.2 s crossfade.
         for _ in 0..60 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0);
+            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
 
@@ -911,7 +934,7 @@ mod tests {
 
         let step = |sync: &mut SkeletalSync, world: &mut FlintWorld, dt: f64| {
             sync.sync_from_world(world);
-            sync.advance_and_compute(dt);
+            sync.advance_and_compute(dt, &mut ClipNews::default());
             sync.write_back(world);
         };
 
@@ -969,7 +992,7 @@ mod tests {
         fade(&mut world, Easing::EaseIn);
         let step = |sync: &mut SkeletalSync, world: &mut FlintWorld| {
             sync.sync_from_world(world);
-            sync.advance_and_compute(0.25);
+            sync.advance_and_compute(0.25, &mut ClipNews::default());
             sync.write_back(world);
         };
         step(&mut sync, &mut world);
@@ -1021,7 +1044,7 @@ mod tests {
         sync.add_skeleton(eid, one_joint_skeleton());
         for _ in 0..2 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(0.25);
+            sync.advance_and_compute(0.25, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
         let x = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
@@ -1050,7 +1073,7 @@ mod tests {
         // Lands at one second, on the target clip
         for _ in 0..2 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(0.25);
+            sync.advance_and_compute(0.25, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
         assert_eq!(sync.states[&eid].clip_name, "there");
@@ -1072,7 +1095,7 @@ mod tests {
             .unwrap();
         sync.add_skeleton(eid, one_joint_skeleton());
         sync.sync_from_world(&world);
-        sync.advance_and_compute(0.9995);
+        sync.advance_and_compute(0.9995, &mut ClipNews::default());
         sync.write_back(&mut world);
         assert_eq!(Easing::EaseOut.apply_f32(0.9995), 1.0, "the premise");
         assert_eq!(sync.states[&eid].blend_target, "there", "still blending");
@@ -1105,7 +1128,7 @@ mod tests {
         sync.add_skeleton(eid, one_joint_skeleton());
         for _ in 0..30 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 30.0);
+            sync.advance_and_compute(1.0 / 30.0, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
         let moved = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
@@ -1125,7 +1148,7 @@ mod tests {
             .unwrap();
         for _ in 0..30 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 30.0);
+            sync.advance_and_compute(1.0 / 30.0, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
         let x = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
@@ -1147,7 +1170,7 @@ mod tests {
 
         for _ in 0..60 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0);
+            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
         let before = sync.states.get(&eid).unwrap().time;
@@ -1164,7 +1187,7 @@ mod tests {
             .unwrap();
         for _ in 0..12 {
             sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0);
+            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
             sync.write_back(&mut world);
         }
 
@@ -1214,6 +1237,7 @@ mod tests {
             rest_poses: vec![JointPose::default(); 2],
             bone_matrices: vec![IDENT; 2],
             global_matrices: vec![IDENT; 2],
+            posed: Vec::new(),
         }
     }
 
@@ -1250,7 +1274,7 @@ mod tests {
     fn step(sync: &mut SkeletalSync, world: &mut FlintWorld, frames: usize) {
         for _ in 0..frames {
             sync.sync_from_world(world);
-            sync.advance_and_compute(1.0 / 60.0);
+            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
             sync.write_back(world);
         }
     }

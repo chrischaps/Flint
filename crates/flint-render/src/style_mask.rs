@@ -882,14 +882,14 @@ pub(crate) fn request(
     if let Some(d) = descriptor.filter(|d| d.component.is_some() && !variant.off) {
         match variant.option(d, config, "grid") {
             "object" => {
-                let p = world.get_world_position(root).unwrap_or_default();
+                let p = world.drawn_position(root).unwrap_or_default();
                 variant.anchor = Some([p.x, p.y, p.z]);
             }
             // Strokes on the root's own surfaces (#544): its frame, which
             // the renderer swaps for the held one under a motion hold
             "local" => {
                 let matrix = world
-                    .get_world_matrix(root)
+                    .drawn_matrix(root)
                     .unwrap_or_else(|| flint_core::Transform::default().to_matrix());
                 variant.local = Some(LocalFrame { root, matrix });
             }

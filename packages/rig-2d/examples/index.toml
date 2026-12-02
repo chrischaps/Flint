@@ -1,0 +1,12 @@
+# The rig-2d package's examples (#1625): what `flint examples` lists and
+# `--check` holds to this folder (every scene here indexed, every entry a
+# scene that validates).
+#
+#   flint examples --dir packages/rig-2d/examples
+#   flint examples --dir packages/rig-2d/examples --check
+
+[[example]]
+scene = "fox/fox.scene.toml"
+topic = "animation"
+purpose = "A cutout fox trotting through a dusk meadow: its walk and run blended by an override layer's weight, a dust puff on each footstep the clip passes, and a mesh-deform tail that curls smoothly (#1625)"
+packages = ["rig-2d", "rig", "animation", "sprite"]

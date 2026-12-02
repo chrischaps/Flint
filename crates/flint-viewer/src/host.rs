@@ -64,8 +64,27 @@ impl Gpu {
         }
     }
 
-    /// A scene renderer for this target, the same for a window and a still.
+    /// A scene renderer for this target, the same for a window and a still,
+    /// with the render features of the run's packages (ADR 0141 section 11,
+    /// #1785): `config`'s own (an editor's package's, which it names), then
+    /// each of the run's it hasn't, as the player and `flint render` have
+    /// them. Every editor builds its renderer here, so none asks for them
+    /// and none goes without.
     pub fn scene_renderer(&self, config: RendererConfig) -> SceneRenderer {
+        self.scene_renderer_with(config, crate::app::run_points())
+    }
+
+    /// [`Gpu::scene_renderer`] with the features `points` carry.
+    pub(crate) fn scene_renderer_with(
+        &self,
+        mut config: RendererConfig,
+        points: &flint_package::cli::Points,
+    ) -> SceneRenderer {
+        config.features = flint_package::render::RenderFeatures::with_own(
+            points,
+            "edit",
+            std::mem::take(&mut config.features),
+        );
         SceneRenderer::new_headless(
             &self.device,
             &self.queue,

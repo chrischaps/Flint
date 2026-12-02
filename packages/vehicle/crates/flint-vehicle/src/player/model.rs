@@ -272,6 +272,10 @@ pub struct Vehicle {
     prev_velocity: Option<V3>,
     pub snapshot: Snapshot,
     pub wheel_seen: Vec<WheelSeen>,
+    /// What the step before the last saw of each wheel, which a frame
+    /// between steps poses the wheels from (#1683); empty before a vehicle's
+    /// second step
+    pub wheel_was: Vec<WheelSeen>,
     /// A `vehicle_place` since the last step: the body was put there at
     /// rest by physics (#1650), and the next step starts the controller
     /// afresh (no acceleration from the jump, the wheels straight).
@@ -310,6 +314,7 @@ impl Vehicle {
                 ..Snapshot::default()
             },
             wheel_seen: vec![WheelSeen::default(); n],
+            wheel_was: Vec::new(),
             placed: false,
             steps: 0,
         }
@@ -377,7 +382,9 @@ impl Vehicle {
         self.steps += 1;
 
         // The mass, its centre and the box's inertia (`rigidbody` has none
-        // of them), set again when the tuning moves
+        // of them), set again when the tuning moves. They are the body's
+        // whole mass: physics' colliders carry none (#1762, #1654; test
+        // `vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box`)
         let mass_key = (tuning.mass, tuning.center_of_mass, chassis_size);
         if self.mass_set != Some(mass_key) {
             let body = &mut physics.bodies_mut()[handle];
@@ -514,7 +521,13 @@ impl Vehicle {
             controller.update_vehicle(dt, sets.bodies, sets.colliders, sets.queries, filter);
         }
 
-        // What each wheel saw
+        // What each wheel saw, the last step's kept for the frames between
+        // this step and the next
+        self.wheel_was = if self.steps > 1 {
+            self.wheel_seen.clone()
+        } else {
+            Vec::new()
+        };
         let mut ground_colliders = Vec::new();
         let mut contacts = Vec::new();
         for (i, (spec, wheel)) in self.wheels.iter().zip(controller.wheels()).enumerate() {
@@ -774,8 +787,9 @@ fn other_velocity(physics: &PhysicsSystem, collider: ColliderHandle) -> V3 {
 /// The nearest touch between the vehicle's colliders and any other solid
 /// collider that isn't the ground under its wheels: its normal (pointing
 /// at the chassis) and the collider touched. From the last step's
-/// colliders, as the wheels' rays are: Rapier's narrow phase isn't lent to
-/// a package (#1649).
+/// colliders, as the wheels' rays are, by a query of its own within
+/// `CONTACT_REACH`; written before `PhysicsSystem::contacts_of` (#1649),
+/// which lists only the pairs Rapier holds an active contact for.
 fn chassis_contact(
     physics: &PhysicsSystem,
     handle: RigidBodyHandle,
@@ -822,14 +836,43 @@ fn chassis_contact(
 /// A wheel child's local pose for its spring, steering and spin, in the
 /// vehicle's frame: position, and rotation as `[x, y, z, w]`.
 pub fn wheel_pose(spec: &WheelSpec, seen: &WheelSeen) -> ([f32; 3], [f32; 4]) {
+    wheel_pose_between(spec, None, seen, 1.0)
+}
+
+/// [`wheel_pose`] for a frame drawn `alpha` of a step after the last step
+/// (#1683): the spring's length, the steering and the spin blended from
+/// what the step before saw (`was`), as physics draws the chassis between
+/// its steps, so a wheel turns and travels on every frame at 144 Hz. Rapier's
+/// spin is an angle it keeps adding to, so the blend never turns the long
+/// way round.
+pub fn wheel_pose_between(
+    spec: &WheelSpec,
+    was: Option<&WheelSeen>,
+    seen: &WheelSeen,
+    alpha: f32,
+) -> ([f32; 3], [f32; 4]) {
     let [x, y, z] = spec.attach;
-    let length = if seen.length > 0.0 {
-        seen.length
-    } else {
-        spec.rest_length
+    let length_of = |s: &WheelSeen| {
+        if s.length > 0.0 {
+            s.length
+        } else {
+            spec.rest_length
+        }
     };
-    let steer = UnitQuaternion::from_axis_angle(&Vector::y_axis(), seen.steering);
-    let spin = UnitQuaternion::from_axis_angle(&Vector::x_axis(), seen.rotation);
+    let (length, steering, rotation) = match was {
+        Some(was) if alpha < 1.0 => {
+            let t = alpha.clamp(0.0, 1.0);
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            (
+                mix(length_of(was), length_of(seen)),
+                mix(was.steering, seen.steering),
+                mix(was.rotation, seen.rotation),
+            )
+        }
+        _ => (length_of(seen), seen.steering, seen.rotation),
+    };
+    let steer = UnitQuaternion::from_axis_angle(&Vector::y_axis(), steering);
+    let spin = UnitQuaternion::from_axis_angle(&Vector::x_axis(), rotation);
     let q = steer * spin;
     ([x, y - length, z], [q.i, q.j, q.k, q.w])
 }

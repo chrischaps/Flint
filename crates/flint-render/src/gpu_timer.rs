@@ -22,8 +22,13 @@ use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// Scopes one frame can hold; more in a frame are not timed.
-pub const MAX_SCOPES: u32 = 32;
+/// Scopes one frame can hold; more in a frame are not timed, and
+/// [`GpuTimer::refused`] names them. The fullest frame takes 35 (#1784:
+/// every built-in style, post effect and package render feature on, a
+/// feature at each encoder place and the player's `UI`;
+/// `tests/scope_budget.rs`), which overran the 32 this was. Each scope is
+/// two queries and 16 bytes of each read-back.
+pub const MAX_SCOPES: u32 = 64;
 
 /// Read-backs in flight at once. A frame that finds them all busy is not
 /// timed, so the figures come from at most every frame but never stall.
@@ -300,6 +305,13 @@ pub struct GpuTimer {
     traced: Option<std::collections::VecDeque<TracedGpuFrame>>,
     /// Whether the timestamps read as times at all (#1316).
     check: TimestampCheck,
+    /// The labels [`begin`](Self::begin) turned away this frame, past
+    /// [`MAX_SCOPES`] (#1784), and those the last frame resolved did
+    /// ([`refused`](Self::refused)).
+    refusing: Vec<&'static str>,
+    refused: Vec<&'static str>,
+    /// Whether a refusal has been warned of, once a timer.
+    warned: bool,
 }
 
 impl GpuTimer {
@@ -361,7 +373,20 @@ impl GpuTimer {
             frame_index: None,
             traced: None,
             check: TimestampCheck::default(),
+            refusing: Vec::new(),
+            refused: Vec::new(),
+            warned: false,
         })
+    }
+
+    /// The scopes the last frame [`resolve_into`](Self::resolve_into) (or
+    /// [`finish_frame`](Self::finish_frame)) ended asked for past
+    /// [`MAX_SCOPES`], by label, in the order they were asked: each went
+    /// untimed, and its pass in a frame's description reads `timed: false`
+    /// as a part that never had a scope does (#1784). Empty when the frame
+    /// had room for every part.
+    pub fn refused(&self) -> &[&'static str] {
+        &self.refused
     }
 
     /// Keep every frame's raw times from now on, or stop and drop them
@@ -445,6 +470,14 @@ impl GpuTimer {
     /// Open a scope named `label` at this point in `encoder`.
     pub fn begin(&mut self, encoder: &mut wgpu::CommandEncoder, label: &'static str) -> GpuScope {
         if self.scopes.len() as u32 >= MAX_SCOPES {
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    "GPU timer: the frame asked for more than {MAX_SCOPES} scopes, so '{label}' and \
+                     any after it go untimed"
+                );
+            }
+            self.refusing.push(label);
             return GpuScope(None);
         }
         let first = self.scopes.len() as u32 * 2;
@@ -522,6 +555,7 @@ impl GpuTimer {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) -> bool {
+        self.refused = std::mem::take(&mut self.refusing);
         self.poll(device);
         if self.scopes.is_empty() {
             return false;

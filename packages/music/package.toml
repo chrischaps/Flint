@@ -39,6 +39,8 @@ sound = ["flint-music/device"]
 crates = ["flint-music"]
 components = ["music_session"]
 script_modules = ["music"]
+# Every function those modules declare (#1641)
+script_functions = ["music_bar", "music_beat", "music_section"]
 commands = ["music validate", "music play", "music render"]
 
 # What a player built without it says of a scene with a `music_session`

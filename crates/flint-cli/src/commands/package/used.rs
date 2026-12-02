@@ -38,7 +38,7 @@
 //! gives a game whose table is empty today. `debug-hud` is never named:
 //! its use is the F3/F4 panels, which no file says.
 
-use super::{packages_dir_for, Packages};
+use super::{project_packages, Packages};
 use crate::output::{self, Answer};
 use anyhow::{Context, Result};
 use flint_core::package::{spec_ending, Kind, Package, PackageList, Tier, Wanted};
@@ -85,7 +85,7 @@ pub fn run(args: UsedArgs) -> Result<()> {
         None => Project::current()?,
     };
     let root = project.root.clone();
-    let packages = Packages::read(&packages_dir_for(&project)?);
+    let packages = project_packages(&project)?;
     let files = crate::commands::bundle::project_files(&root)?;
     let found = scan(&root, &files, &packages);
     let written = if args.write {

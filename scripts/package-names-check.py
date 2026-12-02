@@ -70,6 +70,15 @@ name. This fails on each way the source can name one:
      views (FRAME_VIEWS) and nothing else, and no kernel crate compiles in a
      look (`include_str!` of a `.look.toml`).
 
+  8. in every kernel crate, a string literal that is the name of a
+     component in HELD_COMPONENTS, outside test code (#1688): a package's
+     component the kernel has stopped naming. Its readers spell it from the
+     package's crate (`flint_physics::components::COLLIDER`), and what the
+     scene pass says of it is the package's schema's `[component.<name>.
+     scene]` rules. Each listed name must be a component a manifest
+     provides, and the list only grows; what is the same word but not the
+     component is an EXCEPTIONS entry, (crate, "component", name, file).
+
 Comments are not read, nor are string literals for (2) and (4). A word
 inside a longer string (`"[procgen] ..."`) is not (3): only a literal that
 is the name. The kernel's own name, `engine`, is its own.
@@ -105,6 +114,10 @@ def kernel_crates():
 # there. A "string" or "style" exception may name a file, (crate, "string",
 # name, file): only that file's literal is excused.
 EXCEPTIONS = {
+    # Rule 8 (#1688): the word, not physics' component
+    ("flint-geometry", "component", "collider", "crates/flint-geometry/src/scene_sweep.rs"): "a "
+    "`spline_mesh`'s own `collider` field (whether its sweep is a static trimesh), the "
+    "kernel's spline component's, not physics' `collider` component",
     # Rule 7 (#1917): a kernel string that is a built-in style's name but
     # not the style. `palette` is the palette-style package's style and the
     # kernel's palettes' word (ADR 0143 decision 1: they stay the frame's)
@@ -217,6 +230,15 @@ EXCEPTIONS = {
 
 
 # Rule 4: the renderer, which Phase 4a emptied of features (#1746).
+# Rule 8 (#1688): a package's component the kernel names nowhere, each with
+# the issue that took it out. A name here must be one a manifest's
+# `[provides] components` lists; the list only grows.
+HELD_COMPONENTS = {
+    "collider": "#1688: the scene pass's needs and layers are collider.toml's own rules",
+    "rigidbody": "#1688: read through flint_physics::components",
+    "character_controller": "#1688: second-player is character_controller.toml's own rule",
+}
+
 RENDERER = "flint-render"
 
 # (file, package): (the identifiers excused there, why). Each identifier of
@@ -354,6 +376,19 @@ def manifests():
         for krate in table.get("provides", {}).get("crates", []):
             crates[krate] = name
     return features, crates, names
+
+
+def provided_components():
+    """Each component a package's manifest provides, by name: its package."""
+    owners = {}
+    for file in sorted((REPO / "packages").glob("*/package.toml")):
+        with open(file, "rb") as f:
+            table = tomllib.load(f)
+        if table["package"].get("tier") == "kernel":
+            continue
+        for component in table.get("provides", {}).get("components", []):
+            owners[component] = table["package"]["name"]
+    return owners
 
 
 # --- reading Rust well enough --------------------------------------------
@@ -832,8 +867,8 @@ STYLE_WORDS = {
             "scene_renderer/frame.rs": ["identity_matrix", "view_projection_matrix"],
             "scene_renderer/helpers.rs": ["identity_matrix"],
             "scene_renderer/kept_draws.rs": ["matrix"],
-            "scene_renderer/lights.rs": ["get_world_matrix", "matrix"],
-            "scene_renderer/mod.rs": ["get_world_matrix", "matrix", "model_matrix", "to_matrix"],
+            "scene_renderer/lights.rs": ["drawn_matrix", "matrix"],
+            "scene_renderer/mod.rs": ["drawn_matrix", "matrix", "model_matrix", "to_matrix"],
             "scene_renderer/render_passes.rs": ["identity_matrix", "inverse_view_projection_matrix"],
             "scene_renderer/sky.rs": ["identity_matrix", "projection_matrix", "view_matrix"],
             "scene_renderer/style_mask.rs": ["view_projection_matrix"],
@@ -841,7 +876,7 @@ STYLE_WORDS = {
                 "inverse_view_projection_matrix", "view_projection_matrix",
             ],
             "shadow.rs": ["compute_light_matrix", "light_matrix"],
-            "style_mask.rs": ["get_world_matrix", "matrix", "to_matrix"],
+            "style_mask.rs": ["drawn_matrix", "matrix", "to_matrix"],
         }.items()
     },
     **{
@@ -958,8 +993,14 @@ def main():
     features, crates, names = manifests()
     kernel = kernel_crates()
     styles = built_in_styles()
+    components = provided_components()
     found = {}  # (crate, kind, name[, file]) -> [file:line]
-    failures = []
+    failures = [
+        f"HELD_COMPONENTS lists `{name}`, which no package's manifest provides: take it out "
+        f"of scripts/package-names-check.py, or name the component as its manifest does"
+        for name in HELD_COMPONENTS
+        if name not in components
+    ]
     for launcher, src in kernel.items():
         src = REPO / src
         if not src.is_dir():
@@ -997,6 +1038,16 @@ def main():
                 if key not in EXCEPTIONS:
                     key = (launcher, "string", m.group(1))
                 found.setdefault(key, []).append(f"{shown}:{line(m.start())}")
+            # Rule 8: a package's component the kernel stopped naming
+            for m in STYLE_STRING.finditer(code):
+                if m.group(1) not in HELD_COMPONENTS:
+                    continue
+                if any(a <= m.start() < b for a, b in regions):
+                    continue
+                key = (launcher, "component", m.group(1), shown)
+                if key not in EXCEPTIONS:
+                    key = (launcher, "component", m.group(1))
+                found.setdefault(key, []).append(f"{shown}:{line(m.start())}")
             # Rule 7: a built-in style's name that isn't a package's (those
             # are the string rule's above)
             for m in STYLE_STRING.finditer(code):
@@ -1021,6 +1072,17 @@ def main():
                 + (f" and {len(places) - 5} more" if len(places) > 5 else "")
                 + ". The kernel names a style through the registry (`StyleRegistry::find`), "
                 "never by name; if the word isn't the style, add it to EXCEPTIONS with why"
+            )
+            continue
+        if kind == "component":
+            failures.append(
+                f'{kernel[launcher]} names "{name}", {components.get(name, "no package")}\'s '
+                f"component (#1688): the string at " + ", ".join(places[:5])
+                + (f" and {len(places) - 5} more" if len(places) > 5 else "")
+                + f". The kernel names it nowhere ({HELD_COMPONENTS[name]}): read it from "
+                "the package's crate (`<crate>::components`), say what is wrong with its use "
+                "in its schema's `[component.<name>.scene]`, or, if the word isn't the "
+                "component, add it to EXCEPTIONS with why"
             )
             continue
         package = {"feature": features, "crate": crates}.get(kind, {}).get(name, name)
@@ -1068,7 +1130,9 @@ def main():
         f"{len(feature_shaders())} render feature shaders name no part of the style frame; "
         f"the kernel names none of the {len(styles)} built-in styles, looks and style "
         f"components ({style_held} words excused in {RENDERER}, each by its file and reason) "
-        f"and registers only {' and '.join(sorted(FRAME_VIEWS))}"
+        f"and registers only {' and '.join(sorted(FRAME_VIEWS))}; it names none of the "
+        f"{len(HELD_COMPONENTS)} package components held out of it "
+        f"({', '.join(sorted(HELD_COMPONENTS))})"
     )
     return 0
 

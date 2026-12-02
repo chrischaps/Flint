@@ -744,7 +744,7 @@ impl SceneRenderer {
         let postprocess_pipeline = PostProcessPipeline::new(device, queue, surface_format);
         let postprocess_resources = PostProcessResources::new(device, size.0, size.1);
 
-        Self {
+        let mut renderer = Self {
             layouts,
             pipelines,
             features,
@@ -834,7 +834,11 @@ impl SceneRenderer {
             pixels_per_point: 1.0,
             sway_time: 0.0,
             device_lost: false,
-        }
+        };
+        // Its features' quality keys at their starting values (ADR 0141
+        // section 10, #1783): what `quality()` hands a host to set
+        renderer.quality.features = renderer.feature_quality();
+        renderer
     }
 
     /// This frame's game time, for motion held on twos (#405): call it each
@@ -1117,8 +1121,10 @@ impl SceneRenderer {
                     }
                 }
 
+                // Where the frame draws it: a body physics moves is blended
+                // between its last two steps (#1683)
                 let model_matrix = world
-                    .get_world_matrix(id)
+                    .drawn_matrix(id)
                     .unwrap_or_else(|| Transform::default().to_matrix());
                 // Held on twos (#405): where it was drawn when its tick began
                 let model_matrix = self.motion_hold.matrix(id, model_matrix);

@@ -19,6 +19,14 @@
 
 use flint_core::components as comp;
 use flint_core::{EntityId, Vec3};
+
+/// The name of the package's component (#1688): the kernel names it
+/// nowhere since the scene pass's `second-player` became
+/// `character_controller.toml`'s own rule.
+pub mod components {
+    /// `schemas/components/character_controller.toml`.
+    pub const CHARACTER_CONTROLLER: &str = "character_controller";
+}
 use flint_ecs::FlintWorld;
 use flint_physics::rapier::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -67,7 +75,7 @@ pub fn find_player(world: &FlintWorld) -> Option<EntityId> {
         .find(|e| {
             world
                 .get_components(e.id)
-                .is_some_and(|c| c.has(comp::CHARACTER_CONTROLLER))
+                .is_some_and(|c| c.has(components::CHARACTER_CONTROLLER))
         })
         .map(|e| e.id)
 }
@@ -100,7 +108,7 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub(crate) fn of(world: &FlintWorld, id: EntityId) -> Self {
-        let cc = world.view(id, comp::CHARACTER_CONTROLLER);
+        let cc = world.view(id, components::CHARACTER_CONTROLLER);
         Self {
             move_speed: cc.f32("move_speed", 5.0),
             jump_force: cc.f32("jump_force", 6.0),
@@ -142,6 +150,10 @@ pub struct CharacterController {
     /// The `transform.position` the last step wrote, to tell a script's
     /// write from the controller's own (#1733). `None` until a step writes.
     written: Option<Vec3>,
+    /// What the step before the last wrote: the eye is drawn between it and
+    /// `written` by the share of a step physics draws bodies at (#1683).
+    /// After a teleport, the place it was put.
+    was: Option<Vec3>,
 }
 
 impl Default for CharacterController {
@@ -174,6 +186,7 @@ impl CharacterController {
             collisions: Vec::new(),
             pushes: Vec::new(),
             written: None,
+            was: None,
         }
     }
 
@@ -186,6 +199,7 @@ impl CharacterController {
         self.set_player_entity(player);
         self.face_start(world);
         self.written = None;
+        self.was = None;
         physics.drive(player);
         Some(player)
     }
@@ -194,6 +208,7 @@ impl CharacterController {
     pub fn set_player_entity(&mut self, entity_id: EntityId) {
         if self.player_entity != Some(entity_id) {
             self.written = None;
+            self.was = None;
         }
         self.player_entity = Some(entity_id);
     }
@@ -230,6 +245,8 @@ impl CharacterController {
         self.vertical_velocity = 0.0;
         self.grounded = false;
         self.written = Some(at);
+        // Nothing to blend across a teleport: the eye is where it was put
+        self.was = Some(at);
     }
 
     /// Get the player entity
@@ -259,7 +276,7 @@ impl CharacterController {
             return;
         };
         self.yaw = world
-            .view(id, comp::CHARACTER_CONTROLLER)
+            .view(id, components::CHARACTER_CONTROLLER)
             .f32("start_yaw", 0.0)
             .to_radians();
         self.pitch = 0.0;
@@ -282,10 +299,32 @@ impl CharacterController {
     /// pitch. Nothing without a player, so the camera stays where the scene
     /// and the scripts put it.
     pub fn place_eye(&self, world: &FlintWorld, view: &mut PlayerView) {
+        self.place_eye_at(world, view, 1.0);
+    }
+
+    /// [`place_eye`](Self::place_eye) for a frame drawn `alpha` of a step
+    /// after the last step (#1683, `PhysicsSystem::drawn_alpha`): the walk
+    /// is written once a step, so the eye is drawn between the last two
+    /// steps' places by that share, as physics draws the bodies around it,
+    /// and moves on every frame at 144 Hz. The look is the frame's own. A
+    /// script's move since the last step is drawn where it put the walker.
+    pub fn place_eye_at(&self, world: &FlintWorld, view: &mut PlayerView, alpha: f32) {
         if self.player_entity.is_none() {
             return;
         }
-        let position = self.camera_position(world);
+        let mut position = self.camera_position(world);
+        let at = self
+            .player_entity
+            .and_then(|id| world.get_transform(id))
+            .map(|t| t.position);
+        if let (Some(was), Some(written), Some(at)) = (self.was, self.written, at) {
+            if at == written && alpha < 1.0 {
+                let t = alpha.clamp(0.0, 1.0);
+                position.x += (was.x - written.x) * (1.0 - t);
+                position.y += (was.y - written.y) * (1.0 - t);
+                position.z += (was.z - written.z) * (1.0 - t);
+            }
+        }
         view.eye = Some(Eye {
             position,
             target: self.camera_target(position),
@@ -489,6 +528,7 @@ impl CharacterController {
         // the next step can tell a script's write from this one
         if let Some(body) = physics.bodies().get(body_handle) {
             let pos = body.translation();
+            self.was = self.written;
             self.written = Some(Vec3::new(pos.x, pos.y, pos.z));
             if let Some(mut components) = world.get_components_mut(entity_id) {
                 let position_value = toml::Value::Array(vec![
@@ -512,7 +552,7 @@ impl CharacterController {
 
         // Eye height: 85% of character_controller.height, 1.5 when unset
         let eye_offset = world
-            .view(entity_id, comp::CHARACTER_CONTROLLER)
+            .view(entity_id, components::CHARACTER_CONTROLLER)
             .opt_f32("height")
             .map(|h| h * 0.85)
             .unwrap_or(1.5);

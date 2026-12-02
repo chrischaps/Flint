@@ -18,8 +18,7 @@
 //! the view's player alone, for `on_interact` and
 //! `find_nearest_interactable`, and makes no subsystem.
 
-use crate::{CharacterController, PACKAGE_NAME};
-use flint_core::components as comp;
+use crate::{components, CharacterController, PACKAGE_NAME};
 use flint_package::{FixedCtx, Package, Registry, SceneCtx, Stage, StageCtx, StepStage, Subsystem};
 use flint_runtime::PlayerView;
 
@@ -92,9 +91,13 @@ impl Subsystem for FirstPerson {
                 }
             }
             // The eye, after the steps (ADR 0138's `View`)
+            // The eye, after the steps (ADR 0138's `View`), between the
+            // last two steps by the share physics drew the bodies at (#1683)
             Stage::View => {
+                let alpha =
+                    flint_physics::of(ctx.resources).map_or(1.0, |p| p.drawn_alpha()) as f32;
                 if let Some(view) = ctx.resources.get_mut::<PlayerView>() {
-                    self.controller.place_eye(ctx.world, view);
+                    self.controller.place_eye_at(ctx.world, view, alpha);
                 }
             }
             _ => {}
@@ -117,7 +120,7 @@ impl Subsystem for FirstPerson {
 /// `[packages]` leaves `first-person` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::CHARACTER_CONTROLLER]
+    let uses: Vec<&str> = [components::CHARACTER_CONTROLLER]
         .into_iter()
         .filter(|c| !ctx.world.entities_with_component(c).is_empty())
         .collect();

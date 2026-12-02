@@ -113,11 +113,16 @@ impl Rig {
                 }
                 Kind::Node => {
                     self.node.sync_from_world(&self.world);
-                    self.node.advance_and_apply(&mut self.world, DT);
+                    self.node.advance_and_apply(
+                        &mut self.world,
+                        DT,
+                        &mut flint_animation::ClipNews::default(),
+                    );
                 }
                 Kind::Skeletal => {
                     self.skeletal.sync_from_world(&self.world);
-                    self.skeletal.advance_and_compute(DT);
+                    self.skeletal
+                        .advance_and_compute(DT, &mut flint_animation::ClipNews::default());
                     self.skeletal.write_back(&mut self.world);
                 }
             }
@@ -172,6 +177,7 @@ fn one_joint_skeleton() -> Skeleton {
         rest_poses: vec![JointPose::default()],
         bone_matrices: vec![IDENT],
         global_matrices: vec![IDENT],
+        posed: Vec::new(),
     }
 }
 

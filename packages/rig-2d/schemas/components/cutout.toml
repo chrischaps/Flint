@@ -1,0 +1,5 @@
+[component.cutout]
+description = "A 2D cutout rig's root (#1625): the `bone` entities beneath it are its skeleton, and `clips` names the `.cutout.toml` file of bone clips its `animator` plays. The pose is written onto the bones, so the sprite parts hanging from them move with it."
+
+[component.cutout.fields]
+clips = { type = "string", default = "", description = "The .cutout.toml file of the rig's clips, from the scene's folder (or animations/ beside it, or the project's animations/)" }
