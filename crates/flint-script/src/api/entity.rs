@@ -196,7 +196,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "set_position",
-        "Move the entity to a position in its parent's space.",
+        "Move the entity to a position in its parent's space; a dynamic body is moved there at the next physics step, keeping its velocity.",
     )
     .arg("id", Entity)
     .arg("x", Num)
@@ -230,7 +230,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "set_rotation",
-        "Set the entity's Euler rotation in degrees, dropping any quaternion.",
+        "Set the entity's Euler rotation in degrees, dropping any quaternion; a dynamic body is turned at the next physics step.",
     )
     .arg("id", Entity)
     .arg("x", Num)

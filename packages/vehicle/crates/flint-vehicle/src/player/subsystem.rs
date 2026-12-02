@@ -2,12 +2,14 @@
 //! handed to scripts and the screen at the frame's stages.
 
 use super::chase::{self, Chase, ChaseModifiers, ChaseTuning, Followed};
-use super::model::{wheel_pose, Input, Tuning, Vehicle, WheelSpec};
+use super::model::{rotation_of_yaw, wheel_pose, Input, Tuning, Vehicle, WheelSpec};
 use super::module::Place;
 use crate::{CHASE_CAMERA, VEHICLE, VEHICLE_INPUT, VEHICLE_STATE, VEHICLE_WHEEL};
+use flint_core::components::TRANSFORM;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_package::{FixedCtx, Resources, SceneCtx, Stage, StageCtx, Subsystem};
+use flint_physics::Push;
 use flint_runtime::{InputState, PlayerView};
 use flint_script::context::ScriptCommand;
 use toml::Value;
@@ -228,16 +230,40 @@ impl Vehicles {
         self.steps
     }
 
-    /// A `vehicle_place` for the next step: `false` when `entity` isn't one
-    /// of the vehicles.
-    pub fn place(&mut self, entity: EntityId, position: [f32; 3], yaw: f32) -> bool {
-        match self.vehicles.iter_mut().find(|v| v.entity == entity) {
-            Some(v) => {
-                v.place = Some((position, yaw));
-                true
-            }
-            None => false,
+    /// A `vehicle_place`, for the next step: the vehicle's transform set
+    /// to `position` (its parent's space) facing `yaw`, and its velocity
+    /// and spin zeroed, which physics carries out at the step's sync-in
+    /// as for any dynamic body a script moves (#1650); the controller
+    /// starts afresh at that step. `false`, and nothing written, when
+    /// `entity` isn't one of the vehicles.
+    pub fn place(
+        &mut self,
+        world: &mut FlintWorld,
+        resources: &mut Resources,
+        entity: EntityId,
+        position: [f32; 3],
+        yaw: f32,
+    ) -> bool {
+        let Some(v) = self.vehicles.iter_mut().find(|v| v.entity == entity) else {
+            return false;
+        };
+        if let Some(mut c) = world.get_components_mut(entity) {
+            let quat = rotation_of_yaw(yaw);
+            let q = [quat.i, quat.j, quat.k, quat.w];
+            c.set_field(TRANSFORM, "position", vec3(position));
+            c.set_field(
+                TRANSFORM,
+                "rotation_quat",
+                Value::Array(q.iter().map(|x| float(*x)).collect()),
+            );
+            c.set_field(TRANSFORM, "rotation", vec3([0.0; 3]));
         }
+        if let Some(physics) = flint_physics::of_mut(resources) {
+            physics.push(entity, Push::Velocity([0.0; 3]));
+            physics.push(entity, Push::AngularVelocity([0.0; 3]));
+        }
+        v.placed = true;
+        true
     }
 
     /// `vehicle_state` and each wheel's state, from the last step.
@@ -322,13 +348,9 @@ impl Vehicles {
                 }
                 let (position, quat) = wheel_pose(spec, seen);
                 if let Some(mut c) = world.get_components_mut(spec.entity) {
+                    c.set_field(TRANSFORM, "position", vec3(position));
                     c.set_field(
-                        flint_core::components::TRANSFORM,
-                        "position",
-                        vec3(position),
-                    );
-                    c.set_field(
-                        flint_core::components::TRANSFORM,
+                        TRANSFORM,
                         "rotation_quat",
                         Value::Array(quat.iter().map(|q| float(*q)).collect()),
                     );
@@ -372,15 +394,22 @@ impl Subsystem for Vehicles {
         }
     }
 
-    /// `vehicle_place`, carried out at the next step.
-    fn script_command(&mut self, command: &ScriptCommand, _ctx: &mut StageCtx) -> bool {
+    /// `vehicle_place`, taken before the frame's steps (#1648) and carried
+    /// out by the first of them.
+    fn script_command(&mut self, command: &ScriptCommand, ctx: &mut StageCtx) -> bool {
         let ScriptCommand::Module(command) = command else {
             return false;
         };
         let Some(place) = command.payload::<Place>() else {
             return false;
         };
-        if !self.place(place.entity, place.position, place.yaw) {
+        if !self.place(
+            ctx.world,
+            ctx.resources,
+            place.entity,
+            place.position,
+            place.yaw,
+        ) {
             tracing::warn!(target: "vehicle", "vehicle_place: entity {} is not a vehicle", place.entity.raw());
         }
         true

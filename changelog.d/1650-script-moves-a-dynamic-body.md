@@ -1,0 +1,4 @@
+### `set_position` and `set_rotation` move a dynamic body (#1650)
+**Package.** physics
+**What changed.** A script's `set_position`, `set_rotation` or `set_rotation_quat` on an entity with a dynamic `rigidbody` used to do nothing, because the next physics step wrote the body's own pose back over it. Now physics notices a transform written since the last step and moves the body there at the next step, waking it and keeping its velocity, so a respawn, a reset or a portal is a `set_position`. Writes to anything else on the entity (another component, the same scale) move nothing, and kinematic and static bodies behave as before.
+**What to do.** To put a body somewhere at rest, call `set_velocity(id, 0, 0, 0)` and `set_angular_velocity(id, 0, 0, 0)` beside the move. A game that despawned and respawned a body to reset it can move it instead. A script that wrote a dynamic body's position every frame and relied on that doing nothing now holds the body there: drop the write.

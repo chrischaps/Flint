@@ -1540,6 +1540,105 @@ fn a_crate_frozen_lifted_and_let_go_falls_from_where_it_was_left() {
     assert!((v1 - v0).abs() < 0.2, "{v0} m/s then {v1} m/s: {d:#}");
 }
 
+/// #1650: a script moves dynamic bodies. A ball dropped onto the floor is
+/// respawned at 1 s, 6 m up and 4 m over, at rest (`set_position` and
+/// `set_velocity`); a crate is pinned 5 m up every frame for 2 s (FlintKart's
+/// respawn hold), then let go. Each falls from where it was put.
+const RESPAWNER: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    let pinned = get_entity("pinned");
+    let t = total_time();
+    // Where the steps left it, before this frame's pin
+    if persist_get("held") != true && t >= 1.9 {
+        test_log("held_y", get_position(pinned).y);
+        persist_set("held", true);
+    }
+    if t < 2.0 {
+        set_position(pinned, -3.0, 5.0, 0.0);
+        set_velocity(pinned, 0.0, 0.0, 0.0);
+    }
+    if persist_get("placed") != true {
+        if t >= 1.0 {
+            test_log("rest_y", get_position(ball).y);
+            set_position(ball, 4.0, 6.0, 0.0);
+            set_velocity(ball, 0.0, 0.0, 0.0);
+            set_angular_velocity(ball, 0.0, 0.0, 0.0);
+            persist_set("placed", true);
+        }
+    } else if persist_get("after") != true {
+        let p = get_position(ball);
+        test_log("after_x", p.x);
+        test_log("after_y", p.y);
+        test_log("after_vy", get_velocity(ball).y);
+        persist_set("after", true);
+    }
+    if persist_get("ended") != true && t >= 3.8 {
+        let b = get_position(ball);
+        let c = get_position(pinned);
+        test_log("ball_x", b.x);
+        test_log("ball_y", b.y);
+        test_log("pinned_x", c.x);
+        test_log("pinned_y", c.y);
+        persist_set("ended", true);
+    }
+}
+"#;
+
+#[test]
+fn a_script_respawns_a_ball_and_pins_a_crate_in_the_air() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("respawn");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Respawn\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 2.0, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.pinned]\n[entities.pinned.transform]\nposition = [-3.0, 0.5, 0.0]\n\
+         [entities.pinned.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.pinned.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), RESPAWNER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "3.9 expect persist after == true\n3.9 expect persist ended == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = |k: &str| {
+        d["log"][k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {d:#}"))
+    };
+    assert!((log("rest_y") - 0.25).abs() < 0.02, "on the floor: {d:#}");
+    // The frame after: where it was put, a step or two's fall from rest
+    assert!((log("after_x") - 4.0).abs() < 1e-3, "{d:#}");
+    let y = log("after_y");
+    assert!(y < 6.0 && y > 5.98, "6 m up, just let go: {d:#}");
+    assert!(
+        log("after_vy") > -0.5,
+        "from rest, not the fall's speed: {d:#}"
+    );
+    // Pinned against gravity for two seconds
+    assert!((log("held_y") - 5.0).abs() < 0.01, "held at 5 m: {d:#}");
+    // Then each falls from where it was put, to the floor below
+    assert!((log("ball_x") - 4.0).abs() < 0.02, "{d:#}");
+    assert!((log("ball_y") - 0.25).abs() < 0.02, "{d:#}");
+    assert!((log("pinned_x") + 3.0).abs() < 0.02, "{d:#}");
+    assert!((log("pinned_y") - 0.5).abs() < 0.02, "{d:#}");
+}
+
 /// #1772: a pad's `on_collision(other, contact)` reads how hard a ball hit
 /// it. Two 1 kg balls fall onto two pads, one from 0.5 m and one from 2 m;
 /// each pad logs the first hit's impulse and where and which way it was

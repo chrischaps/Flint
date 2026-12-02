@@ -272,8 +272,10 @@ pub struct Vehicle {
     prev_velocity: Option<V3>,
     pub snapshot: Snapshot,
     pub wheel_seen: Vec<WheelSeen>,
-    /// A `vehicle_place` the next step carries out: position and yaw.
-    pub place: Option<([f32; 3], f32)>,
+    /// A `vehicle_place` since the last step: the body was put there at
+    /// rest by physics (#1650), and the next step starts the controller
+    /// afresh (no acceleration from the jump, the wheels straight).
+    pub placed: bool,
     /// The steps this vehicle has been driven.
     pub steps: u64,
 }
@@ -308,7 +310,7 @@ impl Vehicle {
                 ..Snapshot::default()
             },
             wheel_seen: vec![WheelSeen::default(); n],
-            place: None,
+            placed: false,
             steps: 0,
         }
     }
@@ -384,15 +386,9 @@ impl Vehicle {
             self.mass_set = Some(mass_key);
         }
 
-        // A `vehicle_place`: there, at rest
-        if let Some(([x, y, z], yaw)) = self.place.take() {
-            let body = &mut physics.bodies_mut()[handle];
-            body.set_position(
-                Isometry::from_parts(vector![x, y, z].into(), rotation_of_yaw(yaw)),
-                true,
-            );
-            body.set_linvel(V3::zeros(), true);
-            body.set_angvel(V3::zeros(), true);
+        // A `vehicle_place`: physics has put the body there at rest
+        // this step (#1650); the controller starts from it
+        if std::mem::take(&mut self.placed) {
             self.prev_velocity = None;
             self.steer = 0.0;
         }
