@@ -323,7 +323,7 @@ impl SequenceRuntime {
 /// Registry of sequences plus the per-entity runtimes driving them.
 ///
 /// Runs *before* the skeletal tier each frame so its ECS writes are picked
-/// up by `SkeletalSync::sync_from_world` in the same update. Scripts start
+/// up by the skeletal kind in the same update. Scripts start
 /// and stop sequences through the `animator.sequence` field (see
 /// [`Self::sync_from_world`]); the previewer calls [`Self::play`] directly.
 #[derive(Default)]

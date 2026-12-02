@@ -270,6 +270,22 @@ pub trait ClipKind: Send {
   its entity is reported once, the way ADR 0115 reports a value a reader
   can't use, instead of being carried silently.
 
+**As built (#1671).** `flint_animation::playbacks` holds the one state an
+entity and the kind that plays it. `ClipKind` is the sketch's with three
+changes. `apply` is `advance`, over all of the kind's states at once
+(`Playing`) and free to move them, since a skeletal crossfade and a flipbook's
+`f32` frames step with the sampling. A kind's `follow` hook runs after the
+rules, for what it reads itself (the rig's layers, a flipbook's cut for a
+crossfade). `meet` lets a kind take in its entities first (a cutout root's
+bones). The rules run before the sequences on an entity whose clip is a
+property clip and after them on the rest, where each sync ran them, so the
+goldens are byte-identical. A clip two kinds know goes to the shaped one
+first, by slot, and to a property clip last, since it fits any entity;
+`shared-clip` says so once. `layers-not-composed` is the other report. One
+thing a game can notice, beyond the two: an entity that plays a property clip
+and then one of its model's, or the other way, used to run both clocks at once,
+each ignoring the other's clip. It now plays the one its `clip` names.
+
 ### 6. Flipbooks become a clip kind, in `flipbook`
 
 - **The cursor owns time; the flipbook owns frames.** The clip's length is

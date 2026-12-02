@@ -6,7 +6,9 @@
 
 use super::*;
 use crate::clip::SpriteAnimFrame;
-use flint_animation::{AnimationSystem, ClipEnd};
+use flint_animation::animator::Animator;
+use flint_animation::clip::AnimationClip;
+use flint_animation::{AnimLayer, AnimationSystem, ClipEnd, PROPERTY};
 use flint_runtime::RuntimeSystem;
 
 fn clip(name: &str, loop_mode: LoopMode, durations: &[u32]) -> SpriteAnimClip {
@@ -236,8 +238,160 @@ fn the_kind_knows_its_clips() {
 
     let mut world = FlintWorld::new();
     let id = sprite(&mut world, "run");
-    kind.sync_from_world(&world);
-    assert!(kind.state(id).is_none());
+    let mut system = AnimationSystem::new();
+    system.add_kind(Box::new(kind));
+    system.follow(&world);
+    assert!(system.state(&id).is_none());
+}
+
+/// A property clip of `name`, two seconds of nothing but its clock.
+fn property(name: &str) -> AnimationClip {
+    AnimationClip {
+        name: name.into(),
+        duration: 2.0,
+        tracks: vec![],
+        events: vec![],
+    }
+}
+
+fn said(world: &FlintWorld) -> Vec<String> {
+    let reports = world.read_reports().snapshot();
+    reports.iter().map(|d| d.one_line()).collect()
+}
+
+/// A clip a flipbook and a property clip share plays once on a sprite, as
+/// the flipbook (the sprite's shape says), and that is said once (#1671:
+/// both played before). An entity with no sprite plays the property clip.
+#[test]
+fn a_clip_two_kinds_know_plays_as_one_and_is_reported_once() {
+    let mut world = FlintWorld::new();
+    let hero = sprite(&mut world, "walk");
+    let lamp = world.spawn("lamp").unwrap();
+    let mut comps = world.get_components_mut(lamp).unwrap();
+    animator::write(&mut comps).clip("walk").playing(true);
+    drop(comps);
+    let mut system = system_with(vec![
+        clip("walk", LoopMode::Loop, &[100; 4]),
+        clip("jump", LoopMode::Loop, &[100; 4]),
+    ]);
+    system.add_property_clip(property("walk"));
+    system.initialize(&mut world).unwrap();
+    for _ in 0..5 {
+        system.update(&mut world, 0.1).unwrap();
+    }
+    assert_eq!(system.playing_kind(&hero), Some(KIND));
+    assert_eq!(shown(&world, hero), Some(1));
+    assert_eq!(system.playing_kind(&lamp), Some(PROPERTY));
+    assert_eq!(
+        (system.playing_count(KIND), system.playing_count(PROPERTY)),
+        (1, 1),
+        "one playback an entity"
+    );
+    assert_eq!(
+        said(&world),
+        [
+            "warning[shared-clip] entity 'hero' animator.clip: \"walk\" is a flipbook clip and a \
+             property clip on this entity; the flipbook clip plays (an entity plays one clip at a \
+             time: rename one of them)"
+        ]
+    );
+
+    // Once: away and back says it no more, and a clip of one kind says nothing
+    for clip in ["jump", "walk"] {
+        let mut comps = world.get_components_mut(hero).unwrap();
+        animator::write(&mut comps).clip(clip);
+        drop(comps);
+        system.update(&mut world, 0.1).unwrap();
+    }
+    assert_eq!(said(&world).len(), 1);
+}
+
+/// A flipbook composes no layers, so one written on its sprite is said once,
+/// naming the field (#1671: it was carried in silence); an inactive slot
+/// asks for nothing.
+#[test]
+fn a_layer_a_flipbook_cant_compose_is_reported_once() {
+    let mut world = FlintWorld::new();
+    let id = sprite(&mut world, "walk");
+    let mut system = system_with(vec![clip("walk", LoopMode::Loop, &[100; 4])]);
+    let layers = |world: &mut FlintWorld, clip: &str| {
+        let mut comps = world.get_components_mut(id).unwrap();
+        animator::write(&mut comps).layers(&[AnimLayer::new(clip, 1.0)]);
+    };
+    layers(&mut world, "");
+    system.initialize(&mut world).unwrap();
+    system.update(&mut world, 0.1).unwrap();
+    assert!(said(&world).is_empty(), "an inactive slot");
+
+    layers(&mut world, "wave");
+    for _ in 0..3 {
+        system.update(&mut world, 0.1).unwrap();
+    }
+    assert_eq!(
+        said(&world),
+        [
+            "warning[layers-not-composed] entity 'hero' animator.layers: a flipbook clip composes \
+             no layers; only \"walk\" plays (layers compose on a skeleton's clips; empty the list \
+             to play the clip alone)"
+        ]
+    );
+    assert_eq!(shown(&world, id), Some(0), "and the base clip plays on");
+    assert!(system.state(&id).unwrap().layers.is_empty());
+}
+
+/// The one state moves between kinds with the clip: a property clip and a
+/// flipbook on one sprite take turns, and the one that left is let go of,
+/// so neither holds nor ends behind the other's back.
+#[test]
+fn a_new_clip_of_another_kind_takes_the_state_over() {
+    let mut world = FlintWorld::new();
+    let id = sprite(&mut world, "bob");
+    let mut system = system_with(vec![clip("walk", LoopMode::Loop, &[100; 4])]);
+    system.add_property_clip(property("bob"));
+    system.initialize(&mut world).unwrap();
+    let mut comps = world.get_components_mut(id).unwrap();
+    animator::write(&mut comps).looping(false);
+    drop(comps);
+    system.update(&mut world, 1.95).unwrap();
+    assert_eq!(system.property_state(&id).unwrap().time, 1.95);
+
+    // Half a step from the property clip's end: cut to the flipbook, it
+    // never gets there, so it neither ends nor writes itself back
+    let play = |world: &mut FlintWorld, clip: &str| {
+        let mut comps = world.get_components_mut(id).unwrap();
+        animator::write(&mut comps).clip(clip).looping(true);
+    };
+    play(&mut world, "walk");
+    system.update(&mut world, 0.1).unwrap();
+    assert_eq!(system.playing_kind(&id), Some(KIND));
+    assert_eq!(shown(&world, id), Some(1), "from its start");
+    assert!(system.drain_clip_ends().is_empty());
+    assert_eq!(Animator::of(&world, id).clip, "walk");
+
+    play(&mut world, "bob");
+    system.update(&mut world, 0.25).unwrap();
+    assert_eq!(system.property_state(&id).unwrap().time, 0.25);
+    system.update(&mut world, 0.25).unwrap();
+    assert_eq!(shown(&world, id), Some(1), "the flipbook holds its frame");
+
+    play(&mut world, "walk");
+    system.update(&mut world, 0.05).unwrap();
+    assert_eq!(
+        shown(&world, id),
+        Some(0),
+        "and starts again when it's back"
+    );
+
+    // A clip no kind knows leaves what plays playing
+    play(&mut world, "nowhere");
+    system.update(&mut world, 0.1).unwrap();
+    assert_eq!(system.playing_kind(&id), Some(KIND));
+    assert_eq!(shown(&world, id), Some(1));
+
+    // An entity that is gone keeps no playback
+    world.despawn(id).unwrap();
+    system.update(&mut world, 0.1).unwrap();
+    assert!(system.state(&id).is_none());
 }
 
 /// An old scene's `sprite_animator`, which the animator reads for one

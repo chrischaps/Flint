@@ -1,7 +1,7 @@
 //! The `animator` component: the one file that spells its keys (#733).
 //!
-//! - **Reading** (ADR 0115): [`Animator`] and [`layers`], the one read the
-//!   property, node, skeletal and sequence syncs share, through the typed
+//! - **Reading** (ADR 0115): [`Animator`] and [`layers`], the one read every
+//!   clip kind and the sequences share, through the typed
 //!   view, so a wrong type or an unknown layer mode is reported once by
 //!   entity, component and field (`animator.layers[1].mode`) instead of
 //!   reading as the default in silence.
@@ -177,8 +177,9 @@ impl<'a> Animator<'a> {
 /// Tell the animator what the runtime changed on `state`: the clip a
 /// crossfade settled on, a one-shot's end, an autoplay's start. `clip` and
 /// `playing` are live ([`Animator::apply_to`]), so they must say what plays.
-/// Does nothing when the state is published already. Every sync calls it
-/// once a frame after advancing, before the next `apply_to`.
+/// Does nothing when the state is published already. The core calls it on
+/// each kind's entities once the kind has advanced, before the next
+/// `apply_to`.
 pub fn publish(state: &mut ClipPlaybackState, comps: &mut ComponentsMut<'_>) {
     if !state.unpublished {
         return;
@@ -248,6 +249,42 @@ fn layer_mode(entry: &ComponentView<'_>) -> LayerMode {
         });
     }
     LayerMode::parse(&spelled)
+}
+
+/// A diagnostic about what `clip` names.
+pub(crate) fn about_clip(diagnostic: Diagnostic) -> Diagnostic {
+    diagnostic.component(comp::ANIMATOR).field(CLIP)
+}
+
+/// Say once that the layers written on `entity` do nothing: `clip`, which it
+/// plays, is of a kind that composes none (ADR 0139 section 5, #1671). An
+/// inactive slot (no clip) asks for nothing.
+pub(crate) fn report_layers(world: &FlintWorld, entity: EntityId, kind: &str, clip: &str) {
+    let Some(animator) = world
+        .get_components(entity)
+        .and_then(|c| c.get(comp::ANIMATOR))
+    else {
+        return;
+    };
+    let names = |table: &toml::Value, key: &str| {
+        table
+            .get(key)
+            .and_then(|v| v.as_str())
+            .is_some_and(|clip| !clip.is_empty())
+    };
+    let listed = animator.get(LAYERS).and_then(|l| l.as_array());
+    let field = if listed.is_some_and(|l| l.iter().any(|layer| names(layer, CLIP))) {
+        LAYERS
+    } else if listed.is_none_or(|l| l.is_empty()) && names(animator, LEGACY_LAYER_CLIP) {
+        LEGACY_LAYER_CLIP
+    } else {
+        return;
+    };
+    world.view(entity, comp::ANIMATOR).report(field, || {
+        let what = format!("a {kind} clip composes no layers; only \"{clip}\" plays");
+        Diagnostic::warning(codes::LAYERS_NOT_COMPOSED, what)
+            .hint("layers compose on a skeleton's clips; empty the list to play the clip alone")
+    });
 }
 
 // ── Writing ─────────────────────────────────────────────────────────────
