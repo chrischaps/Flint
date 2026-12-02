@@ -90,7 +90,7 @@ pub(super) fn plan(
         quoted(player),
         quoted(cli)
     );
-    let (mut players, mut commands) = (String::new(), String::new());
+    let (mut players, mut commands) = (Vec::new(), String::new());
     let mut crate_lines = Vec::new();
     for p in own {
         for (name, features) in crate_features(p, player, cli, listed)? {
@@ -115,10 +115,7 @@ pub(super) fn plan(
         }
         let lib = |c: &String| c.replace('-', "_");
         if let Some(c) = &p.player {
-            players.push_str(&format!(
-                "    packages.push(&::{}::player::PACKAGE);\n",
-                lib(c)
-            ));
+            players.push(format!("&::{}::player::PACKAGE", lib(c)));
         }
         if let Some(c) = &p.cli {
             commands.push_str(&format!(
@@ -131,9 +128,10 @@ pub(super) fn plan(
         "// Written by `flint build` for {id} (#1562); written again each build.\n\
          // The stock list of this build's features, then the game's own packages.\n"
     );
+    // The call a game's own binary makes too (#1607)
     let list = format!(
-        "    let mut packages = flint_player::packages::stock();\n{players}    \
-         flint_player::packages::launch(&packages);\n"
+        "    flint_player::packages::launch_with(&[{}]);\n",
+        players.join(", ")
     );
     let files = vec![
         (
