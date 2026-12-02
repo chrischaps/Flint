@@ -768,7 +768,12 @@ mod tests {
         let in_use = InUse {
             manifest: "flint.toml".into(),
             on: ["engine", "props"].map(String::from).into(),
-            left_out: Vec::new(),
+            left_out: vec![flint_core::package::parse(
+                "[package]\nname = \"specs\"\nversion = \"0.1.0\"\ntier = \"standard\"\n\
+                 summary = \"specs\"\nengine = \"^0.1\"\n",
+                "packages/specs/package.toml".as_ref(),
+            )
+            .unwrap()],
             off: ["specs".to_string()].into(),
         };
         assert_eq!(which(Some(&in_use)), [false], "only props' maker");
