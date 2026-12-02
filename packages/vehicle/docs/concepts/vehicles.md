@@ -74,7 +74,7 @@ A value a script writes in `on_update` reaches the same frame's steps. A frame o
 
 ## Reading It: `vehicle_state`
 
-The package writes `vehicle_state` before the scripts run: `speed` (signed, along the body), `velocity`, `forward`, `lateral_speed`, `slip_angle` (degrees, positive with the nose right of the travel heading), `yaw` (degrees: 0 faces -Z, positive turns left), `yaw_rate`, `yaw_target` (the rate the yaw assist pulled toward), `accel_long` and `accel_lat`, `grounded`, `wheels_grounded`, `airborne_time`, and the chassis' contacts: `contact` (it touches something other than the ground under its wheels), `contact_normal`, `contact_entity` and `impact` (the closing speed, in m/s, as the contact began). Each wheel's `vehicle_wheel` gets `contact`, `ground` (the entity under it, or -1), `normal`, `compression` (0 to 1) and `slip`.
+The package writes `vehicle_state` before the scripts run: `speed` (signed, along the body), `velocity`, `forward`, `lateral_speed`, `slip_angle` (degrees, positive with the nose right of the travel heading), `yaw` (degrees: 0 faces -Z, positive turns left), `yaw_rate`, `yaw_target` (the rate the yaw assist pulled toward), `accel_long` and `accel_lat`, `grounded`, `wheels_grounded`, `airborne_time`, and the chassis' contacts: `contact` (it touches something other than the ground under its wheels, which is told by the way a touch faces: within 45 degrees of the way the wheels stand it is ground, so a wall of the same mesh as the road is still a contact), `contact_normal`, `contact_entity` and `impact` (the closing speed, in m/s, as the contact began). Each wheel's `vehicle_wheel` gets `contact`, `ground` (the entity under it, or -1), `normal`, `compression` (0 to 1) and `slip`.
 
 The state comes from the body as the last fixed step began, so it is one step (16.7 ms) stale. Scripts can't yet be lent physics after the steps ([#1647](https://github.com/chrischaps/Flint/issues/1647)).
 
@@ -170,7 +170,7 @@ The input is a recording. A key script tuned by hand left the hairpin 3 degrees 
 
 ## Not Yet
 
-- The chassis' contacts are found by the package against the last step's colliders, since a fixed step can't read Rapier's contact manifolds ([#1649](https://github.com/chrischaps/Flint/issues/1649)).
-- A swept road (`spline_mesh`) has no collider without the renderer, so a playtest of one needs `--render` ([#1651](https://github.com/chrischaps/Flint/issues/1651)).
+- The chassis' contacts are found by the package against the last step's colliders, by a query of its own.
+- A road of raw triangles (a `mesh` collider with `double_sided`, or an open `profile`'s surface) stops a chassis that touches it on the edges between its faces. A swept box or closed `profile` doesn't ([#1674](https://github.com/chrischaps/Flint/issues/1674)): the kart of `a_fast_descent_onto_the_flat_keeps_its_speed_on_a_trimesh_road` brings 27.6 m/s off a 22 degree hill onto the flat and keeps it, where raw triangles took it to 0.
 - `[requires] physics` waits for physics to be a package. Until then physics is the kernel's, and every game has it.
 - A scene hot reload re-parses the scene and makes its vehicles again.

@@ -203,6 +203,7 @@ impl PlayerApp {
                 entity: c.entity,
                 vertices: c.vertices,
                 triangles: c.triangles,
+                solid: c.solid,
                 friction: c.friction,
                 restitution: c.restitution,
             });

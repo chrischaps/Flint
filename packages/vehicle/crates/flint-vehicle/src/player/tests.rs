@@ -1068,3 +1068,160 @@ fn at_144_hz_a_rival_passing_the_chase_camera_moves_on_every_frame() {
         "and the chased kart holds still in the shot: {kart_after} px"
     );
 }
+
+/// A 20 m wide trimesh road along -Z from z = 10, a quad a metre, in chunks
+/// of 30 m, each its own collider, as a chunked `spline_mesh` is: `grade(d)`
+/// is how steeply it falls `d` metres along, degrees. `solid` registers it
+/// as the player does a swept road (#1674), else as raw triangles.
+fn trimesh_road(run: &mut Run, grade: impl Fn(f32) -> f32, solid: bool) {
+    let mut rings = vec![[10.0f32, 0.0f32]];
+    let (mut z, mut y) = (10.0f32, 0.0f32);
+    for i in 0..240 {
+        let (s, c) = grade(i as f32).to_radians().sin_cos();
+        z -= c;
+        y -= s;
+        rings.push([z, y]);
+    }
+    for (i, chunk) in rings.windows(31).step_by(30).enumerate() {
+        let road = run.world.spawn(format!("road_{i}")).unwrap();
+        put(
+            &mut run.world,
+            road,
+            "transform",
+            "position = [0.0, 0.0, 0.0]",
+        );
+        let vertices = chunk
+            .iter()
+            .flat_map(|[z, y]| [[-10.0, *y, *z], [10.0, *y, *z]])
+            .collect();
+        // Counter-clockwise from above, for a road running along -Z
+        let triangles = (0..30u32)
+            .flat_map(|s| {
+                let b = s * 2;
+                [[b, b + 1, b + 2], [b + 1, b + 3, b + 2]]
+            })
+            .collect();
+        let physics = flint_physics::of_mut(&mut run.resources).expect("physics");
+        if solid {
+            physics.register_static_solid(road, vertices, triangles, 0.8, 0.1);
+        } else {
+            physics.register_static_trimesh(road, vertices, triangles, 0.8, 0.1);
+        }
+    }
+}
+
+/// A kart driven down a hill of `degrees` whose foot eases onto the flat
+/// over `foot` metres: the horizontal speed it brings down, and the least
+/// it has on the next 60 m of flat.
+fn speed_down_and_after(degrees: f32, foot: f32, solid: bool) -> (f32, f32) {
+    let mut world = FlintWorld::new();
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    // Flat for 50 m, over the brow by 70, down until 100
+    trimesh_road(
+        &mut run,
+        |d| {
+            let brow = ((d - 50.0) / 20.0).clamp(0.0, 1.0);
+            let foot = ((d - 100.0) / foot).clamp(0.0, 1.0);
+            degrees * brow * (1.0 - foot)
+        },
+        solid,
+    );
+    run.seconds(0.5);
+    run.set_input(k, "throttle", f(1.0));
+    let (mut down, mut after) = (0.0f32, f32::MAX);
+    for _ in 0..420 {
+        run.frame(1);
+        let [x, _, z] = run.state(k).vec3("velocity", [0.0; 3]);
+        let speed = x.hypot(z);
+        match run.position(k)[2] {
+            z if z < -147.0 => break,
+            z if z < -87.0 => after = after.min(speed),
+            z if z < -75.0 => down = down.max(speed),
+            _ => {}
+        }
+    }
+    (down, after)
+}
+
+#[test]
+fn a_fast_descent_onto_the_flat_keeps_its_speed_on_a_trimesh_road() {
+    // The springs press the chassis' nose onto the road at the hill's foot,
+    // and that may cost it the friction of it, no more: an arcade kart's
+    // height snaps to the road, so it keeps it all (#1674)
+    for (degrees, foot, share) in [
+        (15.0, 6.0, 0.98),
+        (22.0, 6.0, 0.98),
+        (22.0, 1.0, 0.93),
+        (30.0, 6.0, 0.98),
+    ] {
+        let (down, after) = speed_down_and_after(degrees, foot, true);
+        assert!(down > 24.0, "{degrees} over {foot} m: came down at {down}");
+        assert!(
+            after > down * share,
+            "{degrees} degrees over {foot} m: {down} m/s down, {after} after"
+        );
+    }
+    // What the test is for: on raw triangles the edge between two faces of
+    // the flat pushed back along the road, a normal of (-0.05, 0.02, 1.00)
+    // off level ground, and stopped it dead (Rapier 0.22)
+    let (down, after) = speed_down_and_after(22.0, 6.0, false);
+    assert!(
+        after < down * 0.2,
+        "raw triangles: {down} m/s down, {after} after"
+    );
+}
+
+#[test]
+fn a_wall_of_the_mesh_under_the_wheels_is_still_a_contact() {
+    // Ground and wall one collider: what is under the wheels is ground by
+    // the way it faces, not by whose collider it is (#1674). It was how a
+    // kart hit the apex wall of a banked hairpin unreported: a front
+    // wheel's ray had found the wall just before the chassis did.
+    let mut world = FlintWorld::new();
+    let level = world.spawn("level").unwrap();
+    put(&mut world, level, "transform", "position = [0.0, 0.0, 0.0]");
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    flint_physics::of_mut(&mut run.resources)
+        .expect("physics")
+        .register_static_solid(
+            level,
+            vec![
+                // The ground, from z = 10 to the wall's foot at z = -30
+                [-20.0, 0.0, 10.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 0.0, -30.0],
+                [-20.0, 0.0, -30.0],
+                // The wall's top
+                [20.0, 2.0, -30.0],
+                [-20.0, 2.0, -30.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3], [3, 2, 4], [3, 4, 5]],
+            0.8,
+            0.1,
+        );
+    run.seconds(0.5);
+    assert!(
+        !run.state(k).bool("contact", true),
+        "standing on it is no contact"
+    );
+    run.set_input(k, "throttle", f(1.0));
+    let mut hit = None;
+    for _ in 0..300 {
+        run.frame(1);
+        let s = run.state(k);
+        if s.bool("contact", false) {
+            hit = Some((s.f32("impact", 0.0), s.vec3("contact_normal", [0.0; 3])));
+            break;
+        }
+    }
+    let (impact, normal) = hit.expect("drove into the wall and saw it");
+    assert!(impact > 5.0, "hit at speed: {impact} m/s");
+    assert!(normal[2] > 0.9, "the wall's, towards the kart: {normal:?}");
+    assert_eq!(
+        run.state(k).i64("contact_entity", -1),
+        level.raw() as i64,
+        "the mesh the wheels stand on"
+    );
+}

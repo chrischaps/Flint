@@ -46,7 +46,13 @@ fn enter_scene(ctx: &mut SceneCtx) {
     let surfaces = ctx.resources.remove::<Surfaces>().unwrap_or_default();
     if let Some(physics) = of_mut(ctx.resources) {
         for mesh in surfaces.meshes {
-            physics.register_static_trimesh(
+            let register = if mesh.solid {
+                PhysicsSystem::register_static_solid
+            } else {
+                PhysicsSystem::register_static_trimesh
+            };
+            register(
+                physics,
                 mesh.entity,
                 mesh.vertices,
                 mesh.triangles,

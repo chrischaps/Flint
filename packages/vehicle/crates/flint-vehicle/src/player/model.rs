@@ -33,6 +33,10 @@ const MIN_TURN_SPEED: f32 = 2.5;
 const SLIP_HOLD: f32 = 4.0;
 /// The chassis' reach for a contact, m: a touch within this of a wall is one.
 const CONTACT_REACH: f32 = 0.02;
+/// How squarely a touch must hold the chassis up, against the direction its
+/// wheels stand on (a cosine), to be the ground under them rather than a
+/// wall: 45 degrees.
+const GROUND_FACING: f32 = 0.7;
 /// The speed under the cap over which the engine eases off, m/s.
 const CAP_EASE: f32 = 0.5;
 /// The side friction of a handbrake wheel, against 1 for a rolling one.
@@ -678,7 +682,12 @@ impl Vehicle {
         }
 
         // The chassis against anything but the ground under its wheels
-        let contact = chassis_contact(physics, handle, &ground_colliders);
+        let stands_on = contacts
+            .iter()
+            .fold(V3::zeros(), |a, c| a + c)
+            .try_normalize(1e-4)
+            .unwrap_or(up);
+        let contact = chassis_contact(physics, handle, &ground_colliders, &stands_on);
         let was = self.snapshot.contact;
         let impact = match (&contact, was) {
             (Some((n, other)), false) => {
@@ -790,10 +799,18 @@ fn other_velocity(physics: &PhysicsSystem, collider: ColliderHandle) -> V3 {
 /// colliders, as the wheels' rays are, by a query of its own within
 /// `CONTACT_REACH`; written before `PhysicsSystem::contacts_of` (#1649),
 /// which lists only the pairs Rapier holds an active contact for.
+///
+/// The ground is a touch, not a collider: one of a collider under a wheel
+/// (`ground`) that faces the way the wheels stand (`stands_on`). A wheel
+/// beside a wall can find the wall with its ray (its hub is out at the
+/// chassis' side, and on a banked bend's inside it leans in), and a level
+/// that is one mesh is ground and walls at once; neither makes the wall the
+/// chassis then hits ground (#1674).
 fn chassis_contact(
     physics: &PhysicsSystem,
     handle: RigidBodyHandle,
     ground: &[ColliderHandle],
+    stands_on: &V3,
 ) -> Option<(V3, ColliderHandle)> {
     let body = physics.bodies().get(handle)?;
     let colliders = physics.colliders();
@@ -812,7 +829,7 @@ fn chassis_contact(
                 let Some(theirs) = colliders.get(*other) else {
                     return true;
                 };
-                if theirs.parent() == Some(handle) || theirs.is_sensor() || ground.contains(other) {
+                if theirs.parent() == Some(handle) || theirs.is_sensor() {
                     return true;
                 }
                 if let Ok(Some(c)) = parry_query::contact(
@@ -823,6 +840,9 @@ fn chassis_contact(
                     CONTACT_REACH,
                 ) {
                     let normal = -c.normal1.into_inner();
+                    if ground.contains(other) && normal.dot(stands_on) > GROUND_FACING {
+                        return true;
+                    }
                     if best.is_none_or(|(d, _, _)| c.dist < d) {
                         best = Some((c.dist, normal, *other));
                     }
