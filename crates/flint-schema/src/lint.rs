@@ -165,6 +165,19 @@ fn lint_component(kind: SchemaKind, name: &str, def: &toml::Table, found: &mut V
             for (field, field_def) in value.as_table().into_iter().flatten() {
                 lint_field(field, field_def, found);
             }
+        } else if key == "scene" && kind == SchemaKind::Table {
+            // A scene table is no entity's: the pass's rules are a
+            // component's use (#1688)
+            found.push(
+                Diagnostic::warning(
+                    codes::IGNORED_SCHEMA_KEY,
+                    format!(
+                        "`scene` is ignored: `[{key_word}.{name}]` is a scene table, and scene \
+                         rules are a component's, said of the entities that carry it"
+                    ),
+                )
+                .field(key.clone()),
+            );
         } else if !COMPONENT_KEYS.contains(&key.as_str()) {
             let d = if looks_like_a_field(value) {
                 Diagnostic::warning(
@@ -183,7 +196,7 @@ fn lint_component(kind: SchemaKind, name: &str, def: &toml::Table, found: &mut V
                     codes::IGNORED_SCHEMA_KEY,
                     format!(
                         "`{key}` is ignored: a {key_word} holds `description`, `fields`, \
-                         `panel`, `extend` and `retired`"
+                         `panel`, `extend`, `retired` and `scene`"
                     ),
                 )
                 .hint_opt(diagnostic::did_you_mean(
@@ -450,7 +463,8 @@ desciption = "Typo"
             lines,
             [
                 "warning[ignored-schema-key] collider.desciption: `desciption` is ignored: a \
-                 component holds `description`, `fields`, `panel`, `extend` and `retired`",
+                 component holds `description`, `fields`, `panel`, `extend`, `retired` and \
+                 `scene`",
                 "warning[ignored-schema-key] collider.friction: `friction` is ignored: it is \
                  written under `[component.collider]`, and fields are read from \
                  `[component.collider.fields]`",

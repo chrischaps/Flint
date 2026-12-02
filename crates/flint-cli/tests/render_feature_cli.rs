@@ -111,11 +111,13 @@ const ABOVE: [&str; 7] = [
     "--no-grid",
 ];
 
-fn render_args(scene: &Path) -> Vec<OsString> {
+/// `flint render <scene>`, with `extra` flags before its `-o`.
+fn render_args(scene: &Path, extra: &[&str]) -> Vec<OsString> {
     let size = SIZE.to_string();
     let schemas = repo().join("schemas");
     let mut tail = vec!["--width", &size, "--height", &size];
     tail.extend(ABOVE);
+    tail.extend(extra);
     tail.push("-o");
     words(
         &[
@@ -195,7 +197,7 @@ fn checks() {
 
     let fixtures = repo().join("tests/fixtures/scenes");
     let pictures: Vec<(&str, Vec<OsString>)> = vec![
-        ("render", render_args(&scene)),
+        ("render", render_args(&scene, &[])),
         // Every editor (#1785): the scene viewer, the model previewer and
         // the packages' own, none of which names the swatch
         ("edit scene", edit_args(&scene, &[])),
@@ -246,5 +248,50 @@ fn checks() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+
+    // A feature's quality knob is a quality key (#1783): `swatch.shown`
+    // reaches the swatch through --quality, which hides it
+    let off_out = dir.join("quality_off.png");
+    let off = run(
+        true,
+        &render_args(&scene, &["--quality", "swatch.shown=off"]),
+        &off_out,
+    );
+    let off_err = String::from_utf8_lossy(&off.stderr);
+    assert!(
+        off.status.success(),
+        "--quality swatch.shown=off: {off_err}"
+    );
+    let hidden = magenta(&off_out);
+    println!("magenta pixels: {hidden} with --quality swatch.shown=off");
+    assert_eq!(hidden, 0, "swatch.shown=off didn't reach the feature");
+    assert!(
+        String::from_utf8_lossy(&off.stdout).contains("swatch.shown=false"),
+        "the quality line names the feature's key: {}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+
+    // An unknown feature key is refused, naming the ones this build has
+    let nope = run(
+        true,
+        &render_args(&scene, &["--quality", "nope.x=1"]),
+        &dir.join("nope.png"),
+    );
+    let nope_err = String::from_utf8_lossy(&nope.stderr);
+    println!("--quality nope.x=1: {}", nope_err.trim());
+    assert!(!nope.status.success(), "nope.x=1 was taken");
+    assert!(
+        nope_err.contains("nope.x") && nope_err.contains("swatch.shown"),
+        "the refusal names the key and the feature keys: {nope_err}"
+    );
+    // ...and the stock flint, with no feature, says there are none
+    let bare = run(
+        false,
+        &render_args(&scene, &["--quality", "swatch.shown=off"]),
+        &dir.join("bare.png"),
+    );
+    let bare_err = String::from_utf8_lossy(&bare.stderr);
+    println!("stock --quality swatch.shown=off: {}", bare_err.trim());
+    assert!(!bare.status.success() && bare_err.contains("no render feature here"));
     println!("render_feature_cli: ok");
 }

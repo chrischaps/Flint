@@ -46,10 +46,11 @@ pub const SPRITE_ANIMATOR: &str = "sprite_animator";
 pub const IK_TWO_BONE: &str = "ik_two_bone";
 
 // --- Physics ---
-pub const RIGIDBODY: &str = "rigidbody";
-pub const COLLIDER: &str = "collider";
+// `rigidbody` and `collider` are `flint_physics::components`', and
+// `character_controller` is `flint_first_person::components`' (#1688): the
+// kernel names none of them. `joint` stays while flint-script's
+// `set_joint_target` and `get_joint_target` read it.
 pub const JOINT: &str = "joint";
-pub const CHARACTER_CONTROLLER: &str = "character_controller";
 
 // --- Audio ---
 pub const AUDIO_SOURCE: &str = "audio_source";

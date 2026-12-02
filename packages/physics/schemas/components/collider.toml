@@ -17,3 +17,22 @@ offset = { type = "vec3", default = [0, 0, 0], description = "Collider centre of
 rotation = { type = "vec3", default = [0, 0, 0], description = "Collider rotation offset, Euler degrees (e.g. [0, 0, 90] lays a cylinder on its side as a wheel)" }
 layer = { type = "string", default = "default", description = "The collision layer the collider is on: `default`, or one of the project's `[project.physics] layers` in flint.toml" }
 mask = { type = "array", element = "string", description = "The layers it meets; every layer when unsaid. Two colliders touch (or a sensor fires) only when each one's mask holds the other's layer" }
+
+# What the scene pass (`flint check`, `flint validate`, a load's summary)
+# says of a scene's colliders before the game runs, while this package is
+# on (#1688; the kernel's own rules until then). Physics says the same once
+# it runs: `report_lone_colliders` (#685) and `groups_of` (#729), so keep
+# the words the same.
+[component.collider.scene]
+# Each names a layer of `default` and the project's `[project.physics]
+# layers` (#1220): an unknown `layer` is read as `default`, an unknown
+# `mask` entry is left out
+layers = ["layer", "mask"]
+
+# Physics hands a collider to Rapier only as part of its entity's body
+# (#804). A terrain or a spline mesh makes its own static trimesh
+[[component.collider.scene.needs]]
+component = "rigidbody"
+unless = ["terrain", "spline_mesh"]
+message = "a collider with no rigidbody collides with nothing"
+hint = "add a `rigidbody` to the entity, `body_type = \"static\"` for scenery, or remove the collider"

@@ -8,6 +8,13 @@ const MAX_DELTA: f64 = 0.25;
 const MAX_LEAD: f64 = 0.1;
 /// Weight of each frame in the running mean of the raw frame time.
 const MEAN_WEIGHT: f64 = 1.0 / 32.0;
+/// How far under a whole number of fixed steps the accumulator may be and
+/// still hold them, in seconds (#1653). Frames summed in floating point
+/// land a hair off a step boundary they reach exactly: 864 frames of
+/// 1/144 s are 6.0 s, but their sum can be a few ulps short of 360 steps,
+/// which left step 360 to the next frame. A nanosecond is far over the sum's
+/// error and far under any frame.
+const STEP_EPSILON: f64 = 1e-9;
 
 /// Tracks game time and provides a fixed-timestep accumulator for physics updates
 pub struct GameClock {
@@ -215,9 +222,25 @@ impl GameClock {
         dt
     }
 
-    /// Returns true if there's enough accumulated time for a fixed update step
+    /// The accumulator as the steps read it: a value within
+    /// [`STEP_EPSILON`] under a whole number of steps is that number.
+    fn due(&self) -> f64 {
+        if self.fixed_timestep <= 0.0 {
+            return self.accumulator;
+        }
+        let whole = (self.accumulator / self.fixed_timestep).ceil() * self.fixed_timestep;
+        if whole - self.accumulator < STEP_EPSILON {
+            whole
+        } else {
+            self.accumulator
+        }
+    }
+
+    /// Returns true if there's enough accumulated time for a fixed update
+    /// step, a frame that ends on a step boundary included however its sum
+    /// rounded (#1653)
     pub fn should_fixed_update(&self) -> bool {
-        self.accumulator >= self.fixed_timestep
+        self.fixed_timestep > 0.0 && self.due() >= self.fixed_timestep
     }
 
     /// Number of fixed steps the accumulator currently holds — how many
@@ -226,7 +249,7 @@ impl GameClock {
         if self.fixed_timestep <= 0.0 {
             return 0;
         }
-        (self.accumulator / self.fixed_timestep).floor().max(0.0) as usize
+        (self.due() / self.fixed_timestep).floor().max(0.0) as usize
     }
 
     /// Accumulated time in units of the fixed step, before this frame's
@@ -238,12 +261,17 @@ impl GameClock {
         if self.fixed_timestep <= 0.0 {
             return 0.0;
         }
-        (self.accumulator / self.fixed_timestep).max(0.0)
+        (self.due() / self.fixed_timestep).max(0.0)
     }
 
-    /// Consume one fixed timestep from the accumulator
+    /// Consume one fixed timestep from the accumulator. A step taken on
+    /// [`STEP_EPSILON`]'s slack leaves the accumulator at 0, never a hair
+    /// under it.
     pub fn consume_fixed_step(&mut self) {
         self.accumulator -= self.fixed_timestep;
+        if self.accumulator < 0.0 && self.accumulator > -STEP_EPSILON {
+            self.accumulator = 0.0;
+        }
     }
 
     /// Get the interpolation alpha for rendering between fixed steps
@@ -441,6 +469,49 @@ mod tests {
         clock.frame_step = Some(0.25);
         let dts = run(&mut clock, bursts(8));
         assert!(dts.iter().all(|&dt| dt == 0.25));
+    }
+
+    /// 864 frames of 1/144 s end on t = 6.0 s, step 360's boundary, and
+    /// run all 360 steps by then; so do 180 of 1/30 s. Every frame on the
+    /// way that ends on a boundary has run that boundary's step (#1653).
+    #[test]
+    fn frames_that_end_on_a_step_boundary_run_that_step() {
+        for (frame, frames) in [(1.0 / 144.0, 864), (1.0 / 30.0, 180), (1.0 / 120.0, 720)] {
+            let mut clock = GameClock::new();
+            clock.frame_step = Some(frame);
+            let mut ran = 0;
+            for n in 1..=frames {
+                clock.advance(0.0);
+                while clock.should_fixed_update() {
+                    clock.consume_fixed_step();
+                    ran += 1;
+                }
+                assert!(clock.accumulator >= 0.0, "frame {n}: {}", clock.accumulator);
+                let t = n as f64 * frame;
+                let boundary = (t / HZ60).round();
+                if (t - boundary * HZ60).abs() < 1e-12 {
+                    assert_eq!(ran, boundary as usize, "1/{} s frame {n}", 1.0 / frame);
+                }
+            }
+            assert_eq!(ran, 360, "1/{} s frames to t = 6.0", 1.0 / frame);
+        }
+    }
+
+    /// The slack is a nanosecond: a frame a nanosecond and a half short of
+    /// the boundary waits for the next.
+    #[test]
+    fn a_frame_short_of_the_boundary_by_more_than_the_slack_waits() {
+        let mut clock = GameClock::new();
+        clock.advance_by(HZ60 - 1.5e-9);
+        assert!(!clock.should_fixed_update());
+        assert_eq!(clock.pending_fixed_steps(), 0);
+        clock.advance_by(1e-9);
+        assert!(clock.should_fixed_update());
+        assert_eq!(clock.pending_fixed_steps(), 1);
+        assert!((clock.pending_fixed_ratio() - 1.0).abs() < 1e-12);
+        clock.consume_fixed_step();
+        assert_eq!(clock.accumulator, 0.0);
+        assert!(!clock.should_fixed_update());
     }
 
     #[test]

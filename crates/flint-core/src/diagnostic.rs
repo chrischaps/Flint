@@ -150,7 +150,8 @@ pub mod codes {
     /// project's `[packages]` leaves out (ADR 0136 decision 9, #1334).
     pub const UNLISTED_PACKAGE: &str = "unlisted-package";
     /// A package the project's `[packages]` lists that the running binary
-    /// was built without (#1335): `flint build` builds one with it.
+    /// was built without (#1335): `flint build` builds one with it. Also a
+    /// script's call of a function only such a package has (#1641).
     pub const UNBUILT_PACKAGE: &str = "unbuilt-package";
     /// A schema directory is missing, or a schema file does not read.
     pub const BAD_SCHEMAS: &str = "bad-schemas";
@@ -378,7 +379,7 @@ pub mod codes {
         (
             UNBUILT_PACKAGE,
             Severity::Error,
-            "flint.toml's [packages] lists a package this binary was built without",
+            "flint.toml's [packages] lists a package this binary was built without, or a script calls one of its functions",
         ),
         (
             BAD_SCHEMAS,

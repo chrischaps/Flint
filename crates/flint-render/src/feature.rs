@@ -1413,9 +1413,54 @@ pub struct Knob {
     pub key: &'static str,
     pub label: &'static str,
     pub kind: KnobKind,
-    /// The slider's range (a number's).
+    /// The slider's range (a number's), and a quality key's clamp.
     pub range: (f32, f32),
+    /// A quality key too (section 10, #1783): `<feature>.<key>` in
+    /// `--quality`, `?quality=`, a dev profile's `[quality]` and scripts'
+    /// `set_quality` / `get_quality`, held in `QualitySettings::features`.
+    /// A bool, a number or a whole number; a colour is never one.
+    pub quality: bool,
     pub help: &'static str,
+}
+
+impl Knob {
+    /// A quality value as this knob's, clamped to its range: `None` for a
+    /// colour, or a value of another kind.
+    pub fn value_of(&self, value: flint_core::quality::QualityValue) -> Option<KnobValue> {
+        use flint_core::quality::QualityValue as Q;
+        let (lo, hi) = self.range;
+        let number = match value {
+            Q::Int(i) => Some(i as f64),
+            Q::Float(f) if f.is_finite() => Some(f),
+            _ => None,
+        };
+        match self.kind {
+            KnobKind::Bool => match value {
+                Q::Bool(b) => Some(KnobValue::Bool(b)),
+                Q::Int(0) => Some(KnobValue::Bool(false)),
+                Q::Int(1) => Some(KnobValue::Bool(true)),
+                _ => None,
+            },
+            KnobKind::F32 => number.map(|n| KnobValue::F32((n as f32).clamp(lo, hi))),
+            KnobKind::U32 => number.map(|n| {
+                KnobValue::U32(n.round().clamp(lo.max(0.0) as f64, hi.max(0.0) as f64) as u32)
+            }),
+            KnobKind::Rgb => None,
+        }
+    }
+}
+
+impl KnobValue {
+    /// As a quality value: `None` for a colour, which no quality key is.
+    pub fn quality_value(self) -> Option<flint_core::quality::QualityValue> {
+        use flint_core::quality::QualityValue as Q;
+        match self {
+            KnobValue::Bool(b) => Some(Q::Bool(b)),
+            KnobValue::F32(v) => Some(Q::Float(v.to_string().parse().unwrap_or(v as f64))),
+            KnobValue::U32(v) => Some(Q::Int(v as i64)),
+            KnobValue::Rgb(_) => None,
+        }
+    }
 }
 
 /// A knob's kind.

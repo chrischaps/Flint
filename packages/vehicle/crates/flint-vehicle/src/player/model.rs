@@ -375,7 +375,9 @@ impl Vehicle {
         self.steps += 1;
 
         // The mass, its centre and the box's inertia (`rigidbody` has none
-        // of them), set again when the tuning moves
+        // of them), set again when the tuning moves. They are the body's
+        // whole mass: physics' colliders carry none (#1762, #1654; test
+        // `vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box`)
         let mass_key = (tuning.mass, tuning.center_of_mass, chassis_size);
         if self.mass_set != Some(mass_key) {
             let body = &mut physics.bodies_mut()[handle];
@@ -778,8 +780,9 @@ fn other_velocity(physics: &PhysicsSystem, collider: ColliderHandle) -> V3 {
 /// The nearest touch between the vehicle's colliders and any other solid
 /// collider that isn't the ground under its wheels: its normal (pointing
 /// at the chassis) and the collider touched. From the last step's
-/// colliders, as the wheels' rays are: Rapier's narrow phase isn't lent to
-/// a package (#1649).
+/// colliders, as the wheels' rays are, by a query of its own within
+/// `CONTACT_REACH`; written before `PhysicsSystem::contacts_of` (#1649),
+/// which lists only the pairs Rapier holds an active contact for.
 fn chassis_contact(
     physics: &PhysicsSystem,
     handle: RigidBodyHandle,

@@ -388,7 +388,13 @@ impl DevProfile {
             _ => String::new(),
         };
         if !quality.is_empty() && options.read_quality(&quality).is_err() {
-            for e in flint_player::QualitySettings::default().apply_str(&quality) {
+            // A feature's `<package>.<key>` is judged once the renderer
+            // exists (#1783)
+            for e in flint_player::QualitySettings::default()
+                .apply_str(&quality)
+                .into_iter()
+                .filter(|e| !e.is_unknown_feature_key())
+            {
                 log::warn!("Dev profile quality: {e}");
             }
         }

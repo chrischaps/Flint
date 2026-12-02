@@ -7,15 +7,15 @@
 //! and said nothing. A [`ComponentView`] is that chain with a name on it:
 //!
 //! ```
-//! use flint_core::components as comp;
+//! const RIGIDBODY: &str = "rigidbody"; // a package's component, by its name
 //! use flint_ecs::FlintWorld;
 //!
 //! let mut world = FlintWorld::new();
 //! let id = world.spawn("crate").unwrap();
 //! let data: toml::Value = toml::from_str("body_type = \"dynamc\"\nmass = 2").unwrap();
-//! world.set_component(id, comp::RIGIDBODY, data).unwrap();
+//! world.set_component(id, RIGIDBODY, data).unwrap();
 //!
-//! let rb = world.view(id, comp::RIGIDBODY);
+//! let rb = world.view(id, RIGIDBODY);
 //! assert_eq!(rb.f32("mass", 1.0), 2.0); // an integer is a number
 //! let kind = rb.choice("body_type", &["static", "dynamic", "kinematic"], "static");
 //! assert_eq!(kind, "static"); // the default, and it was reported:
@@ -633,8 +633,17 @@ impl std::fmt::Display for Listed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flint_core::components as comp;
     use flint_core::diagnostic::Severity;
+
+    /// The components these tests read: packages' (physics',
+    /// first-person's), which the kernel names nowhere since #1688, read
+    /// here as any component is.
+    mod comp {
+        pub use flint_core::components::*;
+        pub const RIGIDBODY: &str = "rigidbody";
+        pub const COLLIDER: &str = "collider";
+        pub const CHARACTER_CONTROLLER: &str = "character_controller";
+    }
 
     fn world_with(entity: &str, component: &str, toml_text: &str) -> (FlintWorld, EntityId) {
         let mut world = FlintWorld::new();

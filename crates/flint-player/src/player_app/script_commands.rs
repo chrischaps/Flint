@@ -57,11 +57,15 @@ impl ScriptHost for PlayerApp {
     }
 
     // A script's sounds and buses are the audio package's subsystem's
-    // (`script_command`, #1619).
-
-    // The player's own, apart from the game's and saved (#1217, user_audio.rs)
-    fn set_user_bus_volume(&mut self, bus: String, volume: f64) {
-        PlayerApp::set_user_bus_volume(self, &bus, volume);
+    // (`script_command`, #1619), its commands the package's own (#1705).
+    // The one it leaves here is the player's own volume, apart from the
+    // game's and saved (#1217, user_audio.rs); `game_core::for_the_host`
+    // hands only that module command to the host.
+    fn module_command(&mut self, command: flint_script::ModuleCommand) {
+        match command.payload::<flint_package::sound::UserVolume>() {
+            Some(set) => PlayerApp::set_user_bus_volume(self, &set.bus, set.volume),
+            None => self.unsupported(command.function()),
+        }
     }
 
     fn fire_event(&mut self, name: String, data: toml::Value) {

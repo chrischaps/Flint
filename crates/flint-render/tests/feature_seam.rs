@@ -111,6 +111,7 @@ static KNOBS: [Knob; 2] = [
         label: "Casts a shadow",
         kind: KnobKind::Bool,
         range: (0.0, 1.0),
+        quality: false,
         help: "whether the slab casts",
     },
     Knob {
@@ -118,6 +119,8 @@ static KNOBS: [Knob; 2] = [
         label: "Glow",
         kind: KnobKind::F32,
         range: (0.0, 4.0),
+        // `toy.glow` in every quality reader (#1783)
+        quality: true,
         help: "how bright the slab is",
     },
 ];
@@ -1123,7 +1126,13 @@ fn msaa_switches_with_the_toy_on_screen() {
     let d = QualitySettings::default();
     gpu.frame(&mut renderer, &world, Some(RED));
     let base = gpu.frame(&mut renderer, &world, Some(RED));
-    renderer.set_quality(gpu.device, &QualitySettings { msaa: 4, ..d });
+    renderer.set_quality(
+        gpu.device,
+        &QualitySettings {
+            msaa: 4,
+            ..d.clone()
+        },
+    );
     assert_eq!(renderer.msaa(), 4);
     let smooth = gpu.frame(&mut renderer, &world, Some(RED));
     renderer.set_quality(gpu.device, &d);
@@ -1137,6 +1146,72 @@ fn msaa_switches_with_the_toy_on_screen() {
     );
     assert!(differing(&base, &smooth) > 0, "4x should smooth some edge");
     assert_eq!(renderer.feature::<Toy>().unwrap().log().builds, [1, 4, 1]);
+}
+
+/// A quality knob is a quality key (ADR 0141 section 10, #1783): the
+/// renderer's settings hold `toy.glow` and not `toy.casts`, `--quality`'s
+/// reader sets it, `set_quality` hands it to the toy clamped to its range,
+/// the frame draws it, and an unknown key is refused naming the keys.
+#[test]
+fn a_quality_knob_is_a_quality_key_that_reaches_its_feature() {
+    use flint_render::QualityValue;
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let keys: Vec<_> = renderer.quality().features.keys().cloned().collect();
+    assert_eq!(keys, ["toy.glow"], "a knob without `quality` is no key");
+    assert_eq!(
+        renderer.quality().get("toy.glow"),
+        Some(QualityValue::Float(1.0))
+    );
+    let base = gpu.frame(&mut renderer, &world, Some(RED));
+
+    let mut q = renderer.quality().clone();
+    assert!(q.apply_str("toy.glow=2").is_empty());
+    let applied = renderer.set_quality(gpu.device, &q);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 2.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(2.0)));
+    let bright = gpu.frame(&mut renderer, &world, Some(RED));
+    keep("quality_glow2", &bright);
+    let red = |frame: &[u8]| -> u64 { frame.chunks(4).map(|p| p[0] as u64).sum() };
+    assert!(
+        differing(&base, &bright) > 0,
+        "glow 2 drew the frame it did"
+    );
+    assert!(
+        red(&bright) > red(&base),
+        "glow 2 should light the slab brighter"
+    );
+
+    // Clamped to the knob's range, and a refusal names the feature keys
+    let mut q = renderer.quality().clone();
+    assert!(q.apply_str("toy.glow=99").is_empty());
+    let applied = renderer.set_quality(gpu.device, &q);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 4.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(4.0)));
+    let errors = q.apply_str("nope.x=1,toy.casts=0");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0].to_string().contains("(feature keys: toy.glow)"),
+        "{}",
+        errors[0]
+    );
+
+    // Settings that leave the key out (a host's from `Default`) keep it,
+    // and an F4 change since the last apply stays
+    match renderer.feature_knob_mut("toy", "glow") {
+        Some(KnobMut::F32(glow)) => *glow = 3.0,
+        _ => panic!("the toy's glow knob"),
+    }
+    let applied = renderer.set_quality(gpu.device, &QualitySettings::default());
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 3.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(3.0)));
+    let applied = renderer.set_quality(gpu.device, &applied);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 3.0, "{applied:?}");
+
+    // A renderer with no feature has no feature key
+    let kernel = gpu.renderer(&world, &[]);
+    assert!(kernel.quality().features.is_empty());
 }
 
 /// A captured frame holds the toy's section by its name, and a replay

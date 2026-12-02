@@ -43,7 +43,6 @@ pub use context::StateScope;
 pub use context::{CameraOverrides, FrameRequests, PostProcessOverrides};
 pub use context::{DrawCommand, DrawItem};
 use context::{InputSnapshot, ScriptCommand};
-pub use context::{SoundPlay, SoundRef};
 pub use engine::output::FnTime;
 use engine::ScriptEngine;
 pub use errors::{ScriptError, ScriptErrors};
@@ -505,6 +504,19 @@ impl ScriptSystem {
             .set(value);
     }
 
+    /// Change a module's state in place (#1705): what a host refreshes every
+    /// frame (a package's clocks) keeps its allocations, where
+    /// [`set_module_state`](Self::set_module_state) would make a new value.
+    /// Never set, `f` gets `T::default()`.
+    pub fn with_module_state<T: std::any::Any + Send + Default, R>(
+        &mut self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        f(crate::lock_or_recover(&self.engine.ctx)
+            .module_state
+            .get_mut::<T>())
+    }
+
     /// Where the scene's music is this frame, for `music_beat()`,
     /// `music_bar()` and `music_section()` (#745). Persistent: the host's
     /// music subsystem sets it every frame and [`MusicClock::default`]
@@ -512,39 +524,6 @@ impl ScriptSystem {
     pub fn set_music(&mut self, music: MusicClock) {
         let mut c = crate::lock_or_recover(&self.engine.ctx);
         c.music = music;
-    }
-
-    /// Where each playing `audio_source` is in its sound, and the output
-    /// latency where known, for `audio_position` / `audio_output_latency`
-    /// (#658). The host sets them every frame before scripts run, paused or
-    /// not.
-    pub fn set_audio_clock(
-        &mut self,
-        positions: &std::collections::HashMap<flint_core::EntityId, f64>,
-        output_latency: Option<f64>,
-    ) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.audio_positions.clone_from(positions);
-        c.audio_output_latency = output_latency;
-    }
-
-    /// The handles (`play_sound*`'s, the audio engine's keys) of the sounds
-    /// playing now, for `is_sound_playing` (#1000). The host sets it every
-    /// frame before scripts run, beside [`set_audio_clock`](Self::set_audio_clock).
-    pub fn set_sounds_playing(&mut self, handles: impl IntoIterator<Item = u64>) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.sounds_playing.clear();
-        c.sounds_playing.extend(handles);
-    }
-
-    /// The player's own bus volumes, by name, for `user_bus_volume`
-    /// (#1217): the host's at start and after each change. A bus missing
-    /// from it reads as 1.
-    pub fn set_user_bus_volumes<'a>(&mut self, volumes: impl IntoIterator<Item = (&'a str, f64)>) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.user_bus_volumes.clear();
-        c.user_bus_volumes
-            .extend(volumes.into_iter().map(|(name, v)| (name.to_string(), v)));
     }
 
     /// Load the script a `script.source` names for a specific entity (for

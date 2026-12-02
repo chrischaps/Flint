@@ -43,6 +43,7 @@
 //! or removed (the renderer's `runtime_mesh_generation`), or an entity
 //! spawned.
 
+use crate::components;
 use crate::{ColliderMesh, PhysicsSystem};
 use flint_core::components as comp;
 use flint_core::EntityId;
@@ -172,7 +173,7 @@ impl Colliders {
                 }
             }
             _ => {
-                for &entity in world.entities_with_component(comp::COLLIDER) {
+                for &entity in world.entities_with_component(components::COLLIDER) {
                     self.offer(entity, world, physics, renderer, made);
                 }
                 // Runtime meshes no longer ray targets aren't kept
@@ -196,7 +197,7 @@ impl Colliders {
         renderer: Option<&SceneRenderer>,
         made: &MadeTriangles,
     ) {
-        let col = world.view(entity, comp::COLLIDER);
+        let col = world.view(entity, components::COLLIDER);
         if !matches!(col.opt_str("shape"), Some("mesh" | "convex")) {
             return;
         }
@@ -317,7 +318,7 @@ impl Colliders {
                      with `upload_mesh_with(.., MeshOptions {{ ray_target: true }})`",
                     world.get_name(entity).unwrap_or("?"),
                     world
-                        .view(entity, comp::COLLIDER)
+                        .view(entity, components::COLLIDER)
                         .opt_str("shape")
                         .unwrap_or("mesh"),
                 );
