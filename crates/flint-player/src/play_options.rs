@@ -184,11 +184,13 @@ impl PlayOptions {
 
     /// Keep quality settings, `key=value,...`. A setting that doesn't read
     /// is the error (the first of them); the string is kept either way, so
-    /// a host that plays on anyway applies the ones that do.
+    /// a host that plays on anyway applies the ones that do. A render
+    /// feature's `<package>.<key>` (#1783) is the renderer's to know, so it
+    /// is judged once the renderer exists (`startup_quality`), not here.
     pub fn read_quality(&mut self, value: &str) -> Result<(), String> {
         self.quality = value.to_string();
         let errors = flint_render::QualitySettings::default().apply_str(value);
-        match errors.first() {
+        match errors.iter().find(|e| !e.is_unknown_feature_key()) {
             Some(e) => Err(e.to_string()),
             None => Ok(()),
         }

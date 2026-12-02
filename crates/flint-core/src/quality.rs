@@ -12,7 +12,16 @@
 //!
 //! Every value is clamped to what the renderer draws, so whatever a script
 //! asks for, [`QualitySettings`] holds something drawable.
+//!
+//! A render feature's quality knobs are keys too (ADR 0141 section 10,
+//! #1783), spelled `<package>.<key>` (`grass.density=0.5`) in every place a
+//! core key goes. [`QualitySettings::features`] holds them, and the
+//! renderer fills it from its features (`SceneRenderer::quality`), so the
+//! keys a set of settings knows are the ones its renderer draws: any other
+//! is refused, with the feature keys listed. The renderer clamps a feature
+//! key to its knob's range as it applies it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// The smallest render scale, as `flint_render::MIN_RENDER_SCALE`.
@@ -33,7 +42,7 @@ pub const DEFAULT_SHADOW_DISTANCE: f32 = 200.0;
 pub const MIN_DISTANCE_SCALE: f32 = 0.05;
 
 /// The renderer's load levers; see the module docs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct QualitySettings {
     /// The scene is drawn at this fraction of the surface on each side,
     /// `0.25..=1`. A ceiling: on the web the pixel-ratio cap can lower it
@@ -69,6 +78,11 @@ pub struct QualitySettings {
     /// Multiplies every entity's draw distance, at least 0.05: under 1 far
     /// things stop drawing sooner.
     pub draw_distance_scale: f32,
+    /// The render features' quality keys, `<package>.<key>`, each at its
+    /// value (ADR 0141 section 10). The renderer's settings hold every key
+    /// its features have; [`Self::set`] refuses one it doesn't hold. Empty
+    /// by default: the renderer with no feature.
+    pub features: BTreeMap<String, QualityValue>,
 }
 
 impl Default for QualitySettings {
@@ -91,6 +105,7 @@ impl Default for QualitySettings {
             volumetric: true,
             lod_scale: 1.0,
             draw_distance_scale: 1.0,
+            features: BTreeMap::new(),
         }
     }
 }
@@ -119,6 +134,17 @@ impl QualityValue {
             Self::Int(0) => Some(false),
             Self::Int(1) => Some(true),
             _ => None,
+        }
+    }
+
+    /// `value` as a value of this one's kind, as a feature key takes it:
+    /// a bool from a bool (or 0 / 1), a whole number rounded from any
+    /// number, a float from any number. `None` when it can't be.
+    fn of_kind(self, value: Self) -> Option<Self> {
+        match self {
+            Self::Bool(_) => value.as_bool().map(Self::Bool),
+            Self::Int(_) => value.as_f64().map(|n| Self::Int(n.round() as i64)),
+            Self::Float(_) => value.as_f64().map(Self::Float),
         }
     }
 
@@ -153,19 +179,47 @@ impl fmt::Display for QualityValue {
 /// Why a key wasn't taken.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QualityError {
-    UnknownKey(String),
-    WrongType { key: String, value: QualityValue },
+    /// A key neither the core's nor one of `features`, the render feature
+    /// keys the settings held (ADR 0141 section 10).
+    UnknownKey {
+        key: String,
+        features: Vec<String>,
+    },
+    WrongType {
+        key: String,
+        value: QualityValue,
+    },
     Malformed(String),
+}
+
+impl QualityError {
+    /// A `<package>.<key>` the settings didn't hold. A host reading
+    /// `--quality` before its renderer exists can't know the features'
+    /// keys yet, so it leaves these to the renderer's settings.
+    pub fn is_unknown_feature_key(&self) -> bool {
+        matches!(self, Self::UnknownKey { key, .. } if key.contains('.'))
+    }
 }
 
 impl fmt::Display for QualityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownKey(k) => write!(
-                f,
-                "unknown quality setting `{k}` (known: {})",
-                QualitySettings::KEYS.join(", ")
-            ),
+            Self::UnknownKey { key, features } => {
+                let features = if features.is_empty() {
+                    "no render feature here has a quality key".to_string()
+                } else {
+                    format!("feature keys: {}", features.join(", "))
+                };
+                if key.contains('.') {
+                    write!(f, "unknown feature quality key `{key}` ({features})")
+                } else {
+                    write!(
+                        f,
+                        "unknown quality setting `{key}` (known: {}; {features})",
+                        QualitySettings::KEYS.join(", ")
+                    )
+                }
+            }
             Self::WrongType { key, value } => {
                 write!(f, "quality setting `{key}` can't be {value}")
             }
@@ -231,8 +285,16 @@ impl QualitySettings {
         q.clamped()
     }
 
-    /// Clamp every value to what the renderer draws.
-    pub fn clamped(mut self) -> Self {
+    /// A copy with every value clamped to what the renderer draws.
+    pub fn clamped(&self) -> Self {
+        let mut q = self.clone();
+        q.clamp();
+        q
+    }
+
+    /// Clamp every core value to what the renderer draws (a feature key is
+    /// its renderer's to clamp, to its knob's range).
+    pub fn clamp(&mut self) {
         self.render_scale = if self.render_scale.is_finite() {
             self.render_scale.clamp(MIN_RENDER_SCALE, 1.0)
         } else {
@@ -261,16 +323,22 @@ impl QualitySettings {
         };
         self.lod_scale = scale(self.lod_scale);
         self.draw_distance_scale = scale(self.draw_distance_scale);
-        self
     }
 
     /// Set one key, clamped. Numbers round where the setting is whole
     /// (`msaa = 3.7` is 4); `msaa` takes 1 or 4, anything from 4 up is 4.
+    /// A feature key (`<package>.<key>`) must be one [`Self::features`]
+    /// holds, and takes a value of the kind it holds; the renderer clamps
+    /// it to its knob's range.
     pub fn set(&mut self, key: &str, value: QualityValue) -> Result<(), QualityError> {
         let wrong = || QualityError::WrongType {
             key: key.to_string(),
             value,
         };
+        if let Some(held) = self.features.get_mut(key) {
+            *held = held.of_kind(value).ok_or_else(wrong)?;
+            return Ok(());
+        }
         let num = || value.as_f64().ok_or_else(wrong);
         let flag = || value.as_bool().ok_or_else(wrong);
         let whole = |n: f64| n.round().clamp(0.0, u32::MAX as f64) as u32;
@@ -290,22 +358,38 @@ impl QualitySettings {
             "volumetric" => self.volumetric = flag()?,
             "lod_scale" => self.lod_scale = num()? as f32,
             "draw_distance_scale" => self.draw_distance_scale = num()? as f32,
-            _ => return Err(QualityError::UnknownKey(key.to_string())),
+            _ => {
+                return Err(QualityError::UnknownKey {
+                    key: key.to_string(),
+                    features: self.features.keys().cloned().collect(),
+                })
+            }
         }
-        *self = self.clamped();
+        self.clamp();
         Ok(())
     }
 
-    /// One key's value.
+    /// One key's value, a core key's or a feature key's.
     pub fn get(&self, key: &str) -> Option<QualityValue> {
-        self.entries()
+        if let Some(v) = self.features.get(key) {
+            return Some(*v);
+        }
+        self.core_entries()
             .into_iter()
             .find(|(k, _)| *k == key)
             .map(|(_, v)| v)
     }
 
-    /// Every key and its value, in [`Self::KEYS`] order.
-    pub fn entries(&self) -> [(&'static str, QualityValue); 15] {
+    /// Every key and its value: the core's in [`Self::KEYS`] order, then
+    /// the feature keys by name.
+    pub fn entries(&self) -> Vec<(&str, QualityValue)> {
+        let mut all: Vec<(&str, QualityValue)> = self.core_entries().into();
+        all.extend(self.features.iter().map(|(k, v)| (k.as_str(), *v)));
+        all
+    }
+
+    /// The core's keys and values, in [`Self::KEYS`] order.
+    fn core_entries(&self) -> [(&'static str, QualityValue); 15] {
         use QualityValue::{Bool, Float, Int};
         [
             ("render_scale", Float(f32_to_f64(self.render_scale))),
@@ -356,9 +440,11 @@ impl QualitySettings {
     }
 
     /// Apply a TOML table's keys (an Android dev profile's `[quality]`).
+    /// A feature key is written as TOML writes a dotted key:
+    /// `grass.density = 0.5` (a `grass` table) or `"grass.density" = 0.5`.
     pub fn apply_toml(&mut self, table: &toml::Table) -> Vec<QualityError> {
         let mut errors = Vec::new();
-        for (key, value) in table {
+        for (key, value) in flat_toml(table) {
             let v = match value {
                 toml::Value::Boolean(b) => QualityValue::Bool(*b),
                 toml::Value::Integer(i) => QualityValue::Int(*i),
@@ -375,7 +461,7 @@ impl QualitySettings {
                     continue;
                 }
             };
-            if let Err(e) = self.set(key, v) {
+            if let Err(e) = self.set(&key, v) {
                 errors.push(e);
             }
         }
@@ -384,10 +470,11 @@ impl QualitySettings {
 
     /// A TOML table as `key=value,...` with only the keys it sets, so a
     /// config's `[quality]` can travel the `--quality` path (Android's dev
-    /// profile) without pinning the keys it leaves out.
+    /// profile) without pinning the keys it leaves out. A feature's table
+    /// (`grass.density = 0.5`) travels as its dotted keys.
     pub fn query_from_toml(table: &toml::Table) -> String {
-        table
-            .iter()
+        flat_toml(table)
+            .into_iter()
             .map(|(k, v)| match v {
                 toml::Value::String(s) => format!("{k}={s}"),
                 other => format!("{k}={other}"),
@@ -404,6 +491,22 @@ impl QualitySettings {
             .collect::<Vec<_>>()
             .join(",")
     }
+}
+
+/// A `[quality]` table's keys, a feature's table as its dotted keys
+/// (`[quality.grass] density = 0.5` is `grass.density`). A table inside
+/// that is kept as one value, which no key takes.
+fn flat_toml(table: &toml::Table) -> Vec<(String, &toml::Value)> {
+    let mut keys = Vec::new();
+    for (key, value) in table {
+        match value {
+            toml::Value::Table(inner) => {
+                keys.extend(inner.iter().map(|(k, v)| (format!("{key}.{k}"), v)));
+            }
+            _ => keys.push((key.clone(), value)),
+        }
+    }
+    keys
 }
 
 /// What the GPU is, for a game choosing a starting tier (FlintKart#58).
@@ -495,10 +598,10 @@ mod tests {
     #[test]
     fn a_bad_key_or_type_changes_nothing() {
         let mut q = QualitySettings::default();
-        let before = q;
+        let before = q.clone();
         assert!(matches!(
             q.set("sharpness", QualityValue::Int(1)),
-            Err(QualityError::UnknownKey(_))
+            Err(QualityError::UnknownKey { .. })
         ));
         assert!(matches!(
             q.set("msaa", QualityValue::Bool(true)),
@@ -568,5 +671,103 @@ mod tests {
             assert!(q.get(key).is_some(), "{key}");
         }
         assert_eq!(q.get("nope"), None);
+    }
+
+    /// The settings a renderer with two features' quality knobs hands out
+    fn with_features() -> QualitySettings {
+        let mut q = QualitySettings::default();
+        q.features
+            .insert("toy.glow".into(), QualityValue::Float(1.0));
+        q.features
+            .insert("toy.casts".into(), QualityValue::Bool(true));
+        q.features
+            .insert("grass.blades".into(), QualityValue::Int(8));
+        q
+    }
+
+    /// ADR 0141 section 10 (#1783): `<package>.<key>` in every reader
+    #[test]
+    fn a_feature_key_is_set_in_its_kind_through_every_reader() {
+        let mut q = with_features();
+        assert!(q
+            .apply_str("toy.glow=2,toy.casts=off,grass.blades=3.6,msaa=4")
+            .is_empty());
+        assert_eq!(q.get("toy.glow"), Some(QualityValue::Float(2.0)));
+        assert_eq!(q.get("toy.casts"), Some(QualityValue::Bool(false)));
+        assert_eq!(q.get("grass.blades"), Some(QualityValue::Int(4)));
+        assert_eq!(q.msaa, 4);
+
+        // TOML's dotted keys are tables: both spellings are the one key
+        let table: toml::Table =
+            toml::from_str("msaa = 4\ntoy.glow = 3\n\"toy.casts\" = 0\ngrass.blades.x = 1")
+                .unwrap();
+        let mut t = with_features();
+        let errors = t.apply_toml(&table);
+        assert_eq!(t.get("toy.glow"), Some(QualityValue::Float(3.0)));
+        assert_eq!(t.get("toy.casts"), Some(QualityValue::Bool(false)));
+        assert_eq!(
+            errors.len(),
+            1,
+            "a table under a key is no value: {errors:?}"
+        );
+        let query = QualitySettings::query_from_toml(&table);
+        assert!(
+            query.contains("toy.glow=3") && query.contains("toy.casts=0"),
+            "{query}"
+        );
+
+        // An int where a float is held is that float; a float where a
+        // bool is held is refused, and changes nothing
+        let before = q.clone();
+        assert!(matches!(
+            q.set("toy.casts", QualityValue::Float(0.5)),
+            Err(QualityError::WrongType { .. })
+        ));
+        assert_eq!(q, before);
+    }
+
+    #[test]
+    fn an_unknown_feature_key_is_refused_naming_the_feature_keys() {
+        let mut q = with_features();
+        let before = q.clone();
+        let errors = q.apply_str("nope.x=1");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].is_unknown_feature_key());
+        assert_eq!(
+            errors[0].to_string(),
+            "unknown feature quality key `nope.x` \
+             (feature keys: grass.blades, toy.casts, toy.glow)"
+        );
+        assert_eq!(q, before);
+        // A core key's refusal names them too; with no feature it says so
+        let e = q.set("sharpness", QualityValue::Int(1)).unwrap_err();
+        assert!(!e.is_unknown_feature_key());
+        assert!(e
+            .to_string()
+            .ends_with("feature keys: grass.blades, toy.casts, toy.glow)"));
+        let e = QualitySettings::default()
+            .set("toy.glow", QualityValue::Int(2))
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("no render feature here has a quality key"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn feature_keys_list_after_the_cores_and_round_trip() {
+        let mut q = with_features();
+        assert!(q.apply_str("toy.glow=2.5").is_empty());
+        let keys: Vec<_> = q.entries().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys.len(), QualitySettings::KEYS.len() + 3);
+        assert_eq!(&keys[..15], &QualitySettings::KEYS[..]);
+        assert_eq!(&keys[15..], ["grass.blades", "toy.casts", "toy.glow"]);
+        assert!(q
+            .to_query()
+            .ends_with("grass.blades=8,toy.casts=true,toy.glow=2.5"));
+        let mut back = with_features();
+        assert!(back.apply_str(&q.to_query()).is_empty());
+        assert_eq!(back, q);
     }
 }

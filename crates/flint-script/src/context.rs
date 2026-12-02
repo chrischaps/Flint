@@ -1037,7 +1037,7 @@ impl ScriptCallContext {
         }
         if r.quality {
             out.push(ScriptCommand::SetQuality {
-                settings: self.quality,
+                settings: self.quality.clone(),
             });
         }
         out
