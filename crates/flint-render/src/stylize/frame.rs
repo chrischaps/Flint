@@ -769,14 +769,19 @@ impl StyleFrame<'_> {
         ])
     }
 
-    /// A kept bind group of one uniform buffer at binding 0.
+    /// A kept bind group of one uniform buffer at binding 0, kept over that
+    /// buffer (#1538): a group of this name made over another buffer is
+    /// made again, so a name two styles share costs a group each time the
+    /// other draws but never lends one style's numbers to the other. Give
+    /// each style its own name, so it costs nothing.
     pub fn uniform(
         &self,
         name: &'static str,
         layout: &wgpu::BindGroupLayout,
         buffer: &wgpu::Buffer,
     ) -> Arc<wgpu::BindGroup> {
-        self.bind(name, 0, || {
+        let over = [crate::bind_cache::Bound::Buffer(buffer)];
+        self.bind_over(name, 0, &over, || {
             self.device
                 .create_bind_group_counted(&wgpu::BindGroupDescriptor {
                     label: Some(name),

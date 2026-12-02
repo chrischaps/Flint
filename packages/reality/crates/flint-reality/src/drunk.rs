@@ -41,7 +41,7 @@ pub static STYLE: StyleDescriptor =
         .draws_blend(reality::always);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
-    reality::create(d, "Drunk Pass", reality::shader(OWN), fill)
+    reality::create(d, reality::names!("Drunk"), reality::shader(OWN), fill)
 }
 
 fn fill(frame: &StyleFrame<'_>) -> [[f32; 4]; 4] {
