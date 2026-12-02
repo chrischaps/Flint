@@ -51,9 +51,6 @@ fn viewer_state(scene: &str) -> ViewerState {
     }
 }
 
-/// The renderer the viewer makes, its scene staged as the viewer stages it:
-/// with the terrain package's render feature (#1740), as `renderer_config`
-/// makes it from the CLI's points.
 /// The test run's points (`app::run_points`): ASCII's style and looks, the
 /// ascii package's since #1982, as the CLI's points hand the viewer a
 /// package's, so the commit and terrain-mask tests draw it and a reload
@@ -69,6 +66,9 @@ pub(super) fn run_points() -> flint_package::cli::Points {
     points
 }
 
+/// The renderer the viewer makes, its scene staged as the viewer stages it:
+/// with the terrain package's render feature (#1740), as the editors' host
+/// makes it from the CLI's points (`Gpu::scene_renderer`).
 fn staged(
     state: &mut ViewerState,
     device: &wgpu::Device,
@@ -273,8 +273,9 @@ fn the_viewer_sets_the_scenes_environment() {
 /// #1736 (ADR 0141 section 11): `flint edit` draws a render feature the
 /// run's packages registered, with no viewer code naming it. The points a
 /// package's CLI part fills (here flint-render's test swatch, a magenta
-/// square over the origin) make the viewer's renderer through
-/// `renderer_config`, as `run` does; without them the frame has none.
+/// square over the origin) make the viewer's renderer through the editors'
+/// host (`Gpu::scene_renderer`, #1785), as `run` does; without them the
+/// frame has none.
 #[test]
 fn the_viewer_draws_a_render_feature_its_packages_registered() {
     let Some((device, queue)) = gpu() else {
@@ -292,14 +293,14 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
     let mut rows = Vec::new();
     for points in [&registered, &none] {
         let mut state = viewer_state("pbr_test.scene.toml");
-        let mut renderer = SceneRenderer::new_headless(
-            device,
-            queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            renderer_config(points, false),
-        );
+        let host = crate::host::Gpu {
+            device: device.clone(),
+            queue: queue.clone(),
+            format: FORMAT,
+            width: SIZE,
+            height: SIZE,
+        };
+        let mut renderer = host.scene_renderer_with(renderer_config(false), points);
         let config = ModelLoadConfig::from_scene_path(&state.scene_path);
         let binding = scene_binding(&state.scene_path);
         stage_scene(

@@ -859,7 +859,7 @@ impl PreviewApp {
         let mut renderer = context.scene_renderer(RendererConfig {
             show_grid: !self.args.no_grid,
             // The model is skinned: this package's render half draws it
-            // (#1744)
+            // (#1744). The host adds the run's others (#1785)
             features: vec![crate::render::RigFeature::make(
                 &flint_render::feature::FeatureCx { host: "preview" },
             )],

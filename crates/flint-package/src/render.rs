@@ -102,6 +102,30 @@ impl RenderFeatures {
             .unwrap_or_default()
     }
 
+    /// A host's `own` features (the ones an editor's package names for its
+    /// own view: the particle editor's particles, #1738), then each of the
+    /// run's (`points`, made for `host`) that none of its own shares a name
+    /// with (#1785). The run's list holds the editor's package too, so a
+    /// feature isn't made twice, and its own still draws with no launcher.
+    pub fn with_own(
+        points: &crate::cli::Points,
+        host: &'static str,
+        own: Vec<Box<dyn RenderFeature>>,
+    ) -> Vec<Box<dyn RenderFeature>> {
+        let mut features = own;
+        let Some(run) = points.get::<RenderFeatures>() else {
+            return features;
+        };
+        let cx = FeatureCx { host };
+        for (_, make) in &run.makers {
+            let feature = make(&cx);
+            if features.iter().all(|f| f.name() != feature.name()) {
+                features.push(feature);
+            }
+        }
+        features
+    }
+
     /// The view composer the command line's `points` carry, made for
     /// `host`: none when no package registered one.
     pub fn composer_from_points(
@@ -115,5 +139,43 @@ impl RenderFeatures {
 impl std::fmt::Debug for RenderFeatures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list().entries(self.packages()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flint_render::feature_swatch::swatch;
+
+    fn names(features: &[Box<dyn RenderFeature>]) -> Vec<&'static str> {
+        features.iter().map(|f| f.name()).collect()
+    }
+
+    /// A host's own feature is made once, before the run's, and the run's
+    /// reach a host that names none (#1785).
+    #[test]
+    fn a_hosts_own_features_go_first_and_the_runs_follow_once() {
+        let mut points = crate::cli::Points::new();
+        assert!(RenderFeatures::with_own(&points, "edit", Vec::new()).is_empty());
+        assert_eq!(
+            names(&RenderFeatures::with_own(
+                &points,
+                "edit",
+                vec![swatch(&FeatureCx { host: "edit" })]
+            )),
+            ["swatch"],
+            "a host's own draw with no launcher"
+        );
+        RenderFeatures::add_to(&mut points, "swatch", swatch);
+        assert_eq!(
+            names(&RenderFeatures::with_own(&points, "edit", Vec::new())),
+            ["swatch"]
+        );
+        let own = vec![swatch(&FeatureCx { host: "preview" })];
+        assert_eq!(
+            names(&RenderFeatures::with_own(&points, "edit", own)),
+            ["swatch"],
+            "the run's of the same name is left to the host's own"
+        );
     }
 }
