@@ -35,6 +35,7 @@
 //! archetypes = []
 //! scene_tables = ["living", "wooze"]
 //! script_modules = ["living", "wooze", "debug"]
+//! script_functions = ["tune_living", "wooze_at", ...]   # all those modules declare (#1641)
 //! commands = []              # paths below `flint`: "music chart", "asset generate"
 //! flags = []                 # its flags on a command it doesn't own: "render --ai-refine",
 //!                            #   or one value of one: "asset resolve --strategy ai_generate"
@@ -178,6 +179,10 @@ pub enum Kind {
     /// [`MODEL_PARTS`] (`skin`, the rig's, #1811): a scene or prefab whose
     /// model has one uses it.
     ModelPart,
+    /// A function one of its script modules declares (#1641): a flint built
+    /// without the package never declared the module, so this is how it
+    /// knows a script's call of one is the package's.
+    ScriptFunction,
 }
 
 /// The parts of a glTF model the package scan reads off its file
@@ -187,7 +192,7 @@ pub enum Kind {
 pub const MODEL_PARTS: &[&str] = &["skin"];
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Crate,
         Kind::Component,
         Kind::Archetype,
@@ -198,6 +203,7 @@ impl Kind {
         Kind::Spec,
         Kind::Field,
         Kind::ModelPart,
+        Kind::ScriptFunction,
     ];
 
     /// Its key in `[provides]`: `scene_tables`.
@@ -213,6 +219,7 @@ impl Kind {
             Kind::Spec => "specs",
             Kind::Field => "fields",
             Kind::ModelPart => "model_parts",
+            Kind::ScriptFunction => "script_functions",
         }
     }
 
@@ -229,6 +236,7 @@ impl Kind {
             Kind::Spec => "spec",
             Kind::Field => "field",
             Kind::ModelPart => "model part",
+            Kind::ScriptFunction => "script function",
         }
     }
 }
@@ -258,6 +266,12 @@ pub struct Provides {
     /// [`MODEL_PARTS`] (`skin`, #1811): a scene whose model has one needs
     /// this package.
     pub model_parts: Vec<String>,
+    /// Every function its script modules declare (#1641), so a flint built
+    /// without it can name a script's call of one as the package's, with
+    /// `flint build` to fix it, not as an unknown function. Held to the
+    /// modules by flint-cli's completeness test; the kernel, in every
+    /// build, lists none.
+    pub script_functions: Vec<String>,
 }
 
 impl Provides {
@@ -273,6 +287,7 @@ impl Provides {
             Kind::Spec => &self.specs,
             Kind::Field => &self.fields,
             Kind::ModelPart => &self.model_parts,
+            Kind::ScriptFunction => &self.script_functions,
         }
     }
 
@@ -317,6 +332,7 @@ impl Provides {
             Kind::Spec => &mut self.specs,
             Kind::Field => &mut self.fields,
             Kind::ModelPart => &mut self.model_parts,
+            Kind::ScriptFunction => &mut self.script_functions,
         }
     }
 }
@@ -1154,6 +1170,13 @@ impl Parse<'_> {
                     ),
                 );
             }
+        }
+        if !out.script_functions.is_empty() && out.script_modules.is_empty() {
+            self.error(
+                "provides.script_functions",
+                "script functions with no script module: list the module that declares them \
+                 under [provides] script_modules",
+            );
         }
         for (i, field) in out.fields.clone().iter().enumerate() {
             if field_of(field).is_none() {

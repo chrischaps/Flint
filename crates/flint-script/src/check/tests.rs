@@ -485,3 +485,52 @@ fn a_script_dir_is_found_from_a_script() {
         (2, 11)
     );
 }
+
+/// A function of a listed package the binary was built without (#1641):
+/// named as the package's with the build as the fix, where nothing else
+/// answers the call; the file's own fn of that name and `--allow` still
+/// win, and a name no package has stays an unknown function.
+#[test]
+fn a_call_of_an_unbuilt_packages_function_names_the_package_and_the_build() {
+    let mut api = Api::of(&mut crate::ScriptSystem::new());
+    api.unbuilt(
+        "flint",
+        "neon",
+        &["neon_spinners".to_string()],
+        "run `flint build` in the project",
+    );
+    let c = Checker::new(api.clone());
+    let source = "let n = neon_spinners();
+let m = neon_spinnerz();
+";
+    let found = c.check_source(Path::new("t.rhai"), source, false);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found[0].code, codes::UNBUILT_PACKAGE);
+    assert_eq!(
+        found[0].message,
+        "`neon_spinners` is a script function of the `neon` package, which this flint was \
+         built without"
+    );
+    assert_eq!(
+        found[0].hint.as_deref(),
+        Some("run `flint build` in the project")
+    );
+    assert_eq!(found[0].line, Some(1));
+    assert_eq!(found[1].code, codes::UNKNOWN_FUNCTION);
+    assert!(
+        found[1].hint.as_deref().unwrap().contains("--allow"),
+        "{found:#?}"
+    );
+
+    let own = "fn neon_spinners() { 1 }
+let n = neon_spinners();
+";
+    assert!(codes_of(&c, own).is_empty());
+    api.allow("neon_spinners");
+    assert!(codes_of(
+        &Checker::new(api),
+        "let n = neon_spinners();
+"
+    )
+    .is_empty());
+}

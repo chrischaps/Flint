@@ -50,6 +50,15 @@ features = ["flint-rhythm-game/debug-hud"]
 [provides]
 crates = ["flint-rhythm", "flint-input-capture", "flint-rhythm-game"]
 script_modules = ["conducted"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "conducted_bar", "conducted_bar_phase", "conducted_beat", "conducted_beat_phase",
+    "conducted_blur", "conducted_chromatic", "conducted_coherence", "conducted_cues",
+    "conducted_desaturate", "conducted_lean", "conducted_next_pulse", "conducted_next_target",
+    "conducted_no_input", "conducted_preroll", "conducted_pressure_l", "conducted_pressure_r",
+    "conducted_pulses", "conducted_reassembly", "conducted_rewind", "conducted_section",
+    "conducted_sway", "conducted_target"
+]
 commands = ["music calibrate", "music chart"]
 fields = [
     "music_session.chart",

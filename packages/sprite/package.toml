@@ -37,6 +37,12 @@ crates = ["flint-sprite"]
 components = ["sprite", "parallax", "screen_anchor", "ui_fill", "ui_text"]
 archetypes = ["sprite"]
 script_modules = ["sprite", "screen_ui"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "get_sprite_layer", "set_anchor", "set_anchor_offset", "set_fill", "set_sprite_flip",
+    "set_sprite_layer", "set_sprite_source_rect", "set_sprite_tint", "set_sprite_visible",
+    "set_text", "set_text_color", "ui_set_value"
+]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with the components above hears once that its sprites `does`.
