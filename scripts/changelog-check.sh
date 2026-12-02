@@ -68,10 +68,14 @@ assembled_headings() {
 if [ -n "$fragments" ]; then
     headings=$(assembled_headings | sed 's/\r$//' | grep '^### ' | LC_ALL=C sort -u || true)
     returned=""
+    # A here-string, never `printf | grep -q`: grep -q stops at the first
+    # match, and printf, still writing the months' 50 KB of headings in 8 KB
+    # pieces, dies of SIGPIPE, which pipefail makes the pipeline's answer, so
+    # a match read as none. On Linux it missed most returned fragments (#1605).
     while IFS= read -r f; do
         [ -f "$f" ] || continue
         while IFS= read -r h; do
-            if printf '%s\n' "$headings" | grep -qxF -- "$h"; then
+            if grep -qxF -- "$h" <<< "$headings"; then
                 returned="$returned  $f: $h"$'\n'
             fi
         done < <(sed 's/\r$//' "$f" | grep '^### ' || true)
@@ -122,9 +126,12 @@ if [ -n "$fragments" ]; then
     printf '%s\n' "$fragments" | sed 's/^/  /'
     exit 0
 fi
-if git log --format=%B "$base"..HEAD | grep -qiE '^Changelog: none \(.+\)'; then
+# Read into a variable first, for the same reason as the headings: git log
+# piped to grep -q dies of SIGPIPE on a long branch whose waiver is near the top.
+messages=$(git log --format=%B "$base"..HEAD)
+if grep -qiE '^Changelog: none \(.+\)' <<< "$messages"; then
     echo "changelog: waived by a commit message:"
-    git log --format=%B "$base"..HEAD | grep -iE '^Changelog: none \(.+\)' | sed 's/^/  /'
+    grep -iE '^Changelog: none \(.+\)' <<< "$messages" | sed 's/^/  /'
     exit 0
 fi
 

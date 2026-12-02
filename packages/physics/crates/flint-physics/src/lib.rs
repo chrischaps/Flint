@@ -51,6 +51,8 @@ mod order_tests;
 mod push_tests;
 #[cfg(test)]
 mod still_tests;
+#[cfg(test)]
+mod touch_tests;
 
 use flint_core::resources::Resources;
 use flint_core::{EntityId, Result};
@@ -64,6 +66,8 @@ use rapier3d::prelude::*;
 use std::sync::Arc;
 use sync::PhysicsSync;
 use world::PhysicsWorld;
+
+pub use contact::BodyContact;
 
 /// Rapier, as this crate builds it, so a package reaches the same version
 /// (ADR 0137 section 3a; `flint_package::physics::rapier` until #1616).
