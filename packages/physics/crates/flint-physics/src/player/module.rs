@@ -14,8 +14,8 @@
 //! `get_gravity` reads the world's as the last step pulled. Enabled in
 //! every scene of a run with the package.
 
+use crate::components;
 use crate::{EntityRaycastHit, LayerMask, PhysicsSystem, Push};
-use flint_core::components as comp;
 use flint_script::api::builder::kind::{Any, Array, Entity, Map as MapKind, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::ScriptCommand;
@@ -147,11 +147,11 @@ fn set_collider_field(
     value: toml::Value,
 ) -> CallResult<()> {
     let world = call.world_mut()?;
-    if world.get_component(id, comp::COLLIDER).is_none() {
+    if world.get_component(id, components::COLLIDER).is_none() {
         let name = world.get_name(id).unwrap_or("?").to_string();
         return Err(call.error(format!("`{name}` has no collider")));
     }
-    let _ = world.set_field(id, comp::COLLIDER, field, value);
+    let _ = world.set_field(id, components::COLLIDER, field, value);
     Ok(())
 }
 

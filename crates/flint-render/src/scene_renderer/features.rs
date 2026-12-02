@@ -614,6 +614,61 @@ impl super::SceneRenderer {
             .knob_mut(key)
     }
 
+    /// Every feature's quality keys (ADR 0141 section 10, #1783),
+    /// `<feature>.<key>` for each knob with `quality`, at its value now:
+    /// what `QualitySettings::features` holds for this renderer.
+    pub(super) fn feature_quality(
+        &mut self,
+    ) -> std::collections::BTreeMap<String, flint_core::quality::QualityValue> {
+        let mut keys = std::collections::BTreeMap::new();
+        for f in self.features.list.iter_mut() {
+            let name = f.name();
+            for knob in f.knobs().iter().filter(|k| k.quality) {
+                let value = f.knob_mut(knob.key).map(|k| k.get());
+                match value.and_then(crate::feature::KnobValue::quality_value) {
+                    Some(v) => {
+                        keys.insert(format!("{name}.{}", knob.key), v);
+                    }
+                    None => tracing::warn!(
+                        "{name}.{}: a quality knob that is a colour or has no value is no quality key",
+                        knob.key
+                    ),
+                }
+            }
+        }
+        keys
+    }
+
+    /// Hand each feature key of `asked` that isn't what `held` (the keys
+    /// as last applied) says to its feature, clamped to its knob's range.
+    /// A key only F4 changed since stays as F4 left it.
+    pub(super) fn apply_feature_quality(
+        &mut self,
+        held: &std::collections::BTreeMap<String, flint_core::quality::QualityValue>,
+        asked: &std::collections::BTreeMap<String, flint_core::quality::QualityValue>,
+    ) {
+        for (key, value) in asked {
+            if held.get(key) == Some(value) {
+                continue;
+            }
+            let Some((name, knob_key)) = key.split_once('.') else {
+                continue;
+            };
+            let Some(f) = self.features.list.iter_mut().find(|f| f.name() == name) else {
+                tracing::warn!("quality: no render feature `{name}` for `{key}`");
+                continue;
+            };
+            let knob = f.knobs().iter().find(|k| k.quality && k.key == knob_key);
+            let Some(v) = knob.and_then(|k| k.value_of(*value)) else {
+                tracing::warn!("quality: `{key}` can't be {value}");
+                continue;
+            };
+            if let Some(m) = f.knob_mut(knob_key) {
+                m.set(v);
+            }
+        }
+    }
+
     /// Each feature's frame: its last frame's items gone, then its
     /// `prepare` with this frame's inputs (`SceneRenderer::prepare`).
     pub(super) fn prepare_features(

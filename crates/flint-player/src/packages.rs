@@ -30,6 +30,7 @@
 use flint_core::package::{InUse, Package as Manifest, Packages, Tier};
 use flint_core::project::{shown, SchemaDirs};
 pub use flint_package::{Package, Registry};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -339,6 +340,9 @@ pub struct Unbuilt {
     /// = "game"`) with a player part, each with that part's crate: what a
     /// game's own binary hands [`launch_with`] (#1607).
     pub own: Vec<(String, String)>,
+    /// Each of [`packages`](Self::packages)' `[provides] script_functions`
+    /// (#1641), so a script check can name a call of one as the package's.
+    pub script_functions: BTreeMap<String, Vec<String>>,
 }
 
 impl Unbuilt {
@@ -505,10 +509,16 @@ pub fn unbuilt(
             Some((name.clone(), krate.clone()))
         })
         .collect();
+    let script_functions = packages
+        .iter()
+        .filter_map(|name| manifests.get(name))
+        .map(|m| (m.name.clone(), m.provides.script_functions.clone()))
+        .collect();
     Some(Unbuilt {
         binary: binary.to_string(),
         own,
         packages,
+        script_functions,
         manifest: in_use.manifest.clone(),
         unsynced,
         engine,
@@ -626,6 +636,7 @@ mod tests {
             unsynced: Vec::new(),
             engine: PathBuf::from("engine"),
             own: Vec::new(),
+            script_functions: BTreeMap::new(),
         };
         let one = u.to_string();
         assert!(
@@ -653,6 +664,7 @@ mod tests {
             unsynced: Vec::new(),
             engine: PathBuf::from("engine"),
             own: vec![("toy".into(), "toy-package".into())],
+            script_functions: BTreeMap::new(),
         };
         let hint = u.hint();
         assert!(

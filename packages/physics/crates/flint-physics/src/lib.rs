@@ -7,6 +7,18 @@
 //!   into the caller's `EventBus`
 
 mod broad;
+/// The names of physics' components (#1688), the one spelling its readers
+/// and the packages that read them use: the kernel names none of them
+/// since the scene pass's rules about them became `collider.toml`'s own.
+pub mod components {
+    /// `schemas/components/rigidbody.toml`.
+    pub const RIGIDBODY: &str = "rigidbody";
+    /// `schemas/components/collider.toml`.
+    pub const COLLIDER: &str = "collider";
+    /// `schemas/components/joint.toml`. Still flint-core's too: the
+    /// kernel's `set_joint_target` and `get_joint_target` read it.
+    pub use flint_core::components::JOINT;
+}
 mod contact;
 pub mod debug_view;
 pub mod gravity;
@@ -51,6 +63,8 @@ mod order_tests;
 mod push_tests;
 #[cfg(test)]
 mod still_tests;
+#[cfg(test)]
+mod touch_tests;
 
 use flint_core::resources::Resources;
 use flint_core::{EntityId, Result};
@@ -64,6 +78,8 @@ use rapier3d::prelude::*;
 use std::sync::Arc;
 use sync::PhysicsSync;
 use world::PhysicsWorld;
+
+pub use contact::BodyContact;
 
 /// Rapier, as this crate builds it, so a package reaches the same version
 /// (ADR 0137 section 3a; `flint_package::physics::rapier` until #1616).

@@ -69,6 +69,33 @@ pub(crate) struct RealityUniforms {
 /// The style's numbers for this frame, from its params and the frame.
 pub(crate) type Fill = fn(&StyleFrame<'_>) -> [[f32; 4]; 4];
 
+/// What one reality style calls its pass and the bind groups it keeps
+/// ([`names!`]): its own, since the frame files a built-in's groups by name
+/// and the five share this code (#1538). Under one name the first style
+/// drawn in a frame lent its uniform buffer to every other: in Float an
+/// underwater moment during a drunk tear drew with drunk's numbers, which
+/// is nothing at all.
+pub(crate) struct Names {
+    pub pass: &'static str,
+    pub uniform: &'static str,
+    pub input: &'static str,
+    pub depth: &'static str,
+}
+
+/// A reality style's [`Names`] from its title: `names!("Drunk")` is
+/// `Drunk Pass`, `Drunk Uniform BG`, `Drunk Input BG` and `Drunk Depth BG`.
+macro_rules! names {
+    ($style:literal) => {
+        $crate::reality::Names {
+            pass: concat!($style, " Pass"),
+            uniform: concat!($style, " Uniform BG"),
+            input: concat!($style, " Input BG"),
+            depth: concat!($style, " Depth BG"),
+        }
+    };
+}
+pub(crate) use names;
+
 pub(crate) struct RealityPass {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     uniform_bgl: wgpu::BindGroupLayout,
@@ -76,19 +103,20 @@ pub(crate) struct RealityPass {
     depth_bgl: wgpu::BindGroupLayout,
     uniforms: CountedBuffer,
     depth_sampler: wgpu::Sampler,
-    label: &'static str,
+    names: Names,
     fill: Fill,
 }
 
 /// Build a reality style's pass from its WGSL file (`kit::wgsl!` names it,
-/// after the shared noise and prelude).
+/// after the shared noise and prelude), under its own [`Names`].
 pub(crate) fn create(
     d: &StyleDevice,
-    label: &'static str,
+    names: Names,
     source: Wgsl,
     fill: Fill,
 ) -> Box<dyn StylePass> {
     let device = d.device;
+    let label = names.pass;
     let uniform_bgl = kit::uniform_layout(device, "Reality Uniform BGL");
     let input_bgl = kit::sampled_layout(device, "Reality Input BGL");
     let depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -134,7 +162,7 @@ pub(crate) fn create(
         input_bgl,
         depth_bgl,
         depth_sampler,
-        label,
+        names,
         fill,
     })
 }
@@ -174,11 +202,12 @@ impl StylePass for RealityPass {
         frame
             .queue
             .write_buffer_counted(&self.uniforms, 0, bytemuck::bytes_of(&u));
-        let depth = frame.depth_bind("Reality Depth BG", 0, || {
+        let names = &self.names;
+        let depth = frame.depth_bind(names.depth, 0, || {
             frame
                 .device
                 .create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    label: Some("Reality Depth BG"),
+                    label: Some(names.depth),
                     layout: &self.depth_bgl,
                     entries: &[
                         wgpu::BindGroupEntry {
@@ -194,12 +223,12 @@ impl StylePass for RealityPass {
         });
         kit::fullscreen_pass(
             encoder,
-            self.label,
+            names.pass,
             output,
             &self.pipeline,
             &[
-                &frame.uniform("Reality Uniform BG", &self.uniform_bgl, &self.uniforms),
-                &frame.sampled_input("Reality Input BG", &self.input_bgl, input),
+                &frame.uniform(names.uniform, &self.uniform_bgl, &self.uniforms),
+                &frame.sampled_input(names.input, &self.input_bgl, input),
                 &depth,
             ],
         );

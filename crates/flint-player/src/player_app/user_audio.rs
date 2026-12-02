@@ -204,12 +204,15 @@ impl PlayerApp {
         self.publish_user_audio();
     }
 
-    /// Hand the scripts the player's volumes as the engine holds them.
+    /// Hand the scripts the player's volumes as the engine holds them: the
+    /// audio module's state (#1705).
     fn publish_user_audio(&mut self) {
         let volumes = self.sound().map(|s| s.user_volumes()).unwrap_or_default();
         self.core
             .script
-            .set_user_bus_volumes(volumes.iter().map(|(n, v)| (n.as_str(), *v)));
+            .set_module_state(flint_package::sound::UserVolumes(
+                volumes.into_iter().collect(),
+            ));
     }
 
     /// Write the player's volumes if they changed and the debounce has

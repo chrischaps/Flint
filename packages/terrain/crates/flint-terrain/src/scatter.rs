@@ -37,6 +37,12 @@ use crate::splatgen::{compute_slope, noise_factor, sample_bilinear, Bands};
 use crate::{Heightmap, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::EntityId;
+
+/// Physics' components, by their names (`flint_physics::components`): a
+/// scatter rule's bodies are written for physics, which terrain doesn't
+/// link (#1688).
+const RIGIDBODY: &str = "rigidbody";
+const COLLIDER: &str = "collider";
 use flint_ecs::FlintWorld;
 use noise::Perlin;
 use std::collections::HashMap;
@@ -538,12 +544,12 @@ pub fn spawn(
         if let Some((radius, height)) = capsule {
             let _ = world.set_component(
                 id,
-                comp::RIGIDBODY,
+                RIGIDBODY,
                 table(vec![("body_type", toml::Value::String("static".into()))]),
             );
             let _ = world.set_component(
                 id,
-                comp::COLLIDER,
+                COLLIDER,
                 table(vec![
                     ("shape", toml::Value::String("capsule".into())),
                     ("size", vec3([radius * 2.0, height, radius * 2.0])),
@@ -913,7 +919,7 @@ mod tests {
         let id = spawned.ids[0];
         assert_eq!(world.get_parent(id), Some(hill));
         assert!(world.get_name(id).unwrap().starts_with("hill__pines_"));
-        let col = world.view(id, comp::COLLIDER);
+        let col = world.view(id, COLLIDER);
         assert_eq!(col.str("shape", ""), "capsule");
         assert_eq!(col.vec3("size", [0.0; 3]), [0.6, 6.0, 0.6]);
         assert_eq!(col.vec3("offset", [0.0; 3]), [0.0, 3.0, 0.0]);

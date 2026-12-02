@@ -19,7 +19,12 @@
 //! Every made collider asks for `CONTACT_FORCE_EVENTS` (threshold 0) so the
 //! solver calls the collector; with no start waiting, a call is one atomic
 //! load.
+//!
+//! What a body is touching now, rather than what began, is
+//! [`PhysicsSystem::contacts_of`] (#1649): the same measure over the pairs
+//! Rapier's narrow phase holds, for a package's fixed step to read.
 
+use crate::PhysicsSystem;
 use flint_core::EntityId;
 use flint_runtime::Contact;
 use rapier3d::prelude::*;
@@ -117,6 +122,15 @@ impl EventHandler for Collector {
 /// normal from `h1` towards the other (that of the manifold that took the
 /// most), and the impulse summed over every point, N s. `None` when the
 /// pair has no points.
+///
+/// A point's impulse is its `warmstart_impulse`, not its `impulse` (#1649):
+/// Rapier 0.22's solver seeds a contact's accumulator with the warm start
+/// (the last step's impulse) at the first substep, then solves on from that
+/// same warm start, so `data.impulse` is the warm start plus the step's own:
+/// twice the weight for a body at rest. `warmstart_impulse` is the last
+/// substep's impulse, which with `PhysicsWorld`'s one substep is the
+/// step's whole. A point's first solve has no warm start, so there the two
+/// are equal and a contact's start (#1772) reads as it always did.
 pub(crate) fn measure(
     pair: &ContactPair,
     colliders: &ColliderSet,
@@ -143,7 +157,7 @@ pub(crate) fn measure(
         for p in &m.points {
             let at = (pos1 * p.local_p1).coords + (pos2 * p.local_p2).coords;
             let at = Point::from(at * 0.5);
-            let j = p.data.impulse.max(0.0);
+            let j = p.data.warmstart_impulse.max(0.0);
             weighted += at.coords * j;
             taken += j;
             if deepest.is_none_or(|(d, _)| p.dist < d) {
@@ -171,4 +185,72 @@ pub(crate) fn measure(
         normal: [normal.x, normal.y, normal.z],
         impulse,
     })
+}
+
+/// One thing a body is touching, as the last step left it (#1649):
+/// [`PhysicsSystem::contacts_of`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyContact {
+    /// The entity touched (a host's trimesh or heightfield is its entity's)
+    pub other: EntityId,
+    /// Where they touch, the normal from the body towards `other`, and the
+    /// impulse the last step's solve pushed the two apart with, N s: about
+    /// the body's weight times the step for one resting on `other`, about
+    /// its mass times the speed it lost for one that hit it in that step.
+    /// 0 for a touch no solve has met yet: a prediction (next doc).
+    pub contact: Contact,
+}
+
+impl PhysicsSystem {
+    /// What an entity's body is touching as of the last step: one entry
+    /// for each collider pair Rapier holds an active contact for (sensors
+    /// are never among them), ordered by `other`, so a run reads them in
+    /// the same order every time. Empty before the body's first step, and
+    /// for an entity with no body or collider.
+    ///
+    /// A touch is listed from the step whose closing collision pass
+    /// predicted it, one step before its `CollisionStarted` is published
+    /// (the module's doc): that once its impulse is 0, the two not yet
+    /// met. From the next step it is the solve's, until the step whose
+    /// `CollisionEnded` is published.
+    ///
+    /// A package's `fixed_update` (ADR 0137 3a: `flint_physics::of
+    /// (ctx.resources)`) reads it before the step it pushes into, so it is
+    /// what the last step's solve did, as [`queries`](Self::queries) is
+    /// that step's pipeline: a vehicle's `contact_normal` and `impact`.
+    pub fn contacts_of(&self, entity: EntityId) -> Vec<BodyContact> {
+        let w = &self.physics_world;
+        // The body's colliders, or the entity's own one when it has no
+        // body (a host's trimesh)
+        let on_body = self
+            .body_of(entity)
+            .and_then(|b| w.rigid_body_set.get(b))
+            .map_or(&[][..], |b| b.colliders());
+        let alone = if on_body.is_empty() {
+            self.collider_of(entity)
+        } else {
+            None
+        };
+        let mut out = Vec::new();
+        for own in on_body.iter().copied().chain(alone) {
+            for pair in w.narrow_phase.contact_pairs_with(own) {
+                if !pair.has_any_active_contact {
+                    continue;
+                }
+                let theirs = if pair.collider1 == own {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                let Some(other) = self.sync.entity_of(theirs) else {
+                    continue;
+                };
+                if let Some(contact) = measure(pair, &w.collider_set, own) {
+                    out.push(BodyContact { other, contact });
+                }
+            }
+        }
+        out.sort_by_key(|c| c.other);
+        out
+    }
 }

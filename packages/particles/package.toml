@@ -34,6 +34,11 @@ cli = "flint-particles"
 crates = ["flint-particles"]
 components = ["particle_emitter", "particle_effect"]
 script_modules = ["particle"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "effect_alive", "effect_count", "emit_burst", "particle_count", "play_effect",
+    "set_effect_param", "set_emission_rate", "start_emitter", "stop_effect", "stop_emitter"
+]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with the components above hears once that its emitters `does`, and a game

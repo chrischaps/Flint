@@ -31,6 +31,8 @@ player = "flint-panels"
 crates = ["flint-panels"]
 scene_tables = ["panels"]
 script_modules = ["panels"]
+# Every function those modules declare (#1641)
+script_functions = ["clear_panels", "remove_panel", "set_panel", "set_panels"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with a `[panels]` table hears once that it is drawn as one view.

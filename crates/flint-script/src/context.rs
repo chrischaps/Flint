@@ -1,7 +1,7 @@
 //! Script execution context and command types
 //!
 //! ScriptCallContext is the shared state accessed by Rhai API functions during script execution.
-//! ScriptCommand represents deferred actions (audio, events, logging) collected during a script call,
+//! ScriptCommand represents deferred actions (events, styles, logging, a module's own) collected during a script call,
 //! which a [`crate::host::ScriptHost`] carries out.
 
 use crate::ui::UiSystem;
@@ -122,40 +122,6 @@ impl Default for MusicClock {
     }
 }
 
-/// How a script's sound plays (#699): `play_sound` / `play_sound_at`'s
-/// volume and pitch, and their opts map's `looping` and `bus`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundPlay {
-    /// 0..1.
-    pub volume: f64,
-    /// A playback-rate multiplier.
-    pub pitch: f64,
-    /// Plays until `stop_sound`, or the scene's end.
-    pub looping: bool,
-    /// The mixer bus by name: `sfx` (the default), `music` or one the game
-    /// declares in `flint.toml` (#730).
-    pub bus: String,
-}
-
-impl Default for SoundPlay {
-    fn default() -> Self {
-        Self {
-            volume: 1.0,
-            pitch: 1.0,
-            looping: false,
-            bus: "sfx".into(),
-        }
-    }
-}
-
-/// Which sounds `stop_sound` stops: the one its handle names, or every one
-/// a script started by that name.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SoundRef {
-    Handle(u64),
-    Name(String),
-}
-
 /// Log severity levels
 #[derive(Debug, Clone)]
 pub enum LogLevel {
@@ -167,64 +133,6 @@ pub enum LogLevel {
 /// Deferred commands produced by scripts, processed by PlayerApp after script update
 #[derive(Debug, Clone)]
 pub enum ScriptCommand {
-    /// `play_sound`: `handle` is what it returned, for `stop_sound` and
-    /// `set_sound_volume` (#699).
-    PlaySound {
-        handle: u64,
-        name: String,
-        play: SoundPlay,
-    },
-    /// `play_sound_at`, with its handle as for `PlaySound`.
-    PlaySoundAt {
-        handle: u64,
-        name: String,
-        position: (f64, f64, f64),
-        play: SoundPlay,
-        /// `(min, max)` metres from the listener; `None` is the engine's
-        /// default (1 to 25).
-        distances: Option<(f32, f32)>,
-        /// The falloff curve between them; `None` is the engine's default.
-        rolloff: Option<f32>,
-    },
-    /// `stop_sound`: one sound by its handle, or every sound a script
-    /// started by that name, fading over `fade` seconds.
-    StopSound {
-        sound: SoundRef,
-        fade: f64,
-    },
-    /// `set_sound_volume`: fade a sound a script started to `volume` (0..1)
-    /// over `fade` seconds.
-    SetSoundVolume {
-        handle: u64,
-        volume: f64,
-        fade: f64,
-    },
-    /// `set_sound_pitch`: glide a sound a script started to `pitch` (a
-    /// playback-rate multiplier, as `play_sound`'s) over `fade` seconds
-    /// (#1899).
-    SetSoundPitch {
-        handle: u64,
-        pitch: f64,
-        fade: f64,
-    },
-    /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
-    /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
-    SetBusVolume {
-        bus: String,
-        volume: f64,
-    },
-    /// `set_user_bus_volume`: the player's own volume for a bus (0..1),
-    /// multiplied with the game's and saved for the next run (#1217).
-    SetUserBusVolume {
-        bus: String,
-        volume: f64,
-    },
-    /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
-    /// open), by name (#1218).
-    SetBusLowpass {
-        bus: String,
-        hz: f64,
-    },
     FireEvent {
         name: String,
         data: toml::Value,
@@ -383,10 +291,6 @@ pub enum ScriptCommand {
     SetTimeScale {
         scale: f64,
     },
-    /// `set_audio_lowpass`: the master bus low-pass cutoff.
-    SetAudioLowpass {
-        cutoff_hz: f32,
-    },
     /// `set_touch_controls` (#134).
     SetTouchControls {
         enabled: bool,
@@ -525,7 +429,6 @@ pub struct FrameRequests {
     pub render_mode: Option<(u32, f32)>,
     pub mode_params: Option<[f32; 4]>,
     pub time_scale: Option<f64>,
-    pub audio_lowpass: Option<f32>,
     pub cursor_captured: Option<bool>,
     pub touch_controls: Option<bool>,
     pub lod_scale: Option<f32>,
@@ -860,23 +763,6 @@ pub struct ScriptCallContext {
     /// The (function, key) pairs whose opts map has already warned about a
     /// key it doesn't take or a value of the wrong shape (#702).
     pub opts_warned: HashSet<(&'static str, String)>,
-    /// Seconds into each playing `audio_source`'s sound, wrapped for a loop,
-    /// for `audio_position` (#658). The host sets it each frame, paused or
-    /// not; a source missing from it hasn't started.
-    pub audio_positions: std::collections::HashMap<EntityId, f64>,
-    /// The handles of the sounds scripts started that are playing, for
-    /// `is_sound_playing` (#1000). The host sets it each frame before
-    /// scripts run, as it does `audio_positions`; a headless host never
-    /// does, so there every handle is silent.
-    pub sounds_playing: HashSet<u64>,
-    /// The player's own volume for each bus they set, by name, for
-    /// `user_bus_volume` (#1217). The host sets it at start and whenever
-    /// it changes; `set_user_bus_volume` writes it too, so a script reads
-    /// back what it set on the same frame.
-    pub user_bus_volumes: std::collections::HashMap<String, f64>,
-    /// How long after it is mixed a sound is heard, seconds, where the
-    /// platform says (the browser), for `audio_output_latency`.
-    pub audio_output_latency: Option<f64>,
     /// What `test_assert`, `test_fail`, `test_pass` and `test_log` said
     /// (#714), for the whole run: a scene change keeps it.
     pub test: crate::testing::TestRecord,
@@ -977,10 +863,6 @@ impl ScriptCallContext {
             expression: rhai::Map::new(),
             bad_target_warned: HashSet::new(),
             opts_warned: HashSet::new(),
-            audio_positions: std::collections::HashMap::new(),
-            sounds_playing: HashSet::new(),
-            user_bus_volumes: std::collections::HashMap::new(),
-            audio_output_latency: None,
             test: Default::default(),
         }
     }
@@ -1139,9 +1021,6 @@ impl ScriptCallContext {
         if let Some(scale) = r.time_scale {
             out.push(ScriptCommand::SetTimeScale { scale });
         }
-        if let Some(cutoff_hz) = r.audio_lowpass {
-            out.push(ScriptCommand::SetAudioLowpass { cutoff_hz });
-        }
         if let Some(enabled) = r.touch_controls {
             out.push(ScriptCommand::SetTouchControls { enabled });
         }
@@ -1158,7 +1037,7 @@ impl ScriptCallContext {
         }
         if r.quality {
             out.push(ScriptCommand::SetQuality {
-                settings: self.quality,
+                settings: self.quality.clone(),
             });
         }
         out

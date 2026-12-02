@@ -74,7 +74,7 @@ fn id_value(id: Option<EntityId>) -> Value {
 /// its scale, or a kart's 1.2 x 0.5 x 2 m with no collider.
 fn chassis_size(world: &FlintWorld, entity: EntityId) -> [f32; 3] {
     let size = world
-        .view(entity, flint_core::components::COLLIDER)
+        .view(entity, flint_physics::components::COLLIDER)
         .vec3("size", [1.2, 0.5, 2.0]);
     let scale = world.get_transform(entity).map_or([1.0; 3], |t| {
         [t.scale.x.abs(), t.scale.y.abs(), t.scale.z.abs()]

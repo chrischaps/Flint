@@ -450,7 +450,7 @@ fn a_scene_nobody_draws_asks_only_for_its_colliders_triangles() {
         let model: toml::Value = toml::from_str(model).unwrap();
         world.set_component(id, comp::MODEL, model).unwrap();
         let collider: toml::Value = toml::from_str(collider).unwrap();
-        world.set_component(id, comp::COLLIDER, collider).unwrap();
+        world.set_component(id, COLLIDER, collider).unwrap();
     };
     thing(
         &mut world,
@@ -517,9 +517,7 @@ fn collider_world(shape: &str, model: &str) -> FlintWorld {
     let mut collider = toml::map::Map::new();
     collider.insert("shape".into(), toml::Value::String(shape.into()));
     collider.insert("model".into(), toml::Value::String(model.into()));
-    world
-        .set_component(id, comp::COLLIDER, collider.into())
-        .unwrap();
+    world.set_component(id, COLLIDER, collider.into()).unwrap();
     world
 }
 
