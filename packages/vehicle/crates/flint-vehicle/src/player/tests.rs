@@ -557,7 +557,13 @@ fn vehicle_place_moves_it_there_at_rest() {
     run.set_input(k, "throttle", f(1.0));
     run.seconds(2.0);
     run.set_input(k, "throttle", f(0.0));
-    assert!(run.vehicles.place(k, [10.0, 0.7, 5.0], 90.0));
+    assert!(run.vehicles.place(
+        &mut run.world,
+        &mut run.resources,
+        k,
+        [10.0, 0.7, 5.0],
+        90.0
+    ));
     run.seconds(1.0);
     let [x, _, z] = run.position(k);
     assert!(
@@ -567,9 +573,13 @@ fn vehicle_place_moves_it_there_at_rest() {
     let yaw = run.state(k).f32("yaw", 0.0);
     assert!((yaw - 90.0).abs() < 2.0, "facing yaw 90 (-X): {yaw}");
     assert!(run.state(k).f32("speed", 9.0).abs() < 0.5, "at rest");
+    // The ground is no vehicle: nothing of it is written
+    let ground = run.world.get_id("ground").unwrap();
+    let before = run.world.write_stamp(ground);
     assert!(!run
         .vehicles
-        .place(run.world.get_id("ground").unwrap(), [0.0; 3], 0.0));
+        .place(&mut run.world, &mut run.resources, ground, [0.0; 3], 0.0));
+    assert_eq!(run.world.write_stamp(ground), before);
 }
 
 #[test]
@@ -857,7 +867,9 @@ fn a_respawn_cuts_and_release_hands_the_shot_back() {
     let mut run = Run::new(world);
     run.seconds(0.5);
     let cuts = run.vehicles.chase().unwrap().cuts;
-    assert!(run.vehicles.place(k, [40.0, 0.7, 0.0], 0.0));
+    assert!(run
+        .vehicles
+        .place(&mut run.world, &mut run.resources, k, [40.0, 0.7, 0.0], 0.0));
     run.seconds(0.1);
     assert_eq!(run.vehicles.chase().unwrap().cuts, cuts + 1, "one cut");
     let eye = run.eye().unwrap();

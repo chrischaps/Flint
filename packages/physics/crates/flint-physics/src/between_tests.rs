@@ -113,6 +113,41 @@ fn a_body_moved_by_hand_before_a_step_is_drawn_where_it_was_put() {
 }
 
 #[test]
+fn a_spinning_body_a_script_moves_is_drawn_where_it_was_put_before_the_next_step() {
+    let (mut world, mut sys, ball, wheel, _) = drop();
+    let mut events = EventBus::new();
+    let handle = sys.body_of(ball).unwrap();
+    sys.bodies_mut()[handle].set_angvel(vector![0.0, 10.0, 0.0], true);
+    for _ in 0..10 {
+        sys.fixed_update(&mut world, DT, &mut events).unwrap();
+    }
+    sys.draw_between_steps(&mut world, 0.5);
+    assert!(world.has_drawn_offsets(), "it falls and turns");
+
+    // A script's `set_position` (#1650), and a frame with no step after it:
+    // the turn's offset about the old place would swing it metres off
+    let put = toml::from_str::<toml::Table>("v = [50.0, 20.0, 0.0]").unwrap()["v"].clone();
+    world.set_field(ball, "transform", "position", put).unwrap();
+    sys.draw_between_steps(&mut world, 0.5);
+    assert_eq!(
+        world.drawn_matrix(ball),
+        world.get_world_matrix(ball),
+        "drawn where it was put"
+    );
+    assert_eq!(world.drawn_matrix(wheel), world.get_world_matrix(wheel));
+
+    // The step takes it there, and it is drawn between steps again: that
+    // step's own fall and turn, from where it was put
+    sys.fixed_update(&mut world, DT, &mut events).unwrap();
+    sys.draw_between_steps(&mut world, 0.5);
+    assert!(world.has_drawn_offsets());
+    let drawn = world.drawn_position(ball).unwrap();
+    let stepped = world.get_world_position(ball).unwrap();
+    assert!((drawn.x - 50.0).abs() < 1e-3, "drawn at x {}", drawn.x);
+    assert!(stepped.y < drawn.y && drawn.y < 20.0);
+}
+
+#[test]
 fn a_body_at_rest_and_a_cleared_system_have_no_offset() {
     let mut world = FlintWorld::new();
     let crate_id = spawn(

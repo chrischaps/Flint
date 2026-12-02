@@ -20,8 +20,8 @@ use flint_core::components as comp;
 use flint_core::diagnostic::{codes, Diagnostic};
 use flint_core::toml_util::toml_f32;
 use flint_core::{
-    euler_deg_to_quat, mat4_scale, mat4_to_rigid, quat_rotate_vec3, rigid_inverse_apply, EntityId,
-    Transform, Vec3,
+    euler_deg_to_quat, mat4_scale, mat4_to_rigid, quat_normalize, quat_rotate_vec3,
+    rigid_inverse_apply, EntityId, Transform, Vec3,
 };
 use flint_ecs::{ComponentView, FlintWorld, WriteMark};
 use rapier3d::na;
@@ -101,14 +101,32 @@ fn raw_fields<const N: usize>(
 
 /// What a body was last made or changed from, so a script's later write
 /// to its `rigidbody` table is heard (#1773), as [`ColliderSeen`] hears a
-/// collider's. A step where nothing of the entity was written compares
-/// its write stamp and reads nothing else.
+/// collider's, and a write to its transform too (#1650). A step where
+/// nothing of the entity was written compares its write stamp and reads
+/// nothing else.
 pub(crate) struct BodySeen {
     handle: RigidBodyHandle,
     /// The entity's `write_stamp` at the last look
     stamp: Option<u64>,
     /// [`BODY_FIELDS`] as written when last applied
     fields: [Option<toml::Value>; BODY_FIELDS.len()],
+    /// The transform's pose when last looked at, or as `sync_from_rapier`
+    /// last wrote it (#1650): one that differs at a look was written by
+    /// something else, a script's `set_position`, and moves a dynamic body
+    pose: Option<Pose>,
+}
+
+/// A transform's local pose as physics compares it (#1650): its position
+/// and the rotation it renders with ([`Transform::effective_quat`]), to
+/// the bit, so the pose `sync_from_rapier` writes reads back equal.
+type Pose = ([f32; 3], [f32; 4]);
+
+/// An entity's [`Pose`], `None` with no transform.
+fn pose_of(world: &FlintWorld, id: EntityId) -> Option<Pose> {
+    world.get_transform(id).map(|t| {
+        let p = t.position;
+        ([p.x, p.y, p.z], t.effective_quat())
+    })
 }
 
 /// A combine rule from its name in [`COMBINE_RULES`].
@@ -220,6 +238,8 @@ pub(crate) struct ColliderRereads {
     pub surfaces: usize,
     /// Bodies whose `rigidbody` fields were written, so set again (#1773)
     pub bodies: usize,
+    /// Dynamic bodies moved to where a script put their transform (#1650)
+    pub placed: usize,
 }
 
 /// A cached mesh shape and the triangles it was made from.
@@ -486,6 +506,7 @@ impl PhysicsSync {
                     handle: body_handle,
                     stamp: world.write_stamp(entity_id),
                     fields: raw_fields(&rb, &BODY_FIELDS),
+                    pose: pose_of(world, entity_id),
                 },
             );
 
@@ -1222,11 +1243,14 @@ impl PhysicsSync {
                     seen.stamp = after;
                 }
             }
-            // Nor is it a `rigidbody` field (#1773)
+            // Nor is it a `rigidbody` field (#1773), and it is the pose a
+            // script's write is told from (#1650): the same numbers read
+            // back as `pose_of` reads them, an f32 through an f64
             if let Some(seen) = self.bodies_seen.get_mut(&entity_id) {
                 if seen.stamp.is_some() && seen.stamp == before {
                     seen.stamp = after;
                 }
+                seen.pose = Some(([pos.x, pos.y, pos.z], quat_normalize(&quat)));
             }
         }
     }
@@ -1240,9 +1264,17 @@ impl PhysicsSync {
     /// itself keeps it until the field is written. Runs before the
     /// kinematic poses, so a body made kinematic this step is posed this
     /// step and one let go is not.
+    ///
+    /// A dynamic body whose transform was written since the last look
+    /// (not by `sync_from_rapier`: a script's `set_position`,
+    /// `set_rotation`, a tween) is moved there, keeping its velocity
+    /// (#1650); before, the step's write-back put it straight back. Its
+    /// fields are set first, so a body made dynamic and placed in one
+    /// frame starts where it was put.
     pub fn update_bodies(&mut self, world: &FlintWorld, physics: &mut PhysicsWorld) {
         let mut changed: Vec<(EntityId, RigidBodyHandle, [bool; BODY_FIELDS.len()], bool)> =
             Vec::new();
+        let mut placed: Vec<(EntityId, RigidBodyHandle)> = Vec::new();
         // Only a body whose entity was written can have moved a field
         // (#1839); every one when the world's log doesn't say
         let ids: Vec<EntityId> = match written_since(world, &mut self.marks.bodies) {
@@ -1261,6 +1293,11 @@ impl PhysicsSync {
                 continue;
             }
             seen.stamp = stamp;
+            let pose = pose_of(world, entity_id);
+            if pose != seen.pose {
+                seen.pose = pose;
+                placed.push((entity_id, seen.handle));
+            }
             let rb = world.view(entity_id, components::RIGIDBODY);
             if !rb.exists() {
                 continue;
@@ -1281,6 +1318,48 @@ impl PhysicsSync {
         for (entity_id, handle, moved, was_2d) in changed {
             self.rereads.bodies += 1;
             self.change_body(world, physics, entity_id, handle, moved, was_2d);
+        }
+
+        for (entity_id, handle) in placed {
+            self.place_body(world, physics, entity_id, handle);
+        }
+    }
+
+    /// Whether the entity's transform was moved since physics last wrote or
+    /// read its pose (#1650): its body goes there at the next step's
+    /// sync-in, and until then it stands somewhere no step left it.
+    pub(crate) fn moved_by_hand(&self, world: &FlintWorld, entity_id: EntityId) -> bool {
+        self.bodies_seen.get(&entity_id).is_some_and(|seen| {
+            let stamp = world.write_stamp(entity_id);
+            (stamp.is_none() || stamp != seen.stamp) && pose_of(world, entity_id) != seen.pose
+        })
+    }
+
+    /// Move a dynamic body to where its transform now says (#1650): the
+    /// world pose a body is made at (parents, sprite lift, 2D clamp),
+    /// woken, its velocity kept. A kinematic body is posed by
+    /// `update_kinematic_bodies` and a fixed one stays where it was made.
+    fn place_body(
+        &mut self,
+        world: &FlintWorld,
+        physics: &mut PhysicsWorld,
+        entity_id: EntityId,
+        handle: RigidBodyHandle,
+    ) {
+        if !physics
+            .rigid_body_set
+            .get(handle)
+            .is_some_and(|b| b.is_dynamic())
+        {
+            return;
+        }
+        let mode_2d = world
+            .view(entity_id, components::RIGIDBODY)
+            .bool("mode_2d", false);
+        let iso = self.body_world_pose(world, entity_id, mode_2d);
+        if let Some(body) = physics.rigid_body_set.get_mut(handle) {
+            body.set_position(iso, true);
+            self.rereads.placed += 1;
         }
     }
 

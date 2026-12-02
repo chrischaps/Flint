@@ -426,6 +426,11 @@ Each gap is an issue. The kernel ones are linked from #1612.
    is overwritten by the step's write-back (`PhysicsSync::sync_from_rapier`).
    Every game with dynamic bodies needs a respawn. Until physics has one, the
    vehicle's `vehicle_place` sets the body's pose through Rapier itself.
+   *Closed by #1650 (2026-12-01):* a dynamic body whose transform a script
+   wrote since the last step is moved there at the next step's sync-in,
+   keeping its velocity, and `vehicle_place` writes the transform and zeroes
+   the velocity with physics' pushes, marked `before_steps` (#1648), so the
+   whole respawn is this frame's first step.
 5. **A swept road has no collider without the renderer** (#1651, kernel). A
    `spline_mesh` collider is made in the renderer's `load_scene_splines`
    (`scene_entry.rs`), so `flint playtest` without `--render`, and
@@ -436,7 +441,8 @@ These are the vehicle package's own, in #1628's scope:
 
 - the wheel children's poses at `Stage::Physics`;
 - the centre of mass and inertia through `bodies_mut()`;
-- `vehicle_place` through Rapier, until gap 4 closes;
+- `vehicle_place` through Rapier, until gap 4 closes (it closed in #1650:
+  the transform and physics' pushes now);
 - the "Vehicles" panel.
 
 ## Alternatives considered
