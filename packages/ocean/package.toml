@@ -38,6 +38,8 @@ features = ["flint-ocean/physics"]
 crates = ["flint-ocean"]
 components = ["ocean", "ocean_contact", "water_body"]
 script_modules = ["ocean"]
+# Every function those modules declare (#1641)
+script_functions = ["ocean_height", "ocean_normal", "ocean_velocity_y"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with the components above hears once that it draws no water.

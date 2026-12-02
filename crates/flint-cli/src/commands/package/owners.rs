@@ -16,7 +16,7 @@
 //! CI's headless job runs it (`cargo test -p flint-cli --no-default-features
 //! --lib package::`).
 
-use flint_core::package::{Kind, Packages, MANIFEST_FILE, PACKAGES_DIR};
+use flint_core::package::{Kind, Package, Packages, MANIFEST_FILE, PACKAGES_DIR};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +77,8 @@ pub struct Inventory {
     pub schemas: Vec<SchemaFile>,
     pub crates: Vec<Member>,
     pub script_modules: Vec<String>,
+    /// Each module's declared functions, by name (#1641).
+    pub script_functions: BTreeMap<String, BTreeSet<String>>,
     pub commands: Vec<Command>,
 }
 
@@ -239,6 +241,18 @@ pub fn script_modules() -> Vec<String> {
     out
 }
 
+/// Every function the script API declares, by its module (#1641).
+pub fn script_functions() -> BTreeMap<String, BTreeSet<String>> {
+    let listing = flint_player::script_system().api_listing();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in &listing.declared {
+        out.entry(entry.module.to_string())
+            .or_default()
+            .insert(entry.name.to_string());
+    }
+    out
+}
+
 /// The `flint` command tree, hidden commands included, clap's `help` not.
 pub fn commands() -> Vec<Command> {
     fn of(cmd: &clap::Command, at: &str) -> Vec<Command> {
@@ -274,6 +288,7 @@ impl Inventory {
             schemas,
             crates: workspace_crates(&root),
             script_modules: script_modules(),
+            script_functions: script_functions(),
             commands: commands(),
         }
     }
@@ -382,12 +397,14 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                     .any(|p| p.name == package && p.with.contains_key(with));
                 if with != *owner {
                     out.push(format!(
-                        "{}: its items are {owner}'s, and the file is in {package}'s part with                          {with}: a part with {with} extends only {with}'s",
+                        "{}: its items are {owner}'s, and the file is in {package}'s part with \
+                         {with}: a part with {with} extends only {with}'s",
                         file.path
                     ));
                 } else if !declared_with {
                     out.push(format!(
-                        "{}: {package}'s manifest has no [with.{with}], so this part is                          nobody's: add the table, or move the file",
+                        "{}: {package}'s manifest has no [with.{with}], so this part is \
+                         nobody's: add the table, or move the file",
                         file.path
                     ));
                 }
@@ -539,6 +556,7 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
     };
     for p in &packages.packages {
         let file = flint_core::project::shown(&p.file);
+        out.extend(script_function_problems(p, &file, inv));
         // ... of a component another package owns, the kernel, one it
         // requires or one it has a part with (`[with.terrain]`: the
         // grass's `terrain.grass.*`, #1896): its own component's fields
@@ -576,6 +594,8 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 Kind::Spec => &has_spec,
                 Kind::Field => &has_field,
                 Kind::ModelPart => &|i| flint_core::package::MODEL_PARTS.contains(&i),
+                // Held to the package's own modules below, both ways
+                Kind::ScriptFunction => &|_| true,
                 _ => &|i| declared.get(&kind).is_some_and(|s| s.contains(i)),
             };
             for item in p.provides.of(kind) {
@@ -596,6 +616,61 @@ pub fn problems(packages: &Packages, inv: &Inventory) -> Vec<String> {
                 }
             }
         }
+    }
+    out
+}
+
+/// `[provides] script_functions` against the functions `p`'s own script
+/// modules declare (#1641), both ways: a flint built without the package
+/// knows a call of one as the package's by this list alone. The kernel's
+/// lists none (it is in every build), and a package this build lacks has
+/// no modules in the API to hold its list to.
+fn script_function_problems(p: &Package, file: &str, inv: &Inventory) -> Vec<String> {
+    let listed: BTreeSet<&str> = p
+        .provides
+        .script_functions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if p.tier == flint_core::package::Tier::Kernel {
+        return listed
+            .iter()
+            .map(|f| {
+                format!(
+                    "{file}: provides.script_functions lists `{f}`: the kernel is in every \
+                     build, so its functions need no list"
+                )
+            })
+            .collect();
+    }
+    if !p
+        .features
+        .iter()
+        .all(|f| crate::commands::absent::built_with(f))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut declared: BTreeSet<&str> = BTreeSet::new();
+    for module in &p.provides.script_modules {
+        for f in inv.script_functions.get(module).into_iter().flatten() {
+            declared.insert(f);
+            if !listed.contains(f.as_str()) {
+                out.push(format!(
+                    "{file}: its script module `{module}` declares `{f}`, which \
+                     provides.script_functions doesn't list: a flint without `{}` would call \
+                     it an unknown function",
+                    p.name
+                ));
+            }
+        }
+    }
+    for f in listed.difference(&declared) {
+        out.push(format!(
+            "{file}: provides.script_functions lists `{f}`, which none of its script modules \
+             ({}) declares",
+            p.provides.script_modules.join(", ")
+        ));
     }
     out
 }
@@ -843,6 +918,43 @@ fn a_crate_no_package_owns_fails_naming_its_manifest() {
         "packages/zebra/crates/flint-zebra/Cargo.toml"
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_packages_script_functions_are_its_modules_functions_exactly() {
+    // The physics package, as any build with it sees it: one function its
+    // module gained that the manifest doesn't list, one listed that no
+    // module of it declares (#1641)
+    let mut packages = engine_packages();
+    if !super::is_built(packages.get("physics").unwrap()) {
+        return;
+    }
+    let mut inv = Inventory::of_repo();
+    inv.script_functions
+        .get_mut("physics")
+        .unwrap()
+        .insert("zebra_force".into());
+    let physics = packages
+        .packages
+        .iter_mut()
+        .find(|p| p.name == "physics")
+        .unwrap();
+    physics
+        .provides
+        .script_functions
+        .push("set_position".into());
+    let found = problems(&packages, &inv);
+    let wanted = [
+        "packages/physics/package.toml: its script module `physics` declares `zebra_force`, \
+             which provides.script_functions doesn't list: a flint without `physics` would call \
+             it an unknown function",
+        "packages/physics/package.toml: provides.script_functions lists `set_position`, \
+             which none of its script modules (physics, physics_2d, nav) declares",
+    ];
+    assert_eq!(found.len(), wanted.len(), "{found:#?}");
+    for (found, want) in found.iter().zip(wanted) {
+        assert!(found.ends_with(want), "{found:?} is not {want:?}");
+    }
 }
 
 #[test]
