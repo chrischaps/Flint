@@ -165,6 +165,16 @@ impl PlayerApp {
                     },
                 );
                 self.core.keep_scene_ground(ground);
+                // ...on the meshes swept along its splines (#1651): the
+                // triangles the renderer would draw, swept with no GPU, and
+                // the paths' `spline_data` the script spline functions read
+                let splines = flint_geometry::scene_sweep::sweep_scene_splines(
+                    &self.core.scene_path,
+                    &self.core.project,
+                    &mut self.core.world,
+                    None,
+                );
+                self.keep_spline_surfaces(splines.colliders());
                 // ...and on its made meshes (#1769): the triangles its
                 // `mesh` and `convex` colliders name, made with no GPU
                 let config = build_model_load_config(
@@ -179,6 +189,24 @@ impl PlayerApp {
         self.render_context = context;
         self.scene_renderer = renderer;
         self.late_models.skip_to(&self.core.world);
+    }
+
+    /// Each swept spline mesh's collider a surface for the physics
+    /// package's builder (#1617), drawn or not (#1651).
+    fn keep_spline_surfaces(
+        &mut self,
+        colliders: Vec<flint_geometry::scene_sweep::SplineCollider>,
+    ) {
+        let surfaces = self.core.resources.get_or_insert_with(Surfaces::default);
+        for c in colliders {
+            surfaces.meshes.push(SurfaceMesh {
+                entity: c.entity,
+                vertices: c.vertices,
+                triangles: c.triangles,
+                friction: c.friction,
+                restitution: c.restitution,
+            });
+        }
     }
 
     /// The renderer's share of a scene: procgen and models, splines, the
@@ -270,17 +298,7 @@ impl PlayerApp {
             device,
             queue,
         );
-        // Each a surface for the physics package's builder (#1617)
-        let surfaces = self.core.resources.get_or_insert_with(Surfaces::default);
-        for c in splines.colliders {
-            surfaces.meshes.push(SurfaceMesh {
-                entity: c.entity,
-                vertices: c.vertices,
-                triangles: c.triangles,
-                friction: c.friction,
-                restitution: c.restitution,
-            });
-        }
+        self.keep_spline_surfaces(splines.colliders);
         // The scene's draws, read once its models and splines are in (#739:
         // the frame's own inputs replace these at its first sync)
         renderer.prepare(

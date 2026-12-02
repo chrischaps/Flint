@@ -1934,6 +1934,7 @@ dependencies = [
  "flint-ecs",
  "serde",
  "toml",
+ "tracing",
 ]
 
 [[package]]

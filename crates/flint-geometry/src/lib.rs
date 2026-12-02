@@ -12,6 +12,9 @@
 //!   and column (#750)
 //! - [`sweep`] - a profile polygon swept along a sampled spline: a road, a
 //!   wall, a rail, a pipe (#750)
+//! - [`scene_sweep`] - a scene's `spline`s sampled and its `spline_mesh`es
+//!   swept, with no GPU: what the renderer uploads and what a headless host
+//!   stands its colliders on (#1651)
 //! - [`ray_mesh`] - rays against the triangles a game draws (ADR 0105)
 //! - [`water_body`] - a lake's or a river's mesh (ADR 0094), the plain data
 //!   the ocean package draws (#1741)
@@ -30,6 +33,7 @@ pub mod heightmap;
 pub mod ocean;
 pub mod point_path;
 pub mod ray_mesh;
+pub mod scene_sweep;
 pub mod spline;
 pub mod spline_file;
 pub mod sweep;
