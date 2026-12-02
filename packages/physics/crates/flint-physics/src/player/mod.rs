@@ -39,8 +39,8 @@ pub use panel::{PhysicsDebugPanel, PHYSICS_DEBUG_PANEL};
 pub use subsystem::PhysicsSubsystem;
 pub use view::VIEW;
 
+use crate::components;
 use crate::PhysicsSystem;
-use flint_core::components as comp;
 use flint_package::{Package, Registry, Resources, SceneCtx};
 
 /// The package's name, as its manifest says it.
@@ -94,10 +94,14 @@ fn put(resources: &mut Resources) {
 /// `physics` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::COLLIDER, comp::RIGIDBODY, comp::JOINT]
-        .into_iter()
-        .filter(|c| !ctx.world.entities_with_component(c).is_empty())
-        .collect();
+    let uses: Vec<&str> = [
+        components::COLLIDER,
+        components::RIGIDBODY,
+        components::JOINT,
+    ]
+    .into_iter()
+    .filter(|c| !ctx.world.entities_with_component(c).is_empty())
+    .collect();
     flint_package::left_out_line(
         in_use,
         PACKAGE_NAME,

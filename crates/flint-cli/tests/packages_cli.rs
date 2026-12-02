@@ -1172,3 +1172,80 @@ fn a_style_and_a_look_a_script_names_are_uses_and_leaving_one_out_is_checked() {
         );
     }
 }
+
+/// #1688's first box: the scene pass's rules about physics' and
+/// first-person's components are those packages' own schemas'. In a stock
+/// project `flint check` says `second-player` on the second controller and
+/// `needs-component` on a collider with no body; with `first-person =
+/// false` the controllers are `unlisted-package` and nothing else, and with
+/// physics left out too the collider is the same.
+#[test]
+fn a_packages_scene_rules_run_while_it_is_on_and_not_once_left_out() {
+    let game = game("scene_rules");
+    std::fs::write(
+        game.join("scenes/two.scene.toml"),
+        "[scene]\nname = \"two\"\n\n\
+         [entities.ann.transform]\nposition = [0.0, 1.0, 0.0]\n\
+         [entities.ann.character_controller]\n\n\
+         [entities.bob.transform]\nposition = [2.0, 1.0, 0.0]\n\
+         [entities.bob.character_controller]\n\n\
+         [entities.ghost.transform]\nposition = [4.0, 1.0, 0.0]\n\
+         [entities.ghost.collider]\n",
+    )
+    .unwrap();
+    let check = |game: &Path| json(&flint(game, &["check", "--json", "scenes/two.scene.toml"]));
+    let on = |d: &serde_json::Value, code: &str| -> Vec<String> {
+        with_code(d, code)
+            .iter()
+            .map(|d| format!("{} {}", d["entity"], d["component"]))
+            .collect()
+    };
+
+    set_packages(&game, "");
+    let doc = check(&game);
+    assert_eq!(
+        on(&doc, "second-player"),
+        [r#""bob" "character_controller""#],
+        "{doc:#}"
+    );
+    let second = with_code(&doc, "second-player")[0];
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("`ann` is the player"),
+        "{second:#}"
+    );
+    assert_eq!(
+        on(&doc, "needs-component"),
+        [r#""ghost" "collider""#],
+        "{doc:#}"
+    );
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+
+    set_packages(&game, "first-person = false\n");
+    let doc = check(&game);
+    assert!(with_code(&doc, "second-player").is_empty(), "{doc:#}");
+    let unlisted = on(&doc, "unlisted-package");
+    assert!(
+        unlisted
+            .iter()
+            .any(|d| d.ends_with(r#""character_controller""#)),
+        "{doc:#}"
+    );
+    assert_eq!(
+        on(&doc, "needs-component"),
+        [r#""ghost" "collider""#],
+        "{doc:#}"
+    );
+
+    set_packages(&game, "first-person = false\nphysics = false\n");
+    let doc = check(&game);
+    assert!(with_code(&doc, "second-player").is_empty(), "{doc:#}");
+    assert!(with_code(&doc, "needs-component").is_empty(), "{doc:#}");
+    let unlisted = on(&doc, "unlisted-package");
+    assert!(
+        unlisted.iter().any(|d| d.ends_with(r#""collider""#)),
+        "{doc:#}"
+    );
+}

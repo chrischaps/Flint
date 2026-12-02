@@ -28,3 +28,14 @@ height = { type = "f32", min = 0.1, description = "Character height; the eye sit
 [component.character_controller.retired]
 radius = "nothing read it: the capsule is the entity's `collider` (`shape = \"capsule\"`, `size = [diameter, height, diameter]`); remove it"
 camera_mode = "nothing read it: a character's camera is always first person, its eye at 0.85 x `height`; remove it"
+
+# One player a scene (#1212): the first entity by name with a controller,
+# written or from its archetype, is the one the package walks, and every
+# other one's is never read. The scene pass (`flint check`, `flint
+# validate`, a load's summary) says so while this package is on (#1688; the
+# kernel's own rule until then). `{first}` is the player, `{entity}` the
+# entity told.
+[component.character_controller.scene.one]
+code = "second-player"
+message = "`{first}` is the player (the first entity by name with a `character_controller`), so this one's controller is never read"
+hint = "keep one `character_controller` in the scene; to make `{entity}` the player, take it off `{first}`. A character a script walks needs none: `move_character(id, dx, dy, dz)` moves any collider"
