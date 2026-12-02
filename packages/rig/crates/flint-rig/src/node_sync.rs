@@ -7,7 +7,8 @@
 use crate::node_clip::NodeClip;
 use crate::skeletal_clip::JointSample;
 use flint_animation::animator::{self, Animator};
-use flint_animation::playback_state::ClipPlaybackState;
+use flint_animation::playback_state::{Advanced, ClipPlaybackState};
+use flint_animation::ClipNews;
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -119,8 +120,9 @@ impl NodeSync {
         self.clips.get(clip_name).map(|c| c.duration)
     }
 
-    /// Advance all node animation playbacks and write transforms to child entities.
-    pub fn advance_and_apply(&mut self, world: &mut FlintWorld, dt: f64) {
+    /// Advance all node animation playbacks and write transforms to child
+    /// entities, telling `news` each one-shot that reached its end (#1685).
+    pub fn advance_and_apply(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews) {
         let entity_ids: Vec<EntityId> = self.states.keys().copied().collect();
 
         for entity_id in entity_ids {
@@ -132,7 +134,9 @@ impl NodeSync {
                 continue;
             };
 
-            state.advance_time(clip.duration, dt);
+            if state.advance_time(clip.duration, dt) == Advanced::Finished {
+                news.ended(entity_id, &clip.name);
+            }
             // A one-shot's end, an autoplay's start: say so, or the next
             // sync reads the animator's stale `playing` as a script's.
             if let Some(mut components) = world.get_components_mut(entity_id) {
