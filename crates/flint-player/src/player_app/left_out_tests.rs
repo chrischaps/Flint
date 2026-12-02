@@ -252,7 +252,10 @@ fn a_left_out_packages_component_is_unlisted_in_the_load_summary() {
             .map(str::trim)
             .filter(|l| !l.starts_with("[living] "))
             // The machine's, not the scene's: a CI runner has no sound card
+            // (and, the audio package's manifest being in the game, says
+            // so twice)
             .filter(|l| !l.starts_with("No audio device available"))
+            .filter(|l| !l.starts_with("No sound yet"))
             .collect();
         assert_eq!(
             summary,
