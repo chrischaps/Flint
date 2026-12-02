@@ -69,7 +69,7 @@ impl ScriptModule for VehicleModule {
     fn declare(&self, m: &mut Module<'_>) {
         m.func(
             "vehicle_place",
-            "Move a vehicle there, facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by the next fixed step.",
+            "Move a vehicle there (its parent's space, as `set_position`), facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by this frame's first physics step.",
         )
         .arg("id", Entity)
         .arg("x", Num)
@@ -85,7 +85,9 @@ impl ScriptModule for VehicleModule {
             let function = call.name();
             call.ctx()
                 .commands
-                .push(ScriptCommand::Module(ModuleCommand::new(function, place)));
+                .push(ScriptCommand::Module(
+                    ModuleCommand::new(function, place).before_steps(),
+                ));
         });
 
         m.func(

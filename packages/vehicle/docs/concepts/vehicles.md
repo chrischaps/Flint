@@ -134,13 +134,13 @@ Most of a vehicle is in its components. The module adds what a component can't s
 
 | Function | Returns | Description |
 |---|---|---|
-| `vehicle_place(id: entity, x: num, y: num, z: num, yaw: num)` | — | Move a vehicle there, facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by the next fixed step. |
+| `vehicle_place(id: entity, x: num, y: num, z: num, yaw: num)` | — | Move a vehicle there (its parent's space, as \``set_position`\`), facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by this frame's first physics step. |
 | `vehicle_wheels(id: entity)` | `array`: one map a wheel, in the children's order; empty for an entity that isn't a vehicle | A vehicle's wheels, each a map of its entity, contact, ground (an id or -1), normal, compression (0 to 1), slip (degrees), steer and drive. |
 | `vehicle_ids()` | `array`: their ids, in id order | The scene's vehicles. |
 
 <!-- script-api:end -->
 
-`vehicle_place` is carried out by the next fixed step, which is the frame after the call: a package's script commands reach it after the steps ([#1648](https://github.com/chrischaps/Flint/issues/1648)). It sets the body's pose through Rapier itself, since a script's `set_position` on a dynamic body is overwritten by the step ([#1650](https://github.com/chrischaps/Flint/issues/1650)).
+`vehicle_place` is carried out by this frame's first fixed step: its command is taken before the steps ([#1648](https://github.com/chrischaps/Flint/issues/1648)). It is what a script could do itself: it writes the vehicle's transform (as `set_position` and `set_rotation_quat` do), which physics carries over to a dynamic body at the step ([#1650](https://github.com/chrischaps/Flint/issues/1650)), and zeroes its velocity and spin (`set_velocity`, `set_angular_velocity`). It also starts the vehicle's controller afresh: the wheels straight, and no acceleration read from the jump.
 
 ## The Vehicles Panel
 

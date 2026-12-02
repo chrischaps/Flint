@@ -14,7 +14,8 @@
 //! step, after everything that moves a body by hand at that step (a
 //! `vehicle_place`, a walker's teleport, a script's push), so a move made
 //! between steps is in both poses and only the step's own motion is
-//! blended.
+//! blended. On the frames before that step a script's move (#1650) is drawn
+//! where it was put, with no offset.
 
 use std::collections::HashMap;
 
@@ -102,6 +103,12 @@ impl BetweenSteps {
             // At rest (or asleep) over the step: drawn where it is, and a
             // renderer keeps its draws
             if before == now || t >= 1.0 {
+                continue;
+            }
+            // Moved by a script since the step (#1650): it stands where it
+            // was put, and the offset is from the step's end, about which a
+            // spinning body's turn would swing it
+            if sync.moved_by_hand(world, *id) {
                 continue;
             }
             let Some(drawn) = blend(before, now, t) else {

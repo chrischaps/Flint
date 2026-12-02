@@ -63,6 +63,8 @@ mod nav_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod place_tests;
+#[cfg(test)]
 mod push_tests;
 #[cfg(test)]
 mod still_tests;
