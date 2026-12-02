@@ -496,7 +496,8 @@ fn a_wrong_type_in_a_typed_table_is_bad_type_by_field() {
 /// catalog passes; a misspelt particle effect and sequence fail, though a
 /// file of the misspelling's stem is there (they are known by the `name`
 /// inside); a colour in the old table form fails with the array to write;
-/// a collider with no rigidbody is a warning. The schemas copy the engine's
+/// a collider with no rigidbody is a warning (its schema's rule since
+/// #1688). The schemas copy the engine's
 /// field types, so the engine's files can change under the test.
 #[test]
 fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_named() {
@@ -528,7 +529,14 @@ fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_name
             "schemas/components/material.toml",
             "[component.material.fields]\ncolor = \"color\"\n",
         ),
-        ("schemas/components/collider.toml", "[component.collider]\n"),
+        // The words are the component's own schema's since #1688, as
+        // physics' collider.toml says them
+        (
+            "schemas/components/collider.toml",
+            "[component.collider]\n\n[[component.collider.scene.needs]]\n\
+             component = \"rigidbody\"\n\
+             message = \"a collider with no rigidbody collides with nothing\"\n",
+        ),
         ("schemas/components/rigidbody.toml", "[component.rigidbody]\n"),
         ("assets/oak_table.asset.toml", sidecar.as_str()),
         (stored.as_str(), "glTF"),

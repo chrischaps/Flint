@@ -19,6 +19,14 @@
 
 use flint_core::components as comp;
 use flint_core::{EntityId, Vec3};
+
+/// The name of the package's component (#1688): the kernel names it
+/// nowhere since the scene pass's `second-player` became
+/// `character_controller.toml`'s own rule.
+pub mod components {
+    /// `schemas/components/character_controller.toml`.
+    pub const CHARACTER_CONTROLLER: &str = "character_controller";
+}
 use flint_ecs::FlintWorld;
 use flint_physics::rapier::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -67,7 +75,7 @@ pub fn find_player(world: &FlintWorld) -> Option<EntityId> {
         .find(|e| {
             world
                 .get_components(e.id)
-                .is_some_and(|c| c.has(comp::CHARACTER_CONTROLLER))
+                .is_some_and(|c| c.has(components::CHARACTER_CONTROLLER))
         })
         .map(|e| e.id)
 }
@@ -100,7 +108,7 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub(crate) fn of(world: &FlintWorld, id: EntityId) -> Self {
-        let cc = world.view(id, comp::CHARACTER_CONTROLLER);
+        let cc = world.view(id, components::CHARACTER_CONTROLLER);
         Self {
             move_speed: cc.f32("move_speed", 5.0),
             jump_force: cc.f32("jump_force", 6.0),
@@ -259,7 +267,7 @@ impl CharacterController {
             return;
         };
         self.yaw = world
-            .view(id, comp::CHARACTER_CONTROLLER)
+            .view(id, components::CHARACTER_CONTROLLER)
             .f32("start_yaw", 0.0)
             .to_radians();
         self.pitch = 0.0;
@@ -512,7 +520,7 @@ impl CharacterController {
 
         // Eye height: 85% of character_controller.height, 1.5 when unset
         let eye_offset = world
-            .view(entity_id, comp::CHARACTER_CONTROLLER)
+            .view(entity_id, components::CHARACTER_CONTROLLER)
             .opt_f32("height")
             .map(|h| h * 0.85)
             .unwrap_or(1.5);

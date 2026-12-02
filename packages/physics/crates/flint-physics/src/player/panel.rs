@@ -190,8 +190,8 @@ impl DebugPanel for PhysicsDebugPanel {
 /// kernel's `ScenePanels` point.
 pub(super) fn for_scene(scene: &flint_package::panels::PanelScene) -> Option<Box<dyn DebugPanel>> {
     let world = scene.world;
-    use flint_core::components as comp;
-    let has_any = [comp::RIGIDBODY, comp::COLLIDER]
+    use crate::components;
+    let has_any = [components::RIGIDBODY, components::COLLIDER]
         .into_iter()
         .any(|c| !world.entities_with_component(c).is_empty());
     has_any.then(|| Box::new(PhysicsDebugPanel::new()) as Box<dyn DebugPanel>)

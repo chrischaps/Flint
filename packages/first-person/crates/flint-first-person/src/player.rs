@@ -18,8 +18,7 @@
 //! the view's player alone, for `on_interact` and
 //! `find_nearest_interactable`, and makes no subsystem.
 
-use crate::{CharacterController, PACKAGE_NAME};
-use flint_core::components as comp;
+use crate::{components, CharacterController, PACKAGE_NAME};
 use flint_package::{FixedCtx, Package, Registry, SceneCtx, Stage, StageCtx, StepStage, Subsystem};
 use flint_runtime::PlayerView;
 
@@ -117,7 +116,7 @@ impl Subsystem for FirstPerson {
 /// `[packages]` leaves `first-person` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::CHARACTER_CONTROLLER]
+    let uses: Vec<&str> = [components::CHARACTER_CONTROLLER]
         .into_iter()
         .filter(|c| !ctx.world.entities_with_component(c).is_empty())
         .collect();
