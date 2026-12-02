@@ -69,9 +69,20 @@ impl Made {
 
 /// The largest write stamp of `id` and its ancestors (#1221). Stamps are
 /// new to the process at every write, so a write anywhere on the chain
-/// makes it larger; a reparent moves the child's own stamp.
+/// makes it larger; a reparent moves the child's own stamp. A drawn offset
+/// on the chain (#1683: a body drawn between physics' steps) counts too:
+/// each is set with a stamp of its own, every frame the body moves, so an
+/// entity riding a moving body is never kept where it was drawn before.
 pub(super) fn chain_stamp(world: &FlintWorld, id: EntityId) -> Option<u64> {
-    let mut stamp = world.write_stamp(id)?;
+    let drawn = world.has_drawn_offsets();
+    let drawn_at = |at: EntityId| {
+        if drawn {
+            world.drawn_offset(at).map_or(0, |(_, stamp)| stamp)
+        } else {
+            0
+        }
+    };
+    let mut stamp = world.write_stamp(id)?.max(drawn_at(id));
     let mut at = id;
     // Depth-capped as every walk up a chain is: `set_parent` refuses a
     // cycle (#680), but a cap costs nothing
@@ -79,7 +90,7 @@ pub(super) fn chain_stamp(world: &FlintWorld, id: EntityId) -> Option<u64> {
         let Some(parent) = world.get_parent(at) else {
             break;
         };
-        stamp = stamp.max(world.write_stamp(parent)?);
+        stamp = stamp.max(world.write_stamp(parent)?).max(drawn_at(parent));
         at = parent;
     }
     Some(stamp)

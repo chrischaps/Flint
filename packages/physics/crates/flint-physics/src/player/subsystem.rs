@@ -258,6 +258,23 @@ impl Subsystem for PhysicsSubsystem {
                 };
                 physics.begin_frame(ratio);
             }
+            // The bodies drawn between the frame's last step and the next
+            // (#1683), before the cameras that follow them blend by the
+            // same share (first-person's and the vehicle's, after physics
+            // in the order). A frame physics doesn't run (a paused state)
+            // draws them where the last one did.
+            Stage::View => {
+                let runs = ctx
+                    .policy
+                    .is_none_or(|p| p.runs(flint_runtime::state::PHYSICS));
+                if self.capture || !runs {
+                    return;
+                }
+                let alpha = ctx.clock.interpolation_alpha();
+                if let Some(physics) = of_mut(ctx.resources) {
+                    physics.draw_between_steps(ctx.world, alpha);
+                }
+            }
             _ => {}
         }
     }

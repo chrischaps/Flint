@@ -127,6 +127,13 @@ impl Run {
     /// One frame of `steps` fixed steps: state at `PreScripts`, the steps,
     /// then the wheel poses and neutral modifiers at `Physics`.
     fn frame(&mut self, steps: u32) {
+        self.frame_drawn(steps, None);
+    }
+
+    /// [`frame`](Self::frame), its bodies drawn `alpha` of a step after
+    /// its last one when there is one, as physics' subsystem draws them at
+    /// `Stage::View` (#1683), before the chase camera's eye.
+    fn frame_drawn(&mut self, steps: u32, alpha: Option<f64>) {
         self.vehicles.write_state(&mut self.world);
         self.vehicles
             .write_player_input(&mut self.world, &self.input);
@@ -161,8 +168,13 @@ impl Run {
             )
             .unwrap();
         }
-        // `Stage::View`: the kernel forgets last frame's eye, then the
-        // chase camera places this one
+        // `Stage::View`: the kernel forgets last frame's eye, physics draws
+        // the bodies between steps, then the chase camera places this one
+        if let Some(alpha) = alpha {
+            flint_physics::of_mut(&mut self.resources)
+                .expect("physics")
+                .draw_between_steps(&mut self.world, alpha);
+        }
         self.resources
             .get_or_insert_with(PlayerView::default)
             .new_frame();
@@ -172,7 +184,8 @@ impl Run {
             STEP as f32,
             &mut self.resources,
         );
-        self.vehicles.after_steps(&mut self.world);
+        self.vehicles
+            .after_steps(&mut self.world, alpha.unwrap_or(1.0) as f32);
     }
 
     fn eye(&self) -> Option<Eye> {
@@ -831,4 +844,146 @@ fn the_modifiers_shape_the_shot_for_a_frame() {
     assert!((shaken.fov.unwrap() - plain.fov.unwrap() - 10.0).abs() < 1e-4);
     run.frame(0);
     assert_eq!(run.eye(), Some(plain), "neutral again: the plain shot");
+}
+
+/// Where `at` falls on a 1280 x 720 screen seen from `eye` (a pinhole with
+/// the eye's vertical field of view, level: these drives never roll it), or
+/// `None` behind the eye.
+fn on_screen(eye: &Eye, at: flint_core::Vec3) -> Option<[f32; 2]> {
+    let sub = |a: flint_core::Vec3, b: flint_core::Vec3| [a.x - b.x, a.y - b.y, a.z - b.z];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let norm = |a: [f32; 3]| {
+        let l = dot(a, a).sqrt();
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let fwd = norm(sub(eye.target, eye.position));
+    let right = norm(cross(fwd, [0.0, 1.0, 0.0]));
+    let up = cross(right, fwd);
+    let d = sub(at, eye.position);
+    let depth = dot(d, fwd);
+    if depth < 0.5 {
+        return None;
+    }
+    let focal = 360.0 / (eye.fov.unwrap_or(60.0).to_radians() * 0.5).tan();
+    Some([
+        640.0 + focal * dot(d, right) / depth,
+        360.0 - focal * dot(d, up) / depth,
+    ])
+}
+
+/// The median of the frame-to-frame jitter of a screen path: how far each
+/// frame's move differs from the frame before's (`|s[k] - 2 s[k-1] +
+/// s[k-2]|`), as #1631's probe measured it. A body moving smoothly reads
+/// near 0; one moving in 60 Hz steps at 144 Hz frames reads its steps.
+fn median_jitter(path: &[[f32; 2]]) -> f32 {
+    let mut jitter: Vec<f32> = path
+        .windows(3)
+        .map(|w| {
+            let x = w[2][0] - 2.0 * w[1][0] + w[0][0];
+            let y = w[2][1] - 2.0 * w[1][1] + w[0][1];
+            (x * x + y * y).sqrt()
+        })
+        .collect();
+    jitter.sort_by(f32::total_cmp);
+    jitter[jitter.len() / 2]
+}
+
+#[test]
+fn at_144_hz_a_rival_passing_the_chase_camera_moves_on_every_frame() {
+    /// Three seconds at 1/144 s frames from a real accumulator, the chased
+    /// kart at part throttle and a faster rival in the next lane
+    /// overtaking it: the rival's and the chased kart's paths on the
+    /// screen as drawn (after the first second), and how many frames the
+    /// rival didn't move on.
+    fn drive(between: bool) -> (Vec<[f32; 2]>, Vec<[f32; 2]>, usize, usize) {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = chased_kart(&mut world, "");
+        let rival = kart(&mut world, "rival", [3.5, 0.0, 3.0], "top_speed = 40.0");
+        // A driven back wheel: its spin, posed by the package
+        let wheel = world.get_id("rival_wheel_2").unwrap();
+        let mut run = Run::new(world);
+        run.set_input(k, "throttle", f(0.6));
+        run.set_input(rival, "throttle", f(1.0));
+        let frame = 1.0 / 144.0;
+        let mut carried = 0.0f64;
+        let (mut rival_path, mut kart_path, mut still) = (Vec::new(), Vec::new(), 0);
+        let (mut spin, mut spin_still) = (None, 0);
+        for i in 0..(3.0 / frame) as u32 {
+            carried += frame;
+            let steps = (carried / STEP + 1e-9).floor() as u32;
+            carried -= steps as f64 * STEP;
+            let alpha = between.then_some(carried / STEP);
+            run.frame_drawn(steps, alpha);
+            if i < 144 {
+                continue;
+            }
+            let turn = run.world.get_transform(wheel).unwrap().rotation_quat;
+            if spin.is_some() && spin == turn {
+                spin_still += 1;
+            }
+            spin = turn;
+            let eye = run.eye().expect("an eye");
+            let drawn = |id| run.world.drawn_position(id).unwrap();
+            if let (Some(r), Some(c)) = (on_screen(&eye, drawn(rival)), on_screen(&eye, drawn(k))) {
+                if let Some(last) = rival_path.last() {
+                    let [lx, ly]: [f32; 2] = *last;
+                    if (r[0] - lx).abs() + (r[1] - ly).abs() < 1e-3 {
+                        still += 1;
+                    }
+                }
+                rival_path.push(r);
+                kart_path.push(c);
+            }
+        }
+        (rival_path, kart_path, still, spin_still)
+    }
+    let (stepped, stepped_kart, stepped_still, stepped_spin) = drive(false);
+    let (drawn, drawn_kart, drawn_still, drawn_spin) = drive(true);
+    let (before, after) = (median_jitter(&stepped), median_jitter(&drawn));
+    let (kart_before, kart_after) = (median_jitter(&stepped_kart), median_jitter(&drawn_kart));
+    eprintln!(
+        "rival over {} frames: median jitter {before:.3} px stepped, {after:.3} px drawn \
+         between steps; frames it held still {stepped_still} / {drawn_still}; the chased \
+         kart {kart_before:.3} / {kart_after:.3} px; frames its wheel didn't turn \
+         {stepped_spin} / {drawn_spin}",
+        drawn.len()
+    );
+    assert!(
+        stepped_spin > 50,
+        "stepped, its wheel turns once a step: {stepped_spin}"
+    );
+    assert_eq!(
+        drawn_spin, 0,
+        "posed between steps, its wheel turns on every frame"
+    );
+    assert!(
+        drawn.len() > 200,
+        "the rival was in the shot: {} frames",
+        drawn.len()
+    );
+    assert!(
+        stepped_still > 50,
+        "stepped, it holds still on most frames: {stepped_still}"
+    );
+    assert_eq!(
+        drawn_still, 0,
+        "drawn between steps, it moves on every frame"
+    );
+    assert!(before > 1.0, "stepped, it judders: {before} px");
+    assert!(
+        after < 0.5,
+        "drawn between steps, under half a pixel: {after} px"
+    );
+    assert!(
+        kart_after < 0.5,
+        "and the chased kart holds still in the shot: {kart_after} px"
+    );
 }

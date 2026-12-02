@@ -584,7 +584,8 @@ impl OceanFeature {
             let Some(contact) = world.get_component(id, key) else {
                 continue;
             };
-            let Some(matrix) = world.get_world_matrix(id) else {
+            // Where the hull is drawn (#1683), so the foam rides with it
+            let Some(matrix) = world.drawn_matrix(id) else {
                 continue;
             };
             let half_x = contact.get("half_x").and_then(toml_f32).unwrap_or(1.0);
