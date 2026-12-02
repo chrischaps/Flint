@@ -17,7 +17,11 @@
 # package, the kernel's first, and a returned package fragment is still
 # assembled once; `since --package` prints only those packages' entries; the
 # check notes an entry filed under engine on a branch that changes only one
-# package's folder.
+# package's folder. The game's list (#1606): `since` reads the flint.toml
+# beside the engine, of the folder it runs from, or `--project`'s, and prints
+# the kernel's, the listed packages' and what they require (a game's own
+# package's too); none listed is the kernel alone, no table every package,
+# `--all` every package's, an engine checkout's own flint.toml passed over.
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,10 +46,24 @@ cp "$src/scripts/changelog.sh" "$src/scripts/changelog-check.sh" "$repo/scripts/
 cp -r "$src/changelog" "$repo/"
 cp "$src/CHANGELOG.md" "$src/changelog.d/README.md" "$repo/" 2>/dev/null || true
 mv "$repo/README.md" "$repo/changelog.d/README.md"
-for p in engine living music; do
-    mkdir -p "$repo/packages/$p"
-    printf '[package]\nname = "%s"\n' "$p" > "$repo/packages/$p/package.toml"
+# The test's merges are dated December 2026 on, so its changelog is the real
+# one as it stood before then: a real month from December on would put real
+# entries among the test's, and checks that count them would fail as the
+# months fill (#1605). Assembly writes the index again from what is left.
+for f in "$repo"/changelog/[0-9]*.md; do
+    m=$(basename "$f" .md)
+    if [[ "$m" > 2026-11 ]]; then
+        rm "$f"
+        grep -vF "(changelog/$m.md)" "$repo/CHANGELOG.md" > "$work/index" || true
+        mv "$work/index" "$repo/CHANGELOG.md"
+    fi
 done
+# The kernel, a feature package that requires another, and that one (#1606).
+for p in engine:kernel living:feature music:feature; do
+    mkdir -p "$repo/packages/${p%:*}"
+    printf '[package]\nname = "%s"\ntier = "%s"\n' "${p%:*}" "${p#*:}" > "$repo/packages/${p%:*}/package.toml"
+done
+printf '\n[requires]\nmusic = "*" # a comment\n' >> "$repo/packages/living/package.toml"
 echo 'x = 1' > "$repo/schemas/a.toml"
 echo 'y = 1' > "$repo/schemas/b.toml"
 cd "$repo"
@@ -327,6 +345,63 @@ at 2026-11-28 commit -qm "merge 917, dated in November"
 bash scripts/changelog.sh assemble >/dev/null
 check "assembling into a month written before packages changes only what it adds" \
     "[ \"\$(diff <(printf '%s\n' \"\$nov_before\") changelog/2026-11.md | grep -c '^<')\" = 0 ] && grep -q '^## 2026-11-28 [^ ]* living' changelog/2026-11.md"
+
+# --- since reads the game's [packages] (#1606) ---
+# The throwaway engine is $work/engine, so $work is the game around it, as
+# a subtree's is. 910 and 916 are living's, 911 music's, 912 and 915 the
+# kernel's.
+since_heads() { # [args...] -> the entry titles since 2026-12-10, one line
+    bash "$repo/scripts/changelog.sh" since 2026-12-10 "$@" 2>/dev/null | grep '^### ' | sed 's/ (#.*//' | LC_ALL=C sort | tr '\n' ' '
+}
+all_heads=$(since_heads)
+check "with no flint.toml around, since prints every package's entries" \
+    "[ \"\$all_heads\" = '### Kernel 912 ### Kernel 915 ### Living 910 ### Living 916 ### Music 911 ' ]"
+printf '[project]\nid = "g"\n' > "$work/flint.toml"
+said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
+check "a game's flint.toml with no [packages] carries every package, and says so" \
+    "[ \"\$(since_heads)\" = \"\$all_heads\" ] && printf '%s\n' \"\$said\" | grep -qF 'no [packages] table, so it carries every package'"
+printf '[project]\nid = "g"\n\n[packages] # none listed\n' > "$work/flint.toml"
+said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
+check "an empty [packages] beside the engine: the kernel's entries alone, read with no flag" \
+    "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
+check "and it names the file and what it leaves out" \
+    "printf '%s\n' \"\$said\" | grep -qF \"reading $work/flint.toml: it carries 1 of the 3 packages, all but living, music\" && printf '%s\n' \"\$said\" | grep -qF 'entries dated 2026-12-10 or later in the packages it carries'"
+printf '[packages]\r\nmusic = "*"\r\n' > "$work/flint.toml"
+check "music listed (CRLF): the kernel's and music's" \
+    "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ### Music 911 ' ]"
+printf '[project]\nid = "g"\n\n[packages]\n"living" = "^0.1"\n\n[other]\nmusic = false\n' > "$work/flint.toml"
+check "living listed: living's and what it requires, music's" \
+    "[ \"\$(since_heads)\" = \"\$all_heads\" ]"
+check "--all prints every package's entries whatever the game lists" \
+    "printf '[packages]\n' > \"\$work/flint.toml\" && [ \"\$(since_heads --all)\" = \"\$all_heads\" ]"
+check "--package still names the packages itself" \
+    "[ \"\$(since_heads --package music)\" = '### Music 911 ' ]"
+check "--package with --project or --all is refused" \
+    "! bash scripts/changelog.sh since 2026-12-10 --package music --all >/dev/null 2>&1 && ! bash scripts/changelog.sh since 2026-12-10 --package music --project .. >/dev/null 2>&1"
+mkdir -p "$work/other"
+printf '[packages]\nmusic = "*"\n' > "$work/other/flint.toml"
+check "--project names another game's folder, from where since is run" \
+    "[ \"\$(since_heads --project ../other)\" = '### Kernel 912 ### Kernel 915 ### Music 911 ' ] && [ \"\$(since_heads --project ../other/flint.toml)\" = '### Kernel 912 ### Kernel 915 ### Music 911 ' ]"
+check "--project where there is no flint.toml is refused" \
+    "! bash scripts/changelog.sh since 2026-12-10 --project ../nowhere >/dev/null 2>&1"
+check "run from the game's folder, it reads that game's flint.toml (an engine kept elsewhere)" \
+    "[ \"\$(cd \"\$work/other\" && since_heads)\" = '### Kernel 912 ### Kernel 915 ### Music 911 ' ]"
+mkdir -p "$work/packages/mine"
+printf '[package]\nname = "mine"\ntier = "game"\n\n[requires]\nliving = "*"\n' > "$work/packages/mine/package.toml"
+printf '[packages]\nmine = "*"\n' > "$work/flint.toml"
+check "a game's own package brings what it requires: living, and music with it" \
+    "[ \"\$(since_heads)\" = \"\$all_heads\" ]"
+printf '[packages]\nnope = "*"\n' > "$work/flint.toml"
+said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
+check "a name no package has is said, and the rest read" \
+    "printf '%s\n' \"\$said\" | grep -qF 'lists nope, which is no package here' && [ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
+mkdir -p crates/flint-core && touch crates/flint-core/Cargo.toml && cp "$work/other/flint.toml" flint.toml
+check "run inside an engine checkout, its own flint.toml is passed over for the game's beside it" \
+    "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
+rm -f "$work/flint.toml"
+check "and an engine checkout with no game around it prints every package's" \
+    "[ \"\$(since_heads)\" = \"\$all_heads\" ]"
+rm -rf crates flint.toml
 
 echo
 echo "$pass passed, $fail failed"

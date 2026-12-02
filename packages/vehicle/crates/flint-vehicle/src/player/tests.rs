@@ -249,6 +249,75 @@ fn a_vehicle_settles_on_its_own_wheels_not_inside_its_chassis() {
     assert!(run.state(k).f32("speed", 9.0).abs() < 0.2, "and stays put");
 }
 
+/// The body's mass, its centre in the body's frame and its principal
+/// inertia, as Rapier holds them.
+fn mass_of(run: &Run, id: EntityId) -> (f32, [f32; 3], [f32; 3]) {
+    let physics = flint_physics::of(&run.resources).expect("physics");
+    let body = &physics.bodies()[physics.body_of(id).expect("a body")];
+    let props = &body.mass_properties().local_mprops;
+    let (c, i) = (props.local_com, props.principal_inertia());
+    (body.mass(), [c.x, c.y, c.z], [i.x, i.y, i.z])
+}
+
+fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+}
+
+#[test]
+fn vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box() {
+    // #1654: the vehicle sets its body's mass properties itself, and a
+    // chassis collider at Rapier's density of 1 would add its own on top
+    // (1.2 kg for this box, 12 for the big one) and pull the centre
+    // towards the box's. Physics makes colliders massless (#1762), so
+    // `vehicle.mass` is the mass and `center_of_mass` the centre.
+    for (name, mass, com, size) in [
+        ("kart", 150.0, [0.0, -0.25, 0.0], [1.2, 0.5, 2.0]),
+        // Light on a big box, where a collider's share would be most of it
+        ("toy", 2.0, [0.1, -0.4, 0.3], [3.0, 1.0, 4.0]),
+    ] {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(
+            &mut world,
+            name,
+            [0.0, 0.0, 0.0],
+            &format!(
+                "mass = {mass:?}\ncenter_of_mass = [{:?}, {:?}, {:?}]",
+                com[0], com[1], com[2]
+            ),
+        );
+        let [w, h, l] = size;
+        put(
+            &mut world,
+            k,
+            "collider",
+            &format!("shape = \"box\"\nsize = [{w:?}, {h:?}, {l:?}]\nfriction = 0.3"),
+        );
+        let mut run = Run::new(world);
+        run.frame(1);
+        let (m, c, i) = mass_of(&run, k);
+        assert_eq!(m, mass, "{name}: the body weighs vehicle.mass");
+        assert!(near(c, com), "{name}: its centre is center_of_mass: {c:?}");
+        // A solid box's inertia at that mass, nothing of the collider's
+        let box_inertia = [
+            mass / 12.0 * (h * h + l * l),
+            mass / 12.0 * (w * w + l * l),
+            mass / 12.0 * (w * w + h * h),
+        ];
+        let mut sorted = i;
+        sorted.sort_by(f32::total_cmp);
+        let mut want = box_inertia;
+        want.sort_by(f32::total_cmp);
+        assert!(
+            near(sorted, want),
+            "{name}: inertia {i:?}, the box's {box_inertia:?}"
+        );
+        // Still so after a second of driving on it
+        run.seconds(1.0);
+        assert_eq!(mass_of(&run, k).0, mass, "{name}: and stays so");
+    }
+}
+
 #[test]
 fn full_throttle_reaches_the_speed_cap_and_steering_right_turns_right() {
     let mut world = FlintWorld::new();

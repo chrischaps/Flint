@@ -26,7 +26,8 @@
     "flags": "array",
     "specs": "array",
     "fields": "array",
-    "model_parts": "array"
+    "model_parts": "array",
+    "script_functions": "array"
   },
   "packages": [
     ["engine", "kernel"],

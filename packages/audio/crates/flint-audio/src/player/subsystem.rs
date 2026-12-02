@@ -1,8 +1,10 @@
 //! A scene's sound (#1619): the player's audio calls, each at the stage of
 //! the frame where the player made it before the package was one. With no
-//! sound opened (a capture, a test core) every hook does nothing, and the
-//! script commands go on to the host as before.
+//! sound opened (a capture, a test core) every hook does nothing, and a
+//! script's sounds are dropped, as a silent run drops them: there is
+//! nothing to play them on. (A capture refuses them by name before.)
 
+use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
 use super::{loading, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use crate::AudioSystem;
@@ -10,7 +12,7 @@ use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
 use flint_package::{SceneCtx, Stage, StageCtx, Subsystem};
 use flint_runtime::{PlayerView, RuntimeSystem};
-use flint_script::context::{ScriptCommand, SoundPlay, SoundRef};
+use flint_script::context::ScriptCommand;
 use std::time::Duration;
 
 /// Frame time given to decoding sounds while a late audio bundle settles in
@@ -26,6 +28,10 @@ pub struct AudioSubsystem {
     /// The file source's generation the scene's sounds were loaded at: a
     /// late bundle (audio, #98) changes it.
     generation: u64,
+    /// A script's master low-pass (`set_audio_lowpass`), the last asked
+    /// since `Stage::Sync`, where it is set: once a frame, as the frame
+    /// request it was until #1705.
+    lowpass: Option<f32>,
 }
 
 /// Every scene's: its sounds load as it is built, before its scripts'
@@ -65,6 +71,7 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     Some(Box::new(AudioSubsystem {
         preload: ctx.preload_audio,
         generation,
+        lowpass: None,
     }))
 }
 
@@ -153,20 +160,24 @@ impl Subsystem for AudioSubsystem {
             // frame, paused or not: loops play on under a pause menu. And
             // which of the sounds scripts started still play (#1000): a
             // command from last frame's batch is in the engine by now
+            // (the module's state, #1705, refreshed in place)
             Stage::PreScripts => {
                 if let Some(system) = system_of_mut(ctx.resources) {
                     system.sample_positions();
-                    ctx.script
-                        .set_audio_clock(system.sync.positions(), system.output_latency());
-                    ctx.script.set_sounds_playing(system.engine.playing_keys());
+                    ctx.script.with_module_state(|clock: &mut SoundClock| {
+                        clock.positions.clone_from(system.sync.positions());
+                        clock.output_latency = system.output_latency();
+                        clock.playing.clear();
+                        clock.playing.extend(system.engine.playing_keys());
+                    });
                 }
             }
             Stage::Physics | Stage::PostPhysics => self.follow_listener(stage, ctx),
             Stage::Sound => self.sound(ctx),
             // A script's master low-pass, once a frame
             Stage::Sync => {
-                if let Some(system) = system_of_mut(ctx.resources) {
-                    if let Some(cutoff) = ctx.requests.audio_lowpass.take() {
+                if let Some(cutoff) = self.lowpass.take() {
+                    if let Some(system) = system_of_mut(ctx.resources) {
                         system.set_filter_cutoff(cutoff);
                     }
                 }
@@ -177,25 +188,25 @@ impl Subsystem for AudioSubsystem {
 
     // A script's sounds are the engine's keyed ones (#699): the handle
     // `play_sound` returned is the key `stop_sound` and `set_sound_volume`
-    // find it by, on kira here or in the browser's worklet alike. A
-    // player's own volume (`set_user_bus_volume`) is the host's: it keeps
-    // them in its settings file.
+    // find it by, on kira here or in the browser's worklet alike. Each is
+    // the module's own command (#1705), taken at the drain the kernel's
+    // variants were. A player's own volume (`set_user_bus_volume`) is the
+    // host's: it keeps them in its settings file.
     fn script_command(&mut self, command: &ScriptCommand, ctx: &mut StageCtx) -> bool {
-        use ScriptCommand as C;
-        if !matches!(
-            command,
-            C::PlaySound { .. }
-                | C::PlaySoundAt { .. }
-                | C::StopSound { .. }
-                | C::SetSoundVolume { .. }
-                | C::SetSoundPitch { .. }
-                | C::SetBusVolume { .. }
-                | C::SetBusLowpass { .. }
-        ) {
+        use SoundCommand as C;
+        let ScriptCommand::Module(module) = command else {
             return false;
+        };
+        let Some(command) = module.payload::<SoundCommand>() else {
+            return false;
+        };
+        // Held for this frame's `Stage::Sync`, sound or none
+        if let C::SetAudioLowpass { cutoff_hz } = command {
+            self.lowpass = Some(*cutoff_hz);
+            return true;
         }
         let Some(system) = system_of_mut(ctx.resources) else {
-            return false;
+            return true;
         };
         match command {
             C::PlaySound { handle, name, play } => {
@@ -267,7 +278,7 @@ impl Subsystem for AudioSubsystem {
             C::SetBusLowpass { bus, hz } => {
                 let _ = system.engine.set_bus_lowpass_named(bus, *hz);
             }
-            _ => unreachable!(),
+            C::SetAudioLowpass { .. } => unreachable!("held above"),
         }
         true
     }

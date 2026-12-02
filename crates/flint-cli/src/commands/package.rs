@@ -171,9 +171,15 @@ pub fn lacks(feature: &str) -> bool {
 /// it was built from launchers without it. `None` with no `[packages]`
 /// table, or schemas that don't resolve (that command says so itself).
 pub fn unbuilt_at(at: &Path, flags: &[String]) -> Option<flint_player::packages::Unbuilt> {
-    let dirs = flint_core::project::schema_dirs(Some(at), flags).ok()?;
+    unbuilt_in(&flint_core::project::schema_dirs(Some(at), flags).ok()?)
+}
+
+/// [`unbuilt_at`] of schemas already resolved.
+pub fn unbuilt_in(
+    dirs: &flint_core::project::SchemaDirs,
+) -> Option<flint_player::packages::Unbuilt> {
     let known = |f: &str| crate::commands::absent::built_features().any(|(k, _)| *k == f);
-    flint_player::packages::unbuilt(&dirs, &flint_player::packages::this_binary(), |m| {
+    flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), |m| {
         m.features.iter().any(|f| lacks(f) || !known(f))
     })
 }

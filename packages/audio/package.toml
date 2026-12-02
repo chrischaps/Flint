@@ -34,6 +34,12 @@ sound = ["flint-audio/device"]
 crates = ["flint-audio", "flint-audio-worklet"]
 components = ["audio_source", "audio_trigger"]
 script_modules = ["audio"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "audio_output_latency", "audio_position", "is_sound_playing", "play_sound", "play_sound_at",
+    "set_audio_lowpass", "set_bus_lowpass", "set_bus_volume", "set_sound_pitch", "set_sound_volume",
+    "set_user_bus_volume", "stop_sound", "user_bus_volume"
+]
 
 # What a player built without it still knows (ADR 0137 decision 8): a scene
 # with sounds hears once that they are silent, and a game state may name the

@@ -437,6 +437,216 @@ fn a_style_registered_from_another_crate_draws_its_two_passes() {
     assert!(drawn[0].abs_diff(188) <= 1, "{:?}", &drawn[..4]);
 }
 
+/// Two styles over one pass's code that name their uniform group alike
+/// (#1538): the frame keeps a built-in's groups by name, so before the
+/// group was kept over its buffer the second style drawn bound the first
+/// one's. Each fills its own half of the frame with its own colour.
+mod twin_styles {
+    use bytemuck::{Pod, Zeroable};
+    use flint_render::stylize::{
+        kit, StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleParam, StylePass,
+        StyleStage,
+    };
+
+    pub static LEFT: StyleDescriptor =
+        StyleDescriptor::new("utest_twin_left", "Twin left", StyleStage::Display, left)
+            .params(&[StyleParam::new("level", 1.0, 0.0..=1.0)]);
+    pub static RIGHT: StyleDescriptor =
+        StyleDescriptor::new("utest_twin_right", "Twin right", StyleStage::Display, right)
+            .params(&[StyleParam::new("level", 0.0, 0.0..=1.0)]);
+
+    const WGSL: &str = r#"
+struct U { color: vec4<f32>, side: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(1) @binding(0) var t: texture_2d<f32>;
+@group(1) @binding(1) var s: sampler;
+struct V { @builtin(position) p: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> V {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return V(vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0), vec2<f32>(uv.x, 1.0 - uv.y));
+}
+@fragment fn fs_main(v: V) -> @location(0) vec4<f32> {
+    let under = textureSample(t, s, v.uv);
+    return select(under, u.color, (v.uv.x < 0.5) == (u.side.x < 0.5));
+}
+"#;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Pod, Zeroable)]
+    struct U {
+        color: [f32; 4],
+        side: [f32; 4],
+    }
+
+    struct Twin {
+        pipeline: wgpu::RenderPipeline,
+        uniforms: flint_render::gpu_counts::CountedBuffer,
+        uniform_bgl: wgpu::BindGroupLayout,
+        sampled_bgl: wgpu::BindGroupLayout,
+        side: f32,
+    }
+
+    fn left(d: &StyleDevice) -> Box<dyn StylePass> {
+        create(d, 0.0)
+    }
+
+    fn right(d: &StyleDevice) -> Box<dyn StylePass> {
+        create(d, 1.0)
+    }
+
+    fn create(d: &StyleDevice, side: f32) -> Box<dyn StylePass> {
+        let uniform_bgl = kit::uniform_layout(d.device, "Twin U");
+        let sampled_bgl = kit::sampled_layout(d.device, "Twin S");
+        let module = kit::shader(d.device, "Twin", WGSL);
+        Box::new(Twin {
+            pipeline: kit::fullscreen_pipeline(
+                d.device,
+                "Twin",
+                &module,
+                &[&uniform_bgl, &sampled_bgl],
+                d.format,
+            ),
+            uniforms: kit::uniform_buffer::<U>(d.device, "Twin Uniforms"),
+            uniform_bgl,
+            sampled_bgl,
+            side,
+        })
+    }
+
+    impl StylePass for Twin {
+        fn encode(
+            &self,
+            frame: &StyleFrame<'_>,
+            encoder: &mut wgpu::CommandEncoder,
+            input: &StyleInput<'_>,
+            output: &wgpu::TextureView,
+        ) {
+            let u = U {
+                color: [frame.param("level"), 0.25, 0.75, 1.0],
+                side: [self.side, 0.0, 0.0, 0.0],
+            };
+            frame
+                .queue
+                .write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&[u]));
+            // One name for both, as the reality styles had
+            let params = frame.uniform("Twin U BG", &self.uniform_bgl, &self.uniforms);
+            let sampled = frame.sampled_input("Twin S BG", &self.sampled_bgl, input);
+            kit::fullscreen_pass(
+                encoder,
+                "Twin",
+                output,
+                &self.pipeline,
+                &[&params, &sampled],
+            );
+        }
+    }
+}
+
+/// #1538: two styles sharing a uniform group's name each draw with their
+/// own buffer. Before, the right twin drew the left's colour on the left's
+/// half again, and the right half was the plain sky.
+#[test]
+fn two_styles_naming_their_uniform_group_alike_each_draw_their_own_numbers() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut registry = invert_styles();
+    registry.register(&twin_styles::LEFT).unwrap();
+    registry.register(&twin_styles::RIGHT).unwrap();
+    let mut renderer =
+        SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
+    renderer.set_styles(registry);
+    let world = FlintWorld::new();
+    let mut config = renderer.post_process_config().clone();
+    config.styles.set_enabled("utest_twin_left", true);
+    config.styles.set_enabled("utest_twin_right", true);
+    renderer.set_post_process_config(config);
+    // Two frames: the second draws from the groups the first kept
+    gpu.frame(&mut renderer, &world);
+    let drawn = gpu.frame(&mut renderer, &world);
+    let row = SIZE as usize / 2;
+    let pixel = |x: usize| &drawn[(row * SIZE as usize + x) * 4..][..4];
+    // Linear (1 | 0, 0.25, 0.75) on an sRGB target
+    for (x, want) in [(4, [255u8, 137, 225]), (SIZE as usize - 4, [0, 137, 225])] {
+        let px = pixel(x);
+        assert!(
+            (0..3).all(|c| px[c].abs_diff(want[c]) <= 1),
+            "pixel {x}: {px:?}, want {want:?}"
+        );
+    }
+}
+
+/// The reality styles (the `reality` package's): mean absolute difference
+/// over every colour byte of two frames, in levels.
+fn mean_diff(a: &[u8], b: &[u8]) -> f64 {
+    let (sum, n) = a
+        .iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(i, _)| i % 4 != 3)
+        .fold((0u64, 0u64), |(s, n), (_, (x, y))| {
+            (s + x.abs_diff(*y) as u64, n + 1)
+        });
+    sum as f64 / n as f64
+}
+
+/// #1538: the five reality styles share one pass's code, each with its own
+/// uniform buffer, and their uniform group was kept under one name, so the
+/// first drawn in a frame lent its buffer to the rest: underwater beside a
+/// faint drunk or tron (both drawn before it) drew drunk's or tron's
+/// numbers, which is nothing at all, and the frame was the plain one. Float
+/// met it as an underwater moment during a drunk tear.
+#[test]
+fn a_reality_style_beside_another_draws_its_own_numbers() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut registry = invert_styles();
+    for style in flint_reality::STYLES {
+        registry
+            .register_from(flint_reality::PACKAGE_NAME, style)
+            .unwrap();
+    }
+    let world = FlintWorld::new();
+    let draw = |specs: &[&str]| {
+        let mut renderer =
+            SceneRenderer::new_headless(gpu.device, gpu.queue, FORMAT, SIZE, SIZE, with_invert());
+        renderer.set_styles(registry.clone());
+        let mut config = renderer.post_process_config().clone();
+        let words: Vec<String> = specs.iter().map(|s| s.to_string()).collect();
+        let errors = flint_render::stylize::apply_style_specs(&mut config, &words, &registry);
+        assert!(errors.is_empty(), "{errors:?}");
+        renderer.set_post_process_config(config);
+        // Two frames: the second draws from the groups the first kept
+        gpu.frame(&mut renderer, &world);
+        gpu.frame(&mut renderer, &world)
+    };
+    const UNDERWATER: &str = "underwater:blend=1,depth=0.4,churn=0.3,daylight=1";
+    let plain = draw(&[]);
+    let alone = draw(&[UNDERWATER]);
+    let drawn = mean_diff(&plain, &alone);
+    assert!(
+        drawn > 5.0,
+        "underwater alone should change the frame: {drawn:.2}"
+    );
+    for (name, specs) in [
+        ("drunk listed first", ["drunk:blend=0.05", UNDERWATER]),
+        ("drunk listed after", [UNDERWATER, "drunk:blend=0.05"]),
+        ("tron", [UNDERWATER, "tron:blend=0.05"]),
+    ] {
+        let both = draw(&specs);
+        let off = mean_diff(&alone, &both);
+        eprintln!("{name}: {off:.2} from underwater alone, {drawn:.2} from plain");
+        assert!(
+            off < drawn * 0.25,
+            "{name}: underwater beside another reality style is {off:.2} levels from \
+             underwater alone, which is {drawn:.2} from the plain frame"
+        );
+    }
+}
+
 fn panics_building(
     _: &flint_render::stylize::StyleDevice,
 ) -> Box<dyn flint_render::stylize::StylePass> {

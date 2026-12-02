@@ -837,7 +837,9 @@ impl PlayerApp {
                 s = renderer.lod_settings();
                 self.quality.settings.lod_scale = s.lod_scale;
                 self.quality.settings.draw_distance_scale = s.draw_distance_scale;
-                self.core.script.set_quality_state(self.quality.settings);
+                self.core
+                    .script
+                    .set_quality_state(self.quality.settings.clone());
             }
             self.core
                 .script

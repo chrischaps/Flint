@@ -28,6 +28,12 @@ player = "flint-animation"
 crates = ["flint-animation"]
 components = ["animator"]
 script_modules = ["animation", "tween"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "blend_to", "clear_anim_layer", "fade_anim_layer", "play_clip", "play_sequence",
+    "set_anim_layer", "set_anim_layer_ex", "set_anim_layer_weight", "set_anim_speed", "stop_clip",
+    "stop_sequence", "tween"
+]
 # The render's clock for clips: the kernel's flag, served through the
 # `CapturePoses` point
 flags = ["render --anim-time"]

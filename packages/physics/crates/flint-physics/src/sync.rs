@@ -11,6 +11,7 @@
 //! or cylinder scaled alike in x and z, and a `mesh` or `convex`, and
 //! approximated (with a warning, once) for the rest.
 
+use crate::components;
 use crate::layers::{CollisionLayers, LayerMask};
 use crate::world::PhysicsWorld;
 use crate::ColliderMesh;
@@ -399,7 +400,7 @@ impl PhysicsSync {
         // last pass are looked at, in id order as the walk of all of them
         // met them (#688)
         let fresh = written_since(world, &mut self.marks.new_bodies);
-        let with_body = world.entities_with_component(comp::RIGIDBODY);
+        let with_body = world.entities_with_component(components::RIGIDBODY);
         let recheck = std::mem::take(&mut self.recheck);
         let candidates: Vec<EntityId> = match &fresh {
             Some(ids) => {
@@ -426,7 +427,7 @@ impl PhysicsSync {
             };
 
             // Need at least a rigidbody component to create a physics body
-            let rb = world.view(entity_id, comp::RIGIDBODY);
+            let rb = world.view(entity_id, components::RIGIDBODY);
             if !rb.exists() {
                 continue;
             }
@@ -457,7 +458,7 @@ impl PhysicsSync {
             // a collider takes it in the collider's shape (`carry_mass`,
             // below); one with none, as a 0.2 m solid sphere, so it has the
             // angular inertia a joint or a motor needs to turn it.
-            let builder = if components.get(comp::COLLIDER).is_none() {
+            let builder = if components.get(components::COLLIDER).is_none() {
                 builder.additional_mass_properties(sphere_mass(Vector::zeros(), mass))
             } else {
                 builder
@@ -489,7 +490,7 @@ impl PhysicsSync {
             );
 
             // Build collider if present
-            let col = world.view(entity_id, comp::COLLIDER);
+            let col = world.view(entity_id, components::COLLIDER);
             if col.exists() {
                 let (collider, scale) =
                     self.make_collider(world, entity_id, &col, mode_2d, body_type);
@@ -511,7 +512,7 @@ impl PhysicsSync {
         // A host's trimesh (terrain, a spline) takes its entity's
         // `collider.layer` and `mask` too, when it has a collider table
         for entity_id in std::mem::take(&mut self.trimesh_pending) {
-            let col = world.view(entity_id, comp::COLLIDER);
+            let col = world.view(entity_id, components::COLLIDER);
             if !col.exists() {
                 continue;
             }
@@ -673,11 +674,11 @@ impl PhysicsSync {
         let Some(&body_handle) = self.body_map.get(&entity_id) else {
             return;
         };
-        let col = world.view(entity_id, comp::COLLIDER);
+        let col = world.view(entity_id, components::COLLIDER);
         if !col.exists() {
             return;
         }
-        let rb = world.view(entity_id, comp::RIGIDBODY);
+        let rb = world.view(entity_id, components::RIGIDBODY);
         let body_type = rb.choice("body_type", BODY_TYPES, "static");
         let mode_2d = rb.bool("mode_2d", false);
         let (collider, scale) = self.make_collider(world, entity_id, &col, mode_2d, body_type);
@@ -941,8 +942,8 @@ impl PhysicsSync {
     /// triangles over with [`set_mesh`](Self::set_mesh).
     pub fn mesh_requests(world: &FlintWorld) -> Vec<(EntityId, String)> {
         let mut wanted = Vec::new();
-        for &entity_id in world.entities_with_component(comp::COLLIDER) {
-            let col = world.view(entity_id, comp::COLLIDER);
+        for &entity_id in world.entities_with_component(components::COLLIDER) {
+            let col = world.view(entity_id, components::COLLIDER);
             if !matches!(col.opt_str("shape"), Some("mesh" | "convex")) {
                 continue;
             }
@@ -1009,7 +1010,7 @@ impl PhysicsSync {
     /// it, only those entities and the ones seen alone last pass are
     /// looked at (#1839).
     fn report_lone_colliders(&mut self, world: &FlintWorld, fresh: Option<&[EntityId]>) {
-        let with_collider = world.entities_with_component(comp::COLLIDER);
+        let with_collider = world.entities_with_component(components::COLLIDER);
         // Seen alone on an earlier pass: one still alone now is reported
         let waiting = std::mem::take(&mut self.lone_colliders);
         let candidates: Vec<EntityId> = match fresh {
@@ -1036,7 +1037,7 @@ impl PhysicsSync {
                 continue;
             }
             self.lone_reported.insert(entity_id);
-            world.view(entity_id, comp::COLLIDER).report("", || {
+            world.view(entity_id, components::COLLIDER).report("", || {
                 Diagnostic::warning(
                     codes::NEEDS_COMPONENT,
                     "a collider with no rigidbody collides with nothing",
@@ -1184,7 +1185,7 @@ impl PhysicsSync {
             };
 
             if world
-                .view(*entity_id, comp::RIGIDBODY)
+                .view(*entity_id, components::RIGIDBODY)
                 .bool("mode_2d", false)
             {
                 local_pos.z = 0.0;
@@ -1260,7 +1261,7 @@ impl PhysicsSync {
                 continue;
             }
             seen.stamp = stamp;
-            let rb = world.view(entity_id, comp::RIGIDBODY);
+            let rb = world.view(entity_id, components::RIGIDBODY);
             if !rb.exists() {
                 continue;
             }
@@ -1293,7 +1294,7 @@ impl PhysicsSync {
         moved: [bool; BODY_FIELDS.len()],
         was_2d: bool,
     ) {
-        let rb = world.view(entity_id, comp::RIGIDBODY);
+        let rb = world.view(entity_id, components::RIGIDBODY);
         let body_type = rb.choice("body_type", BODY_TYPES, "static");
         let mode_2d = rb.bool("mode_2d", false);
         let Some(body) = physics.rigid_body_set.get_mut(handle) else {
@@ -1368,7 +1369,7 @@ impl PhysicsSync {
         }
         // A dynamic body's `mesh` is a hull, and a 2D box is thin: the
         // collider again, for what the body now is
-        let col = world.view(entity_id, comp::COLLIDER);
+        let col = world.view(entity_id, components::COLLIDER);
         let shape = col.choice("shape", COLLIDER_SHAPES, "box");
         if col.exists() && (moved[MODE_2D] || (shape == "mesh" && was_dynamic != is_dynamic)) {
             self.reshape(world, physics, entity_id);
@@ -1440,7 +1441,7 @@ impl PhysicsSync {
             }
 
             let mode_2d = world
-                .view(entity_id, comp::RIGIDBODY)
+                .view(entity_id, components::RIGIDBODY)
                 .bool("mode_2d", false);
             let iso = self.body_world_pose(world, entity_id, mode_2d);
 
@@ -1520,7 +1521,7 @@ impl PhysicsSync {
             rereads.looks += 1;
 
             let col_handle = seen.handle;
-            let col = world.view(entity_id, comp::COLLIDER);
+            let col = world.view(entity_id, components::COLLIDER);
             if !col.exists() {
                 continue;
             }
@@ -1624,8 +1625,8 @@ impl PhysicsSync {
         scale: [f32; 3],
     ) {
         self.rereads.shapes += 1;
-        let col = world.view(entity_id, comp::COLLIDER);
-        let rb = world.view(entity_id, comp::RIGIDBODY);
+        let col = world.view(entity_id, components::COLLIDER);
+        let rb = world.view(entity_id, components::RIGIDBODY);
         // An unknown `body_type` was reported when the body was made, and
         // a field is reported once
         let body_type = rb.choice("body_type", BODY_TYPES, "static");
@@ -1669,11 +1670,11 @@ impl PhysicsSync {
     /// Anchors and axes are authored in the child's local frame and converted
     /// into each body's frame from the current world matrices.
     pub fn sync_joints(&mut self, world: &FlintWorld, physics: &mut PhysicsWorld) {
-        for &entity_id in world.entities_with_component(comp::JOINT) {
+        for &entity_id in world.entities_with_component(components::JOINT) {
             if self.joint_map.contains_key(&entity_id) {
                 continue;
             }
-            let jd = world.view(entity_id, comp::JOINT);
+            let jd = world.view(entity_id, components::JOINT);
             if !jd.exists() {
                 continue;
             }
@@ -1801,7 +1802,7 @@ impl PhysicsSync {
     /// and Rapier is only touched when something differs from the last push.
     pub fn update_joint_targets(&mut self, world: &FlintWorld, physics: &mut PhysicsWorld) {
         for (entity_id, handle) in &self.joint_map {
-            let jd = world.view(*entity_id, comp::JOINT);
+            let jd = world.view(*entity_id, components::JOINT);
             if !jd.exists() {
                 continue;
             }

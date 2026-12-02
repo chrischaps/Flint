@@ -33,6 +33,14 @@ components = ["collider", "rigidbody", "joint"]
 # `[physics]`: the scene's world as a whole, its gravity (#1774)
 scene_tables = ["physics"]
 script_modules = ["physics", "physics_2d", "nav"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "apply_force", "apply_impulse", "apply_torque", "apply_torque_impulse", "collision_layers",
+    "find_path", "get_angular_velocity", "get_collider_extents", "get_gravity",
+    "get_joint_position", "get_velocity", "get_velocity_2d", "move_along_path", "move_character",
+    "overlap_rect", "raycast", "raycast_2d", "set_angular_velocity", "set_collision_layer",
+    "set_collision_mask", "set_gravity", "set_velocity", "set_velocity_2d"
+]
 
 # What a player built without it still knows (ADR 0137 decision 8): a
 # scene with the components above hears once that nothing falls, and a

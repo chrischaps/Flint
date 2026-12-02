@@ -533,7 +533,14 @@ jobs:
   # that touches the schemas, the script API or the scene format with no
   # fragment and no `Changelog: none (reason)` line in a commit message, a
   # malformed fragment, or a CHANGELOG.md grown past 3 KB. Run it locally with
-  # `bash scripts/changelog-check.sh`; `bash scripts/changelog-test.sh` tests it.
+  # `bash scripts/changelog-check.sh`.
+  #
+  # Then `bash scripts/changelog-test.sh` (#1605): its checks of changelog.sh
+  # and changelog-check.sh in a throwaway repository, on every PR (seconds,
+  # git and awk alone), since the Changelog workflow runs whatever changelog.sh
+  # a merge leaves on main. It runs even when the check fails, so a branch
+  # learns both at once. Its first line names the runner's awk: the test was
+  # written under gawk, and Ubuntu's default may be mawk.
   changelog:
     name: changelog
     if: github.event_name == 'pull_request'
@@ -550,3 +557,8 @@ jobs:
       - name: scripts/changelog-check.sh
         run: bash scripts/changelog-check.sh "origin/${{ github.base_ref }}"
 
+      - name: scripts/changelog-test.sh
+        if: ${{ !cancelled() }}
+        run: |
+          readlink -f "$(command -v awk)"
+          bash scripts/changelog-test.sh

@@ -27,6 +27,8 @@ pub(crate) mod session;
 #[cfg(feature = "debug-hud")]
 pub(crate) mod timeline_panel;
 
+use flint_ecs::FlintWorld;
+use flint_music::components::MUSIC_SESSION;
 use flint_music::player::conducted::ConductedSnapshot;
 use flint_music::player::ChartJudge;
 use flint_package::{Package, Pads, Registry, SceneCtx, Stage, StageCtx, Subsystem};
@@ -50,11 +52,16 @@ impl Package for Rhythm {
     /// (#717): a charted session's guide, map and forced fail. A suite with
     /// no chart has none, and with no session playing a chart the keys are
     /// the game's. The `conducted` module stays music's to declare: music
-    /// enables it, neutral, for a charted scene nothing judges.
+    /// enables it, neutral, for a charted scene nothing judges. The judge
+    /// carries the package's name, so music asks whether the project's
+    /// `[packages]` lets rhythm in before it hands a chart over, and a
+    /// charted scene in a project that leaves rhythm out hears
+    /// [`left_out`]'s line instead (#1634).
     fn register(&self, registry: &mut Registry) {
         if let Some(point) = registry.point_mut::<ChartJudge>() {
-            point.judge = Some(judge);
+            point.fill(self.name(), judge);
         }
+        registry.when_left_out(left_out);
         #[cfg(feature = "debug-hud")]
         registry.debug_keys(flint_runtime::DebugKeyGroup {
             owner: "music",
@@ -63,6 +70,34 @@ impl Package for Rhythm {
         });
     }
 }
+
+/// What a charted scene hears when the project's `[packages]` leaves rhythm
+/// out (#1634): the line to add, said once by the kernel's walk of the
+/// builders (rhythm has none of its own: its judge is music's point).
+fn left_out(ctx: &SceneCtx) -> Option<String> {
+    left_out_line(ctx.packages?, ctx.world)
+}
+
+/// [`flint_package::left_out_line`] of rhythm: a `music_session` whose
+/// `chart` isn't judged, its suite playing as music. A session with no
+/// chart uses nothing of rhythm that runs, so it hears nothing.
+pub fn left_out_line(in_use: &flint_core::package::InUse, world: &FlintWorld) -> Option<String> {
+    let charted = world
+        .entities_with_component(MUSIC_SESSION)
+        .iter()
+        .filter_map(|&id| world.get_components(id)?.get(MUSIC_SESSION).cloned())
+        .any(|comp| flint_music::player::comp_str(&comp, "chart").is_some());
+    let uses: &[&str] = if charted { &[CHART_FIELD] } else { &[] };
+    flint_package::left_out_line(
+        in_use,
+        "rhythm",
+        uses,
+        "isn't judged, and the suite plays as music",
+    )
+}
+
+/// The field a charted session writes: rhythm's (`[provides] fields`).
+const CHART_FIELD: &str = "music_session.chart";
 
 /// A charted session's subsystem: the rhythm game's.
 fn judge(base: PathBuf, comp: toml::Value, ctx: &mut SceneCtx) -> Box<dyn Subsystem> {

@@ -1062,6 +1062,98 @@ fn a_game_package_is_listed_used_and_refused_by_the_web() {
     assert!(!out.join("games.json").exists() && !out.join("index.html").exists());
 }
 
+/// #1641's done-when: the stock flint, built without the game's own `toy`,
+/// names a script's call of `toy_spinners` as the package's with `flint
+/// build` as the fix, never `--allow`; a function no package has keeps
+/// `unknown-function` and its hint; and with `toy` left out of
+/// [packages], the call names the line to add.
+#[test]
+fn a_flint_without_a_listed_package_names_its_script_function_and_the_build() {
+    let game = game_with_toy(&scratch("package_toy_script"));
+    std::fs::write(
+        game.join("scripts/toy_probe.rhai"),
+        "fn on_update() {
+    let n = toy_spinners();
+    let m = toy_spinnerz();
+}
+",
+    )
+    .unwrap();
+    let on_probe = |check: &serde_json::Value| -> Vec<serde_json::Value> {
+        check["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| {
+                d["file"]
+                    .as_str()
+                    .is_some_and(|f| f.ends_with("toy_probe.rhai"))
+            })
+            .cloned()
+            .collect()
+    };
+
+    let check = json_of(&game, &["--json", "check"]);
+    let found = on_probe(&check);
+    assert_eq!(found.len(), 2, "{check:#}");
+    let (ours, typo) = (&found[0], &found[1]);
+    assert_eq!(ours["code"], "unbuilt-package", "{check:#}");
+    assert_eq!(ours["line"], 2, "{check:#}");
+    let message = ours["message"].as_str().unwrap();
+    assert!(
+        message.contains("`toy_spinners`") && message.contains("`toy` package"),
+        "{message}"
+    );
+    let hint = ours["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("flint build") && !hint.contains("--allow"),
+        "{hint}"
+    );
+    // The project's own line says the same of flint.toml, once
+    assert!(
+        check["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "unbuilt-package" && d["file"] == "flint.toml"),
+        "{check:#}"
+    );
+    // A name no package has is today's unknown function, `--allow` and all
+    assert_eq!(typo["code"], "unknown-function", "{check:#}");
+    assert_eq!(typo["line"], 3, "{check:#}");
+    let typo_hint = typo["hint"].as_str().unwrap();
+    assert!(typo_hint.contains("--allow"), "{typo_hint}");
+
+    // `flint script check` is the same pass
+    let script = json_of(&game, &["--json", "script", "check"]);
+    assert_eq!(
+        on_probe(&script)[0]["code"],
+        "unbuilt-package",
+        "{script:#}"
+    );
+
+    // Left out of [packages], the call names the line to add
+    let manifest = game.join("flint.toml");
+    let listed = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        listed.replace(
+            "toy = \"*\"
+",
+            "",
+        ),
+    )
+    .unwrap();
+    let check = json_of(&game, &["--json", "check"]);
+    let found = on_probe(&check);
+    assert_eq!(found[0]["code"], "unlisted-package", "{check:#}");
+    assert_eq!(
+        found[0]["hint"],
+        "add `toy = \"*\"` under [packages] in flint.toml"
+    );
+    assert_eq!(found[1]["code"], "unknown-function", "{check:#}");
+}
+
 /// Removes the launcher a test's build wrote into the engine, whatever
 /// the test did: a member naming a crate that is gone fails the workspace.
 struct Launcher(PathBuf);

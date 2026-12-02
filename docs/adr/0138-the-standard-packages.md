@@ -878,7 +878,10 @@ decision 4, whose status line now says so.
 - **Not done here.** `flint_scene::diagnose` still raises `second-player`
   by the component's name, and `flint_core::components` still holds
   `CHARACTER_CONTROLLER`: the kernel's scene pass carries the package's
-  rule, as it carries physics' `lone_collider` (filed as #1688).
+  rule, as it carries physics' `lone_collider` (filed as #1688; done
+  there: each rule is now its component's schema's own
+  `[component.<name>.scene]`, which the kernel's pass runs, and the names
+  are the packages' crates' `components` consts).
 - **Measured, before and after** (debug builds, `main` at `08afa839`): the
   walk template's playtest (walk, sprint, turn, strafe, two jumps, a step
   back) has the same report, perf aside, at 1/60, 1/30 and 1/144 s frames,

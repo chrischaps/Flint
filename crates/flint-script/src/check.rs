@@ -25,6 +25,7 @@
 //! | `script-syntax` | error | the file doesn't compile |
 //! | `unknown-function` | error | no such function; the hint is the nearest name |
 //! | `unlisted-package` | error | the function's module is a package the project's `[packages]` leaves out ([`Api::with_packages`]); the hint is the line to add |
+//! | `unbuilt-package` | error | no such function here, and it is one of a listed package this binary was built without ([`Api::unbuilt`], #1641); the hint is the build |
 //! | `wrong-arity` | error | the function is there at other argument counts; the hint lists them |
 //! | `bad-argument` | error | a literal no declaration accepts (`"x"` for a num, `0.5` for an int) |
 //! | `unknown-callback` | error | `fn on_colision`: one edit from a callback, never called |
@@ -123,6 +124,21 @@ pub struct Api {
     /// a function only a left-out package's module declares is
     /// `unlisted-package`. `None`: every package is in.
     packages: Option<flint_core::package::InUse>,
+    /// The functions of packages the project lists that the binary this
+    /// API is of was built without, by name (#1641): a call of one that
+    /// nothing else answers is `unbuilt-package`, not `unknown-function`.
+    unbuilt: BTreeMap<String, Unbuilt>,
+}
+
+/// A package the binary lacks, as a call of its function names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unbuilt {
+    /// Its name.
+    package: String,
+    /// The binary that lacks it: `flint`.
+    binary: String,
+    /// What builds it in: `run `flint build` in the project ...`.
+    hint: String,
 }
 
 impl Api {
@@ -175,6 +191,22 @@ impl Api {
     /// `unlisted-package` error naming the package and the line to add.
     pub fn with_packages(&mut self, in_use: flint_core::package::InUse) {
         self.packages = Some(in_use);
+    }
+
+    /// Know `functions` as the `package` package's, which `binary` (the
+    /// one this API is of) was built without though the project lists it
+    /// (#1641): its manifest's `[provides] script_functions`. A call of one
+    /// that nothing else answers is an `unbuilt-package` error naming the
+    /// package, with `hint` (the build) to fix it, where it would be an
+    /// `unknown-function` whose hint is `--allow`.
+    pub fn unbuilt(&mut self, binary: &str, package: &str, functions: &[String], hint: &str) {
+        for name in functions {
+            self.unbuilt.entry(name.clone()).or_insert_with(|| Unbuilt {
+                package: package.to_string(),
+                binary: binary.to_string(),
+                hint: hint.to_string(),
+            });
+        }
     }
 
     /// The left-out package whose script module declares every form of
@@ -778,6 +810,36 @@ impl Run<'_> {
                 format!("`{name}` takes {}; {passes}", arg_counts(&arities)),
             )
             .hint_opt(hint)]);
+        }
+
+        // A listed package this binary lacks has it (#1641): the build, not
+        // `--allow`, is what to fix
+        if let Some(u) = api.unbuilt.get(name) {
+            return Some(vec![Diagnostic::error(
+                codes::UNBUILT_PACKAGE,
+                format!(
+                    "`{name}` is a script function of the `{}` package, which this {} was \
+                     built without",
+                    u.package, u.binary
+                ),
+            )
+            .hint(u.hint.clone())]);
+        }
+        // ... or a package `[packages]` leaves out, whose module this API
+        // never declared (a game's own): its manifest names the function
+        if let Some(in_use) = &api.packages {
+            if let Some(p) = in_use.left_out_owner(flint_core::package::Kind::ScriptFunction, name)
+            {
+                return Some(vec![Diagnostic::error(
+                    codes::UNLISTED_PACKAGE,
+                    format!(
+                        "`{name}` is a script function of the `{}` package, and [packages] \
+                         doesn't list it",
+                        p.name
+                    ),
+                )
+                .hint(in_use.hint_for(&p.name))]);
+            }
         }
 
         // Nothing has the name

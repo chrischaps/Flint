@@ -71,7 +71,7 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn render(flint: &Path, game: bool, scene: &Path, out: &Path) -> Output {
+fn render(flint: &Path, game: bool, scene: &Path, out: &Path, extra: &[&str]) -> Output {
     let mut command = std::process::Command::new(flint);
     if game {
         command.env(GAME, "1");
@@ -87,6 +87,7 @@ fn render(flint: &Path, game: bool, scene: &Path, out: &Path) -> Output {
         .arg("--no-grid")
         .arg("-o")
         .arg(out)
+        .args(extra)
         .env_remove("RUST_LOG")
         .output()
         .expect("run flint")
@@ -105,7 +106,7 @@ fn checks() {
     std::fs::write(&scene, SCENE).unwrap();
 
     let stock_out = dir.join("stock.png");
-    let stock = render(Path::new(FLINT), false, &scene, &stock_out);
+    let stock = render(Path::new(FLINT), false, &scene, &stock_out, &[]);
     let stderr = String::from_utf8_lossy(&stock.stderr);
     if !stock.status.success() && stderr.contains("headless render context") {
         eprintln!("no GPU adapter: skipped");
@@ -114,7 +115,13 @@ fn checks() {
     assert!(stock.status.success(), "stock flint render: {stderr}");
 
     let game_out = dir.join("game.png");
-    let game = render(&std::env::current_exe().unwrap(), true, &scene, &game_out);
+    let game = render(
+        &std::env::current_exe().unwrap(),
+        true,
+        &scene,
+        &game_out,
+        &[],
+    );
     assert!(
         game.status.success(),
         "the launcher's flint render: {}",
@@ -128,5 +135,57 @@ fn checks() {
         with > 200,
         "the registered feature drew {with} magenta pixels: flint render didn't make it"
     );
+
+    // A feature's quality knob is a quality key (#1783): `swatch.shown`
+    // reaches the swatch through --quality, which hides it
+    let me = std::env::current_exe().unwrap();
+    let off_out = dir.join("quality_off.png");
+    let off = render(
+        &me,
+        true,
+        &scene,
+        &off_out,
+        &["--quality", "swatch.shown=off"],
+    );
+    let off_err = String::from_utf8_lossy(&off.stderr);
+    assert!(
+        off.status.success(),
+        "--quality swatch.shown=off: {off_err}"
+    );
+    let hidden = magenta(&off_out);
+    println!("magenta pixels: {hidden} with --quality swatch.shown=off");
+    assert_eq!(hidden, 0, "swatch.shown=off didn't reach the feature");
+    assert!(
+        String::from_utf8_lossy(&off.stdout).contains("swatch.shown=false"),
+        "the quality line names the feature's key: {}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+
+    // An unknown feature key is refused, naming the ones this build has
+    let nope = render(
+        &me,
+        true,
+        &scene,
+        &dir.join("nope.png"),
+        &["--quality", "nope.x=1"],
+    );
+    let nope_err = String::from_utf8_lossy(&nope.stderr);
+    println!("--quality nope.x=1: {}", nope_err.trim());
+    assert!(!nope.status.success(), "nope.x=1 was taken");
+    assert!(
+        nope_err.contains("nope.x") && nope_err.contains("swatch.shown"),
+        "the refusal names the key and the feature keys: {nope_err}"
+    );
+    // ...and the stock flint, with no feature, says there are none
+    let bare = render(
+        Path::new(FLINT),
+        false,
+        &scene,
+        &dir.join("bare.png"),
+        &["--quality", "swatch.shown=off"],
+    );
+    let bare_err = String::from_utf8_lossy(&bare.stderr);
+    println!("stock --quality swatch.shown=off: {}", bare_err.trim());
+    assert!(!bare.status.success() && bare_err.contains("no render feature here"));
     println!("render_feature_cli: ok");
 }

@@ -6,12 +6,25 @@
 //! flint-script with its names and arities unchanged: enabled in every
 //! scene of a run with the package
 //! (`Registry::every_scene_modules`).
+//!
+//! What a function asks is the package's own (#1705, ADR 0138 decision
+//! 3): a [`SoundCommand`] in a [`ModuleCommand`], taken at the drain the
+//! kernel's sound variants were (after the fixed steps, and after
+//! `on_draw_ui`), so no sound moves a frame. What the functions read is
+//! the module's state: the [`SoundClock`] the subsystem sets at
+//! `Stage::PreScripts`, and the player's volumes
+//! ([`flint_package::sound::UserVolumes`]), which the host sets. The player's
+//! own volume is the one request the host takes
+//! ([`flint_package::sound::UserVolume`]): it keeps it in its settings file.
 
+use flint_core::EntityId;
+use flint_package::sound::{UserVolume, UserVolumes};
 use flint_script::api::builder::kind::{Any, Bool, Entity, Int, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
-use flint_script::context::{ScriptCallContext, ScriptCommand, SoundPlay, SoundRef};
-use flint_script::ScriptModule;
+use flint_script::context::{ScriptCallContext, ScriptCommand};
+use flint_script::{ModuleCommand, ScriptModule};
 use rhai::Dynamic;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Handles for the sounds scripts start, never reused in a run (0 is none).
@@ -34,6 +47,120 @@ const HANDLE_NOTE: &str =
 
 /// The module's name.
 pub const MODULE: &str = "audio";
+
+/// How a script's sound plays (#699): `play_sound` / `play_sound_at`'s
+/// volume and pitch, and their opts map's `looping` and `bus`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundPlay {
+    /// 0..1.
+    pub volume: f64,
+    /// A playback-rate multiplier.
+    pub pitch: f64,
+    /// Plays until `stop_sound`, or the scene's end.
+    pub looping: bool,
+    /// The mixer bus by name: `sfx` (the default), `music` or one the game
+    /// declares in `flint.toml` (#730).
+    pub bus: String,
+}
+
+impl Default for SoundPlay {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pitch: 1.0,
+            looping: false,
+            bus: "sfx".into(),
+        }
+    }
+}
+
+/// Which sounds `stop_sound` stops: the one its handle names, or every one
+/// a script started by that name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundRef {
+    Handle(u64),
+    Name(String),
+}
+
+/// What one of the module's functions asked of the sound: the payload of
+/// its [`ModuleCommand`], which the audio subsystem takes
+/// (`script_command`). The player's own volume is the host's
+/// ([`UserVolume`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundCommand {
+    /// `play_sound`: `handle` is what it returned, for `stop_sound` and
+    /// `set_sound_volume` (#699).
+    PlaySound {
+        handle: u64,
+        name: String,
+        play: SoundPlay,
+    },
+    /// `play_sound_at`, with its handle as for `PlaySound`.
+    PlaySoundAt {
+        handle: u64,
+        name: String,
+        position: (f64, f64, f64),
+        play: SoundPlay,
+        /// `(min, max)` metres from the listener; `None` is the engine's
+        /// default (1 to 25).
+        distances: Option<(f32, f32)>,
+        /// The falloff curve between them; `None` is the engine's default.
+        rolloff: Option<f32>,
+    },
+    /// `stop_sound`: one sound by its handle, or every sound a script
+    /// started by that name, fading over `fade` seconds.
+    StopSound { sound: SoundRef, fade: f64 },
+    /// `set_sound_volume`: fade a sound a script started to `volume` (0..1)
+    /// over `fade` seconds.
+    SetSoundVolume { handle: u64, volume: f64, fade: f64 },
+    /// `set_sound_pitch`: glide a sound a script started to `pitch` (a
+    /// playback-rate multiplier, as `play_sound`'s) over `fade` seconds
+    /// (#1899).
+    SetSoundPitch { handle: u64, pitch: f64, fade: f64 },
+    /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
+    /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
+    SetBusVolume { bus: String, volume: f64 },
+    /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
+    /// open), by name (#1218).
+    SetBusLowpass { bus: String, hz: f64 },
+    /// `set_audio_lowpass`: the master bus low-pass cutoff, held by the
+    /// subsystem until `Stage::Sync`, where the last of a frame's is set.
+    SetAudioLowpass { cutoff_hz: f32 },
+}
+
+/// The sound as it was when the frame began, for the module's reads: the
+/// audio subsystem's module state, set at `Stage::PreScripts` paused or
+/// not. A host with no sound never sets it: every handle is silent and no
+/// source has started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundClock {
+    /// Seconds into each playing `audio_source`'s sound, wrapped for a
+    /// loop, for `audio_position` (#658); a source missing from it hasn't
+    /// started.
+    pub positions: HashMap<EntityId, f64>,
+    /// How long after it is mixed a sound is heard, seconds, where the
+    /// platform says (the browser), for `audio_output_latency`.
+    pub output_latency: Option<f64>,
+    /// The handles of the sounds scripts started that are playing, for
+    /// `is_sound_playing` (#1000).
+    pub playing: HashSet<u64>,
+}
+
+/// Queue `command` as `function`'s, for the subsystem.
+fn queue(
+    call: &mut Call<'_>,
+    function: &'static str,
+    command: impl flint_script::module::ModulePayload,
+) {
+    call.ctx()
+        .commands
+        .push(ScriptCommand::Module(ModuleCommand::new(function, command)));
+}
+
+/// The clock the frame began with.
+fn clock<'c>(call: &'c mut Call<'_>) -> &'c SoundClock {
+    call.ctx().module_state.get_mut::<SoundClock>()
+}
 
 /// The `audio` module (`flint script api` lists it under the audio
 /// package).
@@ -186,9 +313,7 @@ impl ScriptModule for AudioModule {
             Bool,
             "false for a sound that ended, was stopped or never started (an unknown name, no sound device, a one-shot placed out of earshot, the web before Begin) and for an unknown handle",
         )
-        .run(|call, (h,)| {
-            u64::try_from(h).is_ok_and(|h| call.ctx_ref().sounds_playing.contains(&h))
-        });
+        .run(|call, (h,)| u64::try_from(h).is_ok_and(|h| clock(call).playing.contains(&h)));
 
         m.func(
             "audio_position",
@@ -200,20 +325,14 @@ impl ScriptModule for AudioModule {
             "seconds; -1.0 before it has started, after it ends, and for no entity",
         )
         .or_return(-1.0_f64)
-        .run(|call, (id,)| {
-            call.ctx_ref()
-                .audio_positions
-                .get(&id)
-                .copied()
-                .unwrap_or(-1.0)
-        });
+        .run(|call, (id,)| clock(call).positions.get(&id).copied().unwrap_or(-1.0));
 
         m.func(
             "audio_output_latency",
             "How long after it is mixed a sound is heard, where the platform says (the browser).",
         )
         .returns(Num, "seconds; -1.0 where it isn't known (the desktop)")
-        .run(|call, ()| call.ctx_ref().audio_output_latency.unwrap_or(-1.0));
+        .run(|call, ()| clock(call).output_latency.unwrap_or(-1.0));
 
         m.func(
             "set_bus_volume",
@@ -222,10 +341,11 @@ impl ScriptModule for AudioModule {
         .arg("bus", Str)
         .arg("volume", Num)
         .run(|call, (bus, volume)| {
-            call.ctx().commands.push(ScriptCommand::SetBusVolume {
+            let set = SoundCommand::SetBusVolume {
                 bus: bus.to_string(),
                 volume: volume.max(0.0),
-            });
+            };
+            queue(call, "set_bus_volume", set);
         });
 
         m.func(
@@ -235,11 +355,8 @@ impl ScriptModule for AudioModule {
         .arg("bus", Str)
         .returns(Num, "0..1; 1 for a bus the player never set")
         .run(|call, (bus,)| {
-            call.ctx_ref()
-                .user_bus_volumes
-                .get(bus.as_str())
-                .copied()
-                .unwrap_or(1.0)
+            let volumes = call.ctx().module_state.get_mut::<UserVolumes>();
+            volumes.0.get(bus.as_str()).copied().unwrap_or(1.0)
         });
 
         m.func(
@@ -255,11 +372,10 @@ impl ScriptModule for AudioModule {
                 1.0
             };
             let ctx = call.ctx();
-            ctx.user_bus_volumes.insert(bus.to_string(), volume);
-            ctx.commands.push(ScriptCommand::SetUserBusVolume {
-                bus: bus.to_string(),
-                volume,
-            });
+            let volumes = ctx.module_state.get_mut::<UserVolumes>();
+            volumes.0.insert(bus.to_string(), volume);
+            let bus = bus.to_string();
+            queue(call, "set_user_bus_volume", UserVolume { bus, volume });
         });
 
         m.func(
@@ -269,10 +385,11 @@ impl ScriptModule for AudioModule {
         .arg("bus", Str)
         .arg("cutoff_hz", Num)
         .run(|call, (bus, cutoff_hz)| {
-            call.ctx().commands.push(ScriptCommand::SetBusLowpass {
+            let set = SoundCommand::SetBusLowpass {
                 bus: bus.to_string(),
                 hz: cutoff_hz,
-            });
+            };
+            queue(call, "set_bus_lowpass", set);
         });
 
         m.func(
@@ -281,7 +398,10 @@ impl ScriptModule for AudioModule {
         )
         .arg("cutoff_hz", Num)
         .run(|call, (cutoff_hz,)| {
-            call.ctx().requests.audio_lowpass = Some(cutoff_hz as f32);
+            let set = SoundCommand::SetAudioLowpass {
+                cutoff_hz: cutoff_hz as f32,
+            };
+            queue(call, "set_audio_lowpass", set);
         });
     }
 }
@@ -292,24 +412,26 @@ fn next_handle() -> u64 {
 
 fn play(call: &mut Call<'_>, name: &str, play: SoundPlay) -> i64 {
     let handle = next_handle();
-    call.ctx().commands.push(ScriptCommand::PlaySound {
-        handle,
-        name: name.to_string(),
-        play,
-    });
+    let name = name.to_string();
+    queue(
+        call,
+        "play_sound",
+        SoundCommand::PlaySound { handle, name, play },
+    );
     handle as i64
 }
 
 fn play_at(call: &mut Call<'_>, name: &str, position: (f64, f64, f64), o: SoundOpts) -> i64 {
     let handle = next_handle();
-    call.ctx().commands.push(ScriptCommand::PlaySoundAt {
+    let play = SoundCommand::PlaySoundAt {
         handle,
         name: name.to_string(),
         position,
         play: o.play,
         distances: o.distances,
         rolloff: o.rolloff,
-    });
+    };
+    queue(call, "play_sound_at", play);
     handle as i64
 }
 
@@ -325,28 +447,28 @@ fn stop(call: &mut Call<'_>, sound: &Dynamic, fade: f64) -> CallResult<()> {
             sound.type_name()
         )));
     };
-    call.ctx().commands.push(ScriptCommand::StopSound {
-        sound,
-        fade: fade.max(0.0),
-    });
+    let fade = fade.max(0.0);
+    queue(call, "stop_sound", SoundCommand::StopSound { sound, fade });
     Ok(())
 }
 
 fn set_volume(call: &mut Call<'_>, handle: i64, volume: f64, fade: f64) {
-    call.ctx().commands.push(ScriptCommand::SetSoundVolume {
+    let set = SoundCommand::SetSoundVolume {
         handle: handle.max(0) as u64,
         volume: volume.max(0.0),
         fade: fade.max(0.0),
-    });
+    };
+    queue(call, "set_sound_volume", set);
 }
 
 /// `set_sound_pitch` (#1899): the engine holds the rate to its range.
 fn set_pitch(call: &mut Call<'_>, handle: i64, pitch: f64, fade: f64) {
-    call.ctx().commands.push(ScriptCommand::SetSoundPitch {
+    let set = SoundCommand::SetSoundPitch {
         handle: handle.max(0) as u64,
         pitch,
         fade: fade.max(0.0),
-    });
+    };
+    queue(call, "set_sound_pitch", set);
 }
 
 /// The last argument of `play_sound` / `play_sound_at`: a volume, or an
@@ -488,6 +610,37 @@ mod tests {
         s.rhai_engine_mut().eval::<T>(src).expect(src)
     }
 
+    /// The sound commands the scripts queued since the last drain, each
+    /// under the function that queued it.
+    fn sounds(s: &mut ScriptSystem) -> Vec<SoundCommand> {
+        s.drain_commands()
+            .into_iter()
+            .map(|c| match c {
+                ScriptCommand::Module(m) => {
+                    let sound = m.payload::<SoundCommand>().expect("a sound").clone();
+                    assert_eq!(m.function(), function(&sound), "{sound:?}");
+                    sound
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// The function each command is queued by.
+    fn function(c: &SoundCommand) -> &'static str {
+        use SoundCommand as S;
+        match c {
+            S::PlaySound { .. } => "play_sound",
+            S::PlaySoundAt { .. } => "play_sound_at",
+            S::StopSound { .. } => "stop_sound",
+            S::SetSoundVolume { .. } => "set_sound_volume",
+            S::SetSoundPitch { .. } => "set_sound_pitch",
+            S::SetBusVolume { .. } => "set_bus_volume",
+            S::SetBusLowpass { .. } => "set_bus_lowpass",
+            S::SetAudioLowpass { .. } => "set_audio_lowpass",
+        }
+    }
+
     #[test]
     fn a_script_reads_where_its_sounds_are_and_the_latency() {
         let mut s = system();
@@ -497,7 +650,10 @@ mod tests {
             -1.0,
             "unknown"
         );
-        s.set_audio_clock(&Default::default(), Some(0.042));
+        s.set_module_state(SoundClock {
+            output_latency: Some(0.042),
+            ..SoundClock::default()
+        });
         assert_eq!(eval::<f64>(&mut s, "audio_output_latency()"), 0.042);
     }
 
@@ -512,7 +668,11 @@ mod tests {
             !eval::<bool>(&mut s, &asks),
             "no host has said so: headless"
         );
-        s.set_sounds_playing([h as u64, 7]);
+        let playing = |handles: &[u64]| SoundClock {
+            playing: handles.iter().copied().collect(),
+            ..SoundClock::default()
+        };
+        s.set_module_state(playing(&[h as u64, 7]));
         assert!(eval::<bool>(&mut s, &asks));
         assert!(eval::<bool>(&mut s, "is_sound_playing(7)"));
         assert!(!eval::<bool>(&mut s, "is_sound_playing(8)"), "unknown");
@@ -520,7 +680,7 @@ mod tests {
             !eval::<bool>(&mut s, "is_sound_playing(-1)"),
             "never a handle"
         );
-        s.set_sounds_playing([7]);
+        s.set_module_state(playing(&[7]));
         assert!(
             !eval::<bool>(&mut s, &asks),
             "each frame's set replaces the last"
@@ -545,18 +705,17 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("volume_or_opts"), "{err}");
-        let got: Vec<_> = s
-            .drain_commands()
+        let got: Vec<_> = sounds(&mut s)
             .into_iter()
             .map(|c| match c {
-                ScriptCommand::PlaySoundAt {
+                SoundCommand::PlaySoundAt {
                     name,
                     position,
                     play,
                     distances,
                     ..
                 } => (name, position, play.volume, play.pitch, distances),
-                ScriptCommand::PlaySound { name, play, .. } => {
+                SoundCommand::PlaySound { name, play, .. } => {
                     (name, (0.0, 0.0, 0.0), play.volume, play.pitch, None)
                 }
                 other => panic!("{other:?}"),
@@ -601,7 +760,7 @@ mod tests {
             h[0] > 0 && h[1] > h[0] && h[2] > h[1],
             "fresh handles: {h:?}"
         );
-        let cmds = s.drain_commands();
+        let cmds = sounds(&mut s);
         let hum = SoundPlay {
             volume: 0.5,
             looping: true,
@@ -613,13 +772,13 @@ mod tests {
             ..SoundPlay::default()
         };
         assert!(matches!(&cmds[0],
-            ScriptCommand::PlaySound { handle, name, play }
+            SoundCommand::PlaySound { handle, name, play }
                 if *handle == h[0] && name == "hum" && *play == hum));
         assert!(matches!(&cmds[1],
-            ScriptCommand::PlaySoundAt { handle, play, distances, .. }
+            SoundCommand::PlaySoundAt { handle, play, distances, .. }
                 if *handle == h[1] && *play == tap && *distances == Some((1.0, 40.0))));
         assert!(matches!(&cmds[2],
-            ScriptCommand::PlaySound { handle, play, .. }
+            SoundCommand::PlaySound { handle, play, .. }
                 if *handle == h[2] && *play == SoundPlay::default()));
         let rest: Vec<String> = cmds[3..].iter().map(|c| format!("{c:?}")).collect();
         assert_eq!(
@@ -702,17 +861,17 @@ mod tests {
                 "#,
             )
             .unwrap();
-        let commands = s.drain_commands();
+        let commands = sounds(&mut s);
         assert_eq!(commands.len(), 3);
         match &commands[0] {
-            ScriptCommand::PlaySound { play, .. } => {
+            SoundCommand::PlaySound { play, .. } => {
                 assert!((play.volume - 0.5).abs() < 1e-10);
                 assert!((play.pitch - 1.2).abs() < 1e-6);
             }
             other => panic!("Expected PlaySound, got {other:?}"),
         }
         match &commands[1] {
-            ScriptCommand::PlaySoundAt {
+            SoundCommand::PlaySoundAt {
                 name,
                 position,
                 play,
@@ -729,7 +888,7 @@ mod tests {
             other => panic!("Expected PlaySoundAt, got {other:?}"),
         }
         match &commands[2] {
-            ScriptCommand::PlaySoundAt {
+            SoundCommand::PlaySoundAt {
                 play,
                 distances,
                 rolloff,

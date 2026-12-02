@@ -124,7 +124,7 @@ mod tests {
         let mut world = FlintWorld::new();
         let walker = at(&mut world, "walker", 0.0);
         world
-            .set_component(walker, comp::CHARACTER_CONTROLLER, table(&[]))
+            .set_component(walker, "character_controller", table(&[]))
             .unwrap();
         let rider = at(&mut world, "rider", 10.0);
         let door = at(&mut world, "door", 11.0);
