@@ -520,9 +520,10 @@ pub(crate) fn gather(world: &FlintWorld, motion_hold: &mut MotionHold) -> Gather
         let name = world.get_name(entity_id).unwrap_or("?").to_string();
         // The matrix its draw reads: held on a tick by motion on twos
         // (#873), so the pool of light steps with the drawing that carries
-        // it. No transform: at the origin, unturned.
+        // it, and drawn where the body that carries it is (#1683). No
+        // transform: at the origin, unturned.
         let matrix = world
-            .get_world_matrix(entity_id)
+            .drawn_matrix(entity_id)
             .map(|live| motion_hold.matrix(entity_id, live))
             .unwrap_or(IDENTITY);
         let position = [matrix[3][0], matrix[3][1], matrix[3][2]];

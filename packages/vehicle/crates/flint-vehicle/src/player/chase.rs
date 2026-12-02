@@ -13,6 +13,13 @@
 //! would judder on the screen. Stepped with it, the shot is the same at 30
 //! and 144 Hz, and the vehicle holds still in it.
 //!
+//! **It is drawn between its steps as the vehicle is** (#1683): physics
+//! draws a moving body a share of the way through the step after the last
+//! one (`PhysicsSystem::drawn_alpha`), and the eye is the camera's last two
+//! steps blended by the same share ([`Chase::eye_at`]), so the vehicle
+//! still holds still in the shot while the world around it, and every
+//! other vehicle, moves on every frame. A cut is drawn where it lands.
+//!
 //! The defaults are FlintKart's `chase_camera.rhai` (its `follow_distance`,
 //! `height_offset`, `look_ahead`, `smooth_speed`, speed pull-back and drop,
 //! lead, FOV curve and steering lean), and its rates are its
@@ -165,6 +172,9 @@ pub struct Chase {
     pub entity: EntityId,
     /// `None` until its first step, which places it where it wants to be
     pub shot: Option<Shot>,
+    /// The shot before the last step: where a frame between that step and
+    /// the next blends from (#1683). The last shot itself after a cut
+    pub before: Option<Shot>,
     /// The steps it has taken
     pub steps: u64,
     /// The cuts it made (the first placement among them)
@@ -195,6 +205,7 @@ impl Chase {
         Self {
             entity,
             shot: None,
+            before: None,
             steps: 0,
             cuts: 0,
         }
@@ -304,13 +315,39 @@ impl Chase {
         shot.roll += (roll_target - shot.roll) * ease(tuning.roll_rate, dt);
         shot.was_at = p;
         shot.speed = speed;
+        // A cut (the first placement among them) has nothing to blend from
+        self.before = match self.shot {
+            Some(prior) if !cut => Some(prior),
+            _ => Some(shot),
+        };
         self.shot = Some(shot);
     }
 
-    /// The eye for this frame, with the frame's shake and kick on top;
+    /// The eye at its last step, with the frame's shake and kick on top;
     /// `None` before its first step.
     pub fn eye(&self, mods: &ChaseModifiers) -> Option<Eye> {
-        let shot = self.shot?;
+        self.eye_at(mods, 1.0)
+    }
+
+    /// The eye for a frame drawn `alpha` of a step after its last step
+    /// (#1683): the shot before that step blended toward the last by
+    /// `alpha`, as physics draws the vehicle, with the frame's shake and
+    /// kick on top. At 1 it is the last step's.
+    pub fn eye_at(&self, mods: &ChaseModifiers, alpha: f32) -> Option<Eye> {
+        let last = self.shot?;
+        let shot = match self.before {
+            Some(before) if alpha < 1.0 => {
+                let t = alpha.clamp(0.0, 1.0);
+                Shot {
+                    position: lerp(before.position, last.position, t),
+                    target: lerp(before.target, last.target, t),
+                    fov: before.fov + (last.fov - before.fov) * t,
+                    roll: before.roll + (last.roll - before.roll) * t,
+                    ..last
+                }
+            }
+            _ => last,
+        };
         let view = Vec3::new(
             shot.target.x - shot.position.x,
             0.0,

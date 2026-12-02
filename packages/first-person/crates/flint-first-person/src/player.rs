@@ -91,9 +91,13 @@ impl Subsystem for FirstPerson {
                 }
             }
             // The eye, after the steps (ADR 0138's `View`)
+            // The eye, after the steps (ADR 0138's `View`), between the
+            // last two steps by the share physics drew the bodies at (#1683)
             Stage::View => {
+                let alpha =
+                    flint_physics::of(ctx.resources).map_or(1.0, |p| p.drawn_alpha()) as f32;
                 if let Some(view) = ctx.resources.get_mut::<PlayerView>() {
-                    self.controller.place_eye(ctx.world, view);
+                    self.controller.place_eye_at(ctx.world, view, alpha);
                 }
             }
             _ => {}

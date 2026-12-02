@@ -367,3 +367,57 @@ fn writing_the_same_position_back_is_not_a_teleport() {
     w.frame(&input, &mut world, 1.0 / 60.0);
     assert!(w.cc.grounded(), "still standing, not knocked into a fall");
 }
+
+/// #1683: the walk is written once a step, so a frame between steps draws
+/// the eye between the last two steps' places by the share physics draws
+/// bodies at, and a teleport is drawn where it put the walker.
+#[test]
+fn the_eye_is_drawn_between_the_last_two_steps_of_the_walk() {
+    let (mut world, mut w, id) = standing("move_speed = 6.0");
+    let mut input = InputState::new();
+    input.process_key_down(flint_runtime::parse_key_code("KeyW").unwrap());
+    let dt = 1.0 / 60.0;
+    for _ in 0..20 {
+        w.frame(&input, &mut world, dt);
+    }
+    let mut view = PlayerView::default();
+    let eye_at = |w: &Walker, world: &FlintWorld, view: &mut PlayerView, alpha| {
+        w.cc.place_eye_at(world, view, alpha);
+        view.eye.unwrap().position
+    };
+    let last = eye_at(&w, &world, &mut view, 1.0);
+    let before = w.cc.was.unwrap();
+    let written = w.cc.written.unwrap();
+    let stride = ((written.x - before.x).powi(2) + (written.z - before.z).powi(2)).sqrt();
+    assert!(
+        (0.09..0.11).contains(&stride),
+        "a step's walk at 6 m/s: {stride}"
+    );
+    for alpha in [0.0, 0.25, 0.5, 0.75] {
+        let eye = eye_at(&w, &world, &mut view, alpha);
+        let want_x = before.x + (written.x - before.x) * alpha;
+        let want_z = before.z + (written.z - before.z) * alpha;
+        assert!(
+            (eye.x - want_x).abs() < 1e-5 && (eye.z - want_z).abs() < 1e-5,
+            "at {alpha}: {eye:?}, not ({want_x}, {want_z})"
+        );
+        let want_y = last.y + (before.y - written.y) * (1.0 - alpha);
+        assert!(
+            (eye.y - want_y).abs() < 1e-5,
+            "at {alpha}: height {}",
+            eye.y
+        );
+    }
+    // A script's move since the step: drawn where it put the walker, and
+    // the step after it doesn't fly the eye there
+    set_position(&mut world, id, [30.0, 1.0, 0.0]);
+    let put = eye_at(&w, &world, &mut view, 0.5);
+    assert_eq!((put.x, put.z), (30.0, 0.0));
+    w.frame(&input, &mut world, dt);
+    let after = eye_at(&w, &world, &mut view, 0.0);
+    assert_eq!(
+        (after.x, after.z),
+        (30.0, 0.0),
+        "the teleport's step blends from where it was put"
+    );
+}

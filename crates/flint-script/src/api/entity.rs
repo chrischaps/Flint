@@ -474,6 +474,25 @@ pub(crate) fn register(api: &mut ScriptApi) {
             .unwrap_or_default())
     });
 
+    // #1683: a body physics moves is drawn between its last two steps, a
+    // little behind its stepped pose; a label over it reads this one
+    m.func(
+        "get_drawn_position",
+        "Where the frame draws the entity: a moving body between its last two physics steps.",
+    )
+    .arg("id", Entity)
+    .returns(
+        Map,
+        "#{x, y, z}, get_world_position's for what physics doesn't move; empty when it has no transform",
+    )
+    .run(|call, (id,)| {
+        Ok(call
+            .world()?
+            .drawn_position(id)
+            .map(xyz)
+            .unwrap_or_default())
+    });
+
     // ── Materials ──
     m.func(
         "set_material_color",

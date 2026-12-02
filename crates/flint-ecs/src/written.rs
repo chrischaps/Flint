@@ -32,6 +32,13 @@ pub struct WriteMark {
     stamp: u64,
 }
 
+/// A stamp from the write stamps' counter that no log notes: a drawn
+/// offset's (#1683, `drawn.rs`), which changes no record but must read as
+/// newer than every write before it to a reader that keeps draws on stamps.
+pub(crate) fn fresh_stamp() -> u64 {
+    NEXT_WRITE_STAMP.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(crate) struct WriteLog {
     /// This log's identity
     id: u64,

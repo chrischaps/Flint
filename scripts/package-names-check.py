@@ -867,8 +867,8 @@ STYLE_WORDS = {
             "scene_renderer/frame.rs": ["identity_matrix", "view_projection_matrix"],
             "scene_renderer/helpers.rs": ["identity_matrix"],
             "scene_renderer/kept_draws.rs": ["matrix"],
-            "scene_renderer/lights.rs": ["get_world_matrix", "matrix"],
-            "scene_renderer/mod.rs": ["get_world_matrix", "matrix", "model_matrix", "to_matrix"],
+            "scene_renderer/lights.rs": ["drawn_matrix", "matrix"],
+            "scene_renderer/mod.rs": ["drawn_matrix", "matrix", "model_matrix", "to_matrix"],
             "scene_renderer/render_passes.rs": ["identity_matrix", "inverse_view_projection_matrix"],
             "scene_renderer/sky.rs": ["identity_matrix", "projection_matrix", "view_matrix"],
             "scene_renderer/style_mask.rs": ["view_projection_matrix"],
@@ -876,7 +876,7 @@ STYLE_WORDS = {
                 "inverse_view_projection_matrix", "view_projection_matrix",
             ],
             "shadow.rs": ["compute_light_matrix", "light_matrix"],
-            "style_mask.rs": ["get_world_matrix", "matrix", "to_matrix"],
+            "style_mask.rs": ["drawn_matrix", "matrix", "to_matrix"],
         }.items()
     },
     **{
