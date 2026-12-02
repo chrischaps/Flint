@@ -461,6 +461,24 @@ with a cutout rig lists `rig` and `rig-2d`. The three gaps (typed track
 targets, a skeleton of entities, the 2D skinned pass) go to #1625, the first
 by way of #1664. None of them is Phase 3's.
 
+**As built (#1625).** The walk-through held, with three changes of place.
+The clips are the skeletal kind's machinery rather than node clips: a
+`bone` component (rig's `bones.rs`) makes the bones under a root a
+`Skeleton` of entities. That one skeleton closes the deform gap and gives a
+cutout rig the skeletal kind's crossfades and joint-by-joint layers as they
+are. The composed pose (`Skeleton::posed`) is written back onto the bones,
+so the sprite parts, IK and the deform mesh read it from the world. The
+clip format is Flint's own `.cutout.toml` (bone tracks in degrees from the
+setup pose, and events), read by `rig-2d`'s cutout kind at slot 15. A
+Spine or DragonBones importer would write that format, and no such
+importer exists yet. The 2D skinned pass draws on the sprite package's
+2D-draw point (`Layered2d`, ADR 0141 section 16) rather than the band seam,
+so a mesh sorts among the sprites by `layer`. Its bones are a uniform
+palette at group 1, not group 3. It uses the core's `skin_transform`. A
+sprite2d also takes its entity's turn and scale now, which a cutout's parts
+need. The example is `packages/rig-2d/examples/fox`, and
+`packages/rig-2d/goldens/` holds a bend golden.
+
 ## Alternatives considered
 
 - **Move `flint-animation` whole as the `animation` package.** One move,

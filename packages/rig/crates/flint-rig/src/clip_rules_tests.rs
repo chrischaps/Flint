@@ -177,6 +177,7 @@ fn one_joint_skeleton() -> Skeleton {
         rest_poses: vec![JointPose::default()],
         bone_matrices: vec![IDENT],
         global_matrices: vec![IDENT],
+        posed: Vec::new(),
     }
 }
 

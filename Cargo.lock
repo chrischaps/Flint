@@ -2279,6 +2279,7 @@ dependencies = [
  "flint-render",
  "flint-rhythm-game",
  "flint-rig",
+ "flint-rig-2d",
  "flint-runtime",
  "flint-scene",
  "flint-schema",
@@ -2523,6 +2524,27 @@ dependencies = [
  "tracing",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "flint-rig-2d"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "flint-animation",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "flint-rig",
+ "flint-runtime",
+ "flint-sprite",
+ "log",
+ "naga",
+ "serde",
+ "toml",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]

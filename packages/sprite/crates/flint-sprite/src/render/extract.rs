@@ -26,10 +26,55 @@ fn glyph_instances<'a>(
             size: [g.width, g.height, 0.0, 0.0],
             uv_rect: g.uv_rect,
             tint,
-            flags: [0.0, 0.0, 0.0, 0.0],
+            // Unturned: text lies square to the screen
+            flags: [0.0, 0.0, 1.0, 0.0],
         };
         (font.texture.clone(), layer, instance)
     })
+}
+
+/// How a 2D sprite's entity turns and sizes it in the XY plane (#1625): the
+/// world matrix's X and Y columns as a scale on each axis and a turn about Z,
+/// so a cutout part follows its bone. An entity that is neither turned nor
+/// scaled reads `1, 1` and `(1, 0)` exactly, and draws the bytes it did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// Scale along the sprite's own X and Y; Y is negative in a mirrored
+    /// frame, so the quad mirrors with it.
+    pub scale: [f32; 2],
+    /// `cos` and `sin` of the turn about Z.
+    pub cos_sin: [f32; 2],
+}
+
+impl Turn {
+    /// No turn, no scale.
+    pub const NONE: Turn = Turn {
+        scale: [1.0, 1.0],
+        cos_sin: [1.0, 0.0],
+    };
+
+    /// The turn a world matrix (column-major) gives a flat 2D quad.
+    pub fn of(matrix: &[[f32; 4]; 4]) -> Turn {
+        let [ax, ay] = [matrix[0][0], matrix[0][1]];
+        let [bx, by] = [matrix[1][0], matrix[1][1]];
+        if ax == 1.0 && ay == 0.0 && bx == 0.0 && by == 1.0 {
+            return Turn::NONE;
+        }
+        let sx = (ax * ax + ay * ay).sqrt();
+        if sx <= f32::EPSILON {
+            return Turn {
+                scale: [0.0, 0.0],
+                cos_sin: [1.0, 0.0],
+            };
+        }
+        let (c, s) = (ax / sx, ay / sx);
+        // Y's length along the turned Y axis: negative when mirrored
+        let sy = -s * bx + c * by;
+        Turn {
+            scale: [sx, sy],
+            cos_sin: [c, s],
+        }
+    }
 }
 
 /// Extract a sprite entity (sprite2d or billboard) into draw calls.
@@ -39,6 +84,7 @@ pub(super) fn sprite_entity(
     entity_id: flint_core::EntityId,
     sprite: &ComponentView<'_>,
     world_pos: [f32; 3],
+    turn: Turn,
     sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
 ) {
     // Every field through the typed view (ADR 0115): a wrong type or an
@@ -48,7 +94,15 @@ pub(super) fn sprite_entity(
 
     if visible && mode == "sprite2d" {
         // ── Sprite2D path: collect for batched instanced rendering ──
-        sprite2d(cx, world, entity_id, sprite, world_pos, sprite2d_collected);
+        sprite2d(
+            cx,
+            world,
+            entity_id,
+            sprite,
+            world_pos,
+            turn,
+            sprite2d_collected,
+        );
     } else if visible {
         // ── Billboard path: existing per-entity rendering ──
         billboard(cx, entity_id, sprite, world_pos);
@@ -62,11 +116,12 @@ fn sprite2d(
     entity_id: flint_core::EntityId,
     sprite: &ComponentView<'_>,
     world_pos: [f32; 3],
+    turn: Turn,
     sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
 ) {
     let tex_name = sprite.str("texture", "");
-    let width = sprite.f32("width", 1.0);
-    let height = sprite.f32("height", 1.0);
+    let width = sprite.f32("width", 1.0) * turn.scale[0];
+    let height = sprite.f32("height", 1.0) * turn.scale[1];
     let anchor_y = sprite.f32("anchor_y", 0.0);
     let layer = sprite.i64("layer", 0) as i32;
     let flip_x = sprite.bool("flip_x", false);
@@ -177,8 +232,8 @@ fn sprite2d(
                         flags: [
                             if flip_x { 1.0 } else { 0.0 },
                             if flip_y { 1.0 } else { 0.0 },
-                            0.0,
-                            0.0,
+                            turn.cos_sin[0],
+                            turn.cos_sin[1],
                         ],
                     };
                     sprite2d_collected.push((tex_name.to_string(), layer, instance));
@@ -197,8 +252,8 @@ fn sprite2d(
         flags: [
             if flip_x { 1.0 } else { 0.0 },
             if flip_y { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
+            turn.cos_sin[0],
+            turn.cos_sin[1],
         ],
     };
     sprite2d_collected.push((tex_name.to_string(), layer, instance));

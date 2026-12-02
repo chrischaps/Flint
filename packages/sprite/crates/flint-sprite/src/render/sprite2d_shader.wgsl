@@ -11,7 +11,7 @@ struct Sprite2dInstance {
     size: vec4<f32>,         // x = width, y = height, z = anchor_y (0-1), w = unused
     uv_rect: vec4<f32>,      // x = u_min, y = v_min, z = u_max, w = v_max
     tint: vec4<f32>,         // rgba color multiplier
-    flags: vec4<f32>,        // x = flip_x (0/1), y = flip_y (0/1), z = unused, w = unused
+    flags: vec4<f32>,        // x = flip_x (0/1), y = flip_y (0/1), zw = cos, sin of the turn about Z
 };
 
 @group(0) @binding(0)
@@ -100,12 +100,17 @@ fn vs_sprite2d(
     let final_u = uv_min.x + u * (uv_max.x - uv_min.x);
     let final_v = uv_min.y + v * (uv_max.y - uv_min.y);
 
-    // World position: flat on XY plane with Z-offset for layer ordering
-    let world_pos = vec3<f32>(
-        world_xy.x + local_x * width,
-        world_xy.y + local_y * height,
-        z_offset,
-    );
+    // World position: flat on XY plane with Z-offset for layer ordering,
+    // turned about the anchor by the entity's turn (#1625). An unturned
+    // sprite takes the plain sum, the bytes it always drew.
+    let plain = vec2<f32>(world_xy.x + local_x * width, world_xy.y + local_y * height);
+    let c = inst.flags.z;
+    let s = inst.flags.w;
+    let ox = local_x * width;
+    let oy = local_y * height;
+    let turned = vec2<f32>(world_xy.x + ox * c - oy * s, world_xy.y + ox * s + oy * c);
+    let xy = select(turned, plain, c == 1.0 && s == 0.0);
+    let world_pos = vec3<f32>(xy, z_offset);
 
     var out: VertexOutput;
     out.clip_position = uniforms.view_proj * vec4<f32>(world_pos, 1.0);

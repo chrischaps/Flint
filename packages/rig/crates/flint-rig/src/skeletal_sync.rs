@@ -291,13 +291,22 @@ impl SkeletalSync {
     /// and layers are dials.
     pub fn sync_from_world(&mut self, world: &FlintWorld) {
         for entity_id in world.entities_with_components(&[comp::ANIMATOR, comp::SKELETON]) {
+            self.sync_entity(world, entity_id);
+        }
+    }
+
+    /// [`Self::sync_from_world`] for one entity, whatever components it has
+    /// beside its `animator` (#1625: a bone rig's root carries no
+    /// `skeleton`): followed when a skeleton is registered for it.
+    pub fn sync_entity(&mut self, world: &FlintWorld, entity_id: EntityId) {
+        {
             let view = world.view(entity_id, comp::ANIMATOR);
             if !view.exists() {
-                continue;
+                return;
             }
             // Must also have a skeleton registered for this entity
             if !self.skeletons.contains_key(&entity_id) {
-                continue;
+                return;
             }
             let animator = Animator::read(&view);
             let clips = &self.clips;
@@ -308,7 +317,7 @@ impl SkeletalSync {
                 state
             } else {
                 let Some(state) = animator.start(duration_of) else {
-                    continue;
+                    return;
                 };
                 // A resolved clip that is not playing holds its first frame
                 // forever. Both flags default to false, and TOML makes it
@@ -567,6 +576,9 @@ impl SkeletalSync {
                 apply_joint_offsets(skeleton, offsets);
             }
             skeleton.compute_bone_matrices();
+            // What a bone rig writes onto its bones (#1625): the pose with
+            // its layers, before they're un-applied
+            skeleton.posed.clone_from(&skeleton.local_poses);
 
             // Un-apply the layers from the persistent pose buffer (see
             // the accumulation note above).
@@ -765,6 +777,7 @@ mod tests {
             rest_poses: vec![JointPose::default()],
             bone_matrices: vec![IDENT],
             global_matrices: vec![IDENT],
+            posed: Vec::new(),
         }
     }
 
@@ -1224,6 +1237,7 @@ mod tests {
             rest_poses: vec![JointPose::default(); 2],
             bone_matrices: vec![IDENT; 2],
             global_matrices: vec![IDENT; 2],
+            posed: Vec::new(),
         }
     }
 

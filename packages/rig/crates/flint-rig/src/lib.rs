@@ -24,6 +24,7 @@
 //! through.
 
 pub mod blend;
+pub mod bones;
 #[cfg(test)]
 mod clip_rules_tests;
 pub mod ik_pass;

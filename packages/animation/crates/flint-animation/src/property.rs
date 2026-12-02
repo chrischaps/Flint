@@ -97,6 +97,33 @@ pub fn advance(
     })
 }
 
+/// The events of `events` one step of a clip's clock passed, in the order
+/// the step met them: a step from `from` to `to` that `advanced` as
+/// [`ClipPlaybackState::advance_time`] said, at `speed` (its sign the
+/// direction of play), on a clip `duration` long. The rule a property
+/// clip's events follow ([`advance`]), for a kind that keeps its own (#1625:
+/// a cutout clip's footsteps).
+pub fn events_passed(
+    events: &[AnimationEvent],
+    from: f64,
+    to: f64,
+    advanced: Advanced,
+    speed: f64,
+    duration: f64,
+) -> Vec<&AnimationEvent> {
+    let step = Step {
+        from,
+        to,
+        advanced,
+        backward: speed < 0.0,
+        duration,
+    };
+    let mut passed_now: Vec<&AnimationEvent> =
+        events.iter().filter(|ev| passed(&step, ev.time)).collect();
+    passed_now.sort_by(|a, b| step.order(a.time).total_cmp(&step.order(b.time)));
+    passed_now
+}
+
 /// One step of a playback's clock: where it was, where it is, and what
 /// [`ClipPlaybackState::advance_time`] said it did.
 struct Step {

@@ -29,7 +29,8 @@ pub struct Sprite2dInstanceGpu {
     pub uv_rect: [f32; 4],
     /// RGBA tint color multiplier
     pub tint: [f32; 4],
-    /// x = flip_x (0/1), y = flip_y (0/1), z = unused, w = unused
+    /// x = flip_x (0/1), y = flip_y (0/1), zw = cos, sin of the entity's
+    /// turn about Z (#1625; `1, 0` unturned)
     pub flags: [f32; 4],
 }
 

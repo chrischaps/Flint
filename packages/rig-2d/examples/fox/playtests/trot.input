@@ -1,0 +1,13 @@
+# The fox's playtest (#1625): its walk's footsteps reach the script as
+# `on_animation_event`, whose dust puff logs each one (`test_log`,
+# `fire_event`). Two while it walks, then one at the top of its run, six
+# seconds in, where the run's layer weighs all but everything.
+#
+#   flint playtest packages/rig-2d/examples/fox/fox.scene.toml \
+#     --input-script packages/rig-2d/examples/fox/playtests/trot.input
+#
+# No input: the fox trots on its clock and its script alone.
+
+0.0  wait event footstep within 2
+0.0  wait event footstep within 1
+6.0  wait event footstep within 1
