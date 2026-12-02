@@ -1,7 +1,7 @@
 //! Each scene draw's GPU time, on a replay (#1203).
 //!
 //! The frame's [`GpuTimer`](crate::gpu_timer::GpuTimer) times whole passes
-//! (32 scopes, from empty compute passes), so it can't see inside the scene
+//! (`MAX_SCOPES` of them, from empty compute passes), so it can't see inside the scene
 //! pass. A replay that asks ([`DrawControls::time_draws`](super::DrawControls))
 //! gets a query set of its own and a timestamp written inside the pass
 //! before and after each draw it names, counted as the frame's description
