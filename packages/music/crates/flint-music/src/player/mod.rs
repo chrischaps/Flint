@@ -18,7 +18,11 @@
 //!   `ChartSession`, ADR 0018-0021), so this crate never asks whether the
 //!   build has rhythm. With the point empty (a build without rhythm), a
 //!   charted suite plays as music and says its chart isn't judged; its
-//!   `conducted_*` read the neutral state, as a capture's do.
+//!   `conducted_*` read the neutral state, as a capture's do. The point
+//!   knows the package that filled it, so where the project's `[packages]`
+//!   leaves that package out the suite plays as music too, and the package
+//!   says its line (#1634), as `flint check` calls the chart
+//!   `unlisted-package`.
 //!
 //! Nothing here runs in a scene without the component.
 
@@ -69,11 +73,27 @@ pub type JudgeChart =
     fn(base: PathBuf, comp: toml::Value, ctx: &mut SceneCtx) -> Box<dyn Subsystem>;
 
 /// Music's registration point for a chart's judge (ADR 0137 section 4):
-/// `registry.point_mut::<ChartJudge>()` at a later package's `register`.
-/// Empty, a charted suite plays as music.
+/// `registry.point_mut::<ChartJudge>()` at a later package's `register`,
+/// which [`fill`](ChartJudge::fill)s it with its name and its judge. Empty,
+/// a charted suite plays as music, and so it does in a project whose
+/// `[packages]` leaves the judge's package out (#1634): the judge runs only
+/// where its package does, and that package says its own left-out line.
 #[derive(Default, Clone, Copy)]
 pub struct ChartJudge {
-    pub judge: Option<JudgeChart>,
+    judge: Option<(&'static str, JudgeChart)>,
+}
+
+impl ChartJudge {
+    /// `package` judges charts with `judge`.
+    pub fn fill(&mut self, package: &'static str, judge: JudgeChart) {
+        self.judge = Some((package, judge));
+    }
+
+    /// The package that judges charts, and its judge; `None` when no
+    /// package of the build does.
+    pub fn judge(&self) -> Option<(&'static str, JudgeChart)> {
+        self.judge
+    }
 }
 
 /// What a scene with a `music_session` hears in a project that leaves the
@@ -146,9 +166,10 @@ fn base_dir(project: &Project, comp: &toml::Value, scene_path: &str) -> PathBuf 
 
 /// The scene's music subsystem, if it has a `music_session`: the chart
 /// judge's for a component with a `chart` (when a package filled
-/// [`ChartJudge`]), the music's otherwise. In a capture (`flint render
-/// --scripts`), the music's alone and only for scripts that run: the beat
-/// on the game clock, no sound, no chart judged (#1252).
+/// [`ChartJudge`] and the project's `[packages]` lets that package in),
+/// the music's otherwise. In a capture (`flint render --scripts`), the
+/// music's alone and only for scripts that run: the beat on the game clock,
+/// no sound, no chart judged (#1252).
 pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     if ctx.capture.as_ref().is_some_and(|c| !c.scripts) {
         return None;
@@ -156,8 +177,16 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     let comp = component_in(ctx.world)?;
     let base = base_dir(ctx.project, &comp, ctx.scene_path);
     if ctx.capture.is_none() && comp_str(&comp, "chart").is_some() {
-        match ctx.registry.point::<ChartJudge>().and_then(|j| j.judge) {
-            Some(judge) => return Some(judge(base, comp, ctx)),
+        match ctx
+            .registry
+            .point::<ChartJudge>()
+            .and_then(ChartJudge::judge)
+        {
+            // Left out by the project (#1634): the suite plays as music, as
+            // in a build without the judge, and the judge's package says
+            // so once, with the line to add (its `when_left_out`)
+            Some((package, _)) if ctx.leaves_out(package).is_some() => {}
+            Some((_, judge)) => return Some(judge(base, comp, ctx)),
             None => tracing::warn!(target: "music",
                 "this player is built without the `rhythm` package: the suite plays, \
                  its chart isn't judged"
