@@ -419,6 +419,14 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-render --test feature_seam
 
+      # The GPU timer's budget (#1784): the frame with every built-in style
+      # and every package's render feature on fits its MAX_SCOPES, nothing
+      # refused, every label once. Its own device, with timestamp queries
+      # (WebGPU's, so strict mode keeps them)
+      - name: cargo test -p flint-render --test scope_budget
+        if: success() || failure()
+        run: cargo test -p flint-render --test scope_budget
+
       # The guard itself (#1357): under strict mode WARP offers nothing past
       # WebGPU's features, a device asked for every native-only one gets
       # none, the draw times are gated off, LoadOp::DontCare is refused,
