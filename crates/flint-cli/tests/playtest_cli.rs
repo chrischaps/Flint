@@ -1175,6 +1175,73 @@ fn a_ball_dropped_on_a_procgen_mesh_collider_comes_to_rest_on_it() {
     assert!(!said.contains("collider: model"), "{said}");
 }
 
+/// #1651: a `spline_mesh` got its collider only from the renderer's sweep,
+/// so in a playtest with no renderer FlintKart's karts fell through the
+/// road. Three rings of road, each with a ball dropped on a control point
+/// (which the path passes through): one swept whole, one in chunks, and
+/// one that says `collider = false`. The first two hold their ball on the
+/// road's top (y = 0.2, the ball's radius 0.5: it rests at 0.7); the third
+/// lets it fall. The paths' `spline_data`, which the script spline
+/// functions read, is there headless too.
+#[test]
+fn a_ball_dropped_on_a_swept_road_rests_on_it_with_no_renderer() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spline-road");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("splines")).unwrap();
+    let ring = |z: f32| {
+        format!(
+            "[spline]\nclosed = true\n\n[sampling]\nspacing = 0.5\n\n\
+             [[control_points]]\nposition = [0, 0, {}]\n\n\
+             [[control_points]]\nposition = [6, 0, {z}]\n\n\
+             [[control_points]]\nposition = [0, 0, {}]\n\n\
+             [[control_points]]\nposition = [-6, 0, {z}]\n",
+            z + 6.0,
+            z - 6.0,
+        )
+    };
+    let road = |name: &str, z: f32, extra: &str| {
+        std::fs::write(dir.join(format!("splines/{name}.spline.toml")), ring(z)).unwrap();
+        format!(
+            "[entities.{name}.spline]\nfile = \"splines/{name}.spline.toml\"\n\
+             [entities.{name}_road.spline_mesh]\nspline = \"{name}\"\n\
+             width = 3.0\nheight = 0.4\n{extra}\n\
+             [entities.on_{name}]\n[entities.on_{name}.transform]\n\
+             position = [0.0, 4.0, {}]\n\
+             [entities.on_{name}.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.on_{name}.collider]\nshape = \"sphere\"\nsize = [1.0, 1.0, 1.0]\n\n",
+            z + 6.0
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Rings\"\n\n{}{}{}",
+            road("whole", 0.0, ""),
+            road("chunked", 40.0, "chunk_size = 8\n"),
+            road("ghost", 80.0, "collider = false\n"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect whole spline_data.sample_count > 10\n\
+         0.0 expect 1 entities where spline_chunk.chunk_index == 0\n\
+         3.0 expect on_whole transform.position.y > 0.65\n\
+         3.0 expect on_whole transform.position.y < 0.75\n\
+         3.0 expect on_chunked transform.position.y > 0.65\n\
+         3.0 expect on_chunked transform.position.y < 0.75\n\
+         3.0 expect on_ghost transform.position.y < -5\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 7, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}
+
 /// #1764: physics writes a dynamic body's pose as `rotation_quat`, and
 /// `get_rotation` read only `rotation`, the scene's zeros, however far the
 /// body had turned. A plank hinged at one end to a post falls about z onto
