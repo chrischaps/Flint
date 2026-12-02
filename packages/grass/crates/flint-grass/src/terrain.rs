@@ -39,7 +39,7 @@ pub fn config_of(
     scene_dir: &Path,
 ) -> GrassConfig {
     GrassConfig::over(
-        &world.view(entity, comp::TERRAIN),
+        &world.view(entity, crate::components::TERRAIN),
         &base_of(world, entity, project, scene_dir),
     )
 }
@@ -53,10 +53,13 @@ fn base_of(
     project: &Project,
     scene_dir: &Path,
 ) -> GrassConfig {
-    let Some((path, table)) = spec_path(&world.view(entity, comp::TERRAIN), project, scene_dir)
-        .and_then(Result::ok)
-        .and_then(|path| Some((path.clone(), SpecSource::read(&path).ok()?.spec.grass?)))
-    else {
+    let Some((path, table)) = spec_path(
+        &world.view(entity, crate::components::TERRAIN),
+        project,
+        scene_dir,
+    )
+    .and_then(Result::ok)
+    .and_then(|path| Some((path.clone(), SpecSource::read(&path).ok()?.spec.grass?))) else {
         return GrassConfig::default();
     };
     GrassConfig::try_from(table).unwrap_or_else(|e| {
@@ -76,7 +79,11 @@ pub fn grow(ctx: &mut BindCtx, ground: &SceneGround) {
     let ground = ground.first();
     let renderer = &mut *ctx.gpu.renderer;
     let scope = renderer.asset_scope();
-    if !ctx.world.view(ground.entity, comp::TERRAIN).exists() {
+    if !ctx
+        .world
+        .view(ground.entity, crate::components::TERRAIN)
+        .exists()
+    {
         return;
     }
     let grass = config_of(ctx.world, ground.entity, &scope.project, &scope.scene_dir);
@@ -142,7 +149,7 @@ fn grow_on(
     feature.set_bound(grew.then(|| BoundGrass {
         config: grass.clone(),
         entity_name: ground.name.clone(),
-        component: comp::TERRAIN,
+        component: crate::components::TERRAIN,
     }));
     grew
 }
@@ -189,7 +196,7 @@ impl LiveGrass {
         let entity = match ground {
             Some(ground) => ground.entity,
             None => world.all_entities().into_iter().find_map(|e| {
-                let view = world.view(e.id, comp::TERRAIN);
+                let view = world.view(e.id, crate::components::TERRAIN);
                 let names = |key| !view.str(key, "").is_empty();
                 (view.exists() && (names("heightmap") || names("spec"))).then_some(e.id)
             })?,
@@ -197,7 +204,7 @@ impl LiveGrass {
         let base_grass = base_of(world, entity, project, scene_dir);
         Some(Self {
             entity,
-            grass: GrassConfig::over(&world.view(entity, comp::TERRAIN), &base_grass),
+            grass: GrassConfig::over(&world.view(entity, crate::components::TERRAIN), &base_grass),
             base_grass,
             yields: !world.entities_with_component(comp::GRASS_GROUND).is_empty(),
             said_yields: false,
@@ -220,7 +227,7 @@ impl LiveGrass {
         let (Some(renderer), Some((device, queue))) = (renderer, gpu) else {
             return;
         };
-        let view = world.view(self.entity, comp::TERRAIN);
+        let view = world.view(self.entity, crate::components::TERRAIN);
         if !view.exists() {
             return;
         }
@@ -267,5 +274,18 @@ impl LiveGrass {
             }
         }
         self.grass = grass;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Grass spells the terrain package's component itself, for a build
+    /// with no terrain (#1680); where both are in, the two agree.
+    #[test]
+    fn the_terrain_component_is_flint_terrains() {
+        assert_eq!(
+            crate::components::TERRAIN,
+            flint_terrain::components::TERRAIN
+        );
     }
 }

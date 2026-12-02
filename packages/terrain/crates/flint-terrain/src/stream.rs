@@ -20,10 +20,10 @@
 //! it to the end in the frame that asks.
 
 use crate::chunk::{chunk_levels_beside, generate_tile_chunk, ChunkLevels, TerrainChunk};
+use crate::components as comp;
 use crate::scatter::{ModelAssets, Scattered};
 use crate::source::{make_terrain, MadeTerrain};
 use crate::Terrain;
-use flint_core::components as comp;
 use flint_core::project::Project;
 use flint_core::EntityId;
 use flint_geometry::ground::GroundTile;
