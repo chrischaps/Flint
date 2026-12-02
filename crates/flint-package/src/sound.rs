@@ -16,7 +16,9 @@
 //! - **The game's buses** ([`Sound::declare_buses`], #730), from the
 //!   project's `flint.toml`, when the project is read.
 //! - **The player's own volumes** ([`Sound::user_volumes`] and the rest,
-//!   #1217): the host keeps them in its settings file.
+//!   #1217): the host keeps them in its settings file. A script's change
+//!   reaches the host as a [`UserVolume`], and the scripts read them as
+//!   [`UserVolumes`].
 //! - **The perf readout** ([`Sound::meter`], #138) and the web's old mix
 //!   (`?mix=old`, [`Sound::set_old_mix`]).
 //!
@@ -115,6 +117,27 @@ pub struct SoundPoint {
     /// would at start: `flint check`'s `bad-manifest` when it doesn't read.
     pub check_buses: fn(&Project) -> Result<(), String>,
 }
+
+/// A script's `set_user_bus_volume` (#1217): the player's own volume for a
+/// bus, which the host gives the sound ([`Sound::set_user_volume`]) and
+/// keeps in its settings file. The audio module's command payload
+/// (`flint_script::ModuleCommand`), and the one the audio package leaves to
+/// the host, since the file is the host's (#1705).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserVolume {
+    pub bus: String,
+    /// 0..1.
+    pub volume: f64,
+}
+
+/// The player's own bus volumes as the scripts read them
+/// (`user_bus_volume`), by bus name: the audio module's state
+/// (`flint_script::ScriptSystem::set_module_state`). The host sets it at
+/// start and after each change; `set_user_bus_volume` writes it too, so a
+/// script reads back what it set on the same frame. A bus missing from it
+/// reads as 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserVolumes(pub std::collections::HashMap<String, f64>);
 
 /// The run's sound, if a host opened one.
 pub fn of(resources: &Resources) -> Option<&dyn Sound> {
