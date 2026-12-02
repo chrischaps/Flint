@@ -482,6 +482,7 @@ mod tests {
             bins: vec!["scratch-game".into()],
             launchers: vec![(PLAYER, PLAYER.into())],
             features: vec!["flint-player/procgen".into()],
+            packages: Vec::new(),
         }
     }
 

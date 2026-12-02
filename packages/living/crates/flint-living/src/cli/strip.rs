@@ -421,6 +421,17 @@ fn import_glb(glb: &[u8]) -> Result<ImportResult> {
         .context("failed to read a frame back")
 }
 
+/// The strip's own render features: the rig's, which draws the skinned
+/// prop, when the package is built with it (#1744).
+fn own_features() -> Vec<Box<dyn flint_render::feature::RenderFeature>> {
+    #[cfg(feature = "rig")]
+    return vec![flint_rig::render::RigFeature::make(
+        &flint_render::feature::FeatureCx { host: "strip" },
+    )];
+    #[cfg(not(feature = "rig"))]
+    Vec::new()
+}
+
 /// What every frame of a strip is drawn with.
 struct StripStage {
     ctx: HeadlessContext,
@@ -453,11 +464,13 @@ impl StripStage {
             RendererConfig {
                 show_grid: false,
                 sample_count: SAMPLE_COUNT,
-                // The prop is skinned: the rig's render half draws it (#1744)
-                #[cfg(feature = "rig")]
-                features: vec![flint_rig::render::RigFeature::make(
-                    &flint_render::feature::FeatureCx { host: "strip" },
-                )],
+                // The prop is skinned: the rig's render half draws it
+                // (#1744), and the run's others after it (#1785)
+                features: flint_package::render::RenderFeatures::with_own(
+                    flint_package::cli::points(),
+                    "strip",
+                    own_features(),
+                ),
                 ..Default::default()
             },
         );

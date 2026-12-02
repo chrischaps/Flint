@@ -1,0 +1,16 @@
+[component.sprite_mesh]
+description = "A sprite cut into a grid and skinned to bones (#1625): each vertex follows the bones along the sprite's X, two at a joint, blended across `blend`, so the sprite bends smoothly. Bone i is bound where the joints put it in the setup pose; the mesh entity sits in the frame of its first bone's parent."
+
+[component.sprite_mesh.fields]
+texture = { type = "asset", kind = ["textures"], default = "", description = "The image drawn; empty draws `tint`" }
+width = { type = "f32", default = 1.0, description = "World width" }
+height = { type = "f32", default = 1.0, description = "World height" }
+anchor_x = { type = "f32", default = 0.0, description = "Where along the width the entity sits (0 left, 1 right)" }
+anchor_y = { type = "f32", default = 0.5, description = "Where along the height the entity sits (0 bottom, 1 top)" }
+columns = { type = "i32", default = 16, description = "Grid cells along X" }
+rows = { type = "i32", default = 2, description = "Grid cells along Y" }
+bones = { type = "array", element = "string", default = [], description = "The bone entities' names, from the sprite's left end to its right" }
+joints = { type = "array", element = "f32", default = [], description = "Where along the width (0-1) each bone starts; the first is usually 0" }
+blend = { type = "f32", default = 0.15, description = "How much of the width each joint blends across" }
+layer = { type = "i32", default = 0, description = "Draw order among 2D sprites" }
+tint = { type = "vec4", default = [1.0, 1.0, 1.0, 1.0], description = "RGBA multiplied into the texture" }

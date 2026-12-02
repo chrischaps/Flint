@@ -2321,7 +2321,7 @@ fn apply_joint_params(joint: &mut GenericJoint, p: &JointParams) {
 // ----------------------------------------------------------------------
 
 /// Column-major `[col][row]` matrix of a rigid pose, matching `Transform::to_matrix`.
-fn iso_to_mat4(iso: &Isometry<f32>) -> [[f32; 4]; 4] {
+pub(crate) fn iso_to_mat4(iso: &Isometry<f32>) -> [[f32; 4]; 4] {
     let m = iso.to_homogeneous();
     let mut out = [[0.0f32; 4]; 4];
     for c in 0..4 {

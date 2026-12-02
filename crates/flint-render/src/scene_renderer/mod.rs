@@ -1121,8 +1121,10 @@ impl SceneRenderer {
                     }
                 }
 
+                // Where the frame draws it: a body physics moves is blended
+                // between its last two steps (#1683)
                 let model_matrix = world
-                    .get_world_matrix(id)
+                    .drawn_matrix(id)
                     .unwrap_or_else(|| Transform::default().to_matrix());
                 // Held on twos (#405): where it was drawn when its tick began
                 let model_matrix = self.motion_hold.matrix(id, model_matrix);

@@ -763,8 +763,9 @@ impl RenderFeature for RigFeature {
                 continue;
             }
             let asset = asset.to_string();
+            // Drawn: blended between physics' steps for a moving body (#1683)
             let live = world
-                .get_world_matrix(id)
+                .drawn_matrix(id)
                 .unwrap_or_else(|| Transform::default().to_matrix());
             // Held on twos (#405): where it was drawn when its tick began
             let model_matrix = cx.held_matrix(id, live);

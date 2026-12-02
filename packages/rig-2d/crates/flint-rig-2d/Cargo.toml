@@ -1,0 +1,44 @@
+[package]
+name = "flint-rig-2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The rig-2d package (#1625, ADR 0139 section 13): cutout rigs whose bone clips play on the animation package's clock, and sprites skinned to bones that bend smoothly"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the cutout kind on animation's
+# `ClipKinds` point, and the deform draw on the sprite package's 2D-draw
+# point with the meshes' textures (a scene binder). flint-player's
+# generated `rig-2d` feature turns it on.
+player = [
+    "flint-animation/player", "flint-rig/player", "flint-sprite/player", "dep:flint-package",
+    "render", "dep:tracing",
+]
+# Its render half: `render::DeformDraw`, the skinned 2D sprites
+render = ["dep:flint-render", "dep:flint-sprite", "dep:wgpu", "dep:bytemuck"]
+
+# The kernel and the packages it requires (#1624's rule)
+[dependencies]
+flint-animation = { workspace = true }
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+flint-rig = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+bytemuck = { workspace = true, optional = true }
+flint-package = { workspace = true, optional = true }
+flint-render = { workspace = true, optional = true }
+flint-sprite = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+flint-animation = { workspace = true, features = ["player"] }
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+flint-runtime = { workspace = true }
+
+[lints]
+workspace = true

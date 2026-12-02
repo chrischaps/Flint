@@ -648,6 +648,7 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
         written.push(path);
     }
     let listed = list_package(&manifest, package)?;
+    let game_binary = depend_on_package(dir, package, &krate)?;
 
     say!(
         "Added the `{package}` package, the game's own, in {}:",
@@ -684,6 +685,16 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
         shown
     );
     say!("[packages] line to take it out again.");
+    if let Some(added) = &game_binary {
+        say!();
+        say!(
+            "Cargo.toml: {} `{krate}` under the game binary `{}`'s [dependencies]. Its `main`",
+            if added.added { "added" } else { "already has" },
+            added.game
+        );
+        say!("hands the kernel the package first, as the launcher's does:");
+        say!("  flint_player::packages::launch_with(&[&{snake}_package::player::PACKAGE]);");
+    }
     crate::output::when_json(|| {
         serde_json::json!({
             "package": package,
@@ -695,9 +706,76 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
             "written": written,
             "kept": kept,
             "listed": listed,
+            "game_binary": game_binary.as_ref().map(|g| serde_json::json!({
+                "package": g.game,
+                "dependency_added": g.added,
+                "launch": format!(
+                    "flint_player::packages::launch_with(&[&{snake}_package::player::PACKAGE]);"
+                ),
+            })),
         })
     });
     Ok(())
+}
+
+/// The game's own binary at the project root that `flint init --package`
+/// gave the package's crate to (#1607).
+struct GameBinary {
+    /// Its `[package] name`.
+    game: String,
+    /// Whether the dependency was added (else it was there).
+    added: bool,
+}
+
+/// When the project root's Cargo.toml is a crate on flint-player or
+/// flint-cli (a game's own binary, #1532), add the package's crate to its
+/// `[dependencies]`, keeping every other line: `flint build` holds the
+/// binary to the packages flint.toml lists (#1607). `None` with no such
+/// crate (a workspace's member elsewhere is the game's to edit).
+fn depend_on_package(dir: &Path, package: &str, krate: &str) -> Result<Option<GameBinary>> {
+    let file = dir.join("Cargo.toml");
+    let Ok(text) = fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("reading {}", file.display()))?;
+    let Some(game) = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let Some(deps) = doc
+        .get_mut("dependencies")
+        .and_then(|d| d.as_table_like_mut())
+    else {
+        return Ok(None);
+    };
+    let names = |launcher: &str| {
+        deps.iter().any(|(key, dep)| {
+            key == launcher || dep.get("package").and_then(|p| p.as_str()) == Some(launcher)
+        })
+    };
+    let (player, cli) = (names("flint-player"), names("flint-cli"));
+    if !player && !cli {
+        return Ok(None);
+    }
+    if deps.contains_key(krate) {
+        return Ok(Some(GameBinary { game, added: false }));
+    }
+    let mut entry = toml_edit::InlineTable::new();
+    entry.insert("path", format!("packages/{package}/crates/{krate}").into());
+    let parts: toml_edit::Array = [player.then_some("player"), cli.then_some("cli")]
+        .into_iter()
+        .flatten()
+        .collect();
+    entry.insert("features", parts.into());
+    deps.insert(krate, toml_edit::value(entry));
+    fs::write(&file, doc.to_string()).with_context(|| format!("writing {}", file.display()))?;
+    Ok(Some(GameBinary { game, added: true }))
 }
 
 /// Add `package = "*"` under flint.toml's `[packages]`, keeping every

@@ -44,9 +44,50 @@ pub struct Skeleton {
     /// Model-space joint globals from the last pose computation
     /// (bone_probe reads these — e.g. a camera following an "eye" joint)
     pub global_matrices: Vec<[[f32; 4]; 4]>,
+    /// The local poses the last pose computation composed, layers and
+    /// joint offsets included (`local_poses` is restored to the pre-layer
+    /// pose after it): what a bone rig writes onto its bones (#1625,
+    /// [`crate::bones::write_pose`]). Empty until the first computation.
+    pub posed: Vec<JointPose>,
 }
 
 impl Skeleton {
+    /// A skeleton from its joints' names, parents (parents first), parent
+    /// offsets and rest poses (#1625: a [`crate::bones::BoneRig`]'s). Each
+    /// joint's inverse bind is the inverse of its rest's model-space matrix,
+    /// so the rest pose's bone matrices are the identity.
+    pub fn from_rest(
+        joint_names: Vec<String>,
+        parents: Vec<Option<usize>>,
+        parent_offsets: Vec<Option<[[f32; 4]; 4]>>,
+        rest_poses: Vec<JointPose>,
+    ) -> Self {
+        let count = joint_names.len();
+        let mut skeleton = Self {
+            joint_names,
+            parents,
+            inverse_bind_matrices: vec![IDENTITY_4X4; count],
+            parent_offsets,
+            local_poses: rest_poses.clone(),
+            rest_poses,
+            bone_matrices: vec![IDENTITY_4X4; count],
+            global_matrices: vec![IDENTITY_4X4; count],
+            posed: Vec::new(),
+        };
+        skeleton.compute_bone_matrices();
+        skeleton.inverse_bind_matrices = skeleton
+            .global_matrices
+            .iter()
+            .map(|m| {
+                flint_core::projection::mat4_inverse_f64(m)
+                    .map(|inv| inv.map(|col| col.map(|v| v as f32)))
+                    .unwrap_or(IDENTITY_4X4)
+            })
+            .collect();
+        skeleton.compute_bone_matrices();
+        skeleton
+    }
+
     /// Create a new skeleton from imported data
     pub fn from_imported(imported: &flint_import::ImportedSkeleton) -> Self {
         let joint_count = imported.joints.len();
@@ -86,6 +127,7 @@ impl Skeleton {
             rest_poses,
             bone_matrices,
             global_matrices,
+            posed: Vec::new(),
         }
     }
 
@@ -371,6 +413,7 @@ mod tests {
             rest_poses: vec![JointPose::default(); 5],
             bone_matrices: vec![IDENTITY_4X4; 5],
             global_matrices: vec![IDENTITY_4X4; 5],
+            posed: Vec::new(),
         };
         assert_eq!(
             skel.subtree_mask("head").unwrap(),

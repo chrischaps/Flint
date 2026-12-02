@@ -57,5 +57,9 @@ miniz_oxide = { version = "0.8", optional = true }
 # (`cli::look`: a refine's candidates; `cli::gen::ModelStill`), #1572
 image = { workspace = true }
 
+[dev-dependencies]
+# The test swatch, a feature with a name, for `RenderFeatures::with_own` (#1785)
+flint-render = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

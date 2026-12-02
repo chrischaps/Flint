@@ -2,7 +2,7 @@
 //! handed to scripts and the screen at the frame's stages.
 
 use super::chase::{self, Chase, ChaseModifiers, ChaseTuning, Followed};
-use super::model::{wheel_pose, Input, Tuning, Vehicle, WheelSpec};
+use super::model::{wheel_pose_between, Input, Tuning, Vehicle, WheelSpec};
 use super::module::Place;
 use crate::{CHASE_CAMERA, VEHICLE, VEHICLE_INPUT, VEHICLE_STATE, VEHICLE_WHEEL};
 use flint_core::EntityId;
@@ -190,6 +190,8 @@ impl Vehicles {
             self.step_chase(world, input, fixed_dt);
         }
         let mods = ChaseModifiers::read(world, entity);
+        // The share of a step physics drew the bodies at (#1683)
+        let alpha = flint_physics::of(resources).map_or(1.0, |p| p.drawn_alpha()) as f32;
         if let (Some(view), false) = (resources.get_mut::<PlayerView>(), mods.release) {
             view.player = Some(entity);
             view.eye = match self.chase.as_ref() {
@@ -205,7 +207,9 @@ impl Vehicles {
                         first.eye(&mods)
                     })
                 }
-                Some(c) => c.eye(&mods),
+                // Between its last two steps by the share physics drew
+                // the bodies at (#1683), so the vehicle holds still in it
+                Some(c) => c.eye_at(&mods, alpha),
                 None => None,
             };
         }
@@ -314,13 +318,15 @@ impl Vehicles {
 
     /// The wheel children's poses (`pose = true`), and the modifiers back
     /// to neutral for the next frame.
-    pub fn after_steps(&self, world: &mut FlintWorld) {
+    pub fn after_steps(&self, world: &mut FlintWorld, alpha: f32) {
         for v in &self.vehicles {
-            for (spec, seen) in v.wheels.iter().zip(&v.wheel_seen) {
+            for (i, (spec, seen)) in v.wheels.iter().zip(&v.wheel_seen).enumerate() {
                 if !spec.pose || !v.has_controller() {
                     continue;
                 }
-                let (position, quat) = wheel_pose(spec, seen);
+                // Between the last two steps, by the share physics drew the
+                // chassis at (#1683)
+                let (position, quat) = wheel_pose_between(spec, v.wheel_was.get(i), seen, alpha);
                 if let Some(mut c) = world.get_components_mut(spec.entity) {
                     c.set_field(
                         flint_core::components::TRANSFORM,
@@ -367,7 +373,10 @@ impl Subsystem for Vehicles {
                 ctx.clock.fixed_timestep as f32,
                 ctx.resources,
             ),
-            Stage::Physics => self.after_steps(ctx.world),
+            Stage::Physics => {
+                let alpha = flint_physics::of(ctx.resources).map_or(1.0, |p| p.drawn_alpha());
+                self.after_steps(ctx.world, alpha as f32)
+            }
             _ => {}
         }
     }

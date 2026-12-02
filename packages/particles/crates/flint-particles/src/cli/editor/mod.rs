@@ -285,7 +285,8 @@ impl ParticleEditApp {
         let context = cx.gpu.clone();
         self.camera = default_camera(context.aspect());
         // It draws its effect through the package's own render feature
-        // (#1738): the editor is the package's, so it names it
+        // (#1738): the editor is the package's, so it names it, and the
+        // host adds the run's others (#1785)
         let mut renderer = context.scene_renderer(RendererConfig {
             show_grid: self.show_grid,
             features: vec![Box::new(crate::render::ParticlesFeature::new())],

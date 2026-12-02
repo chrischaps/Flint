@@ -94,6 +94,12 @@ flint-watercolor = { workspace = true }
 flint-pencil = { workspace = true }
 # ... and ASCII (#1982), which most of them draw
 flint-ascii = { workspace = true }
+# The timer-scope budget (`tests/scope_budget.rs`, #1784) draws every
+# built-in style and every package's render feature in one frame: the last
+# two style packages and the ocean's feature, beside those above
+flint-palette-style = { workspace = true }
+flint-display-bloom = { workspace = true }
+flint-ocean = { workspace = true, features = ["render"] }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
 epaint_default_fonts = "0.36"
 serde_json = { workspace = true }

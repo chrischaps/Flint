@@ -1,6 +1,7 @@
 //! FlintWorld - ECS world with stable IDs and dynamic components
 
 use crate::component::{index_remove, ComponentIndex, ComponentsMut, DynamicComponents};
+use crate::drawn::Drawn;
 use crate::entity::EntityInfo;
 use crate::view::ReadReports;
 use crate::written::{WriteLog, WriteMark};
@@ -70,6 +71,9 @@ pub struct FlintWorld {
     read_reports: ReadReports,
     /// Every stamp taken, with its entity, lately (#1839)
     written: WriteLog,
+    /// Where the frame draws the bodies physics moves between steps
+    /// (#1683, `drawn.rs`): laid over the transforms, read only by what draws
+    pub(crate) drawn: Drawn,
 }
 
 impl Default for FlintWorld {
@@ -90,6 +94,7 @@ impl FlintWorld {
             next_id: 1,
             read_reports: ReadReports::new(),
             written: WriteLog::new(),
+            drawn: Drawn::default(),
         }
     }
 
@@ -206,6 +211,7 @@ impl FlintWorld {
             self.parents.remove(&entity);
             // Gone is a change too: a reader of the log finds no stamp
             self.written.note(entity);
+            self.drawn.remove(entity);
             if let Some(record) = self.entities.remove(&entity) {
                 self.name_map.remove(&record.name);
                 for comp_name in record.components.data.keys() {
@@ -552,6 +558,7 @@ impl FlintWorld {
         self.component_index.clear();
         self.read_reports.clear();
         self.written.forget();
+        self.drawn.clear();
     }
 
     /// Get transform from an entity's components

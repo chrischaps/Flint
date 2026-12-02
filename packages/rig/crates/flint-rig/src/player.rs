@@ -231,9 +231,14 @@ fn solve_ik(world: &mut FlintWorld) {
 /// project's `[packages]` leaves `rig` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::SKELETON, comp::IK_TWO_BONE, comp::BONE_PROBE]
-        .into_iter()
-        .filter(|c| !ctx.world.entities_with_component(c).is_empty())
-        .collect();
+    let uses: Vec<&str> = [
+        comp::SKELETON,
+        comp::IK_TWO_BONE,
+        comp::BONE_PROBE,
+        crate::bones::BONE,
+    ]
+    .into_iter()
+    .filter(|c| !ctx.world.entities_with_component(c).is_empty())
+    .collect();
     flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "stand in their rest pose")
 }

@@ -1164,6 +1164,189 @@ impl Drop for Launcher {
     }
 }
 
+// ── #1607: a game's own binary with a package of the game's own ──────
+
+/// The scratch game's own binary (#1532): a `PlayerApp` around the scene
+/// named on its command line, as `cave_game` embeds one, after handing the
+/// kernel the toy package's part.
+const GAME_MAIN: &str = r#"//! A game's own binary with the game's own `toy` package (#1607).
+use anyhow::Context;
+use winit::event_loop::{ControlFlow, EventLoop};
+
+fn main() -> anyhow::Result<()> {
+    flint_player::packages::launch_with(&[&toy_package::player::PACKAGE]);
+    flint_player::logging::init(&flint_player::logging::LogArgs::default());
+    let scene = std::env::args().nth(1).context("the scene to play")?;
+    let path = std::path::Path::new(&scene);
+    let (schemas, dirs) = flint_schema::SchemaRegistry::resolve(Some(path), &[] as &[&str])?;
+    let (world, file) = flint_scene::load_scene(&scene, &schemas)?;
+    let input = file.scene.input_config.clone();
+    let mut player = flint_player::PlayerApp::new(world, scene.clone(), false, None, input);
+    player.apply_scene_settings(&file);
+    player.set_schemas(schemas, dirs);
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.run_app(&mut player)?;
+    if let Some(failure) = player.run_failure() {
+        anyhow::bail!(failure);
+    }
+    Ok(())
+}
+"#;
+
+/// A blank game whose root is a crate of its own on this tree's
+/// flint-player (`spin-game`, its `main` [`GAME_MAIN`]), then `flint init
+/// --package toy`, which gives that crate the package's.
+fn game_binary_with_toy(dir: &Path) -> (PathBuf, String) {
+    let (game, _) = init(dir, &["--template", "blank"]);
+    let engine = repo().canonicalize().unwrap();
+    let crates = engine.join("crates").to_string_lossy().replace('\\', "/");
+    let crates = crates.trim_start_matches("//?/");
+    let engine = engine.to_string_lossy().replace('\\', "/");
+    let engine = engine.trim_start_matches("//?/");
+    std::fs::write(
+        game.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"spin-game\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\n\
+             flint-player = {{ path = \"{crates}/flint-player\", default-features = false }}\n\
+             flint-scene = {{ path = \"{crates}/flint-scene\" }}\n\
+             flint-schema = {{ path = \"{crates}/flint-schema\" }}\n\
+             winit = \"0.30\"\nanyhow = \"1.0\"\n\n\
+             [patch.crates-io]\n\
+             egui-winit = {{ path = \"{engine}/vendor/egui-winit\" }}\n\
+             mach-dxcompiler-rs = {{ path = \"{engine}/vendor/static-dxc\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(game.join("src")).unwrap();
+    std::fs::write(game.join("src/main.rs"), GAME_MAIN).unwrap();
+    // The engine's versions, so the game's lock resolves what the engine builds
+    std::fs::copy(repo().join("Cargo.lock"), game.join("Cargo.lock")).unwrap();
+    let said = ok(&flint(&game, &["init", "--package", "toy"]));
+    (game, said)
+}
+
+/// #1607 in a dry run: `flint init --package toy` gives the game's own
+/// crate the package's and says the line its `main` hands over, and `flint
+/// build` plans the binary's run with the package's player part, beside the
+/// launcher that builds it into the stock pair.
+#[test]
+fn a_games_own_binary_is_planned_with_the_games_own_package() {
+    let (game, said) = game_binary_with_toy(&scratch("package_game_binary"));
+    assert!(
+        said.contains("Cargo.toml: added `toy-package` under the game binary `spin-game`'s"),
+        "{said}"
+    );
+    assert!(
+        said.contains("flint_player::packages::launch_with(&[&toy_package::player::PACKAGE]);"),
+        "{said}"
+    );
+    let cargo = std::fs::read_to_string(game.join("Cargo.toml")).unwrap();
+    assert!(
+        cargo.contains(
+            "toy-package = { path = \"packages/toy/crates/toy-package\", features = [\"player\"] }"
+        ),
+        "{cargo}"
+    );
+    // A second run keeps the line it wrote
+    let again = ok(&flint(&game, &["init", "--package", "toy", "--force"]));
+    assert!(again.contains("already has `toy-package`"), "{again}");
+
+    let plan = json_of(&game, &["--json", "build", "--dry-run"]);
+    assert_eq!(
+        plan["games"][0]["game_packages"],
+        serde_json::json!(["toy"]),
+        "{plan:#}"
+    );
+    let features: Vec<&str> = plan["games"][0]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    assert!(features.contains(&"toy-package/player"), "{features:?}");
+    assert_eq!(
+        plan["launcher"]["game_packages"],
+        serde_json::json!(["toy"])
+    );
+
+    // Without the dependency, the plan names both lines to write
+    std::fs::write(
+        game.join("Cargo.toml"),
+        cargo.replace(
+            "toy-package = { path = \"packages/toy/crates/toy-package\", features = [\"player\"] }\n",
+            "",
+        ),
+    )
+    .unwrap();
+    let o = flint(&game, &["build", "--dry-run"]);
+    assert!(!o.status.success());
+    let e = stderr(&o);
+    assert!(e.contains("doesn't depend on `toy-package`"), "{e}");
+    assert!(
+        e.contains("launch_with(&[&toy_package::player::PACKAGE])"),
+        "{e}"
+    );
+}
+
+/// #1607's done-when, built for real into a target folder of its own: the
+/// scratch game's own `PlayerApp` binary, with `flint init --package toy`,
+/// plays a scene whose `toy_spin` turns. The box's script waits half a
+/// second, then logs the package's spinner count and the box's turn and
+/// quits; a binary without the package would refuse the list before its
+/// window. Minutes, and a window; run it with `--ignored`.
+#[test]
+#[ignore = "a real flint build into its own target folder, and a window"]
+fn a_games_own_binary_plays_the_games_own_package() {
+    let (game, _) = game_binary_with_toy(&scratch("package_game_binary_build"));
+    let _launcher = Launcher(repo().join("launch/game"));
+    let scene = game.join(SCENE);
+    let text = std::fs::read_to_string(&scene).unwrap().replace(
+        "[entities.box.rigidbody]",
+        "[entities.box.toy_spin]\nspeed = 90.0\n[entities.box.script]\nsource = \"spin.rhai\"\n\
+         [entities.box.rigidbody]",
+    );
+    std::fs::write(&scene, text).unwrap();
+    std::fs::write(
+        game.join("scripts/spin.rhai"),
+        "fn on_update() {\n    if total_time() > 0.5 {\n        \
+         let r = get_rotation(self_entity());\n        \
+         log_warn(`toy: ${toy_spinners()} spinner, turned ${r.y} degrees`);\n        \
+         quit_game();\n    }\n}\n",
+    )
+    .unwrap();
+    let target = scratch("package_game_binary_target");
+    let o = Command::new(FLINT)
+        .args(["build"])
+        .current_dir(&game)
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    ok(&o);
+    let exe = format!("spin-game{}", std::env::consts::EXE_SUFFIX);
+    let o = Command::new(target.join("debug").join(exe))
+        .args([SCENE])
+        .current_dir(&game)
+        .output()
+        .unwrap();
+    let said = stderr(&o);
+    assert!(o.status.success(), "{said}");
+    let line = said
+        .lines()
+        .find(|l| l.contains("toy: "))
+        .unwrap_or_else(|| panic!("no spinner line:\n{said}"));
+    assert!(line.contains("toy: 1 spinner, turned "), "{line}");
+    let turned: f64 = line
+        .rsplit("turned ")
+        .next()
+        .and_then(|t| t.split_whitespace().next())
+        .and_then(|d| d.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    // From the scene's 30 degrees, at 90 a second, half a second in
+    assert!(turned > 60.0, "{line}");
+}
+
 /// #1562's done-when, built for real into a target folder of its own (so
 /// the `flint` the other tests run is never replaced): the game's flint
 /// runs the package's command and checks the scene clean, its playtest
