@@ -245,7 +245,7 @@ impl ClipKind for CutoutKind {
         flint_core::scope!("animation::cutout");
         for (&root, character) in &mut self.characters {
             let before = character.sync.get_playback_state(&root).cloned();
-            character.sync.advance_and_compute(dt);
+            character.sync.advance_and_compute(dt, news);
             character.sync.write_back(world);
             if let Some(skeleton) = character.sync.skeleton(&root) {
                 if !skeleton.posed.is_empty() {
