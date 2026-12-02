@@ -375,7 +375,9 @@ impl Vehicle {
         self.steps += 1;
 
         // The mass, its centre and the box's inertia (`rigidbody` has none
-        // of them), set again when the tuning moves
+        // of them), set again when the tuning moves. They are the body's
+        // whole mass: physics' colliders carry none (#1762, #1654; test
+        // `vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box`)
         let mass_key = (tuning.mass, tuning.center_of_mass, chassis_size);
         if self.mass_set != Some(mass_key) {
             let body = &mut physics.bodies_mut()[handle];
