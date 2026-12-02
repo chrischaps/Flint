@@ -115,7 +115,7 @@ def kernel_crates():
 # name, file): only that file's literal is excused.
 EXCEPTIONS = {
     # Rule 8 (#1688): the word, not physics' component
-    ("flint-render", "component", "collider", "crates/flint-render/src/scene_renderer/splines.rs"): "a "
+    ("flint-geometry", "component", "collider", "crates/flint-geometry/src/scene_sweep.rs"): "a "
     "`spline_mesh`'s own `collider` field (whether its sweep is a static trimesh), the "
     "kernel's spline component's, not physics' `collider` component",
     # Rule 7 (#1917): a kernel string that is a built-in style's name but
