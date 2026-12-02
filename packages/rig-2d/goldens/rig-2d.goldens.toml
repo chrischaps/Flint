@@ -1,0 +1,34 @@
+# The rig-2d package's goldens (#1625): its cases and their goldens, beside
+# the package. Each draws a `sprite_mesh` (and the fox a `cutout` rig), which
+# a build without the package doesn't, so no other list can hold them.
+#
+#   cargo run --bin flint -- goldens packages/rig-2d/goldens/rig-2d.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+
+[suite]
+name = "rig-2d"
+package = "rig-2d"
+root = "../../.."
+width = 640
+height = 360
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A ribbon bent 40 degrees at each of two joints, cut into three sprites on
+# the left (they crack open) and one mesh skinned to three bones on the
+# right (it bends smoothly through each joint): the done-when's golden
+[[case]]
+name = "rig-2d-bend"
+scene = "packages/rig-2d/goldens/scenes/bend.scene.toml"
+args = ["--no-grid"]
+
+# The example fox a third of the way into its walk: a cutout rig's clip
+# played on animation's clock, the pose written onto its bones (the sprite
+# parts turned with them), and its mesh-deform tail
+[[case]]
+name = "rig-2d-fox"
+scene = "packages/rig-2d/examples/fox/fox.scene.toml"
+args = ["--no-grid", "--anim-time", "0.3"]

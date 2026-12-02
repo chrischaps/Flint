@@ -76,7 +76,7 @@ packages = [
     "ai", "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom",
     "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
     "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
-    "rhythm", "rig", "sprite", "terrain", "vehicle", "watercolor",
+    "rhythm", "rig", "rig-2d", "sprite", "terrain", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -108,6 +108,7 @@ rhythm = [
     "flint-rhythm-game?/cli",
 ]
 rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
+rig-2d = ["animation", "rig", "sprite", "flint-player/rig-2d"]
 sprite = ["flint-player/sprite"]
 terrain = ["flint-player/terrain", "dep:flint-terrain", "flint-terrain?/cli"]
 vehicle = ["physics", "flint-player/vehicle"]

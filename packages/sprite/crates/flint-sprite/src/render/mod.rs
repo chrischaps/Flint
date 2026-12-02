@@ -289,7 +289,8 @@ impl RenderFeature for SpriteFeature {
         let world_pos = [matrix[3][0], matrix[3][1], matrix[3][2]];
         let sprite = world.view(id, flint_core::components::SPRITE);
         if sprite.exists() {
-            extract::sprite_entity(cx, world, id, &sprite, world_pos, &mut self.collected);
+            let turn = extract::Turn::of(&matrix);
+            extract::sprite_entity(cx, world, id, &sprite, world_pos, turn, &mut self.collected);
             return true;
         }
         // Text with no sprite under it

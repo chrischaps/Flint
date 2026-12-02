@@ -1,0 +1,4 @@
+### 2D skeletal animation: `cutout` rigs, `.cutout.toml` clips and `sprite_mesh` (#1625)
+**Package.** rig-2d
+**What changed.** A new feature package, `rig-2d` (requires `rig` and `sprite`). A `cutout` root over `bone` entities is a 2D rig: its `clips` file (`.cutout.toml`, per-bone `rotate` in degrees, `translate` and `scale` from the setup pose, plus `events`) plays through the root's `animator` like any clip, so `blend_to`, layers with weights and masks, `set_anim_speed` and `on_animation_event` all work. The pose is written onto the bones, so sprite parts hung from them move with them. A `sprite_mesh` is a sprite cut into a grid and skinned to `bones` along its width (`joints`, `blend`): it bends smoothly at a joint where cut-out parts would crack. The example is `packages/rig-2d/examples/fox`.
+**What to do.** Nothing, unless you want it: list `rig-2d = "*"` under `[packages]`. A 2D game that writes `rig = false` links none of it.

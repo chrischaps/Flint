@@ -1,0 +1,52 @@
+# 2D skeletal animation (#1625, ADR 0139 section 13): cutout rigs and
+# mesh-deform rigs on the rig package's skeleton, the 2D cases of the one
+# animation model.
+#
+# A cutout character is a root with a `cutout` and a tree of `bone`
+# entities under it (the rig package's skeleton of entities), its sprite
+# parts hanging from the bones. Its clips are a `.cutout.toml` file of bone
+# tracks (rotate in degrees, translate, scale, all from the setup pose) and
+# events; they play as a clip kind on animation's clock, so they follow the
+# `animator` rules every clip follows: crossfades, layers with masks and
+# weights, `on_animation_event` for a footstep. The pose is written onto the
+# bones, so two-bone IK and scripts see it.
+#
+# A `sprite_mesh` is a sprite cut into a grid whose vertices are weighted to
+# bones (two at a joint, blended across it), drawn skinned through the
+# sprite package's 2D-draw point in the 2D band: it bends smoothly where a
+# cutout would crack.
+#
+# A feature package: off unless a game lists `rig-2d = "*"`. It requires
+# rig (and so animation) and sprite. A 2D game that lists none of them
+# links none of it.
+#
+# Its crate is in this folder: crates/flint-rig-2d, whose `player` feature
+# puts the cutout kind on animation's `ClipKinds` point and the deform draw
+# on the sprite package's 2D-draw point (a scene binder, which also loads
+# the meshes' textures).
+
+[package]
+name = "rig-2d"
+version = "0.1.0"
+tier = "feature"
+summary = "Cutout and mesh-deform 2D rigs: bone clips with events and blending, and skinned sprites"
+engine = "^0.1"
+
+[requires]
+animation = "*"
+rig = "*"
+sprite = "*"
+
+[build]
+features = ["rig-2d"]
+
+[rust]
+player = "flint-rig-2d"
+
+[provides]
+crates = ["flint-rig-2d"]
+components = ["cutout", "sprite_mesh"]
+
+# What a player built without it still knows (ADR 0137 decision 8).
+[without]
+does = "stand in their setup pose, and their meshes draw nothing"

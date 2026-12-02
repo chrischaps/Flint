@@ -250,6 +250,8 @@ flint-flipbook = { path = "packages/flipbook/crates/flint-flipbook", default-fea
 # The rig package (ADR 0139, #1621): skeletons, node clips, blending and IK
 # as clip kinds; `player` registers them, `cli` is the model previewer
 flint-rig = { path = "packages/rig/crates/flint-rig", default-features = false }
+# The rig-2d package (#1625): cutout rigs and skinned 2D sprites
+flint-rig-2d = { path = "packages/rig-2d/crates/flint-rig-2d", default-features = false }
 flint-script = { path = "crates/flint-script" }
 flint-asset-gen = { path = "packages/ai/crates/flint-asset-gen" }
 flint-particles = { path = "packages/particles/crates/flint-particles" }
