@@ -217,7 +217,7 @@ impl TerrainEditApp {
         self.camera.aspect = context.aspect();
         self.frame_terrain();
         // Its own terrain feature (#1740): the terrain is no longer the
-        // renderer's own, and this window is lent no package's features
+        // renderer's own. The host adds the run's others (#1785)
         self.scene_renderer = Some(context.scene_renderer(RendererConfig {
             show_grid: !self.args.no_grid,
             features: vec![Box::new(TerrainFeature::new())],

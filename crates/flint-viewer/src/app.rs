@@ -660,13 +660,13 @@ pub(crate) fn base_styles() -> flint_render::stylize::StyleRegistry {
     styles.base(None)
 }
 
-/// The viewer's renderer: the grid as the window asks, and the render
-/// features the run's packages registered (ADR 0141, #1736), which `points`
-/// carry from the player's registry. The viewer names none of them.
-pub(crate) fn renderer_config(points: &flint_package::cli::Points, grid: bool) -> RendererConfig {
+/// The viewer's renderer: the grid as the window asks. The render features
+/// the run's packages registered (ADR 0141, #1736) are the editors' host's
+/// to add (`Gpu::scene_renderer`, #1785), as for every editor: the viewer
+/// names none of them.
+pub(crate) fn renderer_config(grid: bool) -> RendererConfig {
     RendererConfig {
         show_grid: grid,
-        features: flint_package::render::RenderFeatures::from_points(points, "edit"),
         ..Default::default()
     }
 }
@@ -990,7 +990,7 @@ impl ViewerApp {
         self.camera.update_orbit();
 
         let mut scene_renderer =
-            render_context.scene_renderer(renderer_config(run_points(), self.window_opts.grid));
+            render_context.scene_renderer(renderer_config(self.window_opts.grid));
 
         // Load models and update meshes from world
         {

@@ -1084,6 +1084,7 @@ impl Editor for GenPreviewApp {
 
     fn init(&mut self, cx: InitCx) -> Result<()> {
         self.camera.aspect = cx.gpu.aspect();
+        // The run's render features are the host's to add (#1785)
         self.scene_renderer = Some(cx.gpu.scene_renderer(RendererConfig {
             show_grid: !self.args.no_grid,
             ..Default::default()
