@@ -632,8 +632,9 @@ impl GameCore {
     fn run_scripts(&mut self, config: &StateConfig, events: &[GameEvent], lent: Lent<'_>) {
         flint_core::scope!("run_scripts");
         self.publish_style_reader(lent.renderer.as_deref());
-        // Who `on_interact` and `find_nearest_interactable` measure from
-        self.script.set_player(self.player_view().player);
+        // Who `on_interact` and `find_nearest_interactable` measure from,
+        // with what last frame's late callbacks (`on_draw_ui`) said of it
+        self.settle_player();
         let camera = &*lent.camera;
         self.script
             .set_camera(camera.position_array(), camera.forward_vector());
@@ -649,6 +650,8 @@ impl GameCore {
             self.script
                 .update(&mut self.world, self.clock.delta_time)
                 .unwrap_or_else(|e| tracing::warn!("Script error: {:?}", e));
+            // A player said this frame, before `Stage::View` reads the view
+            self.settle_player();
         }
     }
 
@@ -725,14 +728,33 @@ impl GameCore {
     /// and the controls line read it at the end of the entry), and a scene
     /// with none has no player.
     pub(crate) fn enter_player_view(&mut self) {
-        self.resources.insert(PlayerView::default());
+        self.forget_player_view();
+    }
+
+    /// The view forgotten with its scene, at a teardown, and what its
+    /// scripts last said of it (an `on_scene_exit`'s `set_player`).
+    pub(crate) fn forget_player_view(&mut self) {
+        *self.player_view_mut() = PlayerView::default();
+        let _ = self.script.take_player_request();
         self.script.set_player(None);
     }
 
-    /// The view forgotten with its scene, at a teardown.
-    pub(crate) fn forget_player_view(&mut self) {
-        *self.player_view_mut() = PlayerView::default();
-        self.script.set_player(None);
+    /// What scripts said of the player (`set_player`, `set_mouse_look`;
+    /// #1667) into the view, over what a controller's builder said, and the
+    /// scripts told who it is now. At the scene's entry after `on_init`,
+    /// before the cursor and the controls line read the view, and around
+    /// each frame's script update.
+    pub(crate) fn settle_player(&mut self) {
+        let asked = self.script.take_player_request();
+        let view = self.player_view_mut();
+        if let Some(player) = asked.player {
+            view.player = player;
+        }
+        if let Some(on) = asked.mouse_look {
+            view.mouse_look = on;
+        }
+        let player = view.player;
+        self.script.set_player(player);
     }
 
     /// Move the style tweens (#370) on by this frame's game time, while

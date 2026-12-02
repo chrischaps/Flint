@@ -98,7 +98,7 @@ FlintKart drives every kart on the package (#1630): the drift, hop, boost, items
 
 ## The Chase Camera: `chase_camera`
 
-A `chase_camera` on a vehicle makes it the one the game is played as, and the camera follows it from behind and above, looking a little ahead, with no camera script (#1631). The package places the kernel's eye at the frame's `View` stage, so the camera, the listener and the scripts' player (`on_interact`, `find_nearest_interactable`) follow it, and the controls line lists the vehicle's actions. With several, the first by name is chased.
+A `chase_camera` on a vehicle makes it the one the game is played as, and the camera follows it from behind and above, looking a little ahead, with no camera script (#1631). The package places the kernel's eye at the frame's `View` stage, so the camera, the listener and the scripts' player (`on_interact`, `find_nearest_interactable`) follow it, and the controls line lists the vehicle's actions. With several, the first by name is chased. A script that plays as someone else for a while (the driver on foot) says so with `set_player(id)`, and that stands until a script says another: the chase camera names its vehicle only when it starts to chase it (#1667).
 
 ```toml
 [entities.kart]
