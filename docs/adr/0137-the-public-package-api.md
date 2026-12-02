@@ -536,6 +536,15 @@ control row (`scripts/perf-compare.py`), as #1549's risk table asks.
   an option, or a line that isn't `crate/feature` of the package's own
   crates, is refused naming the file. `flint build --dry-run` lists each
   crate's features (text under `launcher`, JSON `launcher.crates`).
+- **Between builds the launcher is parked** (#1608): left in `launch/`, it
+  joined the lock of every cargo command in the engine, which in a dev
+  checkout a game's `--engine path` names is `git status` noise, and
+  `flint-arch-analyzer --check-book` counted it. `flint build` moves it to
+  `<engine target>/flint-launch/<id>/` after the build and back before the
+  next, by rename, so its files keep their times and cargo finds it
+  `Fresh`: the engine is left as the build found it. `flint package list`
+  and `used` read the game's packages too, and `flint export web` refuses a
+  game package with a player part, which no web player holds.
 
 ## As built: the CLI launcher (#1553)
 

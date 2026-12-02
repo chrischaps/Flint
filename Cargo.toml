@@ -21,7 +21,8 @@ members = [
     "crates/flint-cli",
     "packages/*/crates/*",
     # A game's launcher, which `flint build` writes for a game package with
-    # Rust (#1562, ADR 0137 decision 6): gitignored, and in no default build
+    # Rust (#1562, ADR 0137 decision 6): gitignored, in no default build, and
+    # here only while that build runs (#1608: parked in target/ after)
     "launch/*",
     "crates/flint-android",
     "tools/arch-analyzer",

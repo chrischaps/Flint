@@ -208,6 +208,9 @@ struct Plan {
     /// Where that launcher goes: a build with none takes away one an
     /// earlier build left there.
     launch_dir: PathBuf,
+    /// Where it waits between builds (#1608): in the engine's target
+    /// folder, outside the workspace, so the engine is left as it was found.
+    parked: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -497,7 +500,8 @@ fn plan(
         tail(&mut run);
         run
     };
-    let engine_out = out_dir(&target_dir(&engine), args);
+    let engine_target = target_dir(&engine);
+    let engine_out = out_dir(&engine_target, args);
     let bins_in = |dir: &Path, names: &[&str]| -> Vec<Bin> {
         names
             .iter()
@@ -624,6 +628,7 @@ fn plan(
     Ok(Plan {
         project: project.root.clone(),
         launch_dir: launch::dir_for(project, &engine),
+        parked: launch::parked_in(&engine_target, project),
         engine,
         engine_from,
         manifest: in_use.map(|u| u.manifest),
@@ -1219,8 +1224,12 @@ impl Plan {
 fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let Some(launch) = &plan.launch else {
         launch::remove_stale(&plan.launch_dir)?;
+        launch::remove_stale(&plan.parked)?;
         return build_runs(plan);
     };
+    // Back from the last build, with its files' times, so cargo finds the
+    // launcher as it compiled it and relinks nothing when nothing changed
+    launch::unpark(&plan.parked, &launch.dir)?;
     launch::write(launch)?;
     // The launcher joins the engine's lock while cargo runs; the lock goes
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
@@ -1233,7 +1242,13 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
                 .with_context(|| format!("putting {} back", project::shown(&lock)))?;
         }
     }
-    built
+    // And out of the workspace again (#1608): a member left there would join
+    // the lock of every cargo command in the engine, and a dev checkout's
+    // `git status` and arch-analyzer would see it
+    let parked = launch::park(&launch.dir, &plan.parked);
+    let built = built?;
+    parked?;
+    Ok(built)
 }
 
 fn build_runs(plan: &Plan) -> Result<Vec<PathBuf>> {
