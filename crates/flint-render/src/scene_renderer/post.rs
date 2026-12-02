@@ -291,12 +291,19 @@ impl SceneRenderer {
     ///   leaves it as set.
     /// - `lod_scale`, `draw_distance_scale`: the distance levers, as
     ///   [`set_lod_settings`](Self::set_lod_settings) sets them (#1149).
+    /// - `features`: each render feature's quality keys (ADR 0141 section
+    ///   10, #1783), handed to its knob clamped to the knob's range when it
+    ///   differs from the value last applied. A key `quality` leaves out is
+    ///   kept as it is; the settings returned hold every key at its value.
     pub fn set_quality(
         &mut self,
         device: &wgpu::Device,
         quality: &crate::quality::QualitySettings,
     ) -> crate::quality::QualitySettings {
-        let q = quality.clamped();
+        let mut q = quality.clamped();
+        let held = std::mem::take(&mut self.quality.features);
+        self.apply_feature_quality(&held, &q.features);
+        q.features = self.feature_quality();
         self.set_render_scale(device, q.render_scale);
         self.set_msaa(device, q.msaa);
         if q.shadow_resolution != self.shadow_resolution() {
@@ -307,7 +314,7 @@ impl SceneRenderer {
             sp.set_cascades(q.shadow_cascades as usize);
             sp.set_distance(q.shadow_distance);
         }
-        self.quality = q;
+        self.quality = q.clone();
         self.postprocess_config = crate::quality::mask_post_process(&self.authored_postprocess, &q);
         self.post_config_generation = next_post_config_generation();
         q

@@ -61,6 +61,8 @@ static KNOBS: [Knob; 1] = [Knob {
     label: "Shown",
     kind: KnobKind::Bool,
     range: (0.0, 1.0),
+    // `--quality swatch.shown=off` (#1783): a host's quality key test
+    quality: true,
     help: "",
 }];
 

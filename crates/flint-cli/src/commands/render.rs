@@ -887,6 +887,8 @@ fn set_up_capture(
             // started (#1149)
             lod_scale: lod.lod_scale,
             draw_distance_scale: lod.draw_distance_scale,
+            // The render features' `<package>.<key>`s (#1783), as built
+            features: renderer.quality().features.clone(),
             ..Default::default()
         };
         if let Some(e) = q.apply_str(quality).first() {
