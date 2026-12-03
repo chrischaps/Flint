@@ -2040,7 +2040,8 @@ gzip -9:
 | after #754, without `music`, `rhythm`, `procgen` and `living` | | 11.23 MB | 4.28 MB |
 | after #754, `--no-default-features` | | 10.92 MB | 4.14 MB |
 | main before #1526 (`63ffb6ec`), default features | | 19.19 MB | 7.30 MB |
-| #1526: egui-wgpu without its WebGL2 backend (**what ships**) | | 17.16 MB | **6.56 MB** |
+| #1526: egui-wgpu without its WebGL2 backend | | 17.16 MB | 6.56 MB |
+| built for speed ([Speed over size](#speed-over-size)), `wasm-opt -O3` (**what ships**) | | 24.68 MB | **8.46 MB** |
 
 ### Packages (#1336)
 
@@ -2254,6 +2255,9 @@ for watching, not for a looping hero.
 
 ### The trims (#123)
 
+The `opt-level = "z"` here is history: the build is for speed now
+([Speed over size](#speed-over-size)). The other trims still ship.
+
 Each row adds one lever to the row above it. `flint-web` as
 play.yml builds it (trunk 0.21.14, its `wasm-opt -Oz`), gzip -9 of the
 `.wasm`:
@@ -2345,6 +2349,9 @@ feature flags, gzip -9 of the page's `.wasm`, 2026-11-12:
 
 ### Built for speed (#137)
 
+The list of hot crates is history too: [every crate](#speed-over-size) is at
+`opt-level = 3`. SIMD still ships.
+
 #123 built the whole wasm for size. On a phone, that slows exactly the loops
 a CPU-bound frame spends its time in. Two levers buy some of the speed back:
 
@@ -2401,3 +2408,37 @@ tab was open during a run.
 - **Widening the list costs too much.** Adding the player and ECS crates goes
   past 4 MB. `wasm-opt -O3` instead of `-Oz` changed neither the size nor the
   speed: 16.26 ms CPU over two runs against 15.94, so the page keeps `-Oz`.
+
+### Speed over size
+
+Since 2026-12-03 `web-release` is `opt-level = 3` and the page's `wasm-opt`
+is `-O3`. The size-first profile (#123) kept every crate not on #137's list at
+`z`, physics among them, to hold a 4 MB gzip line the build had already passed
+(6.6 MB). Chris chose speed as the default: games are CPU-bound, and players
+are used to loading bars.
+
+Flint Kart, Oval Plus, six karts on the vehicle package, at `025f8843`: headless
+Chrome 158, Intel xe-lpg, 1280x720 window, `?perf=1` averaged over 10 s windows
+at 20, 31 and 42 s, three runs a build, interleaved. Each range is the
+averages of those three windows. Gzip is the default level in this table and
+-9 above.
+
+| Build | Physics a step | Mean frame | `.wasm` | gzip |
+|---|---|---|---|---|
+| `z`, #137's crates at 3 (before) | 10.7-12.2 ms | 52-69 ms | 17.33 MB | 6.64 MB |
+| + rapier3d, parry3d, nalgebra, simba, flint-physics, flint-vehicle at 3 | 1.7-1.8 ms | 16 ms | 18.21 MB | 6.91 MB |
+| **everything at 3, `wasm-opt -O3`** (what ships) | 1.6-2.0 ms | 15-16 ms | 24.68 MB | 8.49 MB |
+
+- **The frames compound it.** Physics steps 60 times a second of play, so a
+  frame that takes 60 ms runs about four steps, which makes it slower again.
+  The old build's Auto quality fell to Low in the logs read and stayed there.
+- **Only physics moved.** The other nine games of play.chaps.dev ran the two
+  builds on one host, one run each, with no script errors or failed requests,
+  and no game faster or slower throughout. Single windows differed by up to
+  about 8% either way, with nothing to say that isn't noise. So everything at
+  3 buys Flint Kart nothing that the six physics crates didn't; it is here
+  as the default, so the next hot crate isn't found by a player.
+- **What it costs is 1.8 MB gzipped**, on every first visit. Start-up wasn't
+  measured, nor a phone, where compiling a larger wasm takes longer.
+- **A crate that isn't hot can go back** to `z` with
+  `[profile.web-release.package.<crate>] opt-level = "z"`.
