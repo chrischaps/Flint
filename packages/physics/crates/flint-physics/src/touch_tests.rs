@@ -272,6 +272,42 @@ fn a_ball_on_a_host_trimesh_reads_its_entity() {
     assert!(theirs[0].contact.normal[1] > 0.99);
 }
 
+/// A solid's surface (a swept road) is met from outside: a ball rests on it
+/// and reads it, and one under it goes through (#1674). A mesh of nothing
+/// but triangles with two corners at one point is no collider, not a panic.
+#[test]
+fn a_host_solid_is_met_from_outside_alone() {
+    let corners = || {
+        vec![
+            [-5.0, 0.0, -5.0],
+            [-5.0, 0.0, 5.0],
+            [5.0, 0.0, 5.0],
+            [5.0, 0.0, -5.0],
+        ]
+    };
+    for (faces, rests) in [
+        ([[0, 1, 2], [0, 2, 3]], true),
+        ([[0, 2, 1], [0, 3, 2]], false),
+    ] {
+        let mut world = FlintWorld::new();
+        let mut sys = PhysicsSystem::new();
+        let road = world.spawn("road").unwrap();
+        let ball = ball(&mut world, 0.0, 0.0, 0.0);
+        sys.initialize(&mut world).unwrap();
+        sys.register_static_solid(road, corners(), faces.to_vec(), 0.5, 0.0);
+        for _ in 0..60 {
+            step_reading(&mut sys, &mut world, ball);
+        }
+        let on: Vec<EntityId> = sys.contacts_of(ball).iter().map(|c| c.other).collect();
+        assert_eq!(on == vec![road], rests, "faces {faces:?}: {on:?}");
+    }
+    let mut world = FlintWorld::new();
+    let mut sys = PhysicsSystem::new();
+    let nothing = world.spawn("nothing").unwrap();
+    sys.register_static_solid(nothing, corners(), vec![[0, 1, 1], [2, 2, 2]], 0.5, 0.0);
+    assert!(sys.body_of(nothing).is_none());
+}
+
 #[test]
 fn nothing_touches_an_entity_physics_never_made() {
     let mut world = FlintWorld::new();

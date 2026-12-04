@@ -1965,6 +1965,8 @@ mod tests {
     // A standard package (#1741): in unless a list says `ocean = false`
     const OCEAN: &str = "engine/packages/ocean/schemas";
     const RIG: &str = "engine/packages/rig/schemas";
+    // A feature package (#1625): in when a list says `rig-2d = "*"`
+    const RIG_2D: &str = "engine/packages/rig-2d/schemas";
     // A standard package (#1665): in unless a list says `sprite = false`
     const SPRITE: &str = "engine/packages/sprite/schemas";
     const LIVING: &str = "engine/packages/living/schemas";
@@ -2157,7 +2159,7 @@ mod tests {
     /// and lists every package's schemas as before.
     #[test]
     fn with_no_packages_table_a_bundle_packs_every_package() {
-        let all = "living = \"*\"\nmusic = \"*\"\nrhythm = \"*\"\nai = \"*\"\nvehicle = \"*\"\n";
+        let all = "living = \"*\"\nmusic = \"*\"\nrhythm = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\n";
         let no_table = package_game("no_table", None, OAKS);
         let every = package_game("every", Some(all), OAKS);
         let none = gather_game(&args(&no_table)).unwrap();
@@ -2182,6 +2184,7 @@ mod tests {
                 PENCIL,
                 PHYSICS,
                 RIG,
+                RIG_2D,
                 SPRITE,
                 TERRAIN,
                 VEHICLE,

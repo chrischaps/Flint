@@ -74,6 +74,8 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     quiet("play_sound"),
     quiet("play_sound_at"),
     quiet("stop_sound"),
+    quiet("stop_sounds"),
+    quiet("stop_sound_group"),
     quiet("set_sound_volume"),
     quiet("set_sound_pitch"),
     quiet("set_bus_volume"),

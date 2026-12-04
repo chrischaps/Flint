@@ -109,6 +109,7 @@ impl<'a> ExtensionAudio<'a> {
                     looping: false,
                     bus: options.bus,
                     send: options.send,
+                    max_same: None,
                 };
                 engine.place(name, at, falloff, play, None)
             }

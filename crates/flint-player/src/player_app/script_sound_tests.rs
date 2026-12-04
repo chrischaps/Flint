@@ -41,7 +41,7 @@ source = "speaker.rhai"
 "#;
 
 /// What the engine wrote to the mixer since the last call, as commands.
-fn sent(link: &Link) -> Vec<Command> {
+pub(super) fn sent(link: &Link) -> Vec<Command> {
     let out = link.take();
     let mut reader = Reader::new(&out.batch);
     let commands: Vec<Command> = reader.by_ref().collect();
@@ -53,9 +53,19 @@ fn sent(link: &Link) -> Vec<Command> {
 /// the sound card, each of `sounds` a tone that many seconds long; `run`
 /// gets it once the scene has started, with what the start sent taken.
 fn with_sounds(script: &str, sounds: &[(&str, f32)], run: impl FnOnce(&mut PlayerApp, &Link)) {
+    in_scene(SCENE, script, sounds, run)
+}
+
+/// [`with_sounds`] on a scene of its own, whose script is `speaker.rhai`.
+pub(super) fn in_scene(
+    scene: &str,
+    script: &str,
+    sounds: &[(&str, f32)],
+    run: impl FnOnce(&mut PlayerApp, &Link),
+) {
     let mut files = MemorySource::new();
     files.insert("game/flint.toml", "");
-    files.insert("game/scenes/sounds.scene.toml", SCENE);
+    files.insert("game/scenes/sounds.scene.toml", scene);
     files.insert("game/scripts/speaker.rhai", script);
     vfs::scoped(Arc::new(files), || {
         let path = "game/scenes/sounds.scene.toml";
@@ -222,6 +232,100 @@ fn a_script_hears_its_sound_play_until_it_ends_or_is_stopped() {
             [false; 5],
             "the ding has played out, and nothing else came back"
         );
+    });
+}
+
+/// #2080, as Soundings shipped it: a station's director keeps its loops in
+/// a list and one in a variable of its own, and leaving the station stops
+/// the list and drops the variable. The loop it let go of is still listed,
+/// so the next frame's `stop_sound_group` finds it; `stop_sounds` by bus
+/// stops the one left. Each frame logs what `playing_sounds` lists.
+const STATION: &str = r#"
+let frame = 0;
+let station = [];
+let wind = 0;
+fn on_update() {
+    if frame == 0 {
+        station.push(play_sound("rain", #{ looping: true, group: "dock" }));
+        wind = play_sound("wind", #{ looping: true, group: "dock" });
+        play_sound("hum", #{ looping: true, bus: "music" });
+        play_sound_at("chime", 1.0, 0.0, 0.0, #{ group: "dock" });
+    }
+    if frame == 2 {
+        for h in station { stop_sound(h); }
+        station = [];
+        wind = ();
+    }
+    if frame == 4 { stop_sound_group("dock", 0.25); }
+    if frame == 6 { stop_sounds(#{ bus: "music" }); }
+    test_log(`f${frame}`, playing_sounds().map(|s| `${s.name} ${s.bus} ${s.looping}`));
+    frame += 1;
+}
+"#;
+
+#[test]
+fn a_loop_whose_handle_is_lost_is_listed_and_stopped_by_its_group() {
+    let sounds = [("rain", 1.0), ("wind", 1.0), ("hum", 1.0), ("chime", 1.0)];
+    with_sounds(STATION, &sounds, |app, link| {
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            app.tick();
+            frames.push(sent(link));
+        }
+        let logged = app.core.script.test_record().logged;
+        let listed = |n: usize| -> Vec<String> {
+            logged[&format!("f{n}")]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|v| v.as_str().expect("a string").to_string())
+                .collect()
+        };
+        assert!(listed(0).is_empty(), "the frame they're asked for");
+        assert_eq!(
+            listed(1),
+            [
+                "rain sfx true",
+                "wind sfx true",
+                "hum music true",
+                "chime sfx false"
+            ]
+        );
+        assert_eq!(
+            listed(3),
+            ["wind sfx true", "hum music true", "chime sfx false"],
+            "the list stopped; the wind nothing holds plays on, and is listed"
+        );
+        assert_eq!(listed(5), ["hum music true"], "the group stopped");
+        assert!(listed(7).is_empty(), "and the bus");
+
+        let plays: Vec<u32> = frames
+            .iter()
+            .flatten()
+            .filter_map(|c| match c {
+                Command::Play { voice, .. } => Some(*voice),
+                _ => None,
+            })
+            .collect();
+        let [rain, wind, hum, chime] = plays[..] else {
+            panic!("four plays: {plays:?}");
+        };
+        let stops = |frame: usize| -> Vec<(u32, f32)> {
+            frames[frame]
+                .iter()
+                .filter_map(|c| match c {
+                    Command::VoiceStop { voice, tween } => Some((*voice, *tween)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(stops(2).iter().map(|s| s.0).collect::<Vec<_>>(), [rain]);
+        let mut group = stops(4);
+        group.sort_by_key(|s| s.0);
+        let mut want = vec![(wind, 0.25), (chime, 0.25)];
+        want.sort_by_key(|s| s.0);
+        assert_eq!(group, want, "the group, over its fade");
+        assert_eq!(stops(6).iter().map(|s| s.0).collect::<Vec<_>>(), [hum]);
     });
 }
 

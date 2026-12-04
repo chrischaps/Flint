@@ -55,17 +55,18 @@ impl AudioEngine {
     /// nothing, and for a name that is no bus, which is warned about once
     /// (the sound plays, unsent).
     pub fn send_to(&mut self, name: &str, volume: f64) -> Option<SendTo> {
-        let bus = self.named_bus("a sound's send", name).ok()?;
+        let bus = self.named_bus(name, "a sound's send").ok()?;
         (volume > 0.0).then_some(SendTo { bus, volume })
     }
 
-    /// The volumes a sound on `from` goes through that its send to `to`
-    /// doesn't: its own bus's and those above, down to the first they share.
-    fn send_gain(&self, from: Bus, to: Bus) -> f64 {
+    /// The levels a sound on `from` goes through at `now` that its send to
+    /// `to` doesn't: its own bus's and those above, down to the first they
+    /// share, each along its fade and duck as the mixer has it (#2074).
+    fn send_gain(&self, from: Bus, to: Bus, now: Instant) -> f64 {
         self.buses
             .with_parents(from)
             .filter(|up| self.buses.with_parents(to).all(|shared| shared != *up))
-            .map(|up| self.mixed_volume(up) * self.duck_gain(up))
+            .map(|up| self.bus_amplitude(up, now))
             .product()
     }
 
@@ -88,7 +89,7 @@ impl AudioEngine {
         from: Bus,
         to: SendTo,
     ) -> Option<Sent> {
-        let level = volume * to.volume * self.send_gain(from, to.bus);
+        let level = volume * to.volume * self.send_gain(from, to.bus, Instant::now());
         match self.start_panned(name, level, 0.0, pitch, looping, to.bus) {
             Ok(handle) => Some(Sent { to, handle, level }),
             Err(e) => {
@@ -109,7 +110,7 @@ impl AudioEngine {
         for k in keyed.iter_mut().filter(|k| k.is_sounding(now)) {
             let volume = k.volume_now(now);
             if let Some(send) = &mut k.send {
-                let level = volume * send.to.volume * self.send_gain(k.bus, send.to.bus);
+                let level = volume * send.to.volume * self.send_gain(k.bus, send.to.bus, now);
                 send.steer(level, master);
             }
         }
@@ -119,7 +120,7 @@ impl AudioEngine {
             let volume = o.volume_now(now);
             let off = self.send_falloff(o.position, &o.falloff);
             if let Some(send) = &mut o.send {
-                let level = volume * off * send.to.volume * self.send_gain(o.bus, send.to.bus);
+                let level = volume * off * send.to.volume * self.send_gain(o.bus, send.to.bus, now);
                 send.steer(level, master);
             }
         }

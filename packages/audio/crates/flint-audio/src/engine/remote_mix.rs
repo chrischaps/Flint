@@ -160,6 +160,15 @@ impl MixerBackend for Remote {
         });
     }
 
+    // The main track is the bus a parent names as `BUS_MAIN` (#2071).
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.link.send(Command::BusVolume {
+            bus: protocol::BUS_MAIN,
+            db: db.0,
+            tween: tween_secs as f32,
+        });
+    }
+
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64) {
         self.link.send(Command::FilterCutoff {
             hz,

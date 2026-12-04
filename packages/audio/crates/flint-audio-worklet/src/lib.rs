@@ -121,7 +121,7 @@ const SWEEP_EVERY: u32 = 32;
 pub struct Mixer {
     manager: AudioManager<Capture>,
     renderer: Renderer,
-    filter: FilterHandle,
+    filter: BusFilterHandle,
     /// By number: [`protocol::BUS_SFX`], [`protocol::BUS_MUSIC`], then each
     /// [`Command::BusNew`] in turn (#730), each with its effects.
     buses: Vec<BusTrack>,
@@ -152,11 +152,11 @@ impl Mixer {
             backend_settings: (sample_rate, slot.clone()),
             ..Default::default()
         };
-        let filter = settings.main_track_builder.add_effect(
-            FilterBuilder::new()
-                .mode(FilterMode::LowPass)
-                .cutoff(20_000.0),
-        );
+        // The master low-pass is a bus filter too (#2074): it glides in
+        // pitch, and open it isn't run.
+        let filter = settings.main_track_builder.add_effect(BusFilterBuilder {
+            cutoff: bus_filter::OPEN,
+        });
         let mut manager = AudioManager::new(settings).ok()?;
         let mut builtin =
             || BusTrack::new(0.0, LOWPASS_OPEN, |track| manager.add_sub_track(track).ok());
@@ -288,6 +288,14 @@ impl Mixer {
         match command {
             Command::FilterCutoff { hz, tween: t } => {
                 self.filter.set_cutoff(hz as f64, tween(t));
+            }
+            // The main track, over every bus and stem bus (#2071)
+            Command::BusVolume {
+                bus: protocol::BUS_MAIN,
+                db,
+                tween: t,
+            } => {
+                self.manager.main_track().set_volume(Decibels(db), tween(t));
             }
             Command::BusVolume { bus, db, tween: t } => {
                 self.bus(bus)?.set_volume(Decibels(db), tween(t));

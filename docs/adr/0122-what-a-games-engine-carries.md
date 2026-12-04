@@ -340,3 +340,23 @@ to argue is the book's, at #1915: pack each image as it moves (#1842's rule:
 an image only a package's pages show lives in that package's `docs/images/`,
 packed), measure, and then decide the book area and the tree against those
 numbers rather than a tenth of today's.
+
+### The engine area raised to 31 MB (#2080, 2026-12-04)
+
+The engine area is all source, and it reached its budget with the script
+sound account (#2080): 28.015 MB of 28, by `size-check.py --report` on main
+5320d839 plus that change (50.6 KB of code and tests; main alone was some
+45 KB under), so every pull request after it would have crossed too.
+Nothing in the area is waste the way #1918's goldens were: its largest
+files are the November changelog (0.61 MB), `flint-render/tests/stylize.rs`,
+`Cargo.lock` and the scoped CLAUDE.md files. One file worth asking about is
+`tools/play-site/sunprint/web/poster.jpg` (125 KB), if play.chaps.dev (its
+own repository since #1813) no longer reads it from here.
+
+| | Measured (5320d839 + #2080) | Budget before | Budget after |
+|---|---|---|---|
+| the engine proper | 28.01 MB | 28 MB | **31 MB** |
+| the whole tree | 96.9 MB | 107 MB | 107 MB |
+
+Chris decided to raise it (2026-12-04), by the rule: the measurement plus
+about a tenth, as at #1842. The tree's budget stays the tripwire for bulk.

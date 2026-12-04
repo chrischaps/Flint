@@ -19,7 +19,7 @@
 
 use flint_core::EntityId;
 use flint_package::sound::{UserVolume, UserVolumes};
-use flint_script::api::builder::kind::{Any, Bool, Entity, Int, Num, Str};
+use flint_script::api::builder::kind::{Any, Array, Bool, Entity, Int, Map, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::{ScriptCallContext, ScriptCommand};
 use flint_script::{ModuleCommand, ScriptModule};
@@ -31,18 +31,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_SOUND_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 /// What `play_sound`'s opts map takes, and `play_sound_at`'s.
-const PLAY_KEYS: &[&str] = &["volume", "pitch", "looping", "bus", "send", "send_volume"];
+const PLAY_KEYS: &[&str] = &[
+    "volume",
+    "pitch",
+    "looping",
+    "bus",
+    "group",
+    "send",
+    "send_volume",
+];
 const PLACE_KEYS: &[&str] = &[
     "volume",
     "pitch",
     "looping",
     "bus",
+    "group",
     "send",
     "send_volume",
     "min_distance",
     "max_distance",
     "rolloff",
+    "max_same",
 ];
+
+/// What `playing_sounds`' filter map takes (#2080).
+const FILTER_KEYS: &[&str] = &["bus", "name", "group", "looping", "placed"];
+/// What `stop_sounds`' map takes: the filter's keys and a fade.
+const STOP_KEYS: &[&str] = &["bus", "name", "group", "looping", "placed", "fade"];
 
 const HANDLE_NOTE: &str =
     "its handle, for stop_sound, set_sound_volume, set_sound_pitch and is_sound_playing";
@@ -63,6 +78,9 @@ pub struct SoundPlay {
     /// The mixer bus by name: `sfx` (the default), `music` or one the game
     /// declares in `flint.toml` (#730).
     pub bus: String,
+    /// The group it is started in, which `stop_sound_group` stops whole
+    /// (#2080): a station's, a room's, a menu's.
+    pub group: Option<String>,
     /// A second bus it is sent to (#2077), a reverb's or an echo's; none
     /// for empty.
     pub send: String,
@@ -77,9 +95,147 @@ impl Default for SoundPlay {
             pitch: 1.0,
             looping: false,
             bus: "sfx".into(),
+            group: None,
             send: String::new(),
             send_volume: 1.0,
         }
+    }
+}
+
+/// A sound a script started that is still playing, as `playing_sounds`
+/// lists it (#2080): the audio subsystem's account, handed to the scripts
+/// once a frame in [`SoundClock::sounds`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayingSound {
+    pub handle: u64,
+    /// As the script named it.
+    pub name: String,
+    /// The bus it plays on: the one it asked for, or `sfx` for a name that
+    /// is no bus.
+    pub bus: String,
+    pub group: Option<String>,
+    pub looping: bool,
+    /// Started by `play_sound_at`.
+    pub placed: bool,
+    /// Game seconds since it started, as the frame began.
+    pub seconds: f64,
+    /// The entity whose script started it.
+    pub owner: EntityId,
+}
+
+impl PlayingSound {
+    /// As a script reads it.
+    pub fn to_map(&self) -> rhai::Map {
+        let mut m = rhai::Map::new();
+        m.insert("handle".into(), (self.handle as i64).into());
+        m.insert("name".into(), self.name.clone().into());
+        m.insert("bus".into(), self.bus.clone().into());
+        let group = self.group.clone().map_or(Dynamic::UNIT, Dynamic::from);
+        m.insert("group".into(), group);
+        m.insert("looping".into(), self.looping.into());
+        m.insert("placed".into(), self.placed.into());
+        m.insert("seconds".into(), self.seconds.into());
+        m.insert("owner".into(), (self.owner.raw() as i64).into());
+        m
+    }
+}
+
+/// Which of the playing script sounds a call means (#2080): every one
+/// whose fields match all it names; with nothing named, every one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundFilter {
+    pub bus: Option<String>,
+    /// A sound's name as played, or its file: `rain` finds a sound played
+    /// as `audio/rain.ogg` and the other way round.
+    pub name: Option<String>,
+    pub group: Option<String>,
+    pub looping: Option<bool>,
+    pub placed: Option<bool>,
+}
+
+/// A sound's name without its `audio/` folder and its extension, so a
+/// stem and the file it finds compare equal.
+fn stem(name: &str) -> &str {
+    let bare = name.strip_prefix("audio/").unwrap_or(name);
+    match bare.rsplit_once('.') {
+        Some((stem, ext))
+            if crate::engine::SOUND_EXTENSIONS
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(ext)) =>
+        {
+            stem
+        }
+        _ => bare,
+    }
+}
+
+impl SoundFilter {
+    /// The filter that means every sound in `group`.
+    pub fn group(group: &str) -> Self {
+        Self {
+            group: Some(group.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `sound` is one of those it means.
+    pub fn matches(&self, sound: &PlayingSound) -> bool {
+        self.bus.as_ref().is_none_or(|b| *b == sound.bus)
+            && self
+                .name
+                .as_ref()
+                .is_none_or(|n| stem(n) == stem(&sound.name))
+            && self
+                .group
+                .as_ref()
+                .is_none_or(|g| Some(g) == sound.group.as_ref())
+            && self.looping.is_none_or(|l| l == sound.looping)
+            && self.placed.is_none_or(|p| p == sound.placed)
+    }
+
+    /// The filter a map names, its fade (for `stop_sounds`), and what it
+    /// got wrong: a key not in `keys`, a value of the wrong shape.
+    pub fn from_map(map: &rhai::Map, keys: &[&str]) -> (Self, f64, Vec<OptsProblem>) {
+        let mut f = Self::default();
+        let mut fade = 0.0;
+        let mut problems = Vec::new();
+        let mut problem = |key: &str, why: &str| {
+            problems.push(OptsProblem {
+                key: key.to_string(),
+                why: why.to_string(),
+            })
+        };
+        for (key, value) in map {
+            let key = key.as_str();
+            if !keys.contains(&key) {
+                problem(key, &format!("is not one it takes ({})", keys.join(", ")));
+                continue;
+            }
+            match key {
+                "bus" | "name" | "group" => {
+                    let Some(text) = value.read_lock::<rhai::ImmutableString>() else {
+                        problem(key, "should be a string");
+                        continue;
+                    };
+                    let text = Some(text.to_string());
+                    match key {
+                        "bus" => f.bus = text,
+                        "name" => f.name = text,
+                        _ => f.group = text,
+                    }
+                }
+                "looping" | "placed" => match value.as_bool() {
+                    Ok(b) if key == "looping" => f.looping = Some(b),
+                    Ok(b) => f.placed = Some(b),
+                    Err(_) => problem(key, "should be true or false"),
+                },
+                _ => match number(value) {
+                    Some(v) => fade = v.max(0.0),
+                    None => problem(key, "should be a number"),
+                },
+            }
+        }
+        (f, fade, problems)
     }
 }
 
@@ -103,11 +259,14 @@ pub enum SoundCommand {
         handle: u64,
         name: String,
         play: SoundPlay,
+        /// The entity whose script asked (#2080).
+        owner: EntityId,
     },
     /// `play_sound_at`, with its handle as for `PlaySound`.
     PlaySoundAt {
         handle: u64,
         name: String,
+        owner: EntityId,
         position: (f64, f64, f64),
         play: SoundPlay,
         /// `(min, max)` metres from the listener; `None` is the engine's
@@ -115,10 +274,20 @@ pub enum SoundCommand {
         distances: Option<(f32, f32)>,
         /// The falloff curve between them; `None` is the engine's default.
         rolloff: Option<f32>,
+        /// How many of this sound may play placed at once, this one
+        /// included, before the oldest fades out (#2073); `None` is the
+        /// project's `[audio] oneshots_per_sound`, else 4.
+        max_same: Option<usize>,
     },
     /// `stop_sound`: one sound by its handle, or every sound a script
     /// started by that name, fading over `fade` seconds.
     StopSound { sound: SoundRef, fade: f64 },
+    /// `stop_sounds`: every sound a script started that `filter` matches,
+    /// fading over `fade` seconds (#2080).
+    StopSounds { filter: SoundFilter, fade: f64 },
+    /// `stop_sound_group`: every sound a script started in `group`
+    /// (#2080).
+    StopSoundGroup { group: String, fade: f64 },
     /// `set_sound_volume`: fade a sound a script started to `volume` (0..1)
     /// over `fade` seconds.
     SetSoundVolume { handle: u64, volume: f64, fade: f64 },
@@ -127,19 +296,22 @@ pub enum SoundCommand {
     /// (#1899).
     SetSoundPitch { handle: u64, pitch: f64, fade: f64 },
     /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
-    /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
-    SetBusVolume { bus: String, volume: f64 },
+    /// `sfx`, `music` or one the game declares in `flint.toml` (#730),
+    /// faded over `fade` seconds (0 for the two-argument form, a frame;
+    /// #2074).
+    SetBusVolume { bus: String, volume: f64, fade: f64 },
     /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
-    /// open), by name (#1218).
-    SetBusLowpass { bus: String, hz: f64 },
+    /// open), by name (#1218), gliding over `fade` seconds in pitch.
+    SetBusLowpass { bus: String, hz: f64, fade: f64 },
     /// `set_bus_reverb`: how much of a mixer bus is its reverb (0..1),
     /// reached over `fade` seconds, by name (#2077).
     SetBusReverb { bus: String, mix: f64, fade: f64 },
     /// `set_bus_echo`: the same of its echo.
     SetBusEcho { bus: String, mix: f64, fade: f64 },
-    /// `set_audio_lowpass`: the master bus low-pass cutoff, held by the
-    /// subsystem until `Stage::Sync`, where the last of a frame's is set.
-    SetAudioLowpass { cutoff_hz: f32 },
+    /// `set_audio_lowpass`: the master bus low-pass cutoff, gliding over
+    /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
+    /// where the last of a frame's is set.
+    SetAudioLowpass { cutoff_hz: f32, fade: f64 },
 }
 
 /// The sound as it was when the frame began, for the module's reads: the
@@ -158,6 +330,8 @@ pub struct SoundClock {
     /// The handles of the sounds scripts started that are playing, for
     /// `is_sound_playing` (#1000).
     pub playing: HashSet<u64>,
+    /// Those sounds, oldest first, for `playing_sounds` (#2080).
+    pub sounds: Vec<PlayingSound>,
 }
 
 /// Queue `command` as `function`'s, for the subsystem.
@@ -231,7 +405,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, send, send_volume, min_distance, max_distance, rolloff.",
+            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, max_same. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
         )
         .arg("name", Str)
         .arg("x", Num)
@@ -248,7 +422,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point, at a volume and a pitch multiplier.",
+            "Play a sound at a point, at a volume and a pitch multiplier. At most 4 placed one-shots of one sound play at once, as with play_sound_at's map, which takes max_same.",
         )
         .arg("name", Str)
         .arg("x", Num)
@@ -320,7 +494,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "is_sound_playing",
-            "Whether a sound a script started is still playing, by its handle, as the frame began: true from the frame after play_sound until it ends or is stopped. Headless (flint render --scripts, a capture) there is no sound, so always false.",
+            "Whether a sound a script started is still playing, by its handle, as the frame began: true from the frame after play_sound until it ends or is stopped. A playtest plays nothing and answers as a mixer would (a loop until stopped, a one-shot for its length); a capture (flint render --scripts) has no sound, so always false.",
         )
         .arg("handle", Int)
         .returns(
@@ -328,6 +502,61 @@ impl ScriptModule for AudioModule {
             "false for a sound that ended, was stopped or never started (an unknown name, no sound device, a one-shot placed out of earshot, the web before Begin) and for an unknown handle",
         )
         .run(|call, (h,)| u64::try_from(h).is_ok_and(|h| clock(call).playing.contains(&h)));
+
+        m.func(
+            "playing_sounds",
+            "The sounds this run's scripts started that are still playing, as the frame began, oldest first: a loop whose handle a script lost among them.",
+        )
+        .returns(Array, PLAYING_NOTE)
+        .run(|call, ()| playing(call, &SoundFilter::default()));
+
+        m.func(
+            "playing_sounds",
+            "The playing sounds scripts started that a filter map matches: any of bus, name, group, looping, placed.",
+        )
+        .arg("filter", Map)
+        .returns(Array, PLAYING_NOTE)
+        .run(|call, (filter,)| {
+            let (filter, _) = filter_of(call, "playing_sounds", &filter, FILTER_KEYS);
+            playing(call, &filter)
+        });
+
+        m.func(
+            "stop_sounds",
+            "Stop every sound this run's scripts started, whoever holds its handle.",
+        )
+        .run(|call, ()| {
+            let stop = SoundCommand::StopSounds {
+                filter: SoundFilter::default(),
+                fade: 0.0,
+            };
+            queue(call, "stop_sounds", stop);
+        });
+
+        m.func(
+            "stop_sounds",
+            "Stop every sound scripts started that a map matches (any of bus, name, group, looping, placed), fading out over its fade seconds.",
+        )
+        .arg("filter", Map)
+        .run(|call, (filter,)| {
+            let (filter, fade) = filter_of(call, "stop_sounds", &filter, STOP_KEYS);
+            queue(call, "stop_sounds", SoundCommand::StopSounds { filter, fade });
+        });
+
+        m.func(
+            "stop_sound_group",
+            "Stop every sound started in a group (play_sound's group option), without its handles.",
+        )
+        .arg("group", Str)
+        .run(|call, (group,)| stop_group(call, &group, 0.0));
+
+        m.func(
+            "stop_sound_group",
+            "Stop every sound started in a group, fading out over seconds.",
+        )
+        .arg("group", Str)
+        .arg("fade", Num)
+        .run(|call, (group, fade)| stop_group(call, &group, fade));
 
         m.func(
             "audio_position",
@@ -354,13 +583,16 @@ impl ScriptModule for AudioModule {
         )
         .arg("bus", Str)
         .arg("volume", Num)
-        .run(|call, (bus, volume)| {
-            let set = SoundCommand::SetBusVolume {
-                bus: bus.to_string(),
-                volume: volume.max(0.0),
-            };
-            queue(call, "set_bus_volume", set);
-        });
+        .run(|call, (bus, volume)| set_bus_volume(call, &bus, volume, 0.0));
+
+        m.func(
+            "set_bus_volume",
+            "Fade a mixer bus's volume (0 mutes, 1 is unity) over seconds, by name, evenly in decibels: the mixer runs the fade, so it never steps with the frame. It multiplies with the player's volume and a duck.",
+        )
+        .arg("bus", Str)
+        .arg("volume", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, volume, fade)| set_bus_volume(call, &bus, volume, fade));
 
         m.func(
             "user_bus_volume",
@@ -398,13 +630,16 @@ impl ScriptModule for AudioModule {
         )
         .arg("bus", Str)
         .arg("cutoff_hz", Num)
-        .run(|call, (bus, cutoff_hz)| {
-            let set = SoundCommand::SetBusLowpass {
-                bus: bus.to_string(),
-                hz: cutoff_hz,
-            };
-            queue(call, "set_bus_lowpass", set);
-        });
+        .run(|call, (bus, cutoff_hz)| set_bus_lowpass(call, &bus, cutoff_hz, 0.0));
+
+        m.func(
+            "set_bus_lowpass",
+            "Glide a mixer bus's own low-pass to a cutoff in Hz (20000 for none) over seconds, by name, evenly in pitch: 20000 to 500 passes 3200 half-way.",
+        )
+        .arg("bus", Str)
+        .arg("cutoff_hz", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, cutoff_hz, fade)| set_bus_lowpass(call, &bus, cutoff_hz, fade));
 
         m.func(
             "set_bus_reverb",
@@ -445,13 +680,77 @@ impl ScriptModule for AudioModule {
             "The master bus low-pass cutoff in Hz (20000 for none), held until changed.",
         )
         .arg("cutoff_hz", Num)
-        .run(|call, (cutoff_hz,)| {
-            let set = SoundCommand::SetAudioLowpass {
-                cutoff_hz: cutoff_hz as f32,
-            };
-            queue(call, "set_audio_lowpass", set);
-        });
+        .run(|call, (cutoff_hz,)| set_audio_lowpass(call, cutoff_hz, 0.0));
+
+        m.func(
+            "set_audio_lowpass",
+            "Glide the master bus low-pass to a cutoff in Hz (20000 for none) over seconds, evenly in pitch, held until changed.",
+        )
+        .arg("cutoff_hz", Num)
+        .arg("fade", Num)
+        .run(|call, (cutoff_hz, fade)| set_audio_lowpass(call, cutoff_hz, fade));
     }
+}
+
+fn set_bus_volume(call: &mut Call<'_>, bus: &str, volume: f64, fade: f64) {
+    let set = SoundCommand::SetBusVolume {
+        bus: bus.to_string(),
+        volume: volume.max(0.0),
+        fade,
+    };
+    queue(call, "set_bus_volume", set);
+}
+
+fn set_bus_lowpass(call: &mut Call<'_>, bus: &str, hz: f64, fade: f64) {
+    let set = SoundCommand::SetBusLowpass {
+        bus: bus.to_string(),
+        hz,
+        fade,
+    };
+    queue(call, "set_bus_lowpass", set);
+}
+
+fn set_audio_lowpass(call: &mut Call<'_>, cutoff_hz: f64, fade: f64) {
+    let set = SoundCommand::SetAudioLowpass {
+        cutoff_hz: cutoff_hz as f32,
+        fade,
+    };
+    queue(call, "set_audio_lowpass", set);
+}
+
+const PLAYING_NOTE: &str = "an array of maps #{ handle, name, bus, group, looping, placed, seconds, owner }: group () when none, seconds since it started, owner the entity whose script started it; a playtest lists what a mixer would play; empty in a capture and with no sound device";
+
+/// `playing_sounds`: the frame's account, filtered.
+fn playing(call: &mut Call<'_>, filter: &SoundFilter) -> rhai::Array {
+    clock(call)
+        .sounds
+        .iter()
+        .filter(|s| filter.matches(s))
+        .map(|s| Dynamic::from_map(s.to_map()))
+        .collect()
+}
+
+/// A filter map's filter and fade; its problems warn once per function
+/// and key, as a sound's opts do.
+fn filter_of(
+    call: &mut Call<'_>,
+    func: &'static str,
+    map: &rhai::Map,
+    keys: &[&str],
+) -> (SoundFilter, f64) {
+    let (filter, fade, problems) = SoundFilter::from_map(map, keys);
+    for p in problems {
+        warn_opts(call.ctx(), func, p);
+    }
+    (filter, fade)
+}
+
+fn stop_group(call: &mut Call<'_>, group: &str, fade: f64) {
+    let stop = SoundCommand::StopSoundGroup {
+        group: group.to_string(),
+        fade: fade.max(0.0),
+    };
+    queue(call, "stop_sound_group", stop);
 }
 
 fn next_handle() -> u64 {
@@ -461,23 +760,29 @@ fn next_handle() -> u64 {
 fn play(call: &mut Call<'_>, name: &str, play: SoundPlay) -> i64 {
     let handle = next_handle();
     let name = name.to_string();
-    queue(
-        call,
-        "play_sound",
-        SoundCommand::PlaySound { handle, name, play },
-    );
+    let owner = call.ctx().current_entity;
+    let play = SoundCommand::PlaySound {
+        handle,
+        name,
+        play,
+        owner,
+    };
+    queue(call, "play_sound", play);
     handle as i64
 }
 
 fn play_at(call: &mut Call<'_>, name: &str, position: (f64, f64, f64), o: SoundOpts) -> i64 {
     let handle = next_handle();
+    let owner = call.ctx().current_entity;
     let play = SoundCommand::PlaySoundAt {
         handle,
         name: name.to_string(),
+        owner,
         position,
         play: o.play,
         distances: o.distances,
         rolloff: o.rolloff,
+        max_same: o.max_same,
     };
     queue(call, "play_sound_at", play);
     handle as i64
@@ -609,6 +914,8 @@ pub struct SoundOpts {
     pub play: SoundPlay,
     pub distances: Option<(f32, f32)>,
     pub rolloff: Option<f32>,
+    /// `max_same`: a whole number, 1 or more (#2073).
+    pub max_same: Option<usize>,
 }
 
 impl SoundOpts {
@@ -647,6 +954,14 @@ impl SoundOpts {
                         key,
                         "should be a bus's name (sfx, music or the game's)".into(),
                     ),
+                },
+                "max_same" => match value.as_int() {
+                    Ok(n) if n >= 1 => o.max_same = Some(n as usize),
+                    _ => problem(key, "should be a whole number, 1 or more".into()),
+                },
+                "group" => match value.read_lock::<rhai::ImmutableString>() {
+                    Some(group) if !group.is_empty() => o.play.group = Some(group.to_string()),
+                    _ => problem(key, "should be a group's name, a string".into()),
                 },
                 _ => {
                     let Some(v) = number(value) else {
@@ -711,6 +1026,8 @@ mod tests {
             S::PlaySound { .. } => "play_sound",
             S::PlaySoundAt { .. } => "play_sound_at",
             S::StopSound { .. } => "stop_sound",
+            S::StopSounds { .. } => "stop_sounds",
+            S::StopSoundGroup { .. } => "stop_sound_group",
             S::SetSoundVolume { .. } => "set_sound_volume",
             S::SetSoundPitch { .. } => "set_sound_pitch",
             S::SetBusVolume { .. } => "set_bus_volume",
@@ -852,7 +1169,7 @@ mod tests {
             ..SoundPlay::default()
         };
         assert!(matches!(&cmds[0],
-            SoundCommand::PlaySound { handle, name, play }
+            SoundCommand::PlaySound { handle, name, play, .. }
                 if *handle == h[0] && name == "hum" && *play == hum));
         assert!(matches!(&cmds[1],
             SoundCommand::PlaySoundAt { handle, play, distances, .. }
@@ -945,6 +1262,134 @@ mod tests {
         assert_eq!(problems.len(), 2);
     }
 
+    /// #2080: `play_sound` takes a group and says who asked; `playing_sounds`
+    /// reads the account the host hands over, filtered by a map; and the
+    /// stops by filter and group are commands naming what to stop.
+    #[test]
+    fn playing_sounds_lists_the_account_and_the_stops_name_what_they_stop() {
+        let mut s = system();
+        let _: i64 = eval(
+            &mut s,
+            r#"play_sound_at("rain", 1, 2, 3, #{ looping: true, group: "dock" })"#,
+        );
+        match &sounds(&mut s)[0] {
+            SoundCommand::PlaySoundAt { play, .. } => {
+                assert_eq!(play.group.as_deref(), Some("dock"));
+                assert!(play.looping);
+            }
+            other => panic!("{other:?}"),
+        }
+        let names = |s: &mut ScriptSystem, src: &str| -> Vec<String> {
+            let found: rhai::Array = eval(s, src);
+            found.iter().map(|n| n.to_string()).collect()
+        };
+        assert!(
+            names(&mut s, "playing_sounds().map(|s| s.name)").is_empty(),
+            "no host has handed an account over: a capture's"
+        );
+
+        let sound =
+            |handle: u64, name: &str, bus: &str, group: Option<&str>, looping: bool| PlayingSound {
+                handle,
+                name: name.into(),
+                bus: bus.into(),
+                group: group.map(str::to_string),
+                looping,
+                placed: handle == 2,
+                seconds: handle as f64 * 0.5,
+                owner: EntityId(7),
+            };
+        s.set_module_state(SoundClock {
+            sounds: vec![
+                sound(1, "rain", "ambience", Some("dock"), true),
+                sound(2, "audio/wind.ogg", "ambience", Some("dock"), true),
+                sound(3, "click", "sfx", None, false),
+                sound(4, "rain", "sfx", None, true),
+            ],
+            ..SoundClock::default()
+        });
+        assert_eq!(
+            names(&mut s, "playing_sounds().map(|s| s.name)"),
+            ["rain", "audio/wind.ogg", "click", "rain"]
+        );
+        assert_eq!(
+            names(
+                &mut s,
+                r#"playing_sounds(#{ looping: true, bus: "ambience" }).map(|s| s.name)"#
+            ),
+            ["rain", "audio/wind.ogg"]
+        );
+        assert_eq!(
+            names(
+                &mut s,
+                r#"playing_sounds(#{ name: "wind" }).map(|s| s.name)"#
+            ),
+            ["audio/wind.ogg"],
+            "a stem finds its file"
+        );
+        assert_eq!(
+            names(
+                &mut s,
+                "playing_sounds(#{ placed: false, looping: false }).map(|s| s.name)"
+            ),
+            ["click"]
+        );
+        let wind: rhai::Map = eval(&mut s, "playing_sounds()[1]");
+        let field = |k: &str| wind[k].to_string();
+        assert_eq!(
+            [
+                field("handle"),
+                field("bus"),
+                field("group"),
+                field("placed"),
+                field("seconds"),
+                field("owner")
+            ],
+            ["2", "ambience", "dock", "true", "1.0", "7"]
+        );
+        let click: rhai::Map = eval(&mut s, "playing_sounds()[2]");
+        assert!(click["group"].is_unit(), "no group: ()");
+
+        s.rhai_engine_mut()
+            .run(
+                r#"
+                stop_sounds();
+                stop_sounds(#{ group: "dock", looping: true, fade: 1.5 });
+                stop_sound_group("dock");
+                stop_sound_group("menu", 0.5);
+                playing_sounds(#{ loud: true, looping: 1 });
+                "#,
+            )
+            .unwrap();
+        let stops: Vec<String> = sounds(&mut s).iter().map(|c| format!("{c:?}")).collect();
+        let dock = SoundFilter {
+            group: Some("dock".into()),
+            looping: Some(true),
+            ..SoundFilter::default()
+        };
+        assert_eq!(
+            stops,
+            [
+                format!(
+                    "StopSounds {{ filter: {:?}, fade: 0.0 }}",
+                    SoundFilter::default()
+                ),
+                format!("StopSounds {{ filter: {dock:?}, fade: 1.5 }}"),
+                "StopSoundGroup { group: \"dock\", fade: 0.0 }".to_string(),
+                "StopSoundGroup { group: \"menu\", fade: 0.5 }".to_string(),
+            ]
+        );
+        let map: rhai::Map = eval(&mut s, r#"#{ loud: true, looping: 1, name: 3 }"#);
+        let (_, _, problems) = SoundFilter::from_map(&map, FILTER_KEYS);
+        let mut keys: Vec<&str> = problems.iter().map(|p| p.key.as_str()).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["looping", "loud", "name"],
+            "each named, the call goes on"
+        );
+    }
+
     /// A wrong key (`loop` is Rhai's keyword: the key is `looping`), a
     /// wrong shape or an unknown bus is ignored with a warning, once per
     /// function and key; the rest of the map still counts.
@@ -964,6 +1409,45 @@ mod tests {
         let (o, problems) = SoundOpts::from_map(&map, PLACE_KEYS);
         assert_eq!(o.distances, Some((1.0, 9.0)));
         assert_eq!(problems.len(), 3, "max_distance is play_sound_at's");
+    }
+
+    /// `max_same` (#2073) is `play_sound_at`'s: a whole number, 1 or more,
+    /// carried to the command; unsaid, the engine's number. `play_sound`
+    /// has no cap and refuses the key.
+    #[test]
+    fn max_same_reaches_the_command_and_is_a_whole_number() {
+        let mut s = system();
+        s.rhai_engine_mut()
+            .run(
+                r#"
+                play_sound_at("bell", 0, 0, 0, #{ max_same: 8, pitch: 1.5 });
+                play_sound_at("bell", 0, 0, 0, #{ pitch: 1.5 });
+                play_sound_at("bell", 0, 0, 0, 1.0);
+                "#,
+            )
+            .unwrap();
+        let got: Vec<Option<usize>> = sounds(&mut s)
+            .into_iter()
+            .map(|c| match c {
+                SoundCommand::PlaySoundAt { max_same, .. } => max_same,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(got, [Some(8), None, None]);
+
+        let mut s = system();
+        for (opts, keys) in [
+            ("#{ max_same: 0 }", PLACE_KEYS),
+            ("#{ max_same: 2.5 }", PLACE_KEYS),
+            ("#{ max_same: \"all\" }", PLACE_KEYS),
+            ("#{ max_same: 8 }", PLAY_KEYS),
+        ] {
+            let map: rhai::Map = eval(&mut s, opts);
+            let (o, problems) = SoundOpts::from_map(&map, keys);
+            assert_eq!(o.max_same, None, "{opts}");
+            assert_eq!(problems.len(), 1, "{opts}");
+            assert_eq!(problems[0].key, "max_same");
+        }
     }
 
     /// A placed sound's pitch, falloff distances and rolloff reach the

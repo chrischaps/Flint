@@ -21,10 +21,10 @@ input = "config/input.toml"
 # procgen, debug-hud) are
 # in unless set to false, as `grass = false`; a feature package is in only
 # when it is listed here, as `living = "*"` (living props), `music`,
-# `rhythm`, `vehicle` or `ai`. Leaving one out leaves out its components,
-# scene tables and script functions, and its code is not in the game's
-# `flint build`; `flint check` names the line to add for a scene that uses
-# them. `flint package list` shows every package; `flint package used --write`
-# lists what the game uses.
+# `rhythm`, `rig-2d`, `vehicle` or `ai`. Leaving one out leaves out its
+# components, scene tables and script functions, and its code is not in the
+# game's `flint build`; `flint check` names the line to add for a scene that
+# uses them. `flint package list` shows every package;
+# `flint package used --write` lists what the game uses.
 [packages]
 {{packages}}

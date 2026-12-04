@@ -54,14 +54,14 @@ impl AudioEngine {
     /// `set_bus_reverb("sfx", 0.4, 2)`). A name that is no bus changes
     /// nothing and is reported once, naming the buses there are.
     pub fn set_bus_reverb_named(&mut self, name: &str, mix: f64, fade: Duration) -> Result<()> {
-        let bus = self.named_bus("set_bus_reverb", name)?;
+        let bus = self.named_bus(name, "set_bus_reverb")?;
         self.set_bus_reverb(bus, mix, fade);
         Ok(())
     }
 
     /// [`set_bus_echo`](Self::set_bus_echo) by name, as the reverb's.
     pub fn set_bus_echo_named(&mut self, name: &str, mix: f64, fade: Duration) -> Result<()> {
-        let bus = self.named_bus("set_bus_echo", name)?;
+        let bus = self.named_bus(name, "set_bus_echo")?;
         self.set_bus_echo(bus, mix, fade);
         Ok(())
     }

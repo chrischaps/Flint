@@ -378,10 +378,10 @@ impl TakePlan {
             // neither drop the last frame nor add one past it
             "--exit-after".into(),
             format!("{:.9}", self.seconds - step * 0.5),
-            "--music-volume".into(),
-            "0".into(),
-            "--sfx-volume".into(),
-            "0".into(),
+            // No sound to the speakers on the wall clock while the frames
+            // are stepped, whatever buses the game has or its scripts set
+            // (#2071; the volume flags scaled only the built-in two)
+            "--mute".into(),
             // Unattended: a take never takes the keyboard from what you're
             // doing (a capture hears only its script anyway)
             "--no-activate".into(),

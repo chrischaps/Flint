@@ -136,6 +136,21 @@ impl ScriptSystem {
             .is_some()
     }
 
+    /// The hot reloads since the `n`th of the run, each its script's
+    /// entity, and the count to ask with next (#2080). A reload replaces a
+    /// script's code and runs its new top level; what the old state held
+    /// it may hold no longer.
+    pub fn reloads_since(&self, n: usize) -> (&[flint_core::EntityId], usize) {
+        self.engine.reloads_since(n)
+    }
+
+    /// Whether the top-level state of the script on `entity` holds the
+    /// integer `value`, in a variable or inside its arrays and maps: the
+    /// audio package asks it of a sound's handle after a hot reload (#2080).
+    pub fn state_holds_int(&self, entity: flint_core::EntityId, value: i64) -> bool {
+        self.engine.state_holds_int(entity, value)
+    }
+
     /// Whether the script on `entity` may call the function `name`: a call
     /// or the name as a string anywhere in it, function bodies and closures
     /// included (its AST, so a comment doesn't count; an `import` doesn't

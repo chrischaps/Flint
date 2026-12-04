@@ -344,7 +344,7 @@ seconds, easing)`: `"linear"`, `"smooth"`, `"ease_in"`, `"ease_out"` or
 `"ease_in_out"`, the engine's one set of easings, #734). The engine owns the weight
 while the ramp runs: it writes the ramped value back to `layers[i].weight`
 every frame and zeroes `fade_duration` when it arrives, so the next
-`sync_from_world` doesn't re-arm it — the same contract as `blend_target`. Any
+frame doesn't re-arm it — the same contract as `blend_target`. Any
 plain `set_anim_layer_weight` cancels a ramp in flight. The previewer's Layers
 row shows `→ target (seconds left)` while a fade runs.
 
@@ -542,7 +542,26 @@ The `animator` component controls playback for every kind of clip, and each
 kind follows it by the same rules: a property clip, a node clip and a skinned
 clip all cut to a new `clip`, pause and resume on `playing`, replay a finished
 one-shot and keep an `autoplay` going. (`blend_target` and `layers` are
-composed only on skinned models.)
+composed only on skinned models and cutout rigs; a flipbook cuts to a
+`blend_target`.)
+
+An entity plays one clip at a time, on one clock, and what the entity is
+decides the kind that plays it: a skeletal clip on a skinned model, a cutout
+clip on a `cutout` root, a node clip on a model with named nodes, a flipbook on
+a `sprite`, and a property clip on any entity where none of those knows the
+name. Playing a clip of another kind takes the clock over: a sprite that
+leaves its flipbook for a property clip holds its frame until it comes back,
+and the flipbook then starts again.
+
+Two things an animator can ask for and not get are said once, in the log and
+the read reports:
+
+- `shared-clip`: two kinds know the clip on that entity (a flipbook and a
+  property clip of one name on a sprite). The report names the one that plays;
+  rename the other.
+- `layers-not-composed`: `layers` (or `layer_clip`) is written where the clip
+  playing is a kind that composes none (a property, node or flipbook clip). The
+  clip plays alone.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -561,17 +580,17 @@ composed only on skinned models.)
 
 ## Architecture
 
-- **AnimationPlayer** --- clip registry and per-entity playback state for property tweens
-- **AnimationSync** --- bridges ECS `animator` components to property animation playback, auto-discovers new entities each frame
-- **SkeletalSync** (`flint-rig`) --- bridges ECS to skeletal animation, manages per-entity skeleton state and bone matrix computation
+- **AnimationSystem** --- top-level `RuntimeSystem` implementation: it holds one playback state an `animator` entity, runs the animator's rules on it, and ticks property clips, sequences and every registered kind
+- **ClipKind** --- what samples a kind of clip and writes it. A kind says which clips it plays on an entity (`duration_of`) and steps the states the core hands it (`advance`); it holds no clock of its own
+- **PropertyKind** --- the core's own kind, property clips
 - **SkeletalKind** and **NodeKind** (`flint-rig`) --- the rig's clip kinds: a package registers a kind on the core's `ClipKinds` point, and each runs at its slot (skeletal, `rig-2d`'s cutout, node, then the flipbook's); the skeletal kind's pose publishes bone probes and solves IK
-- **AnimationSystem** --- top-level `RuntimeSystem` implementation that ticks property clips, sequences and every registered kind
+- **SkeletalSync** (`flint-rig`) --- the skeletal clips and each entity's skeleton: sampling, crossfades, layers and bone matrices
 
 Animation runs in `update()` (variable-rate), not at the fixed physics rate, because smooth interpolation benefits from matching the rendering frame rate rather than the physics tick rate.
 
 ## Scripting Integration
 
-Animations can be controlled from [Rhai scripts](scripting.md) by writing directly to the `animator` component. The `AnimationSync` system picks up changes on the next frame:
+Animations can be controlled from [Rhai scripts](scripting.md) by writing directly to the `animator` component. The animation system picks up changes on the next frame:
 
 | Function | Description |
 |----------|-------------|
