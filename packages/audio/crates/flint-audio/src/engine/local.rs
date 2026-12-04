@@ -184,6 +184,12 @@ impl<B: Hosts> MixerBackend for Local<B> {
         }
     }
 
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.manager
+            .main_track()
+            .set_volume(db, tween_ms((tween_secs * 1000.0) as u64));
+    }
+
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64) {
         self.filter
             .set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));

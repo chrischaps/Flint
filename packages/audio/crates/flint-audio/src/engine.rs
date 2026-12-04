@@ -44,6 +44,8 @@ mod keyed;
 #[cfg(test)]
 mod listener_tests;
 mod local;
+#[cfg(test)]
+mod main_track_tests;
 mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
@@ -212,6 +214,16 @@ pub struct AudioEngine {
     /// player's "music at 40%". By name, so a saved setting read before
     /// the game declares its buses finds its bus when it is declared.
     user_volumes: BTreeMap<String, f64>,
+    /// The game's volume for the main track (#2071; a script's
+    /// `set_bus_volume("master", v)`), over every bus and stem bus. The
+    /// player's own is `user_volumes["master"]`.
+    main_volume: f64,
+    /// The run is silent (#2071, `--mute`, which a capture passes): the
+    /// main track stays at nothing, whatever the game or the player sets.
+    muted: bool,
+    /// The run's own factor for `sfx` and `music` (`--sfx-volume`,
+    /// `--music-volume`), under whatever the game sets them to.
+    run_scales: [f64; 2],
     /// Each bus's low-pass cutoff as asked for, Hz, by number (#1218).
     bus_lowpass: Vec<f64>,
     /// Which buses are ducked now, by number (#1218): their volume goes to
@@ -311,6 +323,9 @@ impl AudioEngine {
             filter_cutoff: 20000.0,
             bus_volumes: buses.iter().map(|(_, d)| d.volume).collect(),
             user_volumes: BTreeMap::new(),
+            main_volume: 1.0,
+            muted: false,
+            run_scales: [1.0; 2],
             bus_lowpass: buses.iter().map(|(_, d)| d.lowpass).collect(),
             ducked: vec![false; buses.len()],
             tails: Vec::new(),
@@ -446,6 +461,9 @@ impl AudioEngine {
             self.mixer.set_filter_cutoff(self.filter_cutoff as f32, 0.0);
         }
         self.make_buses(Bus::BUILT_IN.len());
+        if self.muted || self.main_mix() != 1.0 {
+            self.send_main_volume(0.0);
+        }
         let buses: Vec<Bus> = self.buses.iter().map(|(bus, _)| bus).collect();
         for bus in buses {
             let i = bus.index();
@@ -639,10 +657,15 @@ impl AudioEngine {
     }
 
     /// [`set_bus_volume`](Self::set_bus_volume) by name (a script's
-    /// `set_bus_volume("voice", 0.5)`). A name that is no bus changes
-    /// nothing, is warned about the first time, and is an error naming the
-    /// buses there are.
+    /// `set_bus_volume("voice", 0.5)`); `master` is the main track
+    /// ([`set_main_volume`](Self::set_main_volume)). A name that is no bus
+    /// changes nothing, is warned about the first time, and is an error
+    /// naming the buses there are.
     pub fn set_bus_volume_named(&mut self, name: &str, volume: f64) -> Result<()> {
+        if name == crate::bus::MAIN {
+            self.set_main_volume(volume);
+            return Ok(());
+        }
         let Some(bus) = self.buses.get(name) else {
             let names: Vec<&str> = self.buses.names().collect();
             let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
@@ -669,7 +692,9 @@ impl AudioEngine {
     /// name that is no bus changes nothing and is an error naming the
     /// buses there are, as [`set_bus_volume_named`](Self::set_bus_volume_named) is.
     pub fn set_user_bus_volume(&mut self, name: &str, volume: f64) -> Result<()> {
-        let Some(bus) = self.buses.get(name) else {
+        // `master`: the player's one slider over everything (#2071)
+        let bus = self.buses.get(name);
+        if bus.is_none() && name != crate::bus::MAIN {
             let names: Vec<&str> = self.buses.names().collect();
             let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
             if self.account.unknown_bus(name) {
@@ -682,7 +707,10 @@ impl AudioEngine {
             return Ok(());
         }
         self.user_volumes.insert(name.to_string(), volume);
-        self.send_bus_volume(bus, 0.016);
+        match bus {
+            Some(bus) => self.send_bus_volume(bus, 0.016),
+            None => self.send_main_volume(0.016),
+        }
         Ok(())
     }
 
@@ -710,10 +738,12 @@ impl AudioEngine {
         for bus in buses {
             self.send_bus_volume(bus, 0.016);
         }
+        self.send_main_volume(0.016);
     }
 
     /// What the mixer is given for a bus: the game's volume times the
-    /// player's (before a hold, which silences the top-level buses).
+    /// player's, and the run's for the built-in two (before a hold, which
+    /// silences the top-level buses).
     fn mixed_volume(&self, bus: Bus) -> f64 {
         let game = self.bus_volumes[bus.index()];
         let user = self
@@ -722,7 +752,55 @@ impl AudioEngine {
             .and_then(|d| self.user_volumes.get(&d.name))
             .copied()
             .unwrap_or(1.0);
-        game * user
+        let run = self.run_scales.get(bus.index()).copied().unwrap_or(1.0);
+        game * user * run
+    }
+
+    /// The main track's volume (#2071; a script's `set_bus_volume("master",
+    /// v)`): everything is heard under it, the music's stems included, and
+    /// times the player's own `master` ([`set_user_bus_volume`](Self::set_user_bus_volume)).
+    pub fn set_main_volume(&mut self, volume: f64) {
+        self.main_volume = volume.max(0.0);
+        self.send_main_volume(0.016);
+    }
+
+    /// The main track's volume as the game last set it.
+    pub fn main_volume(&self) -> f64 {
+        self.main_volume
+    }
+
+    /// Silence the run (#2071; `--mute`, a capture's): the main track stays
+    /// at nothing whatever a script or the player sets, until unmuted. The
+    /// sounds still play, so a game that waits on one runs as it would.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.send_main_volume(0.0);
+    }
+
+    /// Whether [`set_muted`](Self::set_muted) holds the run silent.
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// The run's own factor for `sfx` or `music` (#2071; `--sfx-volume`,
+    /// `--music-volume`): under every volume the game or the player sets
+    /// that bus to, for the whole run. A game's own bus has none.
+    pub fn set_run_scale(&mut self, bus: Bus, scale: f64) {
+        if let Some(slot) = self.run_scales.get_mut(bus.index()) {
+            *slot = scale.max(0.0);
+            self.send_bus_volume(bus, 0.0);
+        }
+    }
+
+    /// The main track's volume, the game's times the player's.
+    fn main_mix(&self) -> f64 {
+        self.main_volume * self.user_bus_volume(crate::bus::MAIN)
+    }
+
+    /// Give the mixer the main track's volume: nothing while muted.
+    fn send_main_volume(&mut self, tween: f64) {
+        let volume = if self.muted { 0.0 } else { self.main_mix() };
+        self.mixer.set_main_volume(amplitude_to_db(volume), tween);
     }
 
     /// Hold the mix (FlintKart#27): every top-level bus fades out and stays
