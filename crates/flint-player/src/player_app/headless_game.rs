@@ -450,12 +450,16 @@ impl HeadlessGame {
         core.script
             .set_current_scene(&core.scene_path, &core.project);
         core.script.set_screen_size(screen.0, screen.1);
-        let _scope =
-            core.script
-                .state_scope(&mut core.state_machine, &mut core.store, &core.resources);
-        if let Err(e) = core.script.initialize(&mut core.world) {
-            tracing::warn!("Script init failed: {e:?}");
+        {
+            let _scope =
+                core.script
+                    .state_scope(&mut core.state_machine, &mut core.store, &core.resources);
+            if let Err(e) = core.script.initialize(&mut core.world) {
+                tracing::warn!("Script init failed: {e:?}");
+            }
         }
+        // As at the player's entry: a script's `set_player` (#1667)
+        core.settle_player();
     }
 
     /// The particles the scripts' commands reach, to load and step: the

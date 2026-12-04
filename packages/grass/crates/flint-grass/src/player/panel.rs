@@ -25,7 +25,7 @@ use std::path::PathBuf;
 pub fn for_scene(scene: &PanelScene) -> Option<Box<dyn DebugPanel>> {
     let world = scene.world;
     let has = |c: &str| !world.entities_with_component(c).is_empty();
-    (has(comp::GRASS_GROUND) || has(comp::TERRAIN))
+    (has(comp::GRASS_GROUND) || has(crate::components::TERRAIN))
         .then(|| Box::new(GrassDebugPanel::waiting()) as Box<dyn DebugPanel>)
 }
 
@@ -62,7 +62,7 @@ impl GrassDebugPanel {
             config,
             scene_path,
             terrain_entity_name,
-            component: "terrain",
+            component: crate::components::TERRAIN,
             open: false,
             dirty: false,
             density_changed: false,

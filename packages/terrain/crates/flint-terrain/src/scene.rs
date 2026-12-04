@@ -89,7 +89,7 @@ fn scene_terrains(
     let mut made = Vec::new();
     for entity in world.all_entities() {
         // Through the typed view (ADR 0115): a wrong type is reported once
-        let view = world.view(entity.id, comp::TERRAIN);
+        let view = world.view(entity.id, crate::components::TERRAIN);
         if !view.exists() {
             continue;
         }
@@ -119,7 +119,7 @@ pub fn streams_in_at(
     scene_dir: &std::path::Path,
     focus: Option<[f32; 3]>,
 ) -> bool {
-    let view = world.view(entity, comp::TERRAIN);
+    let view = world.view(entity, crate::components::TERRAIN);
     let (Some(radii), Some(focus)) = (crate::stream::Radii::of(&view), focus) else {
         return true;
     };
@@ -455,7 +455,7 @@ pub fn bind_terrain(
 /// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is
 /// ground, not a far ring.
 fn streams(world: &FlintWorld, entity: EntityId) -> bool {
-    let view = world.view(entity, comp::TERRAIN);
+    let view = world.view(entity, crate::components::TERRAIN);
     crate::stream::Radii::of(&view).is_some() && FarRing::of(&view).is_none()
 }
 
@@ -540,7 +540,7 @@ fn streamed_out(
     let mut out = Vec::new();
     for (entity, name) in &left {
         let made = {
-            let view = world.view(*entity, comp::TERRAIN);
+            let view = world.view(*entity, crate::components::TERRAIN);
             match make_terrain(&view, &scope.project, &scope.scene_dir) {
                 Ok(made) => made,
                 // Said again when it streams in

@@ -19,11 +19,11 @@
 //! (`terrain.spec` is one of its fields), so it isn't said again here.
 //! Registered on the kernel's `SceneChecks` point ([`super::extensions`]).
 
+use crate::components as comp;
 use crate::scatter::{beside_recipe, model_asset, MODEL_LOOKUP};
 use crate::source::{spec_path, SpecSource};
 use crate::terrain::SPEC_KEYS;
 use crate::TerrainConfig;
-use flint_core::components as comp;
 use flint_core::diagnostic::codes;
 use flint_core::project::{AssetKind, Project};
 use flint_core::toml_util::reads_same;

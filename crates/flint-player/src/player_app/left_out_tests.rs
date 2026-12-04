@@ -593,3 +593,118 @@ fn set_look_of_a_left_out_packages_look_names_the_package() {
         assert_eq!(app.current_look(), Some("graphite"));
     });
 }
+
+/// A crate over a floor, and a script that casts a ray down at the floor
+/// (#1678).
+const DROP: &str = r#"
+[scene]
+name = "Drop"
+
+[entities.floor]
+[entities.floor.transform]
+position = [0, 0, 0]
+[entities.floor.collider]
+shape = "box"
+size = [10.0, 1.0, 10.0]
+[entities.floor.rigidbody]
+body_type = "static"
+
+[entities.crate]
+[entities.crate.transform]
+position = [0, 5, 0]
+[entities.crate.collider]
+shape = "box"
+size = [1.0, 1.0, 1.0]
+[entities.crate.rigidbody]
+body_type = "dynamic"
+
+[entities.caster]
+[entities.caster.script]
+source = "caster.rhai"
+"#;
+
+const DROP_SCENE: &str = "game/scenes/drop.scene.toml";
+
+const CASTER: &str = r#"
+fn on_update() {
+    if !module_enabled("physics") {
+        persist_set("cast", "no physics");
+        return;
+    }
+    let hit = raycast(3.0, 10.0, 0.0, 0.0, -1.0, 0.0, 20.0);
+    persist_set("cast", if hit == () { "missed" } else { "hit" });
+}
+"#;
+
+/// [`game`] with [`DROP`]. Its components' schemas are in the engine's own
+/// set, where they were before physics had a package, and `physics`'
+/// manifest is there only when the engine knows the package.
+fn drop_game(packages: &str, knows_physics: bool) -> Arc<MemorySource> {
+    let mut files = (*game(packages)).clone();
+    files.insert(
+        "game/engine/schemas/components/collider.toml",
+        include_str!("../../../../packages/physics/schemas/components/collider.toml"),
+    );
+    files.insert(
+        "game/engine/schemas/components/rigidbody.toml",
+        include_str!("../../../../packages/physics/schemas/components/rigidbody.toml"),
+    );
+    if knows_physics {
+        files.insert(
+            "game/engine/packages/physics/package.toml",
+            include_str!("../../../../packages/physics/package.toml"),
+        );
+    }
+    files.insert(DROP_SCENE, DROP);
+    files.insert("game/scripts/caster.rhai", CASTER);
+    Arc::new(files)
+}
+
+/// Play [`DROP`] for a little over two seconds: the crate's height at the
+/// end, and what the script's ray found.
+fn play_drop() -> (f32, Option<String>) {
+    let mut app = play_scene(DROP_SCENE);
+    for _ in 0..8 {
+        app.tick();
+    }
+    let id = app.core.world.get_id("crate").expect("the crate");
+    let y = app
+        .core
+        .world
+        .view(id, flint_core::components::TRANSFORM)
+        .vec3("position", [0.0; 3])[1];
+    let cast = app.core.store.get("cast");
+    (y, cast.and_then(|v| v.as_str().map(String::from)))
+}
+
+/// #1678: a project whose engine manifests predate a package (an older
+/// subtree, played by a newer player) still runs it. Its `[packages]` could
+/// not have named the package, so it doesn't leave it out.
+#[test]
+fn a_package_the_projects_manifests_do_not_know_runs() {
+    // The physics package's: a launcher without it has none to run
+    if !crate::packages::registry().has("physics") {
+        return;
+    }
+    vfs::scoped(drop_game("procgen = false\n", false), || {
+        let ((y, cast), log) = warned(play_drop);
+        assert_eq!(cast.as_deref(), Some("hit"), "{log}");
+        assert!(y < 2.0, "the crate fell to the floor, not {y}: {log}");
+        assert!(!log.contains("leaves out `physics`"), "{log}");
+    });
+}
+
+/// The same game with manifests that know physics and a list that leaves
+/// it out: nothing falls, and the line says so.
+#[test]
+fn a_package_the_manifests_know_and_the_list_leaves_out_does_not_run() {
+    if !crate::packages::registry().has("physics") {
+        return;
+    }
+    vfs::scoped(drop_game("physics = false\n", true), || {
+        let ((y, cast), log) = warned(play_drop);
+        assert_eq!(cast.as_deref(), Some("no physics"), "{log}");
+        assert_eq!(y, 5.0, "{log}");
+        assert!(log.contains("leaves out `physics`"), "{log}");
+    });
+}
