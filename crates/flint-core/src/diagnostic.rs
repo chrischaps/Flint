@@ -131,6 +131,14 @@ pub mod codes {
     /// light still lights.
     pub const SHADOW_CAP: &str = "shadow-cap";
 
+    /// A clip two clip kinds know on one entity (a flipbook and a property
+    /// clip of one name on a sprite): the entity plays one, the kind its
+    /// shape says. Found while the game runs (#1671).
+    pub const SHARED_CLIP: &str = "shared-clip";
+    /// `animator.layers` on an entity whose clip is of a kind that composes
+    /// none (a flipbook's): the base clip plays alone (#1671).
+    pub const LAYERS_NOT_COMPOSED: &str = "layers-not-composed";
+
     // What `flint check` adds (#687): the project around the scene.
 
     /// A file a scene, prefab, effect, glyph set, style or script names by
@@ -551,6 +559,16 @@ pub mod codes {
             SHADOW_CAP,
             Severity::Warning,
             "a light's cast_shadows the renderer can't honour; it lights without",
+        ),
+        (
+            SHARED_CLIP,
+            Severity::Warning,
+            "a clip two clip kinds know on one entity, which plays one of them",
+        ),
+        (
+            LAYERS_NOT_COMPOSED,
+            Severity::Warning,
+            "an animator's layers on a clip of a kind that composes none",
         ),
     ];
 }

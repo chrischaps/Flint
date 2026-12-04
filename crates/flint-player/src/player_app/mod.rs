@@ -97,6 +97,8 @@ mod look_read_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod loopback;
 pub(crate) mod missing_features;
+#[cfg(test)]
+mod mute_tests;
 pub(crate) mod offscreen;
 mod pacing;
 mod perf;

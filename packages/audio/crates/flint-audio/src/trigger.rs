@@ -252,7 +252,7 @@ impl AudioTrigger {
         };
         Some(AudioCommand::Play {
             sound: sound.clone(),
-            position: world.get_transform(entity).map(|t| t.position),
+            position: sound_position(entity, world),
             volume: voice.volume * share,
             pitch: voice.pitch * wander,
             bus: voice.bus,
@@ -271,6 +271,16 @@ impl AudioTrigger {
 /// a real bounce dies away.
 fn impulse_share(impulse: f32, low: f32, high: f32) -> Option<f64> {
     (impulse > low).then(|| (impulse / high).min(1.0) as f64)
+}
+
+/// Where a trigger's sound is played: the entity's place in the world, so a
+/// trigger under a parent sounds from where it is drawn, not from its offset
+/// under the parent, near the scene's origin (#2079). Falls back to the
+/// transform, as `sync.rs` places an `audio_source`.
+fn sound_position(entity: EntityId, world: &FlintWorld) -> Option<Vec3> {
+    world
+        .get_world_position(entity)
+        .or_else(|| world.get_transform(entity).map(|t| t.position))
 }
 
 /// Whether `entity` is within its `interactable` reach (`range`, 3 m by

@@ -404,3 +404,60 @@ fn on_interact_out_of_reach_plays_nothing() {
     );
     assert!(commands.is_empty(), "3.5 m is past the default 3 m reach");
 }
+
+/// #2079: a trigger under a parent moved 20 m plays at the parent's place
+/// plus its own, for a collision, an enter and an exit alike.
+#[test]
+fn a_child_trigger_sounds_from_its_place_in_the_world() {
+    let mut world = FlintWorld::new();
+    let root = world.spawn("exhibit").unwrap();
+    let plate = world.spawn("plate").unwrap();
+    let walker = world.spawn("walker").unwrap();
+    let place = |x: f64, z: f64| -> toml::Value {
+        toml::from_str(&format!("position = [{x:.1}, 0.0, {z:.1}]")).unwrap()
+    };
+    world
+        .set_component(root, "transform", place(20.0, 0.0))
+        .unwrap();
+    world
+        .set_component(plate, "transform", place(1.5, -2.0))
+        .unwrap();
+    world.set_parent(plate, root).unwrap();
+    let rules: toml::Value = toml::from_str(
+        "on_collision = \"knock.ogg\"\non_enter = \"in.ogg\"\non_exit = \"out.ogg\"",
+    )
+    .unwrap();
+    world.set_component(plate, "audio_trigger", rules).unwrap();
+
+    let events = vec![
+        hit(walker, plate, None),
+        GameEvent::TriggerEntered {
+            entity: walker,
+            trigger: plate,
+        },
+        GameEvent::TriggerExited {
+            entity: walker,
+            trigger: plate,
+        },
+    ];
+
+    let commands = rules_of(&world).process_events(&events, &world, at(0.0));
+    let heard: Vec<(&str, Vec3)> = commands
+        .iter()
+        .map(
+            |AudioCommand::Play {
+                 sound, position, ..
+             }| (sound.as_str(), position.expect("a placed sound")),
+        )
+        .collect();
+    assert_eq!(
+        heard.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+        ["knock.ogg", "in.ogg", "out.ogg"]
+    );
+    for (sound, pos) in heard {
+        assert!(
+            (pos.x - 21.5).abs() < 1e-4 && pos.y.abs() < 1e-4 && (pos.z + 2.0).abs() < 1e-4,
+            "{sound} played at {pos:?}, not the plate's place in the world (21.5, 0, -2)"
+        );
+    }
+}

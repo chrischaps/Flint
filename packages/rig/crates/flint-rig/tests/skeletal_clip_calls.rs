@@ -115,9 +115,8 @@ impl Rig {
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.engine.call_updates(&mut self.world);
-            self.anim.sync_skeletal_from_world(&self.world);
-            self.anim.advance_skeletal(DT);
-            self.anim.write_back_skeletal(&mut self.world);
+            self.anim.follow(&self.world);
+            self.anim.advance_skeletal(&mut self.world, DT);
         }
     }
 
