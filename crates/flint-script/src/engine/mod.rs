@@ -62,6 +62,9 @@ pub struct ScriptEngine {
     registry: api::ApiRegistry,
     /// Every script error of the run, counted (#693)
     pub(crate) errors: crate::errors::ScriptErrors,
+    /// The entity of each hot reload, in order (#2080): what a package
+    /// asks whose state a reload replaced ([`Self::reloads_since`]).
+    reloads: Vec<EntityId>,
 }
 
 impl ScriptEngine {
@@ -91,6 +94,7 @@ impl ScriptEngine {
             random,
             registry,
             errors: crate::errors::ScriptErrors::new(),
+            reloads: Vec::new(),
         }
     }
 
@@ -290,6 +294,7 @@ impl ScriptEngine {
         script.hot_reload(ast);
         // What failed in the old source is not what runs now
         self.errors.file_reloaded(&script.file);
+        self.reloads.push(entity);
         if script.top_level_pending {
             return Vec::new();
         }
@@ -329,6 +334,35 @@ impl ScriptEngine {
         }
         script.top_level_ran();
         new_vars.into_iter().map(|(name, ..)| name).collect()
+    }
+
+    /// The hot reloads since the `n`th of the run, each its entity, and how
+    /// many there have been: a caller keeps the count and asks again with
+    /// it (#2080).
+    pub fn reloads_since(&self, n: usize) -> (&[EntityId], usize) {
+        (self.reloads.get(n..).unwrap_or(&[]), self.reloads.len())
+    }
+
+    /// Whether the top-level state of the script on `entity` holds the
+    /// integer `value`, in a variable or anywhere inside its arrays and
+    /// maps (#2080: whether it still holds a sound's handle). False for an
+    /// entity with no script.
+    pub fn state_holds_int(&self, entity: EntityId, value: i64) -> bool {
+        fn holds(v: &rhai::Dynamic, value: i64) -> bool {
+            if let Ok(i) = v.as_int() {
+                return i == value;
+            }
+            if let Some(a) = v.read_lock::<rhai::Array>() {
+                return a.iter().any(|v| holds(v, value));
+            }
+            if let Some(m) = v.read_lock::<rhai::Map>() {
+                return m.values().any(|v| holds(v, value));
+            }
+            false
+        }
+        self.scripts
+            .get(&entity)
+            .is_some_and(|s| s.scope.iter_raw().any(|(_, _, v)| holds(v, value)))
     }
 
     /// Whether any loaded script may call `complete_transition()` (#362).

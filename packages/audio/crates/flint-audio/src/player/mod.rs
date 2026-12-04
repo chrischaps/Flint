@@ -13,7 +13,7 @@
 //! | when | what |
 //! |---|---|
 //! | the scene's build | the scene's sounds (each `audio_source`'s, then `audio/`), the listener, the trigger rules, the sources |
-//! | `Stage::PreScripts` | where each source is in its sound, the latency and the playing handles, for the scripts |
+//! | `Stage::PreScripts` | where each source is in its sound, the latency, the playing handles and the account of script sounds (#2080, `account`), for the scripts |
 //! | `Stage::Physics` | the listener to the eye a controller placed (`PlayerView::listener`), while the `audio` policy runs |
 //! | `Stage::PostPhysics` | the listener to the script's camera, where no controller placed an eye |
 //! | `Stage::Sound` | a late bundle's sounds, the decode queue, then (while the policy runs) the triggers from the frame's events and the sources |
@@ -28,6 +28,7 @@
 //!   debug view ([`view`]) and the exit report's `[sound]` lines, all of
 //!   them reading the engine's account ([`crate::engine::account`]).
 
+pub(crate) mod account;
 pub mod extension;
 pub mod loading;
 pub mod module;
