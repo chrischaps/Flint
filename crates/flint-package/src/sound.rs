@@ -28,7 +28,7 @@
 
 use crate::Resources;
 use flint_core::project::Project;
-use flint_core::sound::{MixCounts, SoundTally};
+use flint_core::sound::{Mix, MixCounts, SoundTally};
 use flint_ecs::FlintWorld;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -46,7 +46,8 @@ pub enum Output {
     /// nothing is heard, the mix moving a frame's game time a frame, so a
     /// script that waits on a sound (`is_sound_playing`, `audio_position`)
     /// does what it does in the game, the same every run. A headless
-    /// playtest's.
+    /// playtest's, and a stepped run's (`--frame-step`, #2067), whose mix
+    /// a filmed take keeps ([`Sound::keep_mix`]).
     Stepped,
 }
 
@@ -108,6 +109,14 @@ pub trait Sound: Any {
     /// sound and bus, the most at once, the names that found nothing and
     /// the ducks. A playtest's report says it.
     fn tally(&self) -> SoundTally;
+
+    /// Keep every sample the mix makes from now on (#2067): a stepped
+    /// run's sound for a filmed take (`--sound-out`). Only a mix on the
+    /// game clock ([`Output::Stepped`]) can; says whether it does.
+    fn keep_mix(&mut self) -> bool;
+
+    /// The samples kept since [`keep_mix`](Self::keep_mix), handed over.
+    fn take_mix(&mut self) -> Option<Mix>;
 }
 
 /// The audio package's registration point (`Registry::point::<SoundPoint>()`):

@@ -143,8 +143,15 @@ impl AudioSubsystem {
                 true,
             );
         }
-        // ...and decode it a few milliseconds a frame (#124).
-        system.engine.decode_queued(DECODE_BUDGET);
+        // ...and decode it a few milliseconds a frame (#124). A mix on the
+        // game clock takes the whole queue now: a wall-clock budget would
+        // let a slow machine's sound start frames later, and a stepped run
+        // (a filmed take, #2067) must sound the same every time
+        let budget = match system.engine.game_clock() {
+            Some(_) => Duration::MAX,
+            None => DECODE_BUDGET,
+        };
+        system.engine.decode_queued(budget);
 
         // Audio triggers from game events (skip when paused)
         if runs {
