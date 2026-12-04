@@ -84,6 +84,7 @@ fn keyed(system: &mut AudioSystem, play: &SoundPlay) -> KeyedPlay {
         pitch: play.pitch,
         looping: play.looping,
         bus: system.engine.bus_or_sfx(&play.bus),
+        max_same: None,
     }
 }
 
@@ -224,12 +225,16 @@ impl Subsystem for AudioSubsystem {
                 play,
                 distances,
                 rolloff,
+                max_same,
             } => {
                 // As `play_sound`: with no device there's nothing to say
                 // (#714 found it warning on every call in a silent run)
                 if system.engine.is_available() {
                     let pos = Vec3::new(position.0 as f32, position.1 as f32, position.2 as f32);
-                    let play = keyed(system, play);
+                    let play = KeyedPlay {
+                        max_same: *max_same,
+                        ..keyed(system, play)
+                    };
                     if let Err(e) = system.engine.play_keyed_at(
                         *handle,
                         name,

@@ -24,13 +24,20 @@ pub const MIN_FADE: Duration = Duration::from_millis(10);
 pub const PITCH_RANGE: std::ops::RangeInclusive<f64> = (1.0 / 16.0)..=16.0;
 
 /// How a keyed sound plays: its volume (0..1), pitch multiplier, whether it
-/// loops until stopped, and its bus.
+/// loops until stopped, its bus, and for a placed one-shot how many of its
+/// sound may play at once.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeyedPlay {
     pub volume: f64,
     pub pitch: f64,
     pub looping: bool,
     pub bus: Bus,
+    /// A placed one-shot only (`play_keyed_at`, `play_sound_at`'s
+    /// `max_same`, #2073): how many of its sound may play at once, this one
+    /// included, before the oldest is faded out. `None` is the engine's
+    /// [`oneshots_per_sound`](AudioEngine::oneshots_per_sound). A sound on a
+    /// bus and a loop have no cap, so they ignore it.
+    pub max_same: Option<usize>,
 }
 
 impl Default for KeyedPlay {
@@ -40,6 +47,7 @@ impl Default for KeyedPlay {
             pitch: 1.0,
             looping: false,
             bus: Bus::SFX,
+            max_same: None,
         }
     }
 }
@@ -480,6 +488,7 @@ mod tests {
         pitch: 1.0,
         looping: true,
         bus: Bus::SFX,
+        max_same: None,
     };
 
     /// `tone()`'s pitch: 0.0627 radians a sample at 44.1 kHz.

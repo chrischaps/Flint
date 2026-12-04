@@ -40,6 +40,7 @@ const PLACE_KEYS: &[&str] = &[
     "min_distance",
     "max_distance",
     "rolloff",
+    "max_same",
 ];
 
 const HANDLE_NOTE: &str =
@@ -106,6 +107,10 @@ pub enum SoundCommand {
         distances: Option<(f32, f32)>,
         /// The falloff curve between them; `None` is the engine's default.
         rolloff: Option<f32>,
+        /// How many of this sound may play placed at once, this one
+        /// included, before the oldest fades out (#2073); `None` is the
+        /// project's `[audio] oneshots_per_sound`, else 4.
+        max_same: Option<usize>,
     },
     /// `stop_sound`: one sound by its handle, or every sound a script
     /// started by that name, fading over `fade` seconds.
@@ -217,7 +222,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, min_distance, max_distance, rolloff.",
+            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, min_distance, max_distance, rolloff, max_same. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
         )
         .arg("name", Str)
         .arg("x", Num)
@@ -234,7 +239,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point, at a volume and a pitch multiplier.",
+            "Play a sound at a point, at a volume and a pitch multiplier. At most 4 placed one-shots of one sound play at once, as with play_sound_at's map, which takes max_same.",
         )
         .arg("name", Str)
         .arg("x", Num)
@@ -430,6 +435,7 @@ fn play_at(call: &mut Call<'_>, name: &str, position: (f64, f64, f64), o: SoundO
         play: o.play,
         distances: o.distances,
         rolloff: o.rolloff,
+        max_same: o.max_same,
     };
     queue(call, "play_sound_at", play);
     handle as i64
@@ -535,6 +541,8 @@ pub struct SoundOpts {
     pub play: SoundPlay,
     pub distances: Option<(f32, f32)>,
     pub rolloff: Option<f32>,
+    /// `max_same`: a whole number, 1 or more (#2073).
+    pub max_same: Option<usize>,
 }
 
 impl SoundOpts {
@@ -570,6 +578,10 @@ impl SoundOpts {
                         key,
                         "should be a bus's name (sfx, music or the game's)".into(),
                     ),
+                },
+                "max_same" => match value.as_int() {
+                    Ok(n) if n >= 1 => o.max_same = Some(n as usize),
+                    _ => problem(key, "should be a whole number, 1 or more".into()),
                 },
                 _ => {
                     let Some(v) = number(value) else {
@@ -844,6 +856,45 @@ mod tests {
         let (o, problems) = SoundOpts::from_map(&map, PLACE_KEYS);
         assert_eq!(o.distances, Some((1.0, 9.0)));
         assert_eq!(problems.len(), 3, "max_distance is play_sound_at's");
+    }
+
+    /// `max_same` (#2073) is `play_sound_at`'s: a whole number, 1 or more,
+    /// carried to the command; unsaid, the engine's number. `play_sound`
+    /// has no cap and refuses the key.
+    #[test]
+    fn max_same_reaches_the_command_and_is_a_whole_number() {
+        let mut s = system();
+        s.rhai_engine_mut()
+            .run(
+                r#"
+                play_sound_at("bell", 0, 0, 0, #{ max_same: 8, pitch: 1.5 });
+                play_sound_at("bell", 0, 0, 0, #{ pitch: 1.5 });
+                play_sound_at("bell", 0, 0, 0, 1.0);
+                "#,
+            )
+            .unwrap();
+        let got: Vec<Option<usize>> = sounds(&mut s)
+            .into_iter()
+            .map(|c| match c {
+                SoundCommand::PlaySoundAt { max_same, .. } => max_same,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(got, [Some(8), None, None]);
+
+        let mut s = system();
+        for (opts, keys) in [
+            ("#{ max_same: 0 }", PLACE_KEYS),
+            ("#{ max_same: 2.5 }", PLACE_KEYS),
+            ("#{ max_same: \"all\" }", PLACE_KEYS),
+            ("#{ max_same: 8 }", PLAY_KEYS),
+        ] {
+            let map: rhai::Map = eval(&mut s, opts);
+            let (o, problems) = SoundOpts::from_map(&map, keys);
+            assert_eq!(o.max_same, None, "{opts}");
+            assert_eq!(problems.len(), 1, "{opts}");
+            assert_eq!(problems[0].key, "max_same");
+        }
     }
 
     /// A placed sound's pitch, falloff distances and rolloff reach the

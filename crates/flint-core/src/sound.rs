@@ -19,8 +19,9 @@ pub struct MixCounts {
     /// Placed one-shots never started because the listener was past their
     /// `max` distance.
     pub skipped_oneshots: u64,
-    /// One-shots stopped early to make room under
-    /// `MAX_ONESHOTS_PER_SOUND` (flint-audio).
+    /// One-shots stopped early to make room under their sound's cap
+    /// (flint-audio's `MAX_ONESHOTS_PER_SOUND`, a call's `max_same` or the
+    /// project's `[audio] oneshots_per_sound`, #2073).
     pub stolen_oneshots: u64,
 }
 

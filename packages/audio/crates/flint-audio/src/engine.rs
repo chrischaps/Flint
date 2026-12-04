@@ -42,6 +42,8 @@ mod keyed;
 #[cfg(test)]
 mod listener_tests;
 mod local;
+#[cfg(test)]
+mod oneshot_cap_tests;
 mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
@@ -82,9 +84,14 @@ pub const DEFAULT_ROLLOFF: f32 = 2.0;
 /// skipped while it moves to the front of the queue when it's bigger.
 pub const DECODE_NOW_BYTES: usize = 64 * 1024;
 
-/// How many placed one-shots of one sound may play at once. One more steals
-/// the oldest, which fades out over [`STEAL_FADE`]: raft creaks and drips
-/// come in bursts, and by then the oldest has mostly died away (#138).
+/// How many placed one-shots of one sound may play at once, unless the
+/// project says otherwise (`[audio] oneshots_per_sound`) or the call does
+/// (`play_sound_at`'s `max_same`, [`KeyedPlay::max_same`]; #2073). One more
+/// steals the oldest, which fades out over [`STEAL_FADE`]: raft creaks and
+/// drips come in bursts, and by then the oldest has mostly died away
+/// (#138). Counted by sound alone, whatever the pitch: a hail of impacts
+/// usually varies its pitch, and would slip a cap counted by pitch. A
+/// sound not placed (`play_sound`) and a placed loop have no cap.
 pub const MAX_ONESHOTS_PER_SOUND: usize = 4;
 
 /// The fade a stolen one-shot stops with.
@@ -249,6 +256,10 @@ pub struct AudioEngine {
     listener_orientation: glam::Quat,
     skipped_oneshots: u64,
     stolen_oneshots: u64,
+    /// How many placed one-shots of one sound play at once when the call
+    /// names no `max_same`: [`MAX_ONESHOTS_PER_SOUND`], or the project's
+    /// `[audio] oneshots_per_sound` (#2073).
+    oneshots_per_sound: usize,
     /// Mix as before #138 (the web's `?mix=old`): placed one-shots on kira
     /// spatial tracks, none skipped or stolen
     old_mix: bool,
@@ -327,6 +338,7 @@ impl AudioEngine {
             listener_orientation: glam::Quat::IDENTITY,
             skipped_oneshots: 0,
             stolen_oneshots: 0,
+            oneshots_per_sound: MAX_ONESHOTS_PER_SOUND,
             old_mix: false,
             epoch: Instant::now(),
             sound_search: None,
@@ -478,6 +490,8 @@ impl AudioEngine {
     /// starts. None is removed. Applying the table applied last changes
     /// nothing, so a host can hand it over at every scene.
     pub fn set_buses(&mut self, table: &Buses) {
+        // The table's one setting that is no bus: the last table's holds
+        self.oneshots_per_sound = table.oneshots_per_sound();
         if self.applied_buses.as_ref() == Some(table) {
             return;
         }
@@ -1262,6 +1276,7 @@ impl AudioEngine {
             pitch,
             looping: false,
             bus,
+            max_same: None,
         };
         self.place(sound_name, position, falloff, play, None)
     }
@@ -1285,6 +1300,7 @@ impl AudioEngine {
             pitch,
             looping,
             bus,
+            max_same,
         } = play;
         if self.old_mix && key.is_none() {
             return self.play_oneshot_on_track(sound_name, position, volume, pitch, falloff, bus);
@@ -1303,7 +1319,8 @@ impl AudioEngine {
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
         let now = Instant::now();
         if !looping {
-            self.steal_beyond_cap(sound_name, now);
+            let cap = max_same.unwrap_or(self.oneshots_per_sound);
+            self.steal_beyond_cap(sound_name, cap, now);
         }
         let ends_at = self.remote_end(sound_name, pitch, looping, now);
         self.oneshots.push(OneShot {
@@ -1386,6 +1403,19 @@ impl AudioEngine {
         }
     }
 
+    /// How many placed one-shots of one sound play at once when a call
+    /// names no `max_same` ([`MAX_ONESHOTS_PER_SOUND`] unless set; #2073).
+    pub fn oneshots_per_sound(&self) -> usize {
+        self.oneshots_per_sound
+    }
+
+    /// Set [`oneshots_per_sound`](Self::oneshots_per_sound), at least 1. A
+    /// manifest's `[audio] oneshots_per_sound` arrives through
+    /// [`set_buses`](Self::set_buses).
+    pub fn set_oneshots_per_sound(&mut self, n: usize) {
+        self.oneshots_per_sound = n.max(1);
+    }
+
     /// Mix as before #138, for comparing (the web's `?mix=old`): placed
     /// one-shots on kira spatial tracks, none skipped or stolen. Sounds
     /// already playing keep the way they started.
@@ -1406,14 +1436,16 @@ impl AudioEngine {
     }
 
     /// Fade out the oldest one-shots of `sound` so one more fits under
-    /// [`MAX_ONESHOTS_PER_SOUND`]. Ones already stopping don't count.
-    fn steal_beyond_cap(&mut self, sound: &str, now: Instant) {
+    /// `cap` (at least 1): the new one's, so a call that asks for more
+    /// keeps more, and one that asks for fewer thins what's playing. Ones
+    /// already stopping don't count.
+    fn steal_beyond_cap(&mut self, sound: &str, cap: usize, now: Instant) {
         let mut playing: Vec<&mut OneShot> = self
             .oneshots
             .iter_mut()
             .filter(|o| o.sound == sound && !o.looping && o.is_sounding(now))
             .collect();
-        let excess = (playing.len() + 1).saturating_sub(MAX_ONESHOTS_PER_SOUND);
+        let excess = (playing.len() + 1).saturating_sub(cap.max(1));
         for oldest in playing.iter_mut().take(excess) {
             oldest.handle.stop(Tween {
                 duration: STEAL_FADE,

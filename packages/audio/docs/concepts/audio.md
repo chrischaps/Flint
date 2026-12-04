@@ -85,6 +85,9 @@ of Kira's main track, and a game adds its own in its `flint.toml`. (A running [m
 
 ```toml
 # flint.toml, beside [project]
+[audio]
+oneshots_per_sound = 4       # placed one-shots of one sound at once (the default)
+
 [audio.buses.voice]          # under the main track
 volume = 0.9
 
@@ -323,7 +326,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
-| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `min_distance`, `max_distance`, `rolloff`, each optional |
+| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `min_distance`, `max_distance`, `rolloff`, `max_same`, each optional. At most four placed one-shots of one sound play at once, unless `max_same` or the project says otherwise: see [How many of one sound play at once](#how-many-of-one-sound-play-at-once) |
 | `stop_sound(handle)` | Stop the sound that handle names |
 | `stop_sound(name)` | Stop every sound a script started by that name |
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
@@ -404,6 +407,32 @@ fn on_update() {
 - The options map's loop key is `looping`. `loop` is a Rhai keyword, so `#{ loop: true }` doesn't parse. An unknown key or a value of the wrong type is ignored, and the script gets one warning per function and key; a `bus` that names no bus plays on `sfx`, with one warning from the engine.
 - A placed loop starts even when the listener is out of earshot, so it is heard when the listener comes back. A placed one-shot out of earshot isn't started at all.
 - The desktop and the browser behave the same: the handle reaches kira on the desktop, and the worklet's mixer on the web.
+
+### How many of one sound play at once
+
+At most **four** placed one-shots of one sound play at once. A fifth `play_sound_at` of that sound fades the oldest still playing out over 50 ms, so it doesn't click, and starts. A hail of identical impacts (drips, creaks, footsteps, bullet hits) comes in bursts, and by the fifth the first has mostly died away: four voices cost a quarter of forty, and sound the same.
+
+- The count is by sound, whatever the pitch: one sample played as eight notes is eight of one sound. An impact that varies its pitch a little is still counted, which is the cap's point.
+- `play_sound` (not placed) has no cap, nor has a placed loop. A sound the cap faded out reads `false` from `is_sound_playing` from the next frame.
+- `max_same: n` in `play_sound_at`'s options is room for `n` of that sound, this one included, a whole number from 1. A sound that is an instrument wants it: a bell rung as a row of notes 0.2 s apart, each ringing 2.6 s, is eight voices of one sound, and at four the fifth stroke cuts the first bell's tail.
+- `[audio] oneshots_per_sound = n` in `flint.toml` is the number for a call with no `max_same` (4 unsaid). `flint check` refuses 0, a fraction or a word there.
+- A call's own number is the one it plays under: a sound played with `max_same: 2` while six of it ring leaves this one and the newest before it.
+
+```rhai
+// A carillon from one sample, at the tower: each stroke is the next note
+// of the scale, and every bell rings to its end.
+let note = [1.0, 1.122, 1.26, 1.335, 1.498, 1.682, 1.888, 2.0][stroke % 8];
+play_sound_at("bell", 0.0, 30.0, 0.0,
+    #{ pitch: note, max_same: 8, min_distance: 20.0, max_distance: 600.0, rolloff: 0.7 });
+```
+
+```toml
+# flint.toml: a game whose sounds are mostly notes
+[audio]
+oneshots_per_sound = 8
+```
+
+An `audio_trigger`'s sounds and an extension's `AudioEngine::play_oneshot_at(..)` take the project's number. The cap shows in the perf readout as `stolen`.
 
 ### Sound names
 
