@@ -11,9 +11,10 @@
 //! `MixerBackend::set_bus_volume` like any other, multiplied with the
 //! volume the game asked for.
 
+use super::bus_level::{fade_secs, MIN_TWEEN};
 use super::{AudioEngine, Bus};
 use crate::bus::clamp_lowpass;
-use flint_core::{FlintError, Result};
+use flint_core::Result;
 use web_time::Instant;
 
 impl AudioEngine {
@@ -21,6 +22,13 @@ impl AudioEngine {
     /// plays on it and on the buses under it, and nothing else. It holds
     /// until changed, and a mixer started later opens at it.
     pub fn set_bus_lowpass(&mut self, bus: Bus, hz: f64) {
+        self.fade_bus_lowpass(bus, hz, MIN_TWEEN);
+    }
+
+    /// Glide a bus's own low-pass to `hz` over `secs` seconds (#2074),
+    /// evenly in pitch, as the mixer's filter runs it: 20 kHz to 500 Hz
+    /// passes 3.2 kHz half-way. `secs` under a frame is a frame.
+    pub fn fade_bus_lowpass(&mut self, bus: Bus, hz: f64, secs: f64) {
         let Some(slot) = self.bus_lowpass.get_mut(bus.index()) else {
             tracing::warn!("[flint-audio] set_bus_lowpass: no bus {}", bus.index());
             return;
@@ -30,22 +38,22 @@ impl AudioEngine {
             return;
         }
         *slot = hz;
-        self.mixer.set_bus_lowpass(bus, hz as f32, 0.016);
+        self.mixer.set_bus_lowpass(bus, hz as f32, fade_secs(secs));
     }
 
     /// [`set_bus_lowpass`](Self::set_bus_lowpass) by name (a script's
     /// `set_bus_lowpass("sfx", 800)`). A name that is no bus changes
     /// nothing and is reported once, naming the buses there are.
     pub fn set_bus_lowpass_named(&mut self, name: &str, hz: f64) -> Result<()> {
-        let Some(bus) = self.buses.get(name) else {
-            let names: Vec<&str> = self.buses.names().collect();
-            let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-            if self.unknown_buses.insert(name.to_string()) {
-                tracing::warn!("[flint-audio] set_bus_lowpass: {message}");
-            }
-            return Err(FlintError::AudioError(message));
-        };
-        self.set_bus_lowpass(bus, hz);
+        self.fade_bus_lowpass_named(name, hz, MIN_TWEEN)
+    }
+
+    /// [`fade_bus_lowpass`](Self::fade_bus_lowpass) by name (a script's
+    /// `set_bus_lowpass("sfx", 500, 1.5)`), reported as
+    /// [`set_bus_lowpass_named`](Self::set_bus_lowpass_named) is.
+    pub fn fade_bus_lowpass_named(&mut self, name: &str, hz: f64, secs: f64) -> Result<()> {
+        let bus = self.named_bus(name, "set_bus_lowpass")?;
+        self.fade_bus_lowpass(bus, hz, secs);
         Ok(())
     }
 
@@ -113,6 +121,8 @@ impl AudioEngine {
             self.ducked[bus.index()] = down;
             self.send_bus_volume(bus, tween);
         }
+        // A fade's next stretch, past a duck's turn in it (#2074)
+        self.follow_bus_levels(Instant::now());
     }
 }
 
@@ -488,5 +498,131 @@ mod tests {
                 .any(|c| matches!(c, Command::BusLowpass { bus: 1, .. })),
             "music is open: nothing to send"
         );
+    }
+
+    // ── Fades (#2074) ──
+
+    /// `quanta` renders, and the loudness of the last `last` of them.
+    fn tail_loudness(ear: &mut Ear, quanta: usize, last: usize) -> f32 {
+        ear.loudness(quanta - 2 * last);
+        // `loudness` measures the second half of what it renders.
+        ear.loudness(2 * last)
+    }
+
+    fn db_of(ratio: f32) -> f32 {
+        20.0 * ratio.log10()
+    }
+
+    /// The issue's done-when: `set_bus_volume("music", 0.0, 2.0)` reaches
+    /// the mixer as one command with a two-second tween, and the bus is
+    /// half-way down (in decibels, where a fade sounds even: -30 of its
+    /// -60) a second in, on both mixers.
+    #[test]
+    fn a_bus_fade_is_one_command_and_half_way_down_at_half_time_on_both_mixers() {
+        for (mut e, mut ear, mixer) in both_mixers("") {
+            e.play_keyed(1, "line", looping(Bus::MUSIC, 1.0)).unwrap();
+            ear.loudness(8);
+            let full = ear.loudness(40);
+            assert!((full - 0.3536).abs() < 0.01, "{mixer}: {full}");
+
+            e.fade_bus_volume_named("music", 0.0, 2.0).unwrap();
+            if let Ear::Worklet(link, worklet) = &mut ear {
+                let out = link.take();
+                let sent: Vec<(u8, f32, f32)> = Reader::new(&out.batch)
+                    .filter_map(|c| match c {
+                        Command::BusVolume { bus, db, tween } => Some((bus, db, tween)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sent, [(Bus::MUSIC.code(), -60.0, 2.0)], "one command");
+                worklet.apply(&out.batch);
+            }
+            // 375 quanta a second at 48 kHz: the 16 from 0.98 s to 1.02 s.
+            let at_one = tail_loudness(&mut ear, 375 + 8, 16);
+            let down = db_of(at_one / full);
+            assert!((down - -30.0).abs() < 1.0, "{mixer}: half-way: {down} dB");
+            // And all the way at two.
+            let at_two = tail_loudness(&mut ear, 400, 16);
+            assert!(db_of(at_two / full) < -58.0, "{mixer}: {at_two}");
+        }
+    }
+
+    /// A low-pass glides in pitch: from 20 kHz to 500 Hz over a second it
+    /// is at 3.2 kHz (their geometric mean) half-way, where a 3 kHz tone
+    /// is about 5.6 dB down; a glide in Hz would be at 10 kHz there and
+    /// leave it within a decibel. Each bus's filter and the master's, on
+    /// both mixers.
+    #[test]
+    fn a_lowpass_glides_evenly_in_pitch_on_a_bus_and_the_master_on_both_mixers() {
+        for master in [false, true] {
+            for (mut e, mut ear, mixer) in both_mixers("") {
+                e.play_keyed(1, "bright", looping(Bus::SFX, 1.0)).unwrap();
+                ear.loudness(8);
+                let open = ear.loudness(40);
+                if master {
+                    e.fade_filter_cutoff(500.0, 1.0);
+                } else {
+                    e.fade_bus_lowpass_named("sfx", 500.0, 1.0).unwrap();
+                }
+                // 0.48 s to 0.52 s in.
+                let half = tail_loudness(&mut ear, 188 + 8, 16);
+                let down = db_of(half / open);
+                let which = if master { "master" } else { "sfx" };
+                assert!(
+                    (-7.5..-4.0).contains(&down),
+                    "{mixer}, {which}: half-way {down} dB"
+                );
+                let end = tail_loudness(&mut ear, 300, 16);
+                assert!(
+                    db_of(end / open) < -25.0,
+                    "{mixer}, {which}: at 500 Hz: {end}"
+                );
+                assert_eq!(
+                    if master {
+                        e.filter_cutoff
+                    } else {
+                        e.bus_lowpass(Bus::SFX).unwrap()
+                    },
+                    500.0
+                );
+            }
+        }
+    }
+
+    /// A fade and a duck multiply (#2074): the duck turning half-way
+    /// through a fade takes its twelve decibels over its attack, and the
+    /// fade still ends where and when it was going to, ducked.
+    #[test]
+    fn a_duck_in_a_fade_dips_it_and_the_fade_keeps_its_end() {
+        let (mut e, link) = engine(DUCKING);
+        let voice = e.bus("voice").unwrap();
+        e.fade_bus_volume(Bus::MUSIC, 0.05, 2.0);
+        let sent = volumes(&link);
+        // 0.5 (-6 dB) to 0.05 (-26 dB): one command, the whole fade.
+        assert_eq!(sent.len(), 1);
+        assert!(
+            (sent[0].1 - -26.02).abs() < 0.01 && sent[0].2 == 2.0,
+            "{sent:?}"
+        );
+
+        e.play_keyed(1, "line", looping(voice, 1.0)).unwrap();
+        e.update_ducks([]);
+        let sent = volumes(&link);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (_, db, tween) = sent[0];
+        // The attack's 80 ms: the fade a little on, the duck all the way.
+        assert!((tween - 0.08).abs() < 1e-3, "{tween}");
+        assert!((db - (-6.02 - 0.8 - 12.0)).abs() < 0.1, "{db}");
+
+        // Past the attack, the rest of the fade, ducked, on its own clock.
+        let later = Instant::now() + Duration::from_millis(100);
+        e.follow_bus_levels(later);
+        let sent = volumes(&link);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (_, db, tween) = sent[0];
+        assert!((db - (-26.02 - 12.0)).abs() < 0.01, "{db}");
+        assert!((tween - 1.9).abs() < 0.01, "{tween}");
+        e.follow_bus_levels(later + Duration::from_secs(3));
+        assert!(volumes(&link).is_empty(), "nothing more");
     }
 }

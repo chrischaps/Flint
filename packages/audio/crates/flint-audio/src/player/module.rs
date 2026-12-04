@@ -118,14 +118,17 @@ pub enum SoundCommand {
     /// (#1899).
     SetSoundPitch { handle: u64, pitch: f64, fade: f64 },
     /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
-    /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
-    SetBusVolume { bus: String, volume: f64 },
+    /// `sfx`, `music` or one the game declares in `flint.toml` (#730),
+    /// faded over `fade` seconds (0 for the two-argument form, a frame;
+    /// #2074).
+    SetBusVolume { bus: String, volume: f64, fade: f64 },
     /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
-    /// open), by name (#1218).
-    SetBusLowpass { bus: String, hz: f64 },
-    /// `set_audio_lowpass`: the master bus low-pass cutoff, held by the
-    /// subsystem until `Stage::Sync`, where the last of a frame's is set.
-    SetAudioLowpass { cutoff_hz: f32 },
+    /// open), by name (#1218), gliding over `fade` seconds in pitch.
+    SetBusLowpass { bus: String, hz: f64, fade: f64 },
+    /// `set_audio_lowpass`: the master bus low-pass cutoff, gliding over
+    /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
+    /// where the last of a frame's is set.
+    SetAudioLowpass { cutoff_hz: f32, fade: f64 },
 }
 
 /// The sound as it was when the frame began, for the module's reads: the
@@ -340,13 +343,16 @@ impl ScriptModule for AudioModule {
         )
         .arg("bus", Str)
         .arg("volume", Num)
-        .run(|call, (bus, volume)| {
-            let set = SoundCommand::SetBusVolume {
-                bus: bus.to_string(),
-                volume: volume.max(0.0),
-            };
-            queue(call, "set_bus_volume", set);
-        });
+        .run(|call, (bus, volume)| set_bus_volume(call, &bus, volume, 0.0));
+
+        m.func(
+            "set_bus_volume",
+            "Fade a mixer bus's volume (0 mutes, 1 is unity) over seconds, by name, evenly in decibels: the mixer runs the fade, so it never steps with the frame. It multiplies with the player's volume and a duck.",
+        )
+        .arg("bus", Str)
+        .arg("volume", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, volume, fade)| set_bus_volume(call, &bus, volume, fade));
 
         m.func(
             "user_bus_volume",
@@ -384,26 +390,58 @@ impl ScriptModule for AudioModule {
         )
         .arg("bus", Str)
         .arg("cutoff_hz", Num)
-        .run(|call, (bus, cutoff_hz)| {
-            let set = SoundCommand::SetBusLowpass {
-                bus: bus.to_string(),
-                hz: cutoff_hz,
-            };
-            queue(call, "set_bus_lowpass", set);
-        });
+        .run(|call, (bus, cutoff_hz)| set_bus_lowpass(call, &bus, cutoff_hz, 0.0));
+
+        m.func(
+            "set_bus_lowpass",
+            "Glide a mixer bus's own low-pass to a cutoff in Hz (20000 for none) over seconds, by name, evenly in pitch: 20000 to 500 passes 3200 half-way.",
+        )
+        .arg("bus", Str)
+        .arg("cutoff_hz", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, cutoff_hz, fade)| set_bus_lowpass(call, &bus, cutoff_hz, fade));
 
         m.func(
             "set_audio_lowpass",
             "The master bus low-pass cutoff in Hz (20000 for none), held until changed.",
         )
         .arg("cutoff_hz", Num)
-        .run(|call, (cutoff_hz,)| {
-            let set = SoundCommand::SetAudioLowpass {
-                cutoff_hz: cutoff_hz as f32,
-            };
-            queue(call, "set_audio_lowpass", set);
-        });
+        .run(|call, (cutoff_hz,)| set_audio_lowpass(call, cutoff_hz, 0.0));
+
+        m.func(
+            "set_audio_lowpass",
+            "Glide the master bus low-pass to a cutoff in Hz (20000 for none) over seconds, evenly in pitch, held until changed.",
+        )
+        .arg("cutoff_hz", Num)
+        .arg("fade", Num)
+        .run(|call, (cutoff_hz, fade)| set_audio_lowpass(call, cutoff_hz, fade));
     }
+}
+
+fn set_bus_volume(call: &mut Call<'_>, bus: &str, volume: f64, fade: f64) {
+    let set = SoundCommand::SetBusVolume {
+        bus: bus.to_string(),
+        volume: volume.max(0.0),
+        fade,
+    };
+    queue(call, "set_bus_volume", set);
+}
+
+fn set_bus_lowpass(call: &mut Call<'_>, bus: &str, hz: f64, fade: f64) {
+    let set = SoundCommand::SetBusLowpass {
+        bus: bus.to_string(),
+        hz,
+        fade,
+    };
+    queue(call, "set_bus_lowpass", set);
+}
+
+fn set_audio_lowpass(call: &mut Call<'_>, cutoff_hz: f64, fade: f64) {
+    let set = SoundCommand::SetAudioLowpass {
+        cutoff_hz: cutoff_hz as f32,
+        fade,
+    };
+    queue(call, "set_audio_lowpass", set);
 }
 
 fn next_handle() -> u64 {

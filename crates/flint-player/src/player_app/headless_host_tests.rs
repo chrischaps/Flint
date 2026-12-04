@@ -130,6 +130,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             S::SetBusVolume {
                 bus: s("voice"),
                 volume: 0.5,
+                fade: 0.0,
             },
         ),
         ScriptCommand::Module(flint_script::ModuleCommand::new(
@@ -144,9 +145,16 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             S::SetBusLowpass {
                 bus: s("sfx"),
                 hz: 800.0,
+                fade: 0.0,
             },
         ),
-        sound("set_audio_lowpass", S::SetAudioLowpass { cutoff_hz: 800.0 }),
+        sound(
+            "set_audio_lowpass",
+            S::SetAudioLowpass {
+                cutoff_hz: 800.0,
+                fade: 0.0,
+            },
+        ),
         C::FireEvent {
             name: s("bell"),
             data: toml::Value::Boolean(true),

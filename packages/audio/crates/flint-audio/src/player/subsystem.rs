@@ -31,7 +31,8 @@ pub struct AudioSubsystem {
     /// A script's master low-pass (`set_audio_lowpass`), the last asked
     /// since `Stage::Sync`, where it is set: once a frame, as the frame
     /// request it was until #1705.
-    lowpass: Option<f32>,
+    /// With its glide, seconds (#2074).
+    lowpass: Option<(f32, f64)>,
 }
 
 /// Every scene's: its sounds load as it is built, before its scripts'
@@ -176,9 +177,9 @@ impl Subsystem for AudioSubsystem {
             Stage::Sound => self.sound(ctx),
             // A script's master low-pass, once a frame
             Stage::Sync => {
-                if let Some(cutoff) = self.lowpass.take() {
+                if let Some((cutoff, fade)) = self.lowpass.take() {
                     if let Some(system) = system_of_mut(ctx.resources) {
-                        system.set_filter_cutoff(cutoff);
+                        system.engine.fade_filter_cutoff(cutoff, fade);
                     }
                 }
             }
@@ -201,8 +202,8 @@ impl Subsystem for AudioSubsystem {
             return false;
         };
         // Held for this frame's `Stage::Sync`, sound or none
-        if let C::SetAudioLowpass { cutoff_hz } = command {
-            self.lowpass = Some(*cutoff_hz);
+        if let C::SetAudioLowpass { cutoff_hz, fade } = command {
+            self.lowpass = Some((*cutoff_hz, *fade));
             return true;
         }
         let Some(system) = system_of_mut(ctx.resources) else {
@@ -272,11 +273,11 @@ impl Subsystem for AudioSubsystem {
             // Kept while silent too, so the mixer opens at it (the web's
             // Begin). A name that is no bus is warned about once, by the
             // engine.
-            C::SetBusVolume { bus, volume } => {
-                let _ = system.engine.set_bus_volume_named(bus, *volume);
+            C::SetBusVolume { bus, volume, fade } => {
+                let _ = system.engine.fade_bus_volume_named(bus, *volume, *fade);
             }
-            C::SetBusLowpass { bus, hz } => {
-                let _ = system.engine.set_bus_lowpass_named(bus, *hz);
+            C::SetBusLowpass { bus, hz, fade } => {
+                let _ = system.engine.fade_bus_lowpass_named(bus, *hz, *fade);
             }
             C::SetAudioLowpass { .. } => unreachable!("held above"),
         }
