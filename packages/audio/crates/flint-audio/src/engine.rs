@@ -469,6 +469,19 @@ impl AudioEngine {
         self.mixer.game_clock()
     }
 
+    /// Keep every sample mixed from now on (#2067), on a mixer on the game
+    /// clock: a filmed take's sound, the same every run. Says whether the
+    /// mixer can; a device's or the browser's can't.
+    pub fn keep_mix(&mut self) -> bool {
+        self.mixer.keep_mix()
+    }
+
+    /// The mix kept since [`keep_mix`](Self::keep_mix), handed over: from
+    /// game time 0 when it was asked before the first frame.
+    pub fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        self.mixer.take_mix()
+    }
+
     /// Now, on the clock the sound runs on: the wall clock, or for a mix on
     /// the game clock, the moment it has mixed up to. Every end, fade, ramp
     /// and glide the engine works out itself is on it, so a stepped run's

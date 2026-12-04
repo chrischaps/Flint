@@ -126,6 +126,8 @@ pub mod script_commands;
 mod script_duck_tests;
 #[cfg(test)]
 mod script_sound_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound_out;
 mod state;
 mod stats_view;
 pub mod style_commands;
