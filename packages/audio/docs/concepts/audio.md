@@ -319,11 +319,11 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 |----------|-------------|
 | `play_sound(name)` | Play a non-spatial sound at default volume; returns its handle |
 | `play_sound(name, volume)` | Play a non-spatial sound at the given volume (0.0--1.0) |
-| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), each optional |
+| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), `group` (a name to stop it by), each optional |
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
-| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `min_distance`, `max_distance`, `rolloff`, each optional |
+| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `group`, `min_distance`, `max_distance`, `rolloff`, each optional |
 | `stop_sound(handle)` | Stop the sound that handle names |
 | `stop_sound(name)` | Stop every sound a script started by that name |
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
@@ -332,6 +332,9 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `set_sound_pitch(handle, pitch)` | Set a playing sound's pitch, a playback-rate multiplier as `play_sound`'s is (2 is an octave up, 0.5 one down), held to 1/16..16 |
 | `set_sound_pitch(handle, pitch, fade)` | Glide it there over `fade` seconds |
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
+| `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; see [Finding what plays](#finding-what-plays) |
+| `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
+| `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
@@ -387,7 +390,7 @@ fn on_update() {
 ```
 
 - `is_sound_playing` reads what the mixer said as the frame began. It is `true` from the frame after `play_sound`, until the sound plays out or the frame after `stop_sound`; the frame a sound is started or stopped it still gives the answer from before the call. A loop is playing until it is stopped, even while faded to 0.
-- It is `false` for a sound that never started: a name that finds no file, no sound device, a one-shot placed out of earshot, the web before Begin. It is `false` for a handle that was never given (`0`, `-1`, any other number) and always `false` in a headless capture (`flint render --scripts`), which has no sound. On the web a one-shot's end is reckoned from its length, since the worklet reports only the voices it watches.
+- It is `false` for a sound that never started: a name that finds no file, no sound device, a one-shot placed out of earshot, the web before Begin. It is `false` for a handle that was never given (`0`, `-1`, any other number) and always `false` in a headless capture (`flint render --scripts`), which has no sound. A playtest plays nothing either, but answers as a mixer would: a loop is playing until it is stopped, a one-shot for its sound's length at its pitch, on the game clock. On the web a one-shot's end is reckoned from its length, since the worklet reports only the voices it watches.
 - `stop_sound(handle)` stops one sound. `stop_sound(name)` stops every sound a script started under that name, found the same way `play_sound` finds it (see [Sound names](#sound-names)). Neither touches `audio_source`s or trigger sounds.
 - A stop, volume change or pitch change with no fade still takes 10 ms, so a cut doesn't click.
 - `set_sound_pitch` changes the playback rate, so pitch and speed move together: a one-shot set to 2 plays out in half the time it had left, and `is_sound_playing` goes `false` when it does, on the web too. A glide moves the rate linearly. Speed heard as pitch is the use: a wind loop that rises with the player's speed.
@@ -404,6 +407,39 @@ fn on_update() {
 - The options map's loop key is `looping`. `loop` is a Rhai keyword, so `#{ loop: true }` doesn't parse. An unknown key or a value of the wrong type is ignored, and the script gets one warning per function and key; a `bus` that names no bus plays on `sfx`, with one warning from the engine.
 - A placed loop starts even when the listener is out of earshot, so it is heard when the listener comes back. A placed one-shot out of earshot isn't started at all.
 - The desktop and the browser behave the same: the handle reaches kira on the desktop, and the worklet's mixer on the web.
+
+### Finding what plays
+
+A loop plays until something stops it, so a script that drops its handle (a variable set to `()`, a list rebuilt, a station left by another path) would leave it playing for good. The engine keeps account of every sound this run's scripts started, so nothing is lost with the handle:
+
+- `playing_sounds()` lists them, oldest first, each a map `#{ handle, name, bus, group, looping, placed, seconds, owner }`: the name and bus as played, `group` as the options gave it (`()` for none), `seconds` since it started, and `owner` the entity whose script started it. `playing_sounds(filter)` keeps the ones a map matches, by any of `bus`, `name` (by stem: `"rain"` matches `audio/rain.ogg`), `group`, `looping` and `placed`.
+- `stop_sounds(filter)` stops what the same filter matches, with an optional `fade` key; `stop_sounds()` stops every sound scripts started. Neither touches `audio_source`s or trigger sounds.
+- A `group` option names the sounds a place or a moment owns, and `stop_sound_group(group, fade)` stops them all without any handle:
+
+```rust
+fn enter_dock() {
+    play_sound("rain_loop", #{ looping: true, group: "dock" });
+    play_sound("wind_loop", #{ looping: true, group: "dock", volume: 0.5 });
+}
+
+fn leave_dock() {
+    stop_sound_group("dock", 1.0);   // whatever still holds the handles
+}
+```
+
+The list is read as the frame began, as `is_sound_playing` is. A playtest keeps the account too, so a test script can say that no loop outlives its scene (`flint playtest --test-script`):
+
+```rust
+fn on_update() {
+    if total_time() >= 10.0 {
+        let left = playing_sounds(#{ looping: true });
+        test_assert(left.is_empty(), `loops left playing: ${left.map(|s| s.name)}`);
+        test_pass();
+    }
+}
+```
+
+A hot reload of a script stops, over a quarter second, the loops whose handles its state held and no longer holds, and any loop its new top level started under a name the script already had. A loop the script never kept a handle to, such as an ambience it started and let go, plays on. The list is empty in a capture and with no sound device.
 
 ### Sound names
 
