@@ -71,6 +71,8 @@ trunk serve
 
 ## Layout
 
+The book's [Architecture Overview](https://docs.chaps.dev/flint/architecture/overview.html) draws how these fit together.
+
 - `crates/` and `packages/*/crates/` hold the 55-crate workspace: the `flint` CLI, `flint-player`, the wgpu renderer, Rapier physics, Kira audio, Rhai scripting, animation, particles, terrain, the query language and the editors
 - `schemas/` defines the engine's components and archetypes in TOML
 - [flint-examples](https://github.com/chrischaps/flint-examples) has the showcase scenes, scripts and effects, in a repository of their own

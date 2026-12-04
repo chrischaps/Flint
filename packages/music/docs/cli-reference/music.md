@@ -6,6 +6,25 @@
 
 The usual order is: validate the suite, play it raw to hear the stems, calibrate the player's latency, play the chart live, replay the recording headless to reproduce judgment, and render a scripted session to WAV for listening or CI.
 
+```mermaid
+flowchart TB
+    v["flint music validate<br/>checks the manifest, the stems, a chart"] --> p["flint music play<br/>the stems alone, to hear them"]
+    p --> c["flint music calibrate<br/>the player taps to the beat"]
+    c --> lat["logs/latency/<br/>the median tap offset"]
+    lat --> cp["flint music chart play<br/>the chart live, with the gamepad"]
+    cp --> sess["logs/sessions/NAME.session.jsonl<br/>the recorded input, with --record"]
+    sess --> cr["flint music chart replay<br/>the same judgment, headless"]
+    cr --> jl["logs/judgment/replay.jsonl<br/>and a WAV, with --render"]
+    v --> r["flint music render<br/>a suite and an event script, offline"]
+    r --> wav["a WAV"]
+    class v,p,c,cp,cr,r pkg
+    class lat,sess,jl,wav file
+```
+
+<p class="diagram-key"><span class="pkg">a command</span><span class="file">a file it writes</span></p>
+
+Two files carry one step's result to the next: the calibration that `chart play` reads so judgment is measured against what the player heard, and the recorded session that `chart replay` judges again. `render` needs only a valid suite, so it stands beside the rest.
+
 | Command | What it does |
 |---------|--------------|
 | `flint music validate <manifest>` | Check a suite manifest, its stems and an optional chart |

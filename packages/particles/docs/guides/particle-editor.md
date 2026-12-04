@@ -2,7 +2,7 @@
 
 > **Package:** `particles`: the editor is the particles package's, so a `flint` built without it names the package for `flint edit <file>.particles.toml` ([Packages](../concepts/packages.md)).
 
-`flint edit <file>.particles.toml` opens a dedicated editor for one effect asset: a viewport with the effect playing at the origin, an emitter list and per-emitter sections on the left, and a scrub timeline along the bottom ([ADR 0068](https://github.com/chrischaps/Flint/blob/main/docs/adr/0068-particle-effect-assets-and-deterministic-sim.md)). It edits the same `*.particles.toml` format the player loads from `particles/` next to a scene, so what you tune here is exactly what `particle_effect = "name"` shows in game.
+`flint edit <file>.particles.toml` opens a dedicated editor for one effect asset: a viewport with the effect playing at the origin, an emitter list and per-emitter sections on the left, and a scrub timeline along the bottom ([ADR 0068](https://github.com/chrischaps/Flint/blob/main/docs/adr/0068-particle-effect-assets-and-deterministic-sim.md)). It edits the same `*.particles.toml` format the player loads from `particles/` next to a scene, so what you tune here is exactly what `particle_effect = { effect = "name" }` shows in game.
 
 ![The campfire effect in the editor's viewport](../images/particle-editor-campfire.png)
 
@@ -13,6 +13,30 @@ flint edit fx/torch.particles.toml --render out.png --anim-time 1.5   # headless
 ```
 
 If the file does not exist it is created from a preset (`fire`, `smoke`, `sparks` or `rain`; `sparks` when `--preset` is omitted) and named after the file stem.
+
+## One Edit, Start to Finish
+
+The editor holds the effect in memory. Every edit runs the simulation again from the start, so the viewport always shows what the file would play. Saving writes the file in one of two ways.
+
+```mermaid
+flowchart TB
+    f["fx.particles.toml"] -- "opened, reloaded with Ctrl+R,<br/>or written by another program" --> live["the effect in the editor<br/>with undo and redo"]
+    live -- "every edit and every scrub" --> sim["simulate again from 0<br/>in fixed 1/120 s steps<br/>to the time shown"]
+    sim --> view["viewport, stats and timeline"]
+    live -- "Ctrl+S" --> ok{"does the effect<br/>validate?"}
+    ok -- "no" --> err["not saved<br/>the error is shown"]
+    ok -- "yes" --> same{"same emitters as on disk?<br/>count, names, order, extends"}
+    same -- "yes" --> patch["patch only the changed keys<br/>comments and layout kept"]
+    same -- "no" --> whole["rewrite the whole file<br/>comments lost"]
+    patch --> f
+    whole --> f
+    class f file
+    class live,sim,view,ok,err,same,patch,whole pkg
+```
+
+<p class="diagram-key"><span class="file">the file on disk</span><span class="pkg">the editor</span></p>
+
+[Scrubbing Is Deterministic](#scrubbing-is-deterministic) and [Saving](#saving) below have the detail of each half.
 
 ## Layout
 
@@ -38,7 +62,7 @@ Scrubbing does not fast-forward: the editor re-simulates from `t = 0` in fixed 1
 
 ## Saving
 
-**Ctrl+S** writes the file. When the emitter list has the same names in the same order as on disk, only the keys whose values changed are patched into the existing document, so comments and layout survive. Adding, removing, renaming or reordering emitters rewrites the whole file from the effect (comments inside it are lost; the status line says "rewritten"). A file the editor cannot validate (a sub-emitter targeting a missing name, a repeating burst without an interval) is not saved; the error shows at the top of the panel.
+**Ctrl+S** writes the file. When the emitter list has the same names in the same order as on disk, only the keys whose values changed are patched into the existing document, so comments and layout survive. Adding, removing, renaming or reordering emitters, or changing which emitter one `extends`, rewrites the whole file from the effect (comments inside it are lost; the status line says "rewritten"). A file the editor cannot validate (a sub-emitter targeting a missing name, a repeating burst without an interval) is not saved; the error shows at the top of the panel.
 
 The editor watches the file and reloads it when something else writes it. Its own save is ignored by the watcher for a moment so it does not reload itself.
 

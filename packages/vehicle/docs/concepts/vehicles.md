@@ -46,6 +46,30 @@ The package sets the body's mass (`vehicle.mass`, replacing the rigidbody's), it
 
 With `pose = true` (the default) the package writes each wheel child's transform after the steps: down on its spring, turned by the steering, rolled by its spin. A model under the wheel entity then turns with it. With `pose = false` the game poses its own wheels.
 
+## One Frame of a Vehicle
+
+The package touches a vehicle at four places in [the frame](../architecture/frame.md#the-stages-of-tick). Scripts sit between the first and the second, which is why they read a state one step old and write an input the same frame's steps use.
+
+```mermaid
+flowchart TB
+    subgraph fixed["each fixed step, 1/60 s: none, one or several a frame"]
+        direction TB
+        rd["the tuning and vehicle_input are read"] --> wh["the raycast wheels:<br/>springs, drive, brakes, tyre friction"]
+        wh --> as["the assists, and a one-shot push"]
+        as --> rp["Rapier integrates the body"]
+    end
+    pre["PreScripts<br/>vehicle_state written from the last step<br/>a player's actions written to vehicle_input"] --> scr["scripts run<br/>they read vehicle_state<br/>and write vehicle_input"]
+    scr --> rd
+    rp --> view["View<br/>the chase camera places the eye"]
+    view --> ph["Physics<br/>each wheel child is posed<br/>the input's modifiers go back to neutral"]
+    class pre,rd,wh,as,rp,view,ph pkg
+    class scr you
+```
+
+<p class="diagram-key"><span class="pkg">the vehicle and physics packages</span><span class="you">your scripts</span></p>
+
+The sections below follow that order: the input a step reads, the state it leaves, the tuning it reads on every step, and the camera.
+
 ## Driving It: `vehicle_input`
 
 `vehicle_input` is read once each fixed step. A player's bindings and an AI write the same fields, so the two share one path.
@@ -172,5 +196,4 @@ The input is a recording. A key script tuned by hand left the hairpin 3 degrees 
 
 - The chassis' contacts are found by the package against the last step's colliders, since a fixed step can't read Rapier's contact manifolds ([#1649](https://github.com/chrischaps/Flint/issues/1649)).
 - A swept road (`spline_mesh`) has no collider without the renderer, so a playtest of one needs `--render` ([#1651](https://github.com/chrischaps/Flint/issues/1651)).
-- `[requires] physics` waits for physics to be a package. Until then physics is the kernel's, and every game has it.
 - A scene hot reload re-parses the scene and makes its vehicles again.
