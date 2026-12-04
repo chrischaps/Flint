@@ -42,10 +42,12 @@ mod keyed;
 #[cfg(test)]
 mod listener_tests;
 mod local;
+mod readout;
 mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
 pub use keyed::KeyedPlay;
+pub use readout::MixLevels;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
 /// the active file source (the disk, or the web's bundle) and are decoded
@@ -140,6 +142,9 @@ struct OneShot {
     /// A fade to a new volume its owner asked for, which
     /// [`pan_oneshots`](AudioEngine::pan_oneshots) follows.
     ramp: Option<keyed::Ramp>,
+    /// How loud it was at the last `update_levels`, for a keyed one
+    /// (#2068).
+    level: crate::level::Level,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pace: keyed::Pace,
 }
@@ -213,6 +218,11 @@ pub struct AudioEngine {
     /// Which buses are ducked now, by number (#1218): their volume goes to
     /// the mixer times their duck's gain.
     ducked: Vec<bool>,
+    /// Each bus's duck as the mixer moves it, dB, by number (#2068): for
+    /// a reader, since the mixer doesn't say.
+    duck_glides: Vec<readout::Glide>,
+    /// The levels the mixer measured last (#2068), taken once a frame.
+    levels: MixLevels,
     /// When each sound played on a bus with no key and no loop ends, and
     /// its bus (#1218): an extension's or a trigger's one-shot, kept only
     /// to say what is sounding where.
@@ -308,6 +318,8 @@ impl AudioEngine {
             user_volumes: BTreeMap::new(),
             bus_lowpass: buses.iter().map(|(_, d)| d.lowpass).collect(),
             ducked: vec![false; buses.len()],
+            duck_glides: Vec::new(),
+            levels: MixLevels::default(),
             tails: Vec::new(),
             buses,
             unknown_buses: HashSet::new(),
@@ -1299,8 +1311,13 @@ impl AudioEngine {
             return Ok(());
         }
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
-        let handle =
+        let mut handle =
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
+        // A caller's sound can be read back (#2068): how loud, and where.
+        if key.is_some() {
+            handle.meter();
+            handle.watch();
+        }
         let now = Instant::now();
         if !looping {
             self.steal_beyond_cap(sound_name, now);
@@ -1319,6 +1336,7 @@ impl AudioEngine {
             key,
             looping,
             ramp: None,
+            level: Default::default(),
             pace: keyed::Pace::steady(pitch, now),
         });
         Ok(())
@@ -1367,6 +1385,7 @@ impl AudioEngine {
             key: None,
             looping: false,
             ramp: None,
+            level: Default::default(),
             pace: keyed::Pace::steady(pitch, Instant::now()),
         });
         Ok(())

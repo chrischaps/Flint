@@ -3,7 +3,7 @@
 //! as samples.
 
 use super::backend::{Held, MixerBackend, On, Unhosted, Voice};
-use super::MixCounts;
+use super::{MixCounts, MixLevels};
 use crate::bus::Bus;
 use crate::clocked::{ClockedMixer, RemoteMixer};
 use crate::handle::{SoundHandle, SpatialTrack};
@@ -266,6 +266,17 @@ impl MixerBackend for Remote {
     /// can't be read (a test's bare link).
     fn clock_now(&self, _: Instant) -> Option<f64> {
         self.link.clock().map(|[now, _]| now)
+    }
+
+    // The worklet's last report: every level in it, silence for the rest.
+    fn read_levels(&mut self, levels: &mut MixLevels) {
+        let reported = self.link.levels();
+        levels.main = reported.main;
+        let n = levels.buses.len().max(reported.buses.len());
+        levels.buses.clear();
+        levels
+            .buses
+            .extend((0..n).map(|i| reported.buses.get(i).copied().unwrap_or_default()));
     }
 
     fn output_latency(&self) -> Option<f64> {

@@ -15,12 +15,13 @@
 //! --profile worklet` before each build (crates/flint-player/Trunk.toml).
 
 pub mod bus_filter;
+pub mod level;
 pub mod protocol;
 
 #[cfg(target_arch = "wasm32")]
 mod exports;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ use kira::{
 };
 
 use bus_filter::{BusFilterBuilder, BusFilterHandle};
+use level::{LevelCell, LevelMeterBuilder, Metered};
 use protocol::{At, Command, Reader, Target};
 
 /// A kira backend with no device: it hands the renderer back so the
@@ -83,6 +85,36 @@ fn bus_track(db: f32, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
     (builder, filter)
 }
 
+/// A bus as the mixer holds it (#2068): the track that measures it, where
+/// it hangs off its parent, and under that its own track (its volume and
+/// low-pass), where its sounds and child buses play.
+struct BusTracks {
+    /// Kept for as long as the bus: dropping it would take the bus away.
+    _meter_track: TrackHandle,
+    track: TrackHandle,
+    filter: BusFilterHandle,
+    level: Arc<LevelCell>,
+}
+
+/// Make a bus under `parent` (the manager's main track, or another bus's
+/// track): its meter track there, its own track under that.
+fn add_bus(
+    parent: impl FnOnce(TrackBuilder) -> Option<TrackHandle>,
+    db: f32,
+    lowpass: f32,
+) -> Option<BusTracks> {
+    let (meter, level) = level::meter_track();
+    let mut meter_track = parent(meter)?;
+    let (builder, filter) = bus_track(db, lowpass);
+    let track = meter_track.add_sub_track(builder).ok()?;
+    Some(BusTracks {
+        _meter_track: meter_track,
+        track,
+        filter,
+        level,
+    })
+}
+
 /// A bus low-pass's cutoff when it is open, Hz.
 pub const LOWPASS_OPEN: f32 = bus_filter::OPEN as f32;
 
@@ -99,8 +131,18 @@ pub struct Mixer {
     renderer: Renderer,
     filter: FilterHandle,
     /// By number: [`protocol::BUS_SFX`], [`protocol::BUS_MUSIC`], then each
-    /// [`Command::BusNew`] in turn (#730), with each bus's low-pass (#1218).
-    buses: Vec<(TrackHandle, BusFilterHandle)>,
+    /// [`Command::BusNew`] in turn (#730), with each bus's low-pass (#1218)
+    /// and its meter (#2068).
+    buses: Vec<BusTracks>,
+    /// The main track's level, after the master low-pass (#2068).
+    main_level: Arc<LevelCell>,
+    /// Each voice played on a bus or a track, measured (#2068), and the
+    /// ones whose level the report gives ([`Command::VoiceMeter`]).
+    voice_levels: HashMap<u32, Arc<LevelCell>>,
+    metered: Vec<u32>,
+    /// The levels the last report gave as not silent, by whose and id: the
+    /// next gives each again, so the page hears it fall silent.
+    loud: HashSet<(u8, u32)>,
     listener: Option<ListenerHandle>,
     sounds: HashMap<u32, StaticSoundData>,
     tracks: HashMap<u32, SpatialTrackHandle>,
@@ -133,11 +175,9 @@ impl Mixer {
                 .mode(FilterMode::LowPass)
                 .cutoff(20_000.0),
         );
+        let main_level = settings.main_track_builder.add_effect(LevelMeterBuilder);
         let mut manager = AudioManager::new(settings).ok()?;
-        let mut builtin = || {
-            let (track, filter) = bus_track(0.0, LOWPASS_OPEN);
-            Some((manager.add_sub_track(track).ok()?, filter))
-        };
+        let mut builtin = || add_bus(|b| manager.add_sub_track(b).ok(), 0.0, LOWPASS_OPEN);
         let sfx = builtin()?;
         let music = builtin()?;
         let renderer = slot.lock().ok()?.take()?;
@@ -146,6 +186,10 @@ impl Mixer {
             renderer,
             filter,
             buses: vec![sfx, music],
+            main_level,
+            voice_levels: HashMap::new(),
+            metered: Vec::new(),
+            loud: HashSet::new(),
             listener: None,
             sounds: HashMap::new(),
             tracks: HashMap::new(),
@@ -216,7 +260,7 @@ impl Mixer {
     }
 
     fn bus(&mut self, bus: u8) -> Option<&mut TrackHandle> {
-        self.buses.get_mut(bus as usize).map(|(track, _)| track)
+        self.buses.get_mut(bus as usize).map(|b| &mut b.track)
     }
 
     /// A clocked change's start (#1216): at once, or on a tick of a clock
@@ -280,16 +324,20 @@ impl Mixer {
                 if bus as usize != self.buses.len() {
                     return None;
                 }
-                let (builder, filter) = bus_track(db, lowpass);
-                let track = match parent {
-                    protocol::BUS_MAIN => self.manager.add_sub_track(builder).ok()?,
-                    parent => self.bus(parent)?.add_sub_track(builder).ok()?,
+                let made = match parent {
+                    protocol::BUS_MAIN => {
+                        add_bus(|b| self.manager.add_sub_track(b).ok(), db, lowpass)?
+                    }
+                    parent => {
+                        let parent = self.bus(parent)?;
+                        add_bus(|b| parent.add_sub_track(b).ok(), db, lowpass)?
+                    }
                 };
-                self.buses.push((track, filter));
+                self.buses.push(made);
             }
             Command::BusLowpass { bus, hz, tween: t } => {
-                let (_, filter) = self.buses.get_mut(bus as usize)?;
-                filter.set_cutoff(hz as f64, tween(t));
+                let bus = self.buses.get_mut(bus as usize)?;
+                bus.filter.set_cutoff(hz as f64, tween(t));
             }
             Command::Listener { pos, quat } => {
                 let orientation = glam::Quat::from_array(quat);
@@ -333,11 +381,17 @@ impl Mixer {
                 looping,
             } => {
                 let data = self.sound(sound, db, rate, looping)?.panning(Panning(pan));
+                let cell = LevelCell::new();
+                let data = Metered {
+                    data,
+                    cell: cell.clone(),
+                };
                 let handle = match target {
                     Target::Bus(bus) => self.bus(bus)?.play(data).ok()?,
                     Target::Track(track) => self.tracks.get_mut(&track)?.play(data).ok()?,
                 };
                 self.voices.insert(voice, handle);
+                self.voice_levels.insert(voice, cell);
             }
             Command::OneShot {
                 sound,
@@ -377,12 +431,20 @@ impl Mixer {
             }
             Command::VoiceDrop { voice } => {
                 self.watched.retain(|&v| v != voice);
+                self.metered.retain(|&v| v != voice);
+                self.voice_levels.remove(&voice);
                 self.voices.remove(&voice)?;
             }
             Command::VoiceWatch { voice } => {
                 self.voices.get(&voice)?;
                 if !self.watched.contains(&voice) {
                     self.watched.push(voice);
+                }
+            }
+            Command::VoiceMeter { voice } => {
+                self.voice_levels.get(&voice)?;
+                if !self.metered.contains(&voice) {
+                    self.metered.push(voice);
                 }
             }
             Command::VoicePanning {
@@ -532,7 +594,9 @@ impl Mixer {
     /// state. Read after a [`render`](Self::render), it is where the next
     /// render starts. Then each clock (#1216): its id, its ticks with the
     /// fraction and [`protocol::state::CLOCK`] (`CLOCK_STOPPED` before it
-    /// starts). Empty when nothing is watched and there is no clock.
+    /// starts). Then the levels since the last report (#2068), as
+    /// [`protocol::write_level`] writes them. Empty when nothing is
+    /// watched, there is no clock and everything was and is silent.
     pub fn report(&mut self) -> &[f64] {
         self.report.clear();
         for (id, clock) in &self.clocks {
@@ -558,7 +622,40 @@ impl Mixer {
                 handle.state() as u8 as f64,
             ]);
         }
+        self.report_levels();
         &self.report
+    }
+
+    /// The levels since the last report (#2068): the main track's, every
+    /// bus's and each metered voice's, as [`protocol::write_level`] writes
+    /// them. Silence is left out, unless the last report gave it as loud.
+    fn report_levels(&mut self) {
+        use protocol::level::{BUS, MAIN, VOICE};
+        let cells = std::iter::once((MAIN, 0, &self.main_level))
+            .chain(
+                self.buses
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (BUS, i as u32, &b.level)),
+            )
+            .chain(
+                self.metered
+                    .iter()
+                    .filter_map(|v| Some((VOICE, *v, self.voice_levels.get(v)?))),
+            );
+        let mut loud = HashSet::new();
+        for (whose, id, cell) in cells {
+            let level = cell.take().unwrap_or_default();
+            let was_loud = self.loud.contains(&(whose, id));
+            if level.is_silent() && !was_loud {
+                continue;
+            }
+            if !level.is_silent() {
+                loud.insert((whose, id));
+            }
+            protocol::write_level(&mut self.report, whose, id, level.peak, level.rms);
+        }
+        self.loud = loud;
     }
 
     /// How many `f64`s the last [`report`](Self::report) wrote.
@@ -721,6 +818,105 @@ mod tests {
     /// #1218: each bus has its own low-pass. Turned down on sfx it
     /// muffles sfx (and a bus under it) and leaves music alone; a bus made
     /// with a cutoff starts there.
+    /// The levels a report gives, by (whose, id).
+    fn levels(m: &mut Mixer) -> HashMap<(u8, u32), crate::level::Level> {
+        use protocol::level::{PEAK_LEFT, PEAK_RIGHT, RMS_LEFT};
+        let mut out: HashMap<(u8, u32), crate::level::Level> = HashMap::new();
+        for r in read_levels(m.report()) {
+            let l = out.entry((r.whose, r.id)).or_default();
+            match r.which {
+                PEAK_LEFT => l.peak[0] = r.value,
+                PEAK_RIGHT => l.peak[1] = r.value,
+                RMS_LEFT => l.rms[0] = r.value,
+                _ => l.rms[1] = r.value,
+            }
+        }
+        out
+    }
+
+    /// #2068: a bus's level is measured where it leaves for its parent, so
+    /// it is after its volume; a child bus counts in its parent's, a voice
+    /// asked for reports its own, and what falls silent is said once.
+    #[test]
+    fn a_bus_meter_reads_the_mix_after_its_volume_and_a_voice_its_own() {
+        use protocol::level::{BUS, MAIN, VOICE};
+        let mut m = mixer_with_tone();
+        m.apply(&batch(&[
+            Command::BusNew {
+                bus: 2,
+                parent: BUS_SFX,
+                db: 0.0,
+                lowpass: LOWPASS_OPEN,
+            },
+            Command::Play {
+                voice: 4,
+                sound: 1,
+                target: Target::Bus(2),
+                db: -6.0,
+                rate: 1.0,
+                pan: 0.0,
+                looping: true,
+            },
+            Command::VoiceMeter { voice: 4 },
+        ]));
+        m.render(QUANTUM);
+        levels(&mut m);
+        for _ in 0..8 {
+            m.render(QUANTUM);
+        }
+        let l = levels(&mut m);
+        // The tone at 0.5, 6 dB down, centred (kira gives each side all of
+        // it there): a sine's RMS is its peak over sqrt 2.
+        let rms = 0.5 * 0.501 * std::f32::consts::FRAC_1_SQRT_2;
+        let voice = l[&(VOICE, 4)];
+        assert!((voice.rms() - rms).abs() < 0.01, "{voice:?}");
+        assert!((voice.peak() - rms * 2f32.sqrt()).abs() < 0.01, "{voice:?}");
+        for whose in [(BUS, 2), (BUS, 0), (MAIN, 0)] {
+            let at = l[&whose];
+            assert!((at.rms() - voice.rms()).abs() < 1e-3, "{whose:?}: {at:?}");
+        }
+        assert!(!l.contains_key(&(BUS, 1)), "music is silent and was");
+
+        // The child bus 12 dB down: it and its parent fall by 12 dB.
+        m.apply(&batch(&[Command::BusVolume {
+            bus: 2,
+            db: -12.0,
+            tween: 0.0,
+        }]));
+        m.render(QUANTUM);
+        levels(&mut m);
+        for _ in 0..8 {
+            m.render(QUANTUM);
+        }
+        let l = levels(&mut m);
+        let fell = l[&(BUS, 2)].rms() / voice.rms();
+        assert!((fell - 0.251).abs() < 0.01, "12 dB down: {fell}");
+        assert!((l[&(BUS, 0)].rms() / voice.rms() - fell).abs() < 1e-3);
+        assert!(
+            (l[&(VOICE, 4)].rms() - voice.rms()).abs() < 1e-3,
+            "the voice itself is as loud"
+        );
+
+        // Stopped: the next report says silence, the one after nothing.
+        m.apply(&batch(&[Command::VoiceStop {
+            voice: 4,
+            tween: 0.0,
+        }]));
+        for _ in 0..8 {
+            m.render(QUANTUM);
+        }
+        let l = levels(&mut m);
+        assert!(
+            l[&(BUS, 2)].is_silent() && l[&(VOICE, 4)].is_silent(),
+            "{l:?}"
+        );
+        // (the master low-pass rings on for a moment after the cut)
+        assert!(l[&(MAIN, 0)].peak() < 0.02, "{l:?}");
+        m.render(QUANTUM);
+        let l = levels(&mut m);
+        assert!(l.keys().all(|&(whose, _)| whose == MAIN), "{l:?}");
+    }
+
     #[test]
     fn a_bus_lowpass_muffles_its_bus_and_not_the_others() {
         let mut m = Mixer::new(RATE).unwrap();
@@ -990,6 +1186,9 @@ mod tests {
             Command::ClockStart { clock: 1 },
             Command::SoundDrop { sound: 5 },
         ]));
+        // No clock now; the main track's level falls to silence in this
+        // report (it was loud in the last), and the next is empty (#2068)
+        assert_eq!(read_report(m.report()).count(), 0);
         assert!(m.report().is_empty());
         assert_eq!(m.errors, 2);
     }

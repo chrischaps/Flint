@@ -338,6 +338,10 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |
 | `audio_output_latency()` | How long after it is mixed a sound is heard, seconds, where the platform says (the browser); `-1.0` where it doesn't (the desktop) |
+| `audio_level()`, `bus_level(bus)`, `sound_level(handle)` | How loud everything heard, a bus or a script's sound was over the last frame, as the mixer measured it. See [Reading the mixer back](#reading-the-mixer-back) |
+| `bus_volume(bus)`, `bus_lowpass(bus)`, `bus_duck_db(bus)` | What a bus is set to now: the game's volume, its low-pass in Hz, how far its duck has it down (dB, along the attack and release) |
+| `sound_volume(handle)`, `sound_pitch(handle)`, `sound_position(handle)` | A script's sound's volume and pitch now, along their fades, and seconds into its file; `-1.0` for one that isn't playing |
+| `sounds_playing()`, `sounds_playing(bus)` | How many sounds play now, in all or on a bus and the buses under it |
 
 ```rust
 // In a Rhai script:
@@ -404,6 +408,29 @@ fn on_update() {
 - The options map's loop key is `looping`. `loop` is a Rhai keyword, so `#{ loop: true }` doesn't parse. An unknown key or a value of the wrong type is ignored, and the script gets one warning per function and key; a `bus` that names no bus plays on `sfx`, with one warning from the engine.
 - A placed loop starts even when the listener is out of earshot, so it is heard when the listener comes back. A placed one-shot out of earshot isn't started at all.
 - The desktop and the browser behave the same: the handle reaches kira on the desktop, and the worklet's mixer on the web.
+
+### Reading the mixer back
+
+The mixer measures what it plays. `bus_level(bus)` is how loud a bus was over the last frame, where it leaves for its parent: after its volume (the game's, the player's, a duck, a hold) and its low-pass, with the buses under it. `sound_level(handle)` is a script's sound's own output, after its volume, pitch and panning (a placed sound's distance and ears), before its bus. `audio_level()` is everything heard, after the master low-pass. Each is a map, `#{peak, rms, peak_left, peak_right, rms_left, rms_right}`: linear, 1 being full scale, `peak` the louder side's largest sample and `rms` both sides' together. A VU meter wants `rms`, a clip light `peak`.
+
+```rust
+// A meter per bus, in dB, under whatever the game is doing to them
+fn on_draw_ui() {
+    let y = 40.0;
+    for bus in ["music", "voice", "sfx"] {
+        let rms = bus_level(bus).rms;
+        let db = if rms > 0.0 { 20.0 * rms.log() } else { -60.0 };
+        let w = 200.0 * (1.0 + db.max(-60.0) / 60.0);
+        draw_rect(20.0, y, w, 12.0, #{ color: "#7fd1ff" });
+        draw_text(230.0, y - 2.0, `${bus} ${db.to_int()} dB  duck ${bus_duck_db(bus)}`, #{ size: 12 });
+        y += 20.0;
+    }
+}
+```
+
+`set_bus_volume("music", 0.25)` drops music's meter by 12 dB the frame after, and so does a [duck](#ducking) as it takes the bus, which `bus_duck_db("music")` follows down its attack and back up its release. A lamp or a lip-flap reads `sound_level` of the sound that drives it. `bus_volume`, `bus_lowpass`, `sound_volume`, `sound_pitch` and `sound_position` read what the mixer holds now, a fade or a glide part way along; `sounds_playing()` counts what plays (scripts' sounds, `audio_source`s, triggers' and one-shots'), and `sounds_playing(bus)` what plays on a bus and the buses under it.
+
+Every reader answers as the frame began, like `is_sound_playing`. The desktop and the browser measure the same way: kira meters each bus, the main track and each sound it plays, and in the browser the worklet's mixer puts the levels in the report it already sends, so a level there is at most one report (about 21 ms) old. A run with no sound (`flint playtest`, `flint render --scripts`, the web before Begin) measures nothing and reads silence; a bus that isn't one reads silence, -1.0 (`bus_volume`, `bus_lowpass`) or 0, with one warning. A [music session](music-sessions.md)'s stems play on buses of its own under the main track: `audio_level` hears them, `bus_level("music")` doesn't.
 
 ### Sound names
 

@@ -4,7 +4,9 @@
 //! script's sounds are dropped, as a silent run drops them: there is
 //! nothing to play them on. (A capture refuses them by name before.)
 
-use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
+use super::module::{
+    BusReadout, MixReadout, SoundClock, SoundCommand, SoundPlay, SoundReadout, SoundRef,
+};
 use super::{loading, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use crate::AudioSystem;
@@ -73,6 +75,38 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         generation,
         lowpass: None,
     }))
+}
+
+/// The mixer as the scripts read it this frame (#2068), refreshed in
+/// place.
+fn read_mix(system: &AudioSystem, r: &mut MixReadout) {
+    let engine = &system.engine;
+    let (all, on) = engine.sounds_playing(system.sync.sounding_buses());
+    r.main = engine.main_level();
+    r.playing = all;
+    r.buses.clear();
+    for (bus, decl) in engine.buses().iter() {
+        r.buses.insert(
+            decl.name.clone(),
+            BusReadout {
+                level: engine.bus_level(bus),
+                volume: engine.bus_volume(bus).unwrap_or(1.0),
+                lowpass: engine.bus_lowpass(bus).unwrap_or(crate::bus::LOWPASS_OPEN),
+                duck_db: engine.bus_duck_db(bus),
+                playing: on.get(bus.index()).copied().unwrap_or(0),
+            },
+        );
+    }
+    r.sounds.clear();
+    for key in engine.playing_keys() {
+        let read = SoundReadout {
+            level: engine.keyed_level(key).unwrap_or_default(),
+            volume: engine.keyed_volume(key).unwrap_or(-1.0),
+            pitch: engine.keyed_pitch(key).unwrap_or(-1.0),
+            position: engine.keyed_position(key),
+        };
+        r.sounds.insert(key, read);
+    }
 }
 
 /// A script's sound as the engine plays it, on the bus it names: any the
@@ -170,6 +204,9 @@ impl Subsystem for AudioSubsystem {
                         clock.playing.clear();
                         clock.playing.extend(system.engine.playing_keys());
                     });
+                    system.engine.update_levels();
+                    ctx.script
+                        .with_module_state(|r: &mut MixReadout| read_mix(system, r));
                 }
             }
             Stage::Physics | Stage::PostPhysics => self.follow_listener(stage, ctx),

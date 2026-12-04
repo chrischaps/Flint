@@ -7,8 +7,10 @@
 //! same calls reach kira here and the worklet's mixer (`VoiceStop`,
 //! `VoiceVolume`, `VoiceRate`) through [`SoundHandle`].
 
+use super::readout::{volume_db, Glide};
 use super::{amplitude_to_db, AudioEngine, Bus};
 use crate::handle::SoundHandle;
+use crate::level::Level;
 use crate::pan::Falloff;
 use flint_core::{Result, Vec3};
 use kira::{Easing, PlaybackRate, Tween};
@@ -46,18 +48,22 @@ impl Default for KeyedPlay {
 
 /// A sound on a bus, kept by its key until it ends.
 pub(crate) struct Keyed {
-    key: u64,
-    sound: String,
+    pub(super) key: u64,
+    pub(super) sound: String,
     /// Its bus, which it counts as sounding on (#1218).
     pub(crate) bus: Bus,
-    handle: SoundHandle,
+    pub(super) handle: SoundHandle,
     /// When a remote one has played out, or will have faded once stopped:
     /// the worklet reports no voice it isn't asked to watch.
     ends_at: Option<Instant>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
-    pace: Pace,
-    looping: bool,
-    stopped: bool,
+    pub(super) pace: Pace,
+    /// Its volume over time, dB, as kira's tween moves it (#2068).
+    pub(super) volume: Glide,
+    /// How loud it was at the last `update_levels` (#2068).
+    pub(super) level: Level,
+    pub(super) looping: bool,
+    pub(super) stopped: bool,
 }
 
 impl Keyed {
@@ -210,7 +216,7 @@ impl AudioEngine {
     /// key is one sound.
     pub fn play_keyed(&mut self, key: u64, sound_name: &str, play: KeyedPlay) -> Result<()> {
         self.stop_keyed(key, Duration::ZERO);
-        let handle = self.start_panned(
+        let mut handle = self.start_panned(
             sound_name,
             play.volume,
             0.0,
@@ -218,6 +224,9 @@ impl AudioEngine {
             play.looping,
             play.bus,
         )?;
+        // A caller's sound can be read back (#2068): how loud, and where.
+        handle.meter();
+        handle.watch();
         let sound = self.resolve_sound(sound_name).into_owned();
         let now = Instant::now();
         let ends_at = self.remote_end(&sound, play.pitch, play.looping, now);
@@ -228,6 +237,8 @@ impl AudioEngine {
             handle,
             ends_at,
             pace: Pace::steady(play.pitch, now),
+            volume: Glide::still(volume_db(play.volume), now),
+            level: Level::SILENCE,
             looping: play.looping,
             stopped: false,
         });
@@ -310,12 +321,13 @@ impl AudioEngine {
     pub fn set_keyed_volume(&mut self, key: u64, volume: f64, fade: Duration) -> bool {
         let fade = fade.max(MIN_FADE);
         let master = self.master_volume;
+        let now = Instant::now();
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.handle
                 .set_volume(amplitude_to_db(volume * master), tween(fade));
+            k.volume.retarget(volume_db(volume), now, fade);
             return true;
         }
-        let now = Instant::now();
         if let Some(o) = self
             .oneshots
             .iter_mut()
