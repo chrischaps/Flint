@@ -132,6 +132,25 @@ autoplay = true
 
 A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` (`"master"` is the main track: `set_bus_volume("master", 0.5)` halves everything, the music's stems included) and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
 
+### Fading a bus
+
+Each of the three takes a fade in seconds as its last argument, as `set_sound_volume` does: `set_bus_volume("music", 0.0, 2.0)` takes the score out over two seconds, `set_bus_lowpass("sfx", 500, 1.5)` lowers the world under water, and `set_audio_lowpass(800, 0.4)` muffles the whole mix for a pause menu. Without one, the change takes a frame.
+
+```rust
+// The player dives: the world muffles over a second and a half while the
+// score plays on clear, and comes back when they surface.
+fn on_event(name, data) {
+    if name == "dive" {
+        set_bus_lowpass("sfx", 500, 1.5);
+    }
+    if name == "surface" {
+        set_bus_lowpass("sfx", 20000, 0.8);
+    }
+}
+```
+
+The mixer runs the fade, here or in the browser's worklet, from one call: it never steps at the frame rate, and a slow frame doesn't stall it, as a script calling `set_bus_volume` every frame with its own ramp would. A volume fades evenly in decibels, so a fade to silence is half-way down (-30 of its -60 dB) half-way through. A low-pass glides evenly in pitch, not in hertz: from 20000 to 500 it passes 3200 half-way, where a glide in hertz would still be at 10250 and do all its muffling at the end. A fade multiplies with a duck and with the player's own volume, as a bus volume always has: a duck that turns in the middle of a fade takes its dip over its attack, and the fade still ends where and when it was going to.
+
 ### Ducking
 
 A bus with a `duck` dips while anything plays on its `under` bus, or on a bus under that one, and comes back once nothing does: `by_db` down (0 or less, -9 by default) over `attack` seconds (0.08), back over `release` (0.6). Only `under` is required. Music under dialogue is the usual one: a script plays its line on `voice` and the score makes room, with no fade written in the script that speaks.
@@ -341,7 +360,11 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
 | `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it; `"master"` scales everything |
+| `set_bus_volume(bus, volume, fade)` | [Fade it there](#fading-a-bus) over `fade` seconds, evenly in decibels; `"master"` fades everything |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
+| `set_bus_lowpass(bus, cutoff_hz, fade)` | Glide it there over `fade` seconds, evenly in pitch |
+| `set_audio_lowpass(cutoff_hz)` | Set the master low-pass, which muffles the whole mix; `20000` opens it |
+| `set_audio_lowpass(cutoff_hz, fade)` | Glide it there over `fade` seconds, evenly in pitch |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |

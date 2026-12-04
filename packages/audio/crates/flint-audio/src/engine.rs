@@ -39,6 +39,7 @@ use web_time::Instant;
 
 pub mod account;
 mod backend;
+mod bus_level;
 mod duck;
 mod keyed;
 #[cfg(test)]
@@ -230,6 +231,9 @@ pub struct AudioEngine {
     /// Which buses are ducked now, by number (#1218): their volume goes to
     /// the mixer times their duck's gain.
     ducked: Vec<bool>,
+    /// Each bus's level as it moves, by number (#2074): the game's fade
+    /// and the rest (the player's volume, a duck, a hold), multiplied.
+    bus_levels: Vec<bus_level::BusLevel>,
     /// Each sound played on a bus with no key and no loop, to its end
     /// (#1218): an extension's or a trigger's one-shot, kept only to say
     /// what is sounding where.
@@ -329,6 +333,13 @@ impl AudioEngine {
             run_scales: [1.0; 2],
             bus_lowpass: buses.iter().map(|(_, d)| d.lowpass).collect(),
             ducked: vec![false; buses.len()],
+            bus_levels: buses
+                .iter()
+                .map(|(_, d)| {
+                    let db = amplitude_to_db(d.volume).0 as f64;
+                    bus_level::BusLevel::new(db, 0.0, Instant::now())
+                })
+                .collect(),
             tails: Vec::new(),
             buses,
             account: Account::default(),
@@ -468,8 +479,14 @@ impl AudioEngine {
         let buses: Vec<Bus> = self.buses.iter().map(|(bus, _)| bus).collect();
         for bus in buses {
             let i = bus.index();
-            if self.held || self.ducked[i] || self.mixed_volume(bus) != 1.0 {
-                self.send_bus_volume(bus, 0.016);
+            let now = Instant::now();
+            if self.held
+                || self.ducked[i]
+                || self.mixed_volume(bus) != 1.0
+                || self.bus_levels[i].moving(now)
+            {
+                // Where it is now, and on through any fade.
+                self.push_bus_level(bus, now);
             }
             // The rest were made at theirs.
             if i < Bus::BUILT_IN.len() && self.bus_lowpass[i] < crate::bus::LOWPASS_OPEN {
@@ -521,13 +538,16 @@ impl AudioEngine {
                     self.bus_volumes.push(decl.volume);
                     self.bus_lowpass.push(decl.lowpass);
                     self.ducked.push(false);
+                    let db = amplitude_to_db(decl.volume).0 as f64;
+                    let rest = self.rest_db(bus);
+                    self.bus_levels
+                        .push(bus_level::BusLevel::new(db, rest, Instant::now()));
                     self.buses.set_lowpass(bus, decl.lowpass);
                     taken.push((bus, decl));
                 }
                 Ok(bus) => {
                     if self.bus_volumes[bus.index()] != decl.volume {
-                        self.bus_volumes[bus.index()] = decl.volume;
-                        self.send_bus_volume(bus, 0.016);
+                        self.set_bus_volume(bus, decl.volume);
                     }
                     self.buses.set_lowpass(bus, decl.lowpass);
                     self.set_bus_lowpass(bus, decl.lowpass);
@@ -645,16 +665,12 @@ impl AudioEngine {
         None
     }
 
-    /// Set a mixer bus volume (linear amplitude, 0.0 = mute, 1.0 = unity).
-    /// Applies multiplicatively on top of per-sound volumes, so script-driven
-    /// fades keep working underneath, and over its children's.
+    /// Set a mixer bus volume (linear amplitude, 0.0 = mute, 1.0 = unity),
+    /// over a frame. Applies multiplicatively on top of per-sound volumes,
+    /// so script-driven fades keep working underneath, and over its
+    /// children's. To fade it: [`fade_bus_volume`](Self::fade_bus_volume).
     pub fn set_bus_volume(&mut self, bus: Bus, volume: f64) {
-        let Some(slot) = self.bus_volumes.get_mut(bus.index()) else {
-            tracing::warn!("[flint-audio] set_bus_volume: no bus {}", bus.index());
-            return;
-        };
-        *slot = volume;
-        self.send_bus_volume(bus, 0.016);
+        self.fade_bus_volume(bus, volume, bus_level::MIN_TWEEN);
     }
 
     /// [`set_bus_volume`](Self::set_bus_volume) by name (a script's
@@ -663,20 +679,7 @@ impl AudioEngine {
     /// changes nothing, is warned about the first time, and is an error
     /// naming the buses there are.
     pub fn set_bus_volume_named(&mut self, name: &str, volume: f64) -> Result<()> {
-        if name == crate::bus::MAIN {
-            self.set_main_volume(volume);
-            return Ok(());
-        }
-        let Some(bus) = self.buses.get(name) else {
-            let names: Vec<&str> = self.buses.names().collect();
-            let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-            if self.account.unknown_bus(name) {
-                tracing::warn!("[flint-audio] set_bus_volume: {message}");
-            }
-            return Err(flint_core::FlintError::AudioError(message));
-        };
-        self.set_bus_volume(bus, volume);
-        Ok(())
+        self.fade_bus_volume_named(name, volume, bus_level::MIN_TWEEN)
     }
 
     /// A bus's volume as last asked for (not while held, which is silence).
@@ -761,8 +764,15 @@ impl AudioEngine {
     /// v)`): everything is heard under it, the music's stems included, and
     /// times the player's own `master` ([`set_user_bus_volume`](Self::set_user_bus_volume)).
     pub fn set_main_volume(&mut self, volume: f64) {
+        self.fade_main_volume(volume, bus_level::MIN_TWEEN);
+    }
+
+    /// Fade the main track's volume over `secs` seconds (#2074; a script's
+    /// `set_bus_volume("master", 0.0, 2.0)`), in one command as a bus's
+    /// fade is; `secs` under a frame is a frame.
+    pub fn fade_main_volume(&mut self, volume: f64, secs: f64) {
         self.main_volume = volume.max(0.0);
-        self.send_main_volume(0.016);
+        self.send_main_volume(bus_level::fade_secs(secs));
     }
 
     /// The main track's volume as the game last set it.
@@ -827,27 +837,6 @@ impl AudioEngine {
     /// Whether [`set_held`](Self::set_held) holds the mix.
     pub fn is_held(&self) -> bool {
         self.held
-    }
-
-    /// Give the mixer a bus's volume: the one asked for, times its duck's
-    /// gain while ducked (#1218), or none while held (a child bus is held
-    /// through its parent).
-    fn send_bus_volume(&mut self, bus: Bus, tween: f64) {
-        let decl = self.buses.decl(bus);
-        let top = decl.is_some_and(|d| d.parent.is_none());
-        let duck = match decl.and_then(|d| d.duck) {
-            Some(d) if self.ducked[bus.index()] => d.gain(),
-            _ => 1.0,
-        };
-        let dip = 20.0 * duck.log10();
-        self.account.duck(bus, dip, tween, Instant::now());
-        let volume = if self.held && top {
-            0.0
-        } else {
-            self.mixed_volume(bus) * duck
-        };
-        self.mixer
-            .set_bus_volume(bus, amplitude_to_db(volume), tween);
     }
 
     /// Whether audio is actually available
@@ -1612,8 +1601,15 @@ impl AudioEngine {
 
     /// Set the low-pass filter cutoff frequency (Hz). 20000 = fully open, lower = more muffled.
     pub fn set_filter_cutoff(&mut self, hz: f32) {
+        self.fade_filter_cutoff(hz, bus_level::MIN_TWEEN);
+    }
+
+    /// Glide the master low-pass to `hz` over `secs` seconds (#2074),
+    /// evenly in pitch: 20 kHz to 500 Hz passes 3.2 kHz half-way. The
+    /// mixer runs the glide; `secs` under a frame is a frame.
+    pub fn fade_filter_cutoff(&mut self, hz: f32, secs: f64) {
         self.filter_cutoff = hz as f64;
-        self.mixer.set_filter_cutoff(hz, 0.016);
+        self.mixer.set_filter_cutoff(hz, bus_level::fade_secs(secs));
     }
 }
 

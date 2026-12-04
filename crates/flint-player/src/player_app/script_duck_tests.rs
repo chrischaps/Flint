@@ -253,3 +253,64 @@ fn set_bus_lowpass_on_sfx_muffles_sfx_and_not_music() {
         );
     });
 }
+
+/// #2074: the bus functions take a fade, as the sound functions do. The
+/// bed plays from the first frame; frame 3 fades music out over two
+/// seconds, frame 4 glides sfx's low-pass and the master's.
+const FADER: &str = r#"
+let frame = 0;
+fn on_update() {
+    if frame == 0 { play_sound("bed", #{ bus: "music", looping: true }); }
+    if frame == 3 { set_bus_volume("music", 0.0, 2.0); }
+    if frame == 4 {
+        set_bus_lowpass("sfx", 500, 1.5);
+        set_audio_lowpass(800, 1.0);
+    }
+    frame += 1;
+}
+"#;
+
+#[test]
+fn set_bus_volume_with_a_fade_is_one_command_and_half_way_down_a_second_in() {
+    let sounds = [("bed", tone(440.0, 1.0))];
+    Stage::run("", FADER, &sounds, |stage| {
+        stage.tick(3);
+        let full = stage.loudness(8, 40);
+        assert!((full - 0.3536).abs() < 0.01, "the bed: {full}");
+        stage.sent.clear();
+
+        stage.tick(1); // frame 3: set_bus_volume("music", 0.0, 2.0)
+        assert_eq!(
+            stage.bus_volumes(),
+            [(Bus::MUSIC.index() as u8, -60.0, 2.0)],
+            "one command, the whole fade"
+        );
+        // 375 quanta a second at 48 kHz: 0.98 s to 1.02 s after it.
+        let at_one = stage.loudness(375 - 8, 16);
+        let down = 20.0 * (at_one / full).log10();
+        assert!(
+            (down - -30.0).abs() < 1.0,
+            "half-way down in decibels: {down}"
+        );
+
+        stage.tick(1); // frame 4: the two low-passes
+        let glides: Vec<Command> = std::mem::take(&mut stage.sent)
+            .into_iter()
+            .filter(|c| matches!(c, Command::BusLowpass { .. } | Command::FilterCutoff { .. }))
+            .collect();
+        assert_eq!(
+            glides,
+            [
+                Command::BusLowpass {
+                    bus: Bus::SFX.index() as u8,
+                    hz: 500.0,
+                    tween: 1.5,
+                },
+                Command::FilterCutoff {
+                    hz: 800.0,
+                    tween: 1.0,
+                },
+            ]
+        );
+    });
+}

@@ -109,6 +109,27 @@ fn a_run_scale_holds_under_every_volume_the_game_sets_on_both_mixers() {
     }
 }
 
+/// #2074 on #2071: `set_bus_volume("master", 0.0, 2.0)` fades the whole mix
+/// in one command to the main track, as a bus's fade is one.
+#[test]
+fn master_fades_in_one_command() {
+    let mut e = AudioEngine::silent();
+    let link = Link::default();
+    e.start_remote(link.clone());
+    link.take();
+    e.fade_bus_volume_named("master", 0.0, 2.0).unwrap();
+    let sent: Vec<Command> = Reader::new(&link.take().batch).collect();
+    assert_eq!(
+        sent,
+        [Command::BusVolume {
+            bus: BUS_MAIN,
+            db: -60.0,
+            tween: 2.0,
+        }]
+    );
+    assert_eq!(e.main_volume(), 0.0);
+}
+
 #[test]
 fn a_mixer_started_later_opens_muted_and_at_the_games_master() {
     let mut e = AudioEngine::silent();

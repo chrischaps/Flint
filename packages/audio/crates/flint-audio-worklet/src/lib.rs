@@ -97,7 +97,7 @@ const SWEEP_EVERY: u32 = 32;
 pub struct Mixer {
     manager: AudioManager<Capture>,
     renderer: Renderer,
-    filter: FilterHandle,
+    filter: BusFilterHandle,
     /// By number: [`protocol::BUS_SFX`], [`protocol::BUS_MUSIC`], then each
     /// [`Command::BusNew`] in turn (#730), with each bus's low-pass (#1218).
     buses: Vec<(TrackHandle, BusFilterHandle)>,
@@ -128,11 +128,11 @@ impl Mixer {
             backend_settings: (sample_rate, slot.clone()),
             ..Default::default()
         };
-        let filter = settings.main_track_builder.add_effect(
-            FilterBuilder::new()
-                .mode(FilterMode::LowPass)
-                .cutoff(20_000.0),
-        );
+        // The master low-pass is a bus filter too (#2074): it glides in
+        // pitch, and open it isn't run.
+        let filter = settings.main_track_builder.add_effect(BusFilterBuilder {
+            cutoff: bus_filter::OPEN,
+        });
         let mut manager = AudioManager::new(settings).ok()?;
         let mut builtin = || {
             let (track, filter) = bus_track(0.0, LOWPASS_OPEN);
