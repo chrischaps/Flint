@@ -86,6 +86,7 @@ const LOOP: KeyedPlay = KeyedPlay {
     pitch: 1.0,
     looping: true,
     bus: Bus::SFX,
+    max_same: None,
 };
 
 /// What a pass heard: the pitch over the stretch coming and the stretch

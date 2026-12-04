@@ -6,7 +6,7 @@
 //! next sync read the animator's `playing = false` as a script's), and a
 //! finished node one-shot could not be replayed (`play_clip` of the same
 //! clip changed nothing the sync could see). `clip_rules_tests.rs` holds
-//! `NodeSync` to the shared rules on its own; this holds the whole system.
+//! node clips to the shared rules on its own; this holds the whole system.
 
 use flint_animation::animator::{self, Animator};
 use flint_animation::clip::Interpolation;

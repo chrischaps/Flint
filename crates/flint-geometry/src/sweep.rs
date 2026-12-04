@@ -29,7 +29,8 @@
 //!   bands along the sweep (a kerb), as vertex colour.
 //!
 //! The output is in world space, as the samples are. Its triangles are also
-//! the collider's: [`SweptMesh::triangles`].
+//! the collider's, less what nothing can touch and wound the way the profile
+//! faces: [`SweptMesh::collider_triangles`].
 
 use flint_core::Vec3;
 
@@ -343,6 +344,9 @@ pub struct SweptMesh {
     pub vertices: Vec<SweptVertex>,
     /// Triangles, counter-clockwise seen from outside.
     pub indices: Vec<u32>,
+    /// The runs of `indices` that cap a chunk where the next one carries
+    /// on: drawn, but inside the sweep, so no part of its collider (#1674).
+    pub seam_caps: Vec<std::ops::Range<usize>>,
 }
 
 impl SweptMesh {
@@ -356,9 +360,42 @@ impl SweptMesh {
         self.vertices.iter().map(|v| v.position).collect()
     }
 
-    /// The triangles as index triples, for a collider.
+    /// The triangles as index triples.
     pub fn triangles(&self) -> Vec<[u32; 3]> {
         self.indices.as_chunks::<3>().0.to_vec()
+    }
+
+    /// The triangles of the sweep's collider (#1674), as index triples: the
+    /// drawn ones, but
+    ///
+    /// - without the caps inside it, where one chunk carries on from
+    ///   another. What slides along a wall meets no end of it there;
+    /// - each wound the way its profile edge faces (its vertex normals).
+    ///   Inside a bend tighter than the profile reaches, the sweep folds
+    ///   over itself and its quads turn inside out; a collider that is met
+    ///   from its front alone would let things in there.
+    pub fn collider_triangles(&self) -> Vec<[u32; 3]> {
+        let seam = |i: usize| self.seam_caps.iter().any(|c| c.contains(&i));
+        self.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(t, _)| !seam(t * 3))
+            .map(|(_, &[a, b, c])| {
+                let v = |i: u32| &self.vertices[i as usize];
+                let at = |i: u32| Vec3::from_array(v(i).position);
+                let face = (at(b) - at(a)).cross(&(at(c) - at(a)));
+                let drawn = [a, b, c]
+                    .iter()
+                    .fold(Vec3::ZERO, |n, &i| n + Vec3::from_array(v(i).normal));
+                if face.dot(&drawn) < 0.0 {
+                    [a, c, b]
+                } else {
+                    [a, b, c]
+                }
+            })
+            .collect()
     }
 }
 
@@ -381,7 +418,23 @@ pub fn sweep(path: &SweepPath, profile: &Profile, style: &SweepStyle) -> SweptMe
         style.offset,
         style.texture_length,
     );
-    sweep_samples(path.samples, path.closed, path, 0, profile, style, &v)
+    sweep_samples(
+        path.samples,
+        path.closed,
+        path,
+        0,
+        profile,
+        style,
+        &v,
+        Joined::default(),
+    )
+}
+
+/// Which ends of a run of samples the sweep carries on from.
+#[derive(Debug, Clone, Copy, Default)]
+struct Joined {
+    before: bool,
+    after: bool,
 }
 
 /// Sweep `profile` along `path` in pieces of `segments` segments each, for
@@ -426,7 +479,18 @@ pub fn sweep_chunks(
             continue;
         }
         let chunk_v = &v_coords[seg_start..seg_start + chunk_samples.len()];
-        // Each piece is an open run of the path
+        // Each piece is an open run of the path, its end caps inside the
+        // sweep where the path carries on: the segment before it solid, or
+        // one after it (its own cap says its last sample is solid)
+        let before = if seg_start > 0 {
+            Some(seg_start - 1)
+        } else {
+            path.closed.then_some(n - 1)
+        };
+        let joined = Joined {
+            before: before.is_some_and(|i| !spline::is_in_gap(samples[i].t, path.gaps)),
+            after: path.closed || seg_end < num_segs,
+        };
         let mesh = sweep_samples(
             &chunk_samples,
             false,
@@ -435,6 +499,7 @@ pub fn sweep_chunks(
             profile,
             style,
             chunk_v,
+            joined,
         );
         if mesh.is_empty() {
             continue;
@@ -495,7 +560,9 @@ fn combine(a: Vec3, x: f32, b: Vec3, y: f32) -> Vec3 {
 
 /// The sweep over `samples` (a whole path, or one chunk's run of it).
 /// `first_seg` is the first segment's place in the whole path, for the
-/// stripes; `v_coords` has an entry per sample, and one more on a loop.
+/// stripes; `v_coords` has an entry per sample, and one more on a loop;
+/// `joined` says which ends carry on in a neighbouring run.
+#[allow(clippy::too_many_arguments)]
 fn sweep_samples(
     samples: &[SplineSample],
     closed: bool,
@@ -504,6 +571,7 @@ fn sweep_samples(
     profile: &Profile,
     style: &SweepStyle,
     v_coords: &[f32],
+    joined: Joined,
 ) -> SweptMesh {
     let n = samples.len();
     if n < 2 {
@@ -535,6 +603,7 @@ fn sweep_samples(
     let mut mesh = SweptMesh {
         vertices: Vec::with_capacity(num_segs * edges * 4),
         indices: Vec::with_capacity(num_segs * edges * 6),
+        seam_caps: Vec::new(),
     };
 
     // A cap at sample `idx`, facing along the path or against it
@@ -668,12 +737,16 @@ fn sweep_samples(
 
     // An open path's two ends, where they are not in a gap
     if !closed {
-        if !spline::is_in_gap(samples[0].t, gaps) {
-            push_cap(&mut mesh, 0, false);
-        }
         let last = n - 1;
-        if !spline::is_in_gap(samples[last].t, gaps) {
-            push_cap(&mut mesh, last, true);
+        for (at, facing_forward, seam) in [(0, false, joined.before), (last, true, joined.after)] {
+            if spline::is_in_gap(samples[at].t, gaps) {
+                continue;
+            }
+            let from = mesh.indices.len();
+            push_cap(&mut mesh, at, facing_forward);
+            if seam && mesh.indices.len() > from {
+                mesh.seam_caps.push(from..mesh.indices.len());
+            }
         }
     }
     mesh
@@ -996,6 +1069,103 @@ mod tests {
             assert_eq!(a.uv, b.uv);
         }
         assert_eq!(chunks[1].t_start, samples[7].t);
+    }
+
+    /// The triangles' corners, in an order that says which triangles they
+    /// are and not how they are indexed.
+    fn corners(mesh: &SweptMesh, triangles: &[[u32; 3]]) -> Vec<[[u32; 3]; 3]> {
+        let mut all: Vec<_> = triangles
+            .iter()
+            .map(|t| t.map(|i| mesh.vertices[i as usize].position.map(f32::to_bits)))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn chunks_collide_as_the_whole_sweep_does_with_no_caps_inside_it() {
+        // A wall in chunks is slid along: the cap of every chunk was a face
+        // across it at every seam (#1674)
+        let samples = square_loop(40.0, 20);
+        let gaps = [(30.0 / 80.0, 36.0 / 80.0)];
+        let profile = Profile::rect(2.0, 1.0);
+        let open: Vec<SplineSample> = samples[..50].to_vec();
+        for (samples, closed, gaps) in [
+            (&samples, true, &[][..]),
+            // Seams at 28 and 35, the second inside the gap
+            (&samples, true, &gaps[..]),
+            (&open, false, &gaps[..]),
+        ] {
+            let path = SweepPath {
+                samples,
+                closed,
+                spacing: 2.0,
+                gaps,
+            };
+            let whole = sweep(&path, &profile, &style());
+            assert!(whole.seam_caps.is_empty());
+            let of_chunks: Vec<_> = sweep_chunks(&path, &profile, &style(), 7)
+                .iter()
+                .flat_map(|c| corners(&c.mesh, &c.mesh.collider_triangles()))
+                .collect();
+            let mut of_chunks = of_chunks;
+            of_chunks.sort();
+            assert_eq!(
+                of_chunks,
+                corners(&whole, &whole.collider_triangles()),
+                "closed {closed}, gaps {gaps:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_collider_faces_the_way_its_profile_does_where_a_bend_folds_it() {
+        // A bend of 2 m radius under a wall 5 m inside it: the wall runs
+        // backwards there, its drawn quads turned inside out
+        let samples: Vec<SplineSample> = (0..20)
+            .map(|i| {
+                let (s, c) = (i as f32 * 0.08).sin_cos();
+                SplineSample {
+                    position: Vec3::new(2.0 * s, 0.0, 2.0 * c - 2.0),
+                    forward: Vec3::new(c, 0.0, -s),
+                    right: Vec3::new(s, 0.0, c),
+                    up: Vec3::new(0.0, 1.0, 0.0),
+                    t: i as f32 / 20.0,
+                    ..square_loop(4.0, 1)[0].clone()
+                }
+            })
+            .collect();
+        let path = SweepPath {
+            gaps: &[],
+            ..open_path(&samples)
+        };
+        let backwards = |offset: f32| {
+            let at = SweepStyle {
+                offset: [offset, 0.5],
+                ..style()
+            };
+            let mesh = sweep(&path, &Profile::rect(0.5, 1.0), &at);
+            // The sides: 19 segments of 4 faces (the caps come after)
+            let against = |triangles: &[[u32; 3]]| {
+                triangles[..19 * 4 * 2]
+                    .iter()
+                    .filter(|t| {
+                        let [a, b, c] = t.map(|i| &mesh.vertices[i as usize]);
+                        let at = |v: &SweptVertex| Vec3::from_array(v.position);
+                        let face = (at(b) - at(a)).cross(&(at(c) - at(a)));
+                        face.dot(&Vec3::from_array(a.normal)) < 0.0
+                    })
+                    .count()
+            };
+            (
+                against(&mesh.triangles()),
+                against(&mesh.collider_triangles()),
+            )
+        };
+        let (drawn, collider) = backwards(-5.0);
+        assert!(drawn > 0, "the fold is there: {drawn}");
+        assert_eq!(collider, 0, "and the collider faces out through it");
+        assert_eq!(backwards(5.0), (0, 0), "outside the bend nothing folds");
     }
 
     #[test]

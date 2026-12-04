@@ -1,13 +1,13 @@
-//! Bridges ECS entities to skeletal animation playback
-//!
-//! Manages per-entity skeleton state, skeletal clip playback, and bone matrix computation.
+//! Skeletal clips and the skeletons they pose: sampling, crossfades, layers
+//! and bone matrices. The playback is the core's ([`flint_animation::playbacks`],
+//! #1671), handed in an entity at a time.
 
 use crate::blend::{
     blend_joint, blend_poses, quat_conjugate, quat_mul, quat_normalize, quat_slerp,
 };
 use crate::skeletal_clip::{JointSample, SkeletalClip};
 use crate::skeleton::{JointPose, Skeleton};
-use flint_animation::animator::{self, Animator};
+use flint_animation::animator;
 use flint_animation::playback_state::{Advanced, AnimLayer, ClipPlaybackState, LayerMode};
 use flint_animation::ClipNews;
 use flint_core::components as comp;
@@ -15,10 +15,7 @@ use flint_core::tween::{Easing, Tween};
 use flint_core::EntityId;
 use flint_ecs::ComponentView;
 use flint_ecs::FlintWorld;
-use std::collections::{BTreeMap, HashMap};
-
-/// Per-entity skeletal playback state (alias for the shared [`ClipPlaybackState`])
-pub type SkeletalPlaybackState = ClipPlaybackState;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// `last_writer` value for a joint nothing animated this frame (rest pose).
 pub const WRITER_REST: u8 = u8::MAX;
@@ -89,27 +86,26 @@ impl LayerContribution {
     }
 }
 
-/// Registry of skeletal clips and per-entity skeleton state
+/// Registry of skeletal clips and of each entity's skeleton and pose
 #[derive(Default)]
 pub struct SkeletalSync {
     clips: HashMap<String, SkeletalClip>,
     skeletons: HashMap<EntityId, Skeleton>,
-    states: HashMap<EntityId, SkeletalPlaybackState>,
     /// Entities whose crossfade finished this frame. The ECS `blend_target`
     /// field must be cleared for them (see [`Self::write_back`]) — otherwise
-    /// the next `sync_from_world` sees a target that no longer matches the
+    /// the next `Animator::apply_to` sees a target that no longer matches the
     /// (now-cleared) runtime target and re-arms the same crossfade forever.
-    completed_blends: Vec<EntityId>,
+    completed_blends: HashSet<EntityId>,
     /// Per-joint composition bookkeeping from the last `advance_and_compute`.
     contributions: HashMap<EntityId, LayerContribution>,
     /// Runtime-only per-layer mute flags (previewer solo/mute). Kept out of
-    /// `ClipPlaybackState` so `sync_from_world` never clobbers them.
+    /// `ClipPlaybackState` so following the animator never clobbers them.
     mutes: HashMap<EntityId, Vec<bool>>,
     /// Rotations put on joints by hand (the previewer's bone posing), `[entity]
     /// [joint]`, on top of whatever the clips and layers say.
     joint_offsets: HashMap<EntityId, BTreeMap<usize, [f32; 4]>>,
     /// In-flight layer weight ramps, `[entity][layer]`. Like `mutes`, kept
-    /// outside the playback state: `sync_from_world` copies every layer's
+    /// outside the playback state: [`Self::follow`] copies every layer's
     /// weight from the ECS each frame, so the ramp is *driven* by the ECS
     /// (`fade_target` + `fade_duration`) and the ramped weight is written
     /// back each frame (see [`Self::write_back`]) — the same contract as
@@ -157,7 +153,6 @@ impl SkeletalSync {
     pub fn clear(&mut self) {
         self.clips.clear();
         self.skeletons.clear();
-        self.states.clear();
         self.completed_blends.clear();
         self.contributions.clear();
         self.mutes.clear();
@@ -179,7 +174,7 @@ impl SkeletalSync {
     /// ramp in `fades` instead of copying its weight: the ramp owns the
     /// weight until it completes. Any other weight write cancels the ramp.
     fn apply_ecs_layers(
-        state: &mut SkeletalPlaybackState,
+        state: &mut ClipPlaybackState,
         animator: &ComponentView<'_>,
         fades: &mut Vec<Option<LayerFade>>,
     ) {
@@ -259,21 +254,17 @@ impl SkeletalSync {
         self.clips.len()
     }
 
-    /// Number of active skeletal entities
-    pub fn active_count(&self) -> usize {
-        self.states.len()
-    }
-
     /// Return the names of all registered skeletal clips
     pub fn clip_names(&self) -> Vec<String> {
         self.clips.keys().cloned().collect()
     }
 
-    /// Reset playback state for an entity (used when externally switching clips)
-    pub fn reset_state(&mut self, entity_id: &EntityId) {
-        self.states.remove(entity_id);
+    /// Let go of an entity's layer ramps (its playback starts again, or is
+    /// another kind's)
+    pub fn forget(&mut self, entity_id: &EntityId) {
         self.fades.remove(entity_id);
         self.completed_fades.retain(|(e, _)| e != entity_id);
+        self.completed_blends.remove(entity_id);
     }
 
     /// Check if an entity has a skeleton registered
@@ -281,317 +272,277 @@ impl SkeletalSync {
         self.skeletons.contains_key(entity_id)
     }
 
-    /// Scan the world for entities with `animator` + `skeleton` components.
-    /// Creates playback states for newly discovered entities.
-    ///
-    /// For a tracked entity every field is live, with `node_sync`'s rules
-    /// (#732): a new `clip` cuts to it from its start and cancels a crossfade;
-    /// `playing` pauses and resumes, and turning a finished one-shot back on
-    /// replays it; a new `blend_target` starts a crossfade; `speed`, `loop`
-    /// and layers are dials.
-    pub fn sync_from_world(&mut self, world: &FlintWorld) {
-        for entity_id in world.entities_with_components(&[comp::ANIMATOR, comp::SKELETON]) {
-            self.sync_entity(world, entity_id);
+    /// The `animator` rules have run on `state`: put its layers on it, and
+    /// when the playback just `started` say if it stands still.
+    pub fn follow(
+        &mut self,
+        world: &FlintWorld,
+        entity_id: EntityId,
+        state: &mut ClipPlaybackState,
+        started: bool,
+    ) {
+        // A resolved clip that is not playing holds its first frame
+        // forever. Both flags default to false, and TOML makes it
+        // easy to strand them on a neighbouring component table (a
+        // key after the next [table] header belongs to THAT table)
+        // — which reads as "the animation is stuck on one frame"
+        // with nothing else to explain it. Say so rather than render
+        // a statue in silence.
+        if started && !state.playing {
+            log::warn!(
+                "entity {:?} has animator clip '{}' but playing=false and \
+                 autoplay=false — it will hold its first frame. Check that \
+                 `playing`/`autoplay` are under [entities.<name>.animator].",
+                entity_id,
+                state.clip_name
+            );
         }
-    }
-
-    /// [`Self::sync_from_world`] for one entity, whatever components it has
-    /// beside its `animator` (#1625: a bone rig's root carries no
-    /// `skeleton`): followed when a skeleton is registered for it.
-    pub fn sync_entity(&mut self, world: &FlintWorld, entity_id: EntityId) {
-        {
-            let view = world.view(entity_id, comp::ANIMATOR);
-            if !view.exists() {
-                return;
-            }
-            // Must also have a skeleton registered for this entity
-            if !self.skeletons.contains_key(&entity_id) {
-                return;
-            }
-            let animator = Animator::read(&view);
-            let clips = &self.clips;
-            let duration_of = |name: &str| clips.get(name).map(|c| c.duration);
-
-            let state = if let Some(state) = self.states.get_mut(&entity_id) {
-                animator.apply_to(state, duration_of);
-                state
-            } else {
-                let Some(state) = animator.start(duration_of) else {
-                    return;
-                };
-                // A resolved clip that is not playing holds its first frame
-                // forever. Both flags default to false, and TOML makes it
-                // easy to strand them on a neighbouring component table (a
-                // key after the next [table] header belongs to THAT table)
-                // — which reads as "the animation is stuck on one frame"
-                // with nothing else to explain it. Say so rather than render
-                // a statue in silence.
-                if !state.playing {
-                    log::warn!(
-                        "entity {:?} has animator clip '{}' but playing=false and \
-                         autoplay=false — it will hold its first frame. Check that \
-                         `playing`/`autoplay` are under [entities.<name>.animator].",
-                        entity_id,
-                        state.clip_name
-                    );
-                }
-                self.states.entry(entity_id).or_insert(state)
-            };
-
-            // Layers follow the ECS every frame (weights are live dials;
-            // changing a clip restarts that layer's clock).
+        // Layers follow the ECS every frame (weights are live dials;
+        // changing a clip restarts that layer's clock).
+        let view = world.view(entity_id, comp::ANIMATOR);
+        if view.exists() {
             let fades = self.fades.entry(entity_id).or_default();
             Self::apply_ecs_layers(state, &view, fades);
         }
     }
 
-    /// Advance all skeletal playbacks and compute bone matrices.
+    /// Advance one entity's playback and compute its bone matrices.
     /// Handles crossfade blending when `blend_target` is set.
     ///
     /// A one-shot that reaches its end is told to `news` (#1685), unless a
     /// crossfade away from it is under way: the script already chose what
     /// plays next. A crossfade that settles and a loop that wraps say
     /// nothing.
-    pub fn advance_and_compute(&mut self, dt: f64, news: &mut ClipNews) {
-        // Sampling, crossfades, layers and the bone matrices, for every
-        // skinned entity: one scope, the count its detail (#1096)
-        flint_core::scope!("animation::sample_and_skin", self.states.len());
-        let entity_ids: Vec<EntityId> = self.states.keys().copied().collect();
+    pub fn advance_and_compute(
+        &mut self,
+        entity_id: EntityId,
+        state: &mut ClipPlaybackState,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
+        let Some(clip) = self.clips.get(&state.clip_name) else {
+            return;
+        };
+        let Some(skeleton) = self.skeletons.get_mut(&entity_id) else {
+            return;
+        };
 
-        for entity_id in entity_ids {
-            let state = self.states.get_mut(&entity_id).unwrap();
-            let Some(clip) = self.clips.get(&state.clip_name) else {
-                continue;
-            };
-            let Some(skeleton) = self.skeletons.get_mut(&entity_id) else {
-                continue;
-            };
+        if state.advance_time(clip.duration, dt) == Advanced::Finished
+            && state.blend_target.is_empty()
+        {
+            news.ended(entity_id, &clip.name);
+        }
 
-            if state.advance_time(clip.duration, dt) == Advanced::Finished
-                && state.blend_target.is_empty()
-            {
-                news.ended(entity_id, &clip.name);
-            }
+        // Start from the rest pose every frame. Clips are sparse (an
+        // exporter drops tracks that hold the rest value), so a joint
+        // the current clip doesn't key must read as "rest" — not as
+        // whatever the *previous* clip left in the persistent buffer.
+        // Otherwise walk → idle leaves the legs frozen mid-stride.
+        if skeleton.rest_poses.len() == skeleton.local_poses.len() {
+            skeleton.local_poses.clone_from(&skeleton.rest_poses);
+        }
 
-            // Start from the rest pose every frame. Clips are sparse (an
-            // exporter drops tracks that hold the rest value), so a joint
-            // the current clip doesn't key must read as "rest" — not as
-            // whatever the *previous* clip left in the persistent buffer.
-            // Otherwise walk → idle leaves the legs frozen mid-stride.
-            if skeleton.rest_poses.len() == skeleton.local_poses.len() {
-                skeleton.local_poses.clone_from(&skeleton.rest_poses);
-            }
+        // Sample current clip into local_poses
+        Self::sample_clip_into_poses(clip, state.time, &mut skeleton.local_poses);
 
-            // Sample current clip into local_poses
-            Self::sample_clip_into_poses(clip, state.time, &mut skeleton.local_poses);
+        // Handle crossfade blending
+        let is_blending = !state.blend_target.is_empty() && state.blend_duration > 0.0;
 
-            // Handle crossfade blending
-            let is_blending = !state.blend_target.is_empty() && state.blend_duration > 0.0;
+        if is_blending {
+            let target_clip_name = state.blend_target.clone();
+            if let Some(target_clip) = self.clips.get(&target_clip_name) {
+                state.blend_elapsed += dt as f32;
+                // The time is linear; the weight eases (#1248). The
+                // fade lands when the time is up, not when an easing
+                // that rounds to 1 early says so.
+                let through = Easing::Linear.over(state.blend_elapsed, state.blend_duration);
+                let blend_weight = state.blend_easing.apply_f32(through);
 
-            if is_blending {
-                let target_clip_name = state.blend_target.clone();
-                if let Some(target_clip) = self.clips.get(&target_clip_name) {
-                    state.blend_elapsed += dt as f32;
-                    // The time is linear; the weight eases (#1248). The
-                    // fade lands when the time is up, not when an easing
-                    // that rounds to 1 early says so.
-                    let through = Easing::Linear.over(state.blend_elapsed, state.blend_duration);
-                    let blend_weight = state.blend_easing.apply_f32(through);
-
-                    // Sample the target clip over the REST pose (same sparse-
-                    // clip rule as above) so joints the target doesn't key
-                    // blend toward rest instead of sticking at the old clip.
-                    let joint_count = skeleton.joint_count();
-                    let mut target_poses: Vec<JointPose> =
-                        if skeleton.rest_poses.len() == joint_count {
-                            skeleton.rest_poses.clone()
-                        } else {
-                            skeleton.local_poses.clone()
-                        };
-                    // Compute target clip's time (starts from 0 for the blend-in clip)
-                    let target_time = state.blend_elapsed as f64 * state.speed;
-                    Self::sample_clip_into_poses(target_clip, target_time, &mut target_poses);
-
-                    // Blend current poses (already in skeleton.local_poses) with target
-                    let current_poses: Vec<JointPose> = skeleton.local_poses.clone();
-                    blend_poses(
-                        &current_poses,
-                        &target_poses,
-                        blend_weight,
-                        &mut skeleton.local_poses,
-                    );
-
-                    // Check if blend is complete
-                    if through >= 1.0 {
-                        // Transition to target clip
-                        state.settle_crossfade(target_clip_name, target_time);
-                        self.completed_blends.push(entity_id);
-                    }
+                // Sample the target clip over the REST pose (same sparse-
+                // clip rule as above) so joints the target doesn't key
+                // blend toward rest instead of sticking at the old clip.
+                let joint_count = skeleton.joint_count();
+                let mut target_poses: Vec<JointPose> = if skeleton.rest_poses.len() == joint_count {
+                    skeleton.rest_poses.clone()
                 } else {
-                    // Target clip not found, clear blend
-                    state.blend_target.clear();
-                    state.blend_elapsed = 0.0;
-                    self.completed_blends.push(entity_id);
+                    skeleton.local_poses.clone()
+                };
+                // Compute target clip's time (starts from 0 for the blend-in clip)
+                let target_time = state.blend_elapsed as f64 * state.speed;
+                Self::sample_clip_into_poses(target_clip, target_time, &mut target_poses);
+
+                // Blend current poses (already in skeleton.local_poses) with target
+                let current_poses: Vec<JointPose> = skeleton.local_poses.clone();
+                blend_poses(
+                    &current_poses,
+                    &target_poses,
+                    blend_weight,
+                    &mut skeleton.local_poses,
+                );
+
+                // Check if blend is complete
+                if through >= 1.0 {
+                    // Transition to target clip
+                    state.settle_crossfade(target_clip_name, target_time);
+                    self.completed_blends.insert(entity_id);
                 }
+            } else {
+                // Target clip not found, clear blend
+                state.blend_target.clear();
+                state.blend_elapsed = 0.0;
+                self.completed_blends.insert(entity_id);
             }
+        }
 
-            // ── Animation layers ────────────────────────────────────
-            // Each loops on its own clock and is composed AFTER base +
-            // blend (so layers survive crossfades), in array order.
-            //   Additive: keyed joints contribute delta-from-REST × weight.
-            //   Override: keyed joints blend toward the sampled pose by
-            //             weight.
-            // Both honour an optional subtree mask. Un-keyed joints are
-            // untouched (composing identity would corrupt joints whose
-            // rest rotation is non-identity). The pre-layer pose is
-            // RESTORED after matrix computation: local_poses persists
-            // across frames and base clips only overwrite the joints they
-            // key, so leaving the deltas in would compound them every
-            // frame (feet were windmilling at 120°+).
-            let joint_count = skeleton.joint_count();
-            let pre_layer: Vec<JointPose> = skeleton.local_poses.clone();
+        // ── Animation layers ────────────────────────────────────
+        // Each loops on its own clock and is composed AFTER base +
+        // blend (so layers survive crossfades), in array order.
+        //   Additive: keyed joints contribute delta-from-REST × weight.
+        //   Override: keyed joints blend toward the sampled pose by
+        //             weight.
+        // Both honour an optional subtree mask. Un-keyed joints are
+        // untouched (composing identity would corrupt joints whose
+        // rest rotation is non-identity). The pre-layer pose is
+        // RESTORED after matrix computation: local_poses persists
+        // across frames and base clips only overwrite the joints they
+        // key, so leaving the deltas in would compound them every
+        // frame (feet were windmilling at 120°+).
+        let joint_count = skeleton.joint_count();
+        let pre_layer: Vec<JointPose> = skeleton.local_poses.clone();
 
-            let contrib = self.contributions.entry(entity_id).or_default();
-            contrib.reset(state.layers.len(), joint_count);
-            for track in &clip.joint_tracks {
+        let contrib = self.contributions.entry(entity_id).or_default();
+        contrib.reset(state.layers.len(), joint_count);
+        for track in &clip.joint_tracks {
+            if let Some(w) = contrib.last_writer.get_mut(track.joint_index) {
+                *w = WRITER_BASE;
+            }
+        }
+        if let Some(target) = self.clips.get(&state.blend_target) {
+            for track in &target.joint_tracks {
                 if let Some(w) = contrib.last_writer.get_mut(track.joint_index) {
                     *w = WRITER_BASE;
                 }
             }
-            if let Some(target) = self.clips.get(&state.blend_target) {
-                for track in &target.joint_tracks {
-                    if let Some(w) = contrib.last_writer.get_mut(track.joint_index) {
-                        *w = WRITER_BASE;
-                    }
-                }
-            }
-            let mutes = self.mutes.get(&entity_id);
-            let mut fades = self.fades.get_mut(&entity_id);
-
-            for (li, layer) in state.layers.iter_mut().enumerate() {
-                // Advance an in-flight weight ramp. Done before the mute /
-                // zero-weight early-outs so a fade-in from 0 actually starts.
-                if let Some(fade) = fades.as_deref_mut().and_then(|f| f.get_mut(li)) {
-                    if let Some(f) = fade {
-                        // Its target exactly once it's done
-                        layer.weight = f.step(dt);
-                        if f.done() {
-                            layer.fade_duration = 0.0;
-                            *fade = None;
-                            self.completed_fades.push((entity_id, li));
-                        }
-                    }
-                }
-                // Resolve mask (cached by mask string) and keyed set even
-                // for inactive layers so the previewer can show them.
-                if contrib.mask_keys[li] != layer.mask || contrib.mask_bits[li].len() != joint_count
-                {
-                    contrib.mask_bits[li] = match layer.mask.as_str() {
-                        "" => vec![true; joint_count],
-                        root => skeleton
-                            .subtree_mask(root)
-                            .unwrap_or_else(|| vec![false; joint_count]),
-                    };
-                    contrib.mask_keys[li] = layer.mask.clone();
-                }
-                let Some(layer_clip) = self.clips.get(&layer.clip) else {
-                    continue;
-                };
-                for track in &layer_clip.joint_tracks {
-                    if let Some(k) = contrib.keyed[li].get_mut(track.joint_index) {
-                        *k = true;
-                    }
-                }
-                let muted = mutes.and_then(|m| m.get(li)).copied().unwrap_or(false);
-                if muted || layer.weight <= 0.001 {
-                    continue;
-                }
-
-                layer.time += dt * state.speed * layer.speed;
-                if layer_clip.duration > 0.0 {
-                    layer.time %= layer_clip.duration;
-                    if layer.time < 0.0 {
-                        layer.time += layer_clip.duration;
-                    }
-                }
-                let w = layer.weight.clamp(0.0, 1.0);
-                let mask = &contrib.mask_bits[li];
-
-                match layer.mode {
-                    LayerMode::Additive => {
-                        for track in &layer_clip.joint_tracks {
-                            let idx = track.joint_index;
-                            if idx >= joint_count || !mask[idx] {
-                                continue;
-                            }
-                            let pose = &mut skeleton.local_poses[idx];
-                            let rest = &skeleton.rest_poses[idx];
-                            match track.sample(layer.time) {
-                                JointSample::Rotation(sampled) => {
-                                    // delta = rest⁻¹ * sampled, faded toward
-                                    // identity by weight, applied on the base.
-                                    let delta = quat_mul(&quat_conjugate(&rest.rotation), &sampled);
-                                    let faded = quat_slerp(&[0.0, 0.0, 0.0, 1.0], &delta, w);
-                                    pose.rotation =
-                                        quat_normalize(&quat_mul(&pose.rotation, &faded));
-                                }
-                                JointSample::Translation(value) => {
-                                    for (c, v) in value.iter().enumerate() {
-                                        pose.translation[c] += (v - rest.translation[c]) * w;
-                                    }
-                                }
-                                JointSample::Scale(value) => {
-                                    for (c, v) in value.iter().enumerate() {
-                                        let denom =
-                                            rest.scale[c].abs().max(1e-6).copysign(rest.scale[c]);
-                                        let ratio = v / denom;
-                                        pose.scale[c] *= 1.0 + (ratio - 1.0) * w;
-                                    }
-                                }
-                            }
-                            contrib.weights[li][idx] = w;
-                            contrib.last_writer[idx] = (li + 1) as u8;
-                        }
-                    }
-                    LayerMode::Override => {
-                        // Sample onto a copy of the current pose so
-                        // un-keyed properties of a keyed joint stay put.
-                        let mut sampled = skeleton.local_poses.clone();
-                        Self::sample_clip_into_poses(layer_clip, layer.time, &mut sampled);
-                        for idx in 0..joint_count {
-                            if !mask[idx] || !contrib.keyed[li][idx] {
-                                continue;
-                            }
-                            skeleton.local_poses[idx] =
-                                blend_joint(&skeleton.local_poses[idx], &sampled[idx], w);
-                            contrib.weights[li][idx] = w;
-                            contrib.last_writer[idx] = (li + 1) as u8;
-                        }
-                    }
-                }
-            }
-
-            // Compute final bone matrices
-            if let Some(offsets) = self.joint_offsets.get(&entity_id) {
-                apply_joint_offsets(skeleton, offsets);
-            }
-            skeleton.compute_bone_matrices();
-            // What a bone rig writes onto its bones (#1625): the pose with
-            // its layers, before they're un-applied
-            skeleton.posed.clone_from(&skeleton.local_poses);
-
-            // Un-apply the layers from the persistent pose buffer (see
-            // the accumulation note above).
-            skeleton.local_poses = pre_layer;
         }
+        let mutes = self.mutes.get(&entity_id);
+        let mut fades = self.fades.get_mut(&entity_id);
+
+        for (li, layer) in state.layers.iter_mut().enumerate() {
+            // Advance an in-flight weight ramp. Done before the mute /
+            // zero-weight early-outs so a fade-in from 0 actually starts.
+            if let Some(fade) = fades.as_deref_mut().and_then(|f| f.get_mut(li)) {
+                if let Some(f) = fade {
+                    // Its target exactly once it's done
+                    layer.weight = f.step(dt);
+                    if f.done() {
+                        layer.fade_duration = 0.0;
+                        *fade = None;
+                        self.completed_fades.push((entity_id, li));
+                    }
+                }
+            }
+            // Resolve mask (cached by mask string) and keyed set even
+            // for inactive layers so the previewer can show them.
+            if contrib.mask_keys[li] != layer.mask || contrib.mask_bits[li].len() != joint_count {
+                contrib.mask_bits[li] = match layer.mask.as_str() {
+                    "" => vec![true; joint_count],
+                    root => skeleton
+                        .subtree_mask(root)
+                        .unwrap_or_else(|| vec![false; joint_count]),
+                };
+                contrib.mask_keys[li] = layer.mask.clone();
+            }
+            let Some(layer_clip) = self.clips.get(&layer.clip) else {
+                continue;
+            };
+            for track in &layer_clip.joint_tracks {
+                if let Some(k) = contrib.keyed[li].get_mut(track.joint_index) {
+                    *k = true;
+                }
+            }
+            let muted = mutes.and_then(|m| m.get(li)).copied().unwrap_or(false);
+            if muted || layer.weight <= 0.001 {
+                continue;
+            }
+
+            layer.time += dt * state.speed * layer.speed;
+            if layer_clip.duration > 0.0 {
+                layer.time %= layer_clip.duration;
+                if layer.time < 0.0 {
+                    layer.time += layer_clip.duration;
+                }
+            }
+            let w = layer.weight.clamp(0.0, 1.0);
+            let mask = &contrib.mask_bits[li];
+
+            match layer.mode {
+                LayerMode::Additive => {
+                    for track in &layer_clip.joint_tracks {
+                        let idx = track.joint_index;
+                        if idx >= joint_count || !mask[idx] {
+                            continue;
+                        }
+                        let pose = &mut skeleton.local_poses[idx];
+                        let rest = &skeleton.rest_poses[idx];
+                        match track.sample(layer.time) {
+                            JointSample::Rotation(sampled) => {
+                                // delta = rest⁻¹ * sampled, faded toward
+                                // identity by weight, applied on the base.
+                                let delta = quat_mul(&quat_conjugate(&rest.rotation), &sampled);
+                                let faded = quat_slerp(&[0.0, 0.0, 0.0, 1.0], &delta, w);
+                                pose.rotation = quat_normalize(&quat_mul(&pose.rotation, &faded));
+                            }
+                            JointSample::Translation(value) => {
+                                for (c, v) in value.iter().enumerate() {
+                                    pose.translation[c] += (v - rest.translation[c]) * w;
+                                }
+                            }
+                            JointSample::Scale(value) => {
+                                for (c, v) in value.iter().enumerate() {
+                                    let denom =
+                                        rest.scale[c].abs().max(1e-6).copysign(rest.scale[c]);
+                                    let ratio = v / denom;
+                                    pose.scale[c] *= 1.0 + (ratio - 1.0) * w;
+                                }
+                            }
+                        }
+                        contrib.weights[li][idx] = w;
+                        contrib.last_writer[idx] = (li + 1) as u8;
+                    }
+                }
+                LayerMode::Override => {
+                    // Sample onto a copy of the current pose so
+                    // un-keyed properties of a keyed joint stay put.
+                    let mut sampled = skeleton.local_poses.clone();
+                    Self::sample_clip_into_poses(layer_clip, layer.time, &mut sampled);
+                    for idx in 0..joint_count {
+                        if !mask[idx] || !contrib.keyed[li][idx] {
+                            continue;
+                        }
+                        skeleton.local_poses[idx] =
+                            blend_joint(&skeleton.local_poses[idx], &sampled[idx], w);
+                        contrib.weights[li][idx] = w;
+                        contrib.last_writer[idx] = (li + 1) as u8;
+                    }
+                }
+            }
+        }
+
+        // Compute final bone matrices
+        if let Some(offsets) = self.joint_offsets.get(&entity_id) {
+            apply_joint_offsets(skeleton, offsets);
+        }
+        skeleton.compute_bone_matrices();
+        // What a bone rig writes onto its bones (#1625): the pose with
+        // its layers, before they're un-applied
+        skeleton.posed.clone_from(&skeleton.local_poses);
+
+        // Un-apply the layers from the persistent pose buffer (see
+        // the accumulation note above).
+        skeleton.local_poses = pre_layer;
     }
 
     // ── Layer queries / runtime-only controls ───────────────────────
-
-    /// The resolved layer list driving an entity
-    pub fn layers(&self, entity_id: &EntityId) -> Option<&[AnimLayer]> {
-        self.states.get(entity_id).map(|s| s.layers.as_slice())
-    }
 
     /// Per-joint composition bookkeeping from the last pose computation
     pub fn layer_contribution(&self, entity_id: &EntityId) -> Option<&LayerContribution> {
@@ -599,7 +550,7 @@ impl SkeletalSync {
     }
 
     /// Mute/unmute a layer at runtime without touching its ECS weight
-    /// (previewer solo/mute). Survives `sync_from_world`.
+    /// (previewer solo/mute). Survives following the animator.
     pub fn set_layer_mute(&mut self, entity_id: EntityId, index: usize, muted: bool) {
         let m = self.mutes.entry(entity_id).or_default();
         if m.len() <= index {
@@ -625,66 +576,60 @@ impl SkeletalSync {
         Some(keyed)
     }
 
-    /// Retire finished crossfades in the ECS.
+    /// Retire what finished on an entity, in the ECS: its crossfade, its
+    /// layer fades.
     ///
     /// `blend_to` sets the `blend_target` field and nothing else ever cleared
     /// it, while `advance_and_compute` cleared only the runtime mirror. The
-    /// next `sync_from_world` therefore saw a non-empty ECS target that no
+    /// next `Animator::apply_to` therefore saw a non-empty ECS target that no
     /// longer matched the empty runtime one and started the SAME crossfade
     /// again — a self-sustaining loop with a period of `blend_duration`, so
     /// every clip permanently replayed only its first `blend_duration`
     /// seconds (0.3 s default ≈ 3-4 restarts/second). Clearing the field
     /// here closes the loop and keeps `blend_to(e, same_clip, t)` meaningful
     /// as an explicit restart.
-    pub fn write_back(&mut self, world: &mut FlintWorld) {
-        for entity_id in self.completed_blends.drain(..) {
-            let Some(mut components) = world.get_components_mut(entity_id) else {
-                continue;
-            };
-            animator::write(&mut components).no_blend();
-        }
-
-        // The clip a crossfade settled on, a one-shot's end, an autoplay's
-        // start: `clip` and `playing` are live, so they must say what plays.
-        for (entity_id, state) in &mut self.states {
-            if !state.is_unpublished() {
-                continue;
-            }
-            if let Some(mut components) = world.get_components_mut(*entity_id) {
-                animator::publish(state, &mut components);
+    pub fn write_back(
+        &mut self,
+        world: &mut FlintWorld,
+        entity_id: EntityId,
+        state: &ClipPlaybackState,
+    ) {
+        if self.completed_blends.remove(&entity_id) {
+            if let Some(mut components) = world.get_components_mut(entity_id) {
+                animator::write(&mut components).no_blend();
             }
         }
 
         // Layer fades: publish the ramped weight every frame (so the next
-        // sync copies the same value and UI sliders visibly move), and
+        // follow copies the same value and UI sliders visibly move), and
         // retire finished ramps by zeroing `fade_duration`.
-        let completed = std::mem::take(&mut self.completed_fades);
-        for (entity_id, fades) in &self.fades {
-            let active: Vec<usize> = fades
-                .iter()
-                .enumerate()
-                .filter_map(|(i, f)| f.is_some().then_some(i))
-                .collect();
-            let done: Vec<usize> = completed
-                .iter()
-                .filter(|(e, _)| e == entity_id)
-                .map(|(_, i)| *i)
-                .collect();
-            if active.is_empty() && done.is_empty() {
-                continue;
+        let Some(fades) = self.fades.get(&entity_id) else {
+            return;
+        };
+        let active: Vec<usize> = fades
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| f.is_some().then_some(i))
+            .collect();
+        let mut done = Vec::new();
+        self.completed_fades.retain(|&(e, i)| {
+            let mine = e == entity_id;
+            if mine {
+                done.push(i);
             }
-            let Some(state) = self.states.get(entity_id) else {
-                continue;
-            };
-            let Some(mut components) = world.get_components_mut(*entity_id) else {
-                continue;
-            };
-            let weights = active.iter().chain(done.iter()).filter_map(|&li| {
-                let layer = state.layers.get(li)?;
-                Some((li, layer.weight, done.contains(&li)))
-            });
-            animator::write(&mut components).layer_weights(weights);
+            !mine
+        });
+        if active.is_empty() && done.is_empty() {
+            return;
         }
+        let Some(mut components) = world.get_components_mut(entity_id) else {
+            return;
+        };
+        let weights = active.iter().chain(done.iter()).filter_map(|&li| {
+            let layer = state.layers.get(li)?;
+            Some((li, layer.weight, done.contains(&li)))
+        });
+        animator::write(&mut components).layer_weights(weights);
     }
 
     /// Whether a layer weight ramp is in flight, as `(target, seconds left)`
@@ -701,18 +646,6 @@ impl SkeletalSync {
             if let Some(pose) = poses.get_mut(track.joint_index) {
                 track.sample(time).write_to(pose);
             }
-        }
-    }
-
-    /// Get the playback state for a given entity
-    pub fn get_playback_state(&self, entity_id: &EntityId) -> Option<&SkeletalPlaybackState> {
-        self.states.get(entity_id)
-    }
-
-    /// Set the playback time for a given entity (used for timeline scrubbing)
-    pub fn set_playback_time(&mut self, entity_id: &EntityId, time: f64) {
-        if let Some(state) = self.states.get_mut(entity_id) {
-            state.time = time;
         }
     }
 
@@ -738,14 +671,6 @@ impl SkeletalSync {
             .map(|s| s.bone_matrices.as_slice())
     }
 
-    /// Iterate over all entities with computed bone matrices
-    pub fn all_bone_matrices(&self) -> impl Iterator<Item = (EntityId, &[[[f32; 4]; 4]])> {
-        self.skeletons
-            .iter()
-            .filter(|(id, _)| self.states.contains_key(id))
-            .map(|(id, skel)| (*id, skel.bone_matrices.as_slice()))
-    }
-
     /// Get the skin index for a given entity's skeleton
     pub fn skin_index(&self, _entity_id: &EntityId) -> usize {
         // Currently we only support one skin per entity; always 0
@@ -756,9 +681,51 @@ impl SkeletalSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kind::{Rig, SkeletalKind};
     use crate::skeletal_clip::{JointCurve, JointTrack};
     use flint_animation::clip::Interpolation;
+    use flint_animation::AnimationSystem;
     use flint_core::toml_util::toml_f32;
+    use flint_runtime::RuntimeSystem;
+    use std::ops::{Deref, DerefMut};
+
+    /// A skeletal kind on the core's clock: the registry and poses under
+    /// test, and the playbacks the core holds.
+    struct Clocked(AnimationSystem);
+
+    impl Clocked {
+        fn new() -> Self {
+            let mut system = AnimationSystem::new();
+            system.add_kind(Box::new(SkeletalKind::new()));
+            Self(system)
+        }
+
+        /// One frame as the player steps it.
+        fn frame(&mut self, world: &mut FlintWorld, dt: f64) {
+            self.0.update(world, dt).unwrap();
+        }
+
+        fn state(&self, eid: EntityId) -> &ClipPlaybackState {
+            self.0.state(&eid).unwrap()
+        }
+
+        fn layers(&self, eid: &EntityId) -> Option<&[AnimLayer]> {
+            self.0.skeletal_layers(eid)
+        }
+    }
+
+    impl Deref for Clocked {
+        type Target = SkeletalSync;
+        fn deref(&self) -> &SkeletalSync {
+            self.0.skeletal().unwrap().sync()
+        }
+    }
+
+    impl DerefMut for Clocked {
+        fn deref_mut(&mut self) -> &mut SkeletalSync {
+            self.0.skeletal_mut().sync_mut()
+        }
+    }
 
     const IDENT: [[f32; 4]; 4] = [
         [1.0, 0.0, 0.0, 0.0],
@@ -854,11 +821,11 @@ mod tests {
 
     /// A completed crossfade must be retired in the ECS, not just in the
     /// runtime mirror. Before the fix, `blend_target` stayed set forever and
-    /// `sync_from_world` re-armed the same blend every frame — the clip
+    /// the sync re-armed the same blend every frame — the clip
     /// replayed only its first `blend_duration` seconds, on loop.
     #[test]
     fn completed_blend_clears_ecs_target_and_does_not_rearm() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("scoot", 4.0));
 
@@ -867,9 +834,7 @@ mod tests {
 
         // Run 1 second at 60 Hz — far past the 0.2 s crossfade.
         for _ in 0..60 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 1.0 / 60.0);
         }
 
         assert_eq!(
@@ -878,7 +843,7 @@ mod tests {
             "finished crossfade must clear the ECS blend_target"
         );
 
-        let state = sync.states.get(&eid).unwrap();
+        let state = sync.state(eid);
         assert_eq!(
             state.clip_name, "scoot",
             "should have settled on the target clip"
@@ -912,7 +877,7 @@ mod tests {
     /// re-arm the ramp.
     #[test]
     fn layer_fade_ramps_and_retires() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("pose", 4.0));
 
@@ -932,10 +897,8 @@ mod tests {
             )
             .unwrap();
 
-        let step = |sync: &mut SkeletalSync, world: &mut FlintWorld, dt: f64| {
-            sync.sync_from_world(world);
-            sync.advance_and_compute(dt, &mut ClipNews::default());
-            sync.write_back(world);
+        let step = |sync: &mut Clocked, world: &mut FlintWorld, dt: f64| {
+            sync.frame(world, dt);
         };
 
         // 0.25 s in → halfway
@@ -978,7 +941,7 @@ mod tests {
     /// of easing alone is a new ramp.
     #[test]
     fn an_eased_layer_fade_follows_its_easing() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("pose", 4.0));
         let (mut world, eid) = world_with_animator("idle", "", 0.1);
@@ -990,10 +953,8 @@ mod tests {
             });
         };
         fade(&mut world, Easing::EaseIn);
-        let step = |sync: &mut SkeletalSync, world: &mut FlintWorld| {
-            sync.sync_from_world(world);
-            sync.advance_and_compute(0.25, &mut ClipNews::default());
-            sync.write_back(world);
+        let step = |sync: &mut Clocked, world: &mut FlintWorld| {
+            sync.frame(world, 0.25);
         };
         step(&mut sync, &mut world);
         step(&mut sync, &mut world);
@@ -1031,8 +992,8 @@ mod tests {
 
     /// Where the joint is half way through a one-second crossfade from a
     /// clip holding it at 0 to one holding it at 1: the crossfade's weight.
-    fn half_way_weight(blend_easing: Option<&str>) -> (f32, SkeletalSync, FlintWorld, EntityId) {
-        let mut sync = SkeletalSync::new();
+    fn half_way_weight(blend_easing: Option<&str>) -> (f32, Clocked, FlintWorld, EntityId) {
+        let mut sync = Clocked::new();
         sync.add_clip(held_clip("here", 0.0));
         sync.add_clip(held_clip("there", 1.0));
         let (mut world, eid) = world_with_animator("here", "there", 1.0);
@@ -1043,9 +1004,7 @@ mod tests {
         }
         sync.add_skeleton(eid, one_joint_skeleton());
         for _ in 0..2 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(0.25, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 0.25);
         }
         let x = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
         (x, sync, world, eid)
@@ -1072,12 +1031,10 @@ mod tests {
 
         // Lands at one second, on the target clip
         for _ in 0..2 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(0.25, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 0.25);
         }
-        assert_eq!(sync.states[&eid].clip_name, "there");
-        assert!(sync.states[&eid].blend_target.is_empty());
+        assert_eq!(sync.state(eid).clip_name, "there");
+        assert!(sync.state(eid).blend_target.is_empty());
         assert_eq!(ecs_blend_target(&world, eid), "");
     }
 
@@ -1086,7 +1043,7 @@ mod tests {
     /// lands at its length, not early.
     #[test]
     fn an_eased_crossfade_lands_at_its_length() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(held_clip("here", 0.0));
         sync.add_clip(held_clip("there", 1.0));
         let (mut world, eid) = world_with_animator("here", "there", 1.0);
@@ -1094,11 +1051,9 @@ mod tests {
             .set_field(eid, comp::ANIMATOR, "blend_easing", "ease_out".into())
             .unwrap();
         sync.add_skeleton(eid, one_joint_skeleton());
-        sync.sync_from_world(&world);
-        sync.advance_and_compute(0.9995, &mut ClipNews::default());
-        sync.write_back(&mut world);
+        sync.frame(&mut world, 0.9995);
         assert_eq!(Easing::EaseOut.apply_f32(0.9995), 1.0, "the premise");
-        assert_eq!(sync.states[&eid].blend_target, "there", "still blending");
+        assert_eq!(sync.state(eid).blend_target, "there", "still blending");
     }
 
     #[test]
@@ -1116,7 +1071,7 @@ mod tests {
     /// legs mid-stride because the pose buffer persisted across clips.
     #[test]
     fn unkeyed_joints_return_to_rest_after_clip_change() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("scoot", 4.0));
         sync.add_clip(SkeletalClip {
             name: "still".into(),
@@ -1127,9 +1082,7 @@ mod tests {
         let (mut world, eid) = world_with_animator("scoot", "", 0.1);
         sync.add_skeleton(eid, one_joint_skeleton());
         for _ in 0..30 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 30.0, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 1.0 / 30.0);
         }
         let moved = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
         assert!(
@@ -1147,9 +1100,7 @@ mod tests {
             )
             .unwrap();
         for _ in 0..30 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 30.0, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 1.0 / 30.0);
         }
         let x = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
         assert!(
@@ -1162,18 +1113,16 @@ mod tests {
     /// held-key scoot steps that way.
     #[test]
     fn reissuing_same_clip_restarts_it() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("scoot", 4.0));
 
         let (mut world, eid) = world_with_animator("scoot", "", 0.1);
         sync.add_skeleton(eid, one_joint_skeleton());
 
         for _ in 0..60 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 1.0 / 60.0);
         }
-        let before = sync.states.get(&eid).unwrap().time;
+        let before = sync.state(eid).time;
         assert!(before > 0.5);
 
         // blend_to(me, "scoot", 0.1) — same clip, explicit restart.
@@ -1186,12 +1135,10 @@ mod tests {
             )
             .unwrap();
         for _ in 0..12 {
-            sync.sync_from_world(&world);
-            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
-            sync.write_back(&mut world);
+            sync.frame(&mut world, 1.0 / 60.0);
         }
 
-        let after = sync.states.get(&eid).unwrap().time;
+        let after = sync.state(eid).time;
         assert!(
             after < before,
             "re-issuing the playing clip must restart it (before {before}, after {after})"
@@ -1203,7 +1150,7 @@ mod tests {
     /// root -> child, both at rest identity.
     #[test]
     fn a_joint_offset_turns_a_clipless_skeleton_and_what_hangs_from_it() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         let eid = EntityId::from_raw(1);
         let mut skeleton = two_joint_skeleton();
         skeleton.rest_poses[1].translation = [0.0, 1.0, 0.0];
@@ -1271,21 +1218,19 @@ mod tests {
             .unwrap();
     }
 
-    fn step(sync: &mut SkeletalSync, world: &mut FlintWorld, frames: usize) {
+    fn step(sync: &mut Clocked, world: &mut FlintWorld, frames: usize) {
         for _ in 0..frames {
-            sync.sync_from_world(world);
-            sync.advance_and_compute(1.0 / 60.0, &mut ClipNews::default());
-            sync.write_back(world);
+            sync.frame(world, 1.0 / 60.0);
         }
     }
 
-    fn global_x(sync: &SkeletalSync, eid: EntityId, joint: usize) -> f32 {
+    fn global_x(sync: &Clocked, eid: EntityId, joint: usize) -> f32 {
         sync.skeletons[&eid].global_matrices[joint][3][0]
     }
 
     #[test]
     fn legacy_layer_fields_map_to_layer0() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 0.0));
         sync.add_clip(hold_clip("lay", 0, 2.0));
         let (mut world, eid) = world_with_animator("base", "", 0.3);
@@ -1313,7 +1258,7 @@ mod tests {
 
     #[test]
     fn layers_array_beats_legacy_fields() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 0.0));
         sync.add_clip(hold_clip("a", 0, 1.0));
         sync.add_clip(hold_clip("b", 0, 3.0));
@@ -1335,7 +1280,7 @@ mod tests {
 
     #[test]
     fn additive_weight_zero_is_noop_and_full_adds_delta() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 1.0));
         sync.add_clip(hold_clip("lay", 0, 4.0));
         let (mut world, eid) = world_with_animator("base", "", 0.3);
@@ -1355,7 +1300,7 @@ mod tests {
 
     #[test]
     fn override_layer_replaces_within_mask_only() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         // base holds both joints at local x=1, override keys both to x=10
         let mut base = hold_clip("base", 0, 1.0);
         base.joint_tracks
@@ -1390,7 +1335,7 @@ mod tests {
 
     #[test]
     fn layer_order_matters() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 1.0));
         sync.add_clip(hold_clip("add", 0, 4.0)); // +4 additive
         sync.add_clip(hold_clip("over", 0, 10.0)); // override to 10
@@ -1422,7 +1367,7 @@ mod tests {
 
     #[test]
     fn layer_does_not_accumulate_across_frames() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 1.0));
         sync.add_clip(hold_clip("lay", 0, 2.0));
         let (mut world, eid) = world_with_animator("base", "", 0.3);
@@ -1437,7 +1382,7 @@ mod tests {
 
     #[test]
     fn layer_survives_crossfade() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("a", 0, 1.0));
         sync.add_clip(hold_clip("b", 0, 2.0));
         sync.add_clip(hold_clip("lay", 0, 10.0));
@@ -1445,7 +1390,7 @@ mod tests {
         sync.add_skeleton(eid, one_joint_skeleton());
         set_layers(&mut world, eid, &[("lay", 1.0, "additive", "")]);
         step(&mut sync, &mut world, 60);
-        assert_eq!(sync.states[&eid].clip_name, "b");
+        assert_eq!(sync.state(eid).clip_name, "b");
         assert!(
             (global_x(&sync, eid, 0) - 12.0).abs() < 1e-4,
             "b (2) + layer (10)"
@@ -1454,7 +1399,7 @@ mod tests {
 
     #[test]
     fn muted_layer_is_skipped_but_weight_kept() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 1.0));
         sync.add_clip(hold_clip("lay", 0, 2.0));
         let (mut world, eid) = world_with_animator("base", "", 0.3);
@@ -1471,7 +1416,7 @@ mod tests {
 
     #[test]
     fn inactive_slot_keeps_indices_stable() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(hold_clip("base", 0, 1.0));
         sync.add_clip(hold_clip("lay", 0, 2.0));
         let (mut world, eid) = world_with_animator("base", "", 0.3);
@@ -1490,7 +1435,7 @@ mod tests {
 
     #[test]
     fn speed_change_in_ecs_applies_to_tracked_entity() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("walk", 4.0));
         let (mut world, eid) = world_with_animator("walk", "", 0.3);
         sync.add_skeleton(eid, one_joint_skeleton());
@@ -1499,7 +1444,7 @@ mod tests {
             .set_field(eid, comp::ANIMATOR, "speed", toml::Value::Float(3.0))
             .unwrap();
         step(&mut sync, &mut world, 1);
-        assert!((sync.states[&eid].speed - 3.0).abs() < 1e-9);
+        assert!((sync.state(eid).speed - 3.0).abs() < 1e-9);
     }
 
     // ── play_clip / stop_clip on a tracked entity (#732) ────────────
@@ -1539,18 +1484,18 @@ mod tests {
 
     #[test]
     fn play_clip_switches_a_tracked_entity_to_the_new_clip_from_its_start() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("wave", 2.0));
         let (mut world, eid) = world_with_animator("idle", "", 0.3);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 60);
-        assert_eq!(sync.states[&eid].clip_name, "idle");
-        assert!(sync.states[&eid].time > 0.9);
+        assert_eq!(sync.state(eid).clip_name, "idle");
+        assert!(sync.state(eid).time > 0.9);
 
         play_clip(&mut world, eid, "wave");
         step(&mut sync, &mut world, 6);
-        let s = &sync.states[&eid];
+        let s = sync.state(eid);
         assert_eq!(s.clip_name, "wave", "play_clip must switch the clip");
         assert!(
             (s.time - 0.1).abs() < 1e-6,
@@ -1562,39 +1507,36 @@ mod tests {
 
     #[test]
     fn play_clip_starts_an_entity_that_was_tracked_stopped() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         let (mut world, eid) = world_with_animator("idle", "", 0.3);
         set_bool(&mut world, eid, "playing", false);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 30);
-        assert_eq!(sync.states[&eid].time, 0.0, "stopped: holds frame 0");
+        assert_eq!(sync.state(eid).time, 0.0, "stopped: holds frame 0");
 
         play_clip(&mut world, eid, "idle");
         step(&mut sync, &mut world, 30);
         assert!(
-            (sync.states[&eid].time - 0.5).abs() < 1e-6,
+            (sync.state(eid).time - 0.5).abs() < 1e-6,
             "play_clip must start it, time {}",
-            sync.states[&eid].time
+            sync.state(eid).time
         );
     }
 
     #[test]
     fn stop_clip_freezes_time_and_play_resumes_where_it_stopped() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("walk", 4.0));
         let (mut world, eid) = world_with_animator("walk", "", 0.3);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 30);
-        let at_stop = sync.states[&eid].time;
+        let at_stop = sync.state(eid).time;
         let pose_at_stop = sync.skeleton(&eid).unwrap().local_poses[0].translation[0];
 
         stop_clip(&mut world, eid);
         step(&mut sync, &mut world, 60);
-        assert_eq!(
-            sync.states[&eid].time, at_stop,
-            "stop_clip must freeze time"
-        );
+        assert_eq!(sync.state(eid).time, at_stop, "stop_clip must freeze time");
         assert_eq!(
             sync.skeleton(&eid).unwrap().local_poses[0].translation[0],
             pose_at_stop,
@@ -1604,21 +1546,21 @@ mod tests {
         play_clip(&mut world, eid, "walk");
         step(&mut sync, &mut world, 6);
         assert!(
-            (sync.states[&eid].time - (at_stop + 0.1)).abs() < 1e-6,
+            (sync.state(eid).time - (at_stop + 0.1)).abs() < 1e-6,
             "the same clip resumes, not restarts: {}",
-            sync.states[&eid].time
+            sync.state(eid).time
         );
     }
 
     #[test]
     fn a_finished_one_shot_replays_on_play_clip() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("attack", 0.5));
         let (mut world, eid) = world_with_animator("attack", "", 0.3);
         set_bool(&mut world, eid, "loop", false);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 60);
-        let s = &sync.states[&eid];
+        let s = sync.state(eid);
         assert!(!s.playing && s.time == 0.5, "the one-shot ended");
         assert!(
             !ecs_playing(&world, eid),
@@ -1627,72 +1569,72 @@ mod tests {
 
         play_clip(&mut world, eid, "attack");
         step(&mut sync, &mut world, 6);
-        let s = &sync.states[&eid];
+        let s = sync.state(eid);
         assert!(s.playing, "play_clip must replay a finished one-shot");
         assert!((s.time - 0.1).abs() < 1e-6, "from its start: {}", s.time);
 
         // Plays through and ends again.
         step(&mut sync, &mut world, 60);
-        assert!(!sync.states[&eid].playing);
+        assert!(!sync.state(eid).playing);
     }
 
     #[test]
     fn a_finished_crossfade_publishes_its_clip_so_play_clip_can_return() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("walk", 4.0));
         let (mut world, eid) = world_with_animator("idle", "walk", 0.2);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 30);
-        assert_eq!(sync.states[&eid].clip_name, "walk");
+        assert_eq!(sync.state(eid).clip_name, "walk");
         assert_eq!(ecs_str(&world, eid, "clip"), "walk");
         assert_eq!(ecs_str(&world, eid, "blend_target"), "");
 
         // Keeps walking: the ECS clip is not read as a change back to idle.
         step(&mut sync, &mut world, 30);
-        assert_eq!(sync.states[&eid].clip_name, "walk");
-        assert!(sync.states[&eid].time > 0.5);
+        assert_eq!(sync.state(eid).clip_name, "walk");
+        assert!(sync.state(eid).time > 0.5);
 
         play_clip(&mut world, eid, "idle");
         step(&mut sync, &mut world, 1);
-        assert_eq!(sync.states[&eid].clip_name, "idle");
+        assert_eq!(sync.state(eid).clip_name, "idle");
     }
 
     #[test]
     fn play_clip_during_a_crossfade_wins() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         sync.add_clip(slide_clip("walk", 4.0));
         sync.add_clip(slide_clip("jump", 4.0));
         let (mut world, eid) = world_with_animator("idle", "walk", 1.0);
         sync.add_skeleton(eid, one_joint_skeleton());
         step(&mut sync, &mut world, 10);
-        assert_eq!(sync.states[&eid].blend_target, "walk");
+        assert_eq!(sync.state(eid).blend_target, "walk");
 
         play_clip(&mut world, eid, "jump");
         step(&mut sync, &mut world, 120);
-        let s = &sync.states[&eid];
+        let s = sync.state(eid);
         assert_eq!(s.clip_name, "jump");
         assert!(s.blend_target.is_empty(), "the crossfade is cancelled");
     }
 
     #[test]
     fn autoplay_keeps_playing_and_stop_clip_still_stops_it() {
-        let mut sync = SkeletalSync::new();
+        let mut sync = Clocked::new();
         sync.add_clip(slide_clip("idle", 4.0));
         let (mut world, eid) = world_with_animator("idle", "", 0.3);
         set_bool(&mut world, eid, "playing", false);
         set_bool(&mut world, eid, "autoplay", true);
         sync.add_skeleton(eid, one_joint_skeleton());
-        // Two syncs before the first write-back, as the previewer's
+        // Followed twice before the first write-back, as the previewer's
         // headless render does.
-        sync.sync_from_world(&world);
+        sync.0.follow(&world);
         step(&mut sync, &mut world, 30);
-        assert!((sync.states[&eid].time - 0.5).abs() < 1e-6);
+        assert!((sync.state(eid).time - 0.5).abs() < 1e-6);
         assert!(ecs_playing(&world, eid), "autoplay publishes playing");
 
         stop_clip(&mut world, eid);
         step(&mut sync, &mut world, 30);
-        assert!((sync.states[&eid].time - 0.5).abs() < 1e-6);
+        assert!((sync.state(eid).time - 0.5).abs() < 1e-6);
     }
 }

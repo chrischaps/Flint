@@ -29,10 +29,6 @@ use flint_core::{FlintError, Result};
 /// The key in `flint.toml` that holds the audio settings.
 pub const MANIFEST_TABLE: &str = "audio";
 
-/// The keys `[audio]` may hold: the buses, and the project's Doppler
-/// factor (#2075, [`crate::doppler::from_manifest`]).
-const MANIFEST_KEYS: [&str; 2] = ["buses", "doppler"];
-
 /// A project's `flint.toml` as tables, with its name as errors show it;
 /// `None` when it has none. Read through the vfs, so a bundle's counts.
 pub(crate) fn read_manifest(
@@ -60,6 +56,15 @@ pub const LOWPASS_OPEN: f64 = 20_000.0;
 
 /// The lowest cutoff a bus low-pass takes, Hz.
 pub const LOWPASS_MIN: f64 = 10.0;
+
+/// The keys `[audio]` may hold: the buses, the one-shot cap, and the
+/// project's Doppler factor (#2075, [`crate::doppler::from_manifest`]).
+const AUDIO_KEYS: [&str; 3] = ["buses", ONESHOTS_KEY, "doppler"];
+
+/// The `[audio]` key for how many placed one-shots of one sound play at
+/// once (#2073; [`MAX_ONESHOTS_PER_SOUND`](crate::engine::MAX_ONESHOTS_PER_SOUND)
+/// unsaid).
+pub const ONESHOTS_KEY: &str = "oneshots_per_sound";
 
 /// The keys `[audio.buses.<name>]` may hold.
 const BUS_KEYS: [&str; 4] = ["parent", "volume", "lowpass", "duck"];
@@ -161,9 +166,12 @@ struct Wanted {
 /// Every bus a mixer has, by number: `sfx`, `music`, then a game's. A
 /// manifest's are numbered by name (TOML keeps a table sorted), each
 /// parent before its children; [`declare`](Self::declare) adds one next.
+/// It also carries the `[audio]` table's one setting that is no bus,
+/// `oneshots_per_sound`, so a host hands the engine the whole table at once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buses {
     decls: Vec<BusDecl>,
+    oneshots_per_sound: usize,
 }
 
 impl Default for Buses {
@@ -191,7 +199,15 @@ impl Buses {
                     duck: None,
                 })
                 .collect(),
+            oneshots_per_sound: crate::engine::MAX_ONESHOTS_PER_SOUND,
         }
+    }
+
+    /// How many placed one-shots of one sound play at once when a call
+    /// names no `max_same`: the manifest's `[audio] oneshots_per_sound`, or
+    /// [`MAX_ONESHOTS_PER_SOUND`](crate::engine::MAX_ONESHOTS_PER_SOUND).
+    pub fn oneshots_per_sound(&self) -> usize {
+        self.oneshots_per_sound
     }
 
     /// The buses a manifest's `[audio]` table declares, over the built-in
@@ -208,8 +224,18 @@ impl Buses {
         let audio = audio
             .as_table()
             .ok_or_else(|| bad("", "should be a table"))?;
-        if let Some(key) = audio.keys().find(|k| !MANIFEST_KEYS.contains(&k.as_str())) {
-            return Err(bad(key, "unknown key (the keys are `buses` and `doppler`)"));
+        if let Some(key) = audio.keys().find(|k| !AUDIO_KEYS.contains(&k.as_str())) {
+            return Err(bad(
+                key,
+                "unknown key (the keys are `buses`, `oneshots_per_sound` and `doppler`)",
+            ));
+        }
+        if let Some(n) = audio.get(ONESHOTS_KEY) {
+            buses.oneshots_per_sound = n
+                .as_integer()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| bad(ONESHOTS_KEY, "should be a whole number, 1 or more"))?
+                as usize;
         }
         let Some(list) = audio.get("buses") else {
             return Ok(buses);
