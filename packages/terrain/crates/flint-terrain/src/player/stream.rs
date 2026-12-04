@@ -161,7 +161,7 @@ impl Streamer {
         let ground = ctx.resources.get::<SceneGround>();
         let mut tiles = Vec::new();
         for entity in ctx.world.all_entities() {
-            let view = ctx.world.view(entity.id, comp::TERRAIN);
+            let view = ctx.world.view(entity.id, crate::components::TERRAIN);
             let Some(radii) = view.exists().then(|| Radii::of(&view)).flatten() else {
                 continue;
             };
@@ -321,7 +321,7 @@ impl Streamer {
             name: tile.name.clone(),
             component: ctx
                 .world
-                .get_component(tile.entity, comp::TERRAIN)
+                .get_component(tile.entity, crate::components::TERRAIN)
                 .cloned()
                 .unwrap_or_else(|| toml::Value::Table(Default::default())),
             position: ctx

@@ -18,8 +18,8 @@ mod module;
 mod stream;
 mod watch;
 
+use crate::components as comp;
 use crate::scene::bind_terrain;
-use flint_core::components as comp;
 use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
