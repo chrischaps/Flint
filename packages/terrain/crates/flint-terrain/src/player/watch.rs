@@ -17,10 +17,10 @@
 //! heightfields of. A spec that no longer reads keeps the terrains as they
 //! were, with a warning.
 
+use crate::components as comp;
 use crate::player::TerrainGround;
 use crate::scene::build_terrain;
 use crate::source::{self, made_from, Recipe, SpecSource};
-use flint_core::components as comp;
 use flint_core::file_watch::{self, Stamp};
 use flint_core::EntityId;
 use flint_package::bind::SceneGround;

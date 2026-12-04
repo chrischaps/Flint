@@ -281,7 +281,9 @@ mod tests {
             let id = world.spawn(name).unwrap();
             let t: toml::Value =
                 toml::from_str(&format!("spec = \"range.terrain.toml\"\n{tile}")).unwrap();
-            world.set_component(id, comp::TERRAIN, t).unwrap();
+            world
+                .set_component(id, crate::components::TERRAIN, t)
+                .unwrap();
             let p: toml::Value = toml::from_str("position = [-128.0, 5.0, -128.0]").unwrap();
             world.set_component(id, comp::TRANSFORM, p).unwrap();
             ids.push(id);
@@ -306,7 +308,7 @@ mod tests {
         project: &flint_core::project::Project,
         dir: &std::path::Path,
     ) -> crate::source::MadeTerrain {
-        let view = world.view(id, flint_core::components::TERRAIN);
+        let view = world.view(id, crate::components::TERRAIN);
         crate::source::make_terrain(&view, project, dir).unwrap()
     }
 
@@ -556,14 +558,14 @@ mod tests {
         let id = ids[3];
         // Distance LOD on, so the levels are made too
         let mut t = world
-            .get_component(id, flint_core::components::TERRAIN)
+            .get_component(id, crate::components::TERRAIN)
             .unwrap()
             .clone();
         t.as_table_mut()
             .unwrap()
             .insert("lod_distance".into(), toml::Value::Float(40.0));
         world
-            .set_component(id, flint_core::components::TERRAIN, t.clone())
+            .set_component(id, crate::components::TERRAIN, t.clone())
             .unwrap();
         let m = made(&world, id, &project, &dir);
         let range = m.tile.as_ref().map(|t| t.range.clone());
@@ -623,7 +625,7 @@ mod tests {
             ids.iter()
                 .zip([[-128.0, -128.0], [0.0, -128.0], [-128.0, 0.0], [0.0, 0.0]])
         {
-            let view = world.view(id, flint_core::components::TERRAIN);
+            let view = world.view(id, crate::components::TERRAIN);
             let f = crate::source::footprint(&view, &project, &dir, [-128.0, 5.0, -128.0]).unwrap();
             assert_eq!(f.min, want);
             assert_eq!(f.max, [want[0] + 128.0, want[1] + 128.0]);
@@ -634,16 +636,17 @@ mod tests {
     /// What a tile can't be is said, and nothing is made of it.
     #[test]
     fn a_tile_that_cant_be_cut_is_said() {
-        use flint_core::components as comp;
         let (dir, project, mut world, ids) = range_world(false);
         let say = |world: &flint_ecs::FlintWorld, id| {
-            crate::source::make_terrain(&world.view(id, comp::TERRAIN), &project, &dir)
+            crate::source::make_terrain(&world.view(id, crate::components::TERRAIN), &project, &dir)
                 .err()
                 .unwrap_or_default()
         };
         let set = |world: &mut flint_ecs::FlintWorld, text: &str| {
             let t: toml::Value = toml::from_str(text).unwrap();
-            world.set_component(ids[0], comp::TERRAIN, t).unwrap();
+            world
+                .set_component(ids[0], crate::components::TERRAIN, t)
+                .unwrap();
         };
         set(&mut world, "spec = \"range.terrain.toml\"\ntile = [2, 0]");
         assert!(

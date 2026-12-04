@@ -688,6 +688,165 @@ fn wall_contact_with_chassis(collider: Option<&str>) {
     );
 }
 
+/// A round chassis, as FlintKart's is at the nose.
+const ROUND: &str = "shape = \"cylinder\"\nsize = [2.0, 0.4, 2.0]\nfriction = 0.3";
+
+/// One shorter than its tyres, whose front wheels swing into a wall the
+/// kart turns against.
+const SHORT: &str = "shape = \"cylinder\"\nsize = [1.7, 0.4, 1.7]\nfriction = 0.3";
+
+/// A kart driven square into a wall and held there at full throttle, its
+/// chassis and tuning as given (#1675). It faces -Z at yaw 0.
+fn pinned(chassis: Option<&str>, extra: &str) -> (Run, EntityId) {
+    let mut world = FlintWorld::new();
+    ground(&mut world);
+    let wall = world.spawn("wall").unwrap();
+    put(
+        &mut world,
+        wall,
+        "transform",
+        "position = [0.0, 1.0, -20.0]",
+    );
+    put(&mut world, wall, "rigidbody", "body_type = \"static\"");
+    put(
+        &mut world,
+        wall,
+        "collider",
+        "shape = \"box\"\nsize = [60.0, 2.0, 1.0]",
+    );
+    let k = kart(&mut world, "kart", [0.0, 0.0, -18.0], extra);
+    if let Some(c) = chassis {
+        put(&mut world, k, "collider", c);
+    }
+    let mut run = Run::new(world);
+    run.seconds(0.5);
+    run.set_input(k, "throttle", f(1.0));
+    run.seconds(1.5);
+    let s = run.state(k);
+    assert!(s.bool("contact", false), "against the wall");
+    assert!(s.f32("speed", 9.0).abs() < 0.1, "and stopped by it");
+    assert!(s.f32("yaw", 9.0).abs() < 1.0, "square");
+    (run, k)
+}
+
+#[test]
+fn a_vehicle_pinned_square_on_a_wall_stays_there_without_the_pivot_assist() {
+    // The documented behaviour of the default, `pivot = 0`: the tyres and
+    // the engine hold the nose, and the player reverses off
+    for chassis in [None, Some(ROUND)] {
+        let (mut run, k) = pinned(chassis, "");
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(1.0);
+        let yaw = run.state(k).f32("yaw", 0.0);
+        assert!(yaw.abs() < 10.0, "{chassis:?}: hardly turned: {yaw}");
+        run.seconds(1.5);
+        let s = run.state(k);
+        assert!(s.bool("contact", false), "{chassis:?}: still pinned");
+        assert!(
+            s.f32("speed", 9.0).abs() < 0.2,
+            "{chassis:?}: going nowhere"
+        );
+    }
+}
+
+#[test]
+fn the_pivot_assist_turns_a_vehicle_pinned_square_on_a_wall_out_of_it() {
+    // #1675: full lock, full throttle, either way. The turn-rate curve asks
+    // 55 degrees a second there, and the wheel takes 0.14 s to reach lock,
+    // so 41 in the first second is most of what it can be; a box flush on
+    // the wall backs off as it turns
+    for (chassis, first) in [(None, 28.0), (Some(ROUND), 37.0), (Some(SHORT), 37.0)] {
+        for steer in [1.0, -1.0] {
+            let (mut run, k) = pinned(chassis, "pivot = 1.0");
+            run.set_input(k, "steer", f(steer));
+            run.seconds(1.0);
+            // Steering right (positive) turns the yaw down
+            let turned = -run.state(k).f32("yaw", 0.0) * steer as f32;
+            assert!(
+                turned > first,
+                "{chassis:?} steer {steer}: turned {turned} degrees in a second"
+            );
+            run.seconds(1.5);
+            let speed = run.state(k).f32("speed", 0.0);
+            assert!(
+                speed > 2.5,
+                "{chassis:?} steer {steer}: driving off along it: {speed} m/s"
+            );
+        }
+    }
+}
+
+#[test]
+fn half_lock_turns_a_pinned_vehicle_out_about_half_as_fast() {
+    let (mut run, k) = pinned(Some(ROUND), "pivot = 1.0");
+    run.set_input(k, "steer", f(0.5));
+    run.seconds(1.0);
+    let turned = -run.state(k).f32("yaw", 0.0);
+    assert!(
+        (15.0..30.0).contains(&turned),
+        "turned {turned} degrees in a second"
+    );
+}
+
+#[test]
+fn the_pivot_assist_leaves_everything_else_alone() {
+    // To the bit: a vehicle held straight on a wall, a parked one whose
+    // wheel is turned, one reversing off the wall with the wheel turned,
+    // and one that steers at speed
+    let pose = |run: &Run, k: EntityId| {
+        let s = run.state(k);
+        (run.position(k), s.f32("yaw", 0.0), s.f32("speed", 0.0))
+    };
+    let pin = |extra: &str, throttle: f64, steer: f64| {
+        let (mut run, k) = pinned(Some(ROUND), extra);
+        run.set_input(k, "throttle", f(throttle));
+        run.set_input(k, "steer", f(steer));
+        run.seconds(1.0);
+        pose(&run, k)
+    };
+    for (throttle, steer) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 1.0)] {
+        assert_eq!(
+            pin("", throttle, steer),
+            pin("pivot = 1.0", throttle, steer),
+            "throttle {throttle}, steer {steer}"
+        );
+    }
+    let drive = |extra: &str| {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], extra);
+        let mut run = Run::new(world);
+        run.seconds(0.5);
+        run.set_input(k, "throttle", f(1.0));
+        run.seconds(1.0);
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(2.0);
+        pose(&run, k)
+    };
+    assert_eq!(drive(""), drive("pivot = 1.0"), "a corner at speed");
+}
+
+#[test]
+fn the_pivot_assist_pulls_away_at_full_lock_on_open_ground() {
+    // The engine eases only against something: nothing here to ease for
+    let speed = |extra: &str| {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], extra);
+        let mut run = Run::new(world);
+        run.seconds(0.5);
+        run.set_input(k, "throttle", f(1.0));
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(1.0);
+        run.state(k).f32("speed", 0.0)
+    };
+    let (off, on) = (speed(""), speed("pivot = 1.0"));
+    assert!(
+        on > 3.0 && (on - off).abs() < 0.15 * off,
+        "a full-lock launch: {on} m/s with it, {off} without"
+    );
+}
+
 #[test]
 fn a_vehicle_spawned_mid_run_is_driven_from_its_first_step() {
     let mut world = FlintWorld::new();
@@ -1067,4 +1226,180 @@ fn at_144_hz_a_rival_passing_the_chase_camera_moves_on_every_frame() {
         kart_after < 0.5,
         "and the chased kart holds still in the shot: {kart_after} px"
     );
+}
+
+/// A 20 m wide trimesh road along -Z from z = 10, a quad a metre, in chunks
+/// of 30 m, each its own collider, as a chunked `spline_mesh` is: `grade(d)`
+/// is how steeply it falls `d` metres along, degrees. `solid` registers it
+/// as the player does a swept road (#1674), else as raw triangles.
+fn trimesh_road(run: &mut Run, grade: impl Fn(f32) -> f32, solid: bool) {
+    let mut rings = vec![[10.0f32, 0.0f32]];
+    let (mut z, mut y) = (10.0f32, 0.0f32);
+    for i in 0..240 {
+        let (s, c) = grade(i as f32).to_radians().sin_cos();
+        z -= c;
+        y -= s;
+        rings.push([z, y]);
+    }
+    for (i, chunk) in rings.windows(31).step_by(30).enumerate() {
+        let road = run.world.spawn(format!("road_{i}")).unwrap();
+        put(
+            &mut run.world,
+            road,
+            "transform",
+            "position = [0.0, 0.0, 0.0]",
+        );
+        let vertices = chunk
+            .iter()
+            .flat_map(|[z, y]| [[-10.0, *y, *z], [10.0, *y, *z]])
+            .collect();
+        // Counter-clockwise from above, for a road running along -Z
+        let triangles = (0..30u32)
+            .flat_map(|s| {
+                let b = s * 2;
+                [[b, b + 1, b + 2], [b + 1, b + 3, b + 2]]
+            })
+            .collect();
+        let physics = flint_physics::of_mut(&mut run.resources).expect("physics");
+        if solid {
+            physics.register_static_solid(road, vertices, triangles, 0.8, 0.1);
+        } else {
+            physics.register_static_trimesh(road, vertices, triangles, 0.8, 0.1);
+        }
+    }
+}
+
+/// A kart driven down a hill of `degrees` whose foot eases onto the flat
+/// over `foot` metres: the horizontal speed it brings down, and the least
+/// it has on the next 60 m of flat.
+fn speed_down_and_after(degrees: f32, foot: f32, solid: bool) -> (f32, f32) {
+    let mut world = FlintWorld::new();
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    // Flat for 50 m, over the brow by 70, down until 100
+    trimesh_road(
+        &mut run,
+        |d| {
+            let brow = ((d - 50.0) / 20.0).clamp(0.0, 1.0);
+            let foot = ((d - 100.0) / foot).clamp(0.0, 1.0);
+            degrees * brow * (1.0 - foot)
+        },
+        solid,
+    );
+    run.seconds(0.5);
+    run.set_input(k, "throttle", f(1.0));
+    let (mut down, mut after) = (0.0f32, f32::MAX);
+    for _ in 0..420 {
+        run.frame(1);
+        let [x, _, z] = run.state(k).vec3("velocity", [0.0; 3]);
+        let speed = x.hypot(z);
+        match run.position(k)[2] {
+            z if z < -147.0 => break,
+            z if z < -87.0 => after = after.min(speed),
+            z if z < -75.0 => down = down.max(speed),
+            _ => {}
+        }
+    }
+    (down, after)
+}
+
+#[test]
+fn a_fast_descent_onto_the_flat_keeps_its_speed_on_a_trimesh_road() {
+    // The springs press the chassis' nose onto the road at the hill's foot,
+    // and that may cost it the friction of it, no more: an arcade kart's
+    // height snaps to the road, so it keeps it all (#1674)
+    for (degrees, foot, share) in [
+        (15.0, 6.0, 0.98),
+        (22.0, 6.0, 0.98),
+        (22.0, 1.0, 0.93),
+        (30.0, 6.0, 0.98),
+    ] {
+        let (down, after) = speed_down_and_after(degrees, foot, true);
+        assert!(down > 24.0, "{degrees} over {foot} m: came down at {down}");
+        assert!(
+            after > down * share,
+            "{degrees} degrees over {foot} m: {down} m/s down, {after} after"
+        );
+    }
+    // What the test is for: on raw triangles the edge between two faces of
+    // the flat pushed back along the road, a normal of (-0.05, 0.02, 1.00)
+    // off level ground, and stopped it dead (Rapier 0.22)
+    let (down, after) = speed_down_and_after(22.0, 6.0, false);
+    assert!(
+        after < down * 0.2,
+        "raw triangles: {down} m/s down, {after} after"
+    );
+}
+
+#[test]
+fn a_wall_of_the_mesh_under_the_wheels_is_still_a_contact() {
+    // Ground and wall one collider: what is under the wheels is ground by
+    // the way it faces, not by whose collider it is (#1674). It was how a
+    // kart hit the apex wall of a banked hairpin unreported: a front
+    // wheel's ray had found the wall just before the chassis did.
+    let mut world = FlintWorld::new();
+    let level = world.spawn("level").unwrap();
+    put(&mut world, level, "transform", "position = [0.0, 0.0, 0.0]");
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    flint_physics::of_mut(&mut run.resources)
+        .expect("physics")
+        .register_static_solid(
+            level,
+            vec![
+                // The ground, from z = 10 to the wall's foot at z = -30
+                [-20.0, 0.0, 10.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 0.0, -30.0],
+                [-20.0, 0.0, -30.0],
+                // The wall's top
+                [20.0, 2.0, -30.0],
+                [-20.0, 2.0, -30.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3], [3, 2, 4], [3, 4, 5]],
+            0.8,
+            0.1,
+        );
+    run.seconds(0.5);
+    assert!(
+        !run.state(k).bool("contact", true),
+        "standing on it is no contact"
+    );
+    run.set_input(k, "throttle", f(1.0));
+    let mut hit = None;
+    for _ in 0..300 {
+        run.frame(1);
+        let s = run.state(k);
+        if s.bool("contact", false) {
+            hit = Some((s.f32("impact", 0.0), s.vec3("contact_normal", [0.0; 3])));
+            break;
+        }
+    }
+    let (impact, normal) = hit.expect("drove into the wall and saw it");
+    assert!(impact > 5.0, "hit at speed: {impact} m/s");
+    assert!(normal[2] > 0.9, "the wall's, towards the kart: {normal:?}");
+    assert_eq!(
+        run.state(k).i64("contact_entity", -1),
+        level.raw() as i64,
+        "the mesh the wheels stand on"
+    );
+}
+
+/// #1667: the chase camera says its vehicle is the player once, so a
+/// script's `set_player` after it stands; a vehicle newly chased says so.
+#[test]
+fn a_player_a_script_names_stands_while_the_chase_camera_runs() {
+    let mut world = FlintWorld::new();
+    ground(&mut world);
+    let k = chased_kart(&mut world, "");
+    let driver = world.spawn("driver").unwrap();
+    let mut run = Run::new(world);
+    run.seconds(0.1);
+    let player = |run: &Run| run.resources.get::<PlayerView>().unwrap().player;
+    assert_eq!(player(&run), Some(k));
+
+    run.resources.get_mut::<PlayerView>().unwrap().player = Some(driver);
+    run.seconds(0.1);
+    assert_eq!(player(&run), Some(driver), "the script's word stands");
+    assert!(run.eye().is_some(), "and the camera still chases the kart");
 }

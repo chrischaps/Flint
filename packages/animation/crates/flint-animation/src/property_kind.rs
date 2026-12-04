@@ -38,8 +38,7 @@ impl ClipKind for PropertyKind {
         self.clips.has_clip(clip)
     }
 
-    /// Any entity's, by its `animator` (the retired `sprite_animator` plays
-    /// flipbooks alone).
+    /// Any entity's, by its `animator`.
     fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
         let clip = self.clips.get_clip(clip)?;
         world

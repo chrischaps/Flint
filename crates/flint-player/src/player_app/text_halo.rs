@@ -12,9 +12,10 @@
 //! Overlaps can't darken because there are none.
 //!
 //! Pictures are cached by everything that shapes them (text, font, spacing,
-//! stroke, glow and the pixel scale; not the text's own colour), and one
-//! unused for a frame is dropped, so a label that changes every frame makes
-//! one texture a frame and a still one makes none.
+//! stroke, glow and the pixel scale; not the text's own colour), and kept a
+//! while after they are last drawn, so a label that comes back (a speed, a
+//! lap time's digits) is made once and a still one makes none. A label that
+//! never repeats still makes one texture a frame.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -24,8 +25,15 @@ use std::sync::Arc;
 /// Wider ones are rasterised.
 pub(super) const STAMPED_STROKE_MAX: f32 = 2.0;
 
-/// The most pictures kept at once; past this the cache starts again.
+/// The most pictures kept at once, besides the ones on screen.
 const MAX_ENTRIES: usize = 512;
+
+/// The most bytes of pictures kept that the last frame didn't draw. A 100 km/h
+/// dial at 2560x1600 is some 200 of about 70 KB.
+const IDLE_BYTES: usize = 32 << 20;
+
+/// How many frames a picture no one draws is kept.
+const IDLE_FRAMES: u64 = 1800;
 
 /// The eight compass offsets of a stamped stroke `w` wide.
 pub(super) fn stamp_offsets(w: f32) -> [(f32, f32); 8] {
@@ -80,15 +88,41 @@ struct Entry {
     origin_px: [i32; 2],
     /// The picture's size on screen, in galley pixels.
     size_px: [usize; 2],
+    /// The texture's bytes
+    bytes: usize,
     used: u64,
 }
 
 impl TextHalos {
-    /// Start a frame: drop what the last one didn't use.
+    /// Start a frame: drop what hasn't been drawn for a while, and the
+    /// longest undrawn while what the last frame didn't draw is over its
+    /// limits. What the last frame drew is always kept.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
-        let keep_from = self.frame.saturating_sub(1);
-        self.entries.retain(|_, e| e.used >= keep_from);
+        let drawn_from = self.frame.saturating_sub(1);
+        let idle_from = self.frame.saturating_sub(IDLE_FRAMES);
+        self.entries.retain(|_, e| e.used >= idle_from);
+        let idle = || self.entries.values().filter(|e| e.used < drawn_from);
+        let (mut count, mut bytes) = (idle().count(), idle().map(|e| e.bytes).sum::<usize>());
+        if count <= MAX_ENTRIES && bytes <= IDLE_BYTES {
+            return;
+        }
+        // Oldest first; the id settles ties, so it's the same every run
+        let mut oldest: Vec<(u64, u64, usize)> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.used < drawn_from)
+            .map(|(id, e)| (e.used, *id, e.bytes))
+            .collect();
+        oldest.sort_unstable();
+        for (_, id, size) in oldest {
+            if count <= MAX_ENTRIES && bytes <= IDLE_BYTES {
+                break;
+            }
+            self.entries.remove(&id);
+            count -= 1;
+            bytes -= size;
+        }
     }
 
     /// How many pictures are held (tests and stats).
@@ -120,11 +154,9 @@ impl TextHalos {
             // egui 0.36 hands out a copy of the font atlas, not a lock on it
             // (#945); halos are cached, so this is once a label
             let halo = ctx.fonts(|f| rasterise(galley, &f.image(), spec, max_side))?;
-            if self.entries.len() >= MAX_ENTRIES {
-                self.entries.clear();
-            }
             let k = halo.scale as usize;
             let size_px = [halo.image.size[0] * k, halo.image.size[1] * k];
+            let bytes = halo.image.pixels.len() * std::mem::size_of::<egui::Color32>();
             let texture = ctx.load_texture(
                 format!("flint_text_halo_{id:016x}"),
                 halo.image,
@@ -136,6 +168,7 @@ impl TextHalos {
                     texture,
                     origin_px: halo.origin_px,
                     size_px,
+                    bytes,
                     used: self.frame,
                 },
             );

@@ -42,7 +42,6 @@ pub const INTERACTABLE: &str = "interactable";
 // --- Animation ---
 pub const ANIMATOR: &str = "animator";
 pub const SKELETON: &str = "skeleton";
-pub const SPRITE_ANIMATOR: &str = "sprite_animator";
 pub const IK_TWO_BONE: &str = "ik_two_bone";
 
 // --- Physics ---
@@ -60,8 +59,8 @@ pub const AUDIO_TRIGGER: &str = "audio_trigger";
 pub const PARTICLE_EMITTER: &str = "particle_emitter";
 pub const PARTICLE_EFFECT: &str = "particle_effect";
 
-// --- Terrain ---
-pub const TERRAIN: &str = "terrain";
+// --- Grass ---
+// `terrain` is `flint_terrain::components`' (#1680): the kernel names it nowhere.
 /// Compute grass on a game's own ground: a mask over a rectangle (ADR 0089).
 pub const GRASS_GROUND: &str = "grass_ground";
 

@@ -5,8 +5,8 @@
 //! player, and where that player's eye was. A kernel that asks physics can't
 //! build without it, and every other controller would have to pretend to be
 //! physics' one. [`PlayerView`] is the answer as plain data: a controller
-//! writes it (the `first-person` package's walker since #1618), and the
-//! player, the cursor, the controls line, the listener and the scripts'
+//! writes it (the `first-person` package's walker since #1618, a script's
+//! own through `set_player` since #1667), and the player, the cursor, the controls line, the listener and the scripts'
 //! `is_near_player` read it.
 
 use flint_core::{EntityId, Vec3};
@@ -65,8 +65,8 @@ impl Eye {
 /// each frame after the fixed steps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerView {
-    /// The entity the game is played as. `None`: no player (a menu, a 2D
-    /// scene, a script's own controller that never says).
+    /// The entity the game is played as. `None`: no player (a menu, a
+    /// script's own controller that never calls `set_player`).
     pub player: Option<EntityId>,
     /// Whether the player looks with the mouse: the cursor is captured at
     /// the scene's entry, on a click while physics runs, and when the

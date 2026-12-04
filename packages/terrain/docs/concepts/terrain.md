@@ -2,30 +2,52 @@
 
 > **Package:** `terrain`: standard, so every game has it unless its `flint.toml` writes `terrain = false` under `[packages]` ([Packages](packages.md)). Without it a scene's `terrain` is `unlisted-package`, and neither launcher links the `flint-terrain` crate.
 
-Flint's terrain system provides heightmap-based outdoor environments via the `flint-terrain` crate. Rolling hills, mountains, valleys, and open landscapes are defined by a grayscale heightmap image and textured with up to four blended surface layers controlled by an RGBA splat map.
+The terrain package gives a game outdoor ground: hills, mountains and valleys from a grayscale heightmap, painted by hand or baked from a `.terrain.toml` recipe, and textured with up to four layers blended by an RGBA splat map. You want it when the ground is bigger than a model: it is drawn in chunks, physics holds bodies up on it, grass grows on it, and scripts read its height.
 
 ![Relief: an island grown from one terrain recipe, under a sea and a sky](../images/terrain-relief-island.jpg)
 
 *[Relief](https://github.com/chrischaps/flint-demos/tree/main/demos/relief), the terrain package's showcase in flint-demos. Its island is one `.terrain.toml` and four texture specs, and nothing in it is painted. The stills on this page are Relief's.*
 
+## On this page
+
+| To | Read |
+|---|---|
+| Put a terrain in a scene | [Adding Terrain to a Scene](#adding-terrain-to-a-scene), [Heightmap](#heightmap), [Splat Map](#splat-map), [Component Schema](#component-schema) |
+| Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
+| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
+| Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
+| Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
+| See it all at once | [An Example: The Mountain](#an-example-the-mountain) |
+| Know how it is built | [How It Works](#how-it-works), [Architecture](#architecture), [Limitations](#limitations) |
+
 ## How It Works
 
-A single `terrain` component on an entity defines the entire terrain surface:
+A single `terrain` component on an entity defines the entire terrain surface. When a scene is bound, the terrain package makes each terrain from its files: the heightmap and splat map the component names, or the two maps baked from its recipe. The heights are cut into chunks and the splat map and the four layer textures become the material. Two things come out. The package's render feature draws the chunks, lit and shadowed as meshes are. And the scene's ground, the kernel's plain data (heights, normals and splat weights), is handed back to the host, where everything that stands on the terrain or asks about it reads it: physics makes a static heightfield from it, the grass package grows the terrain's grass on it, the `terrain_*` script functions answer from it, and a package's fixed step reads it as `SceneGround`.
 
+```mermaid
+flowchart TB
+    hm["heightmap PNG<br/>grayscale, 8 or 16 bit"] --> make
+    sp["splat map PNG<br/>RGBA, one channel a layer"] --> make
+    rec["or a .terrain.toml recipe<br/>baked into both maps"] --> make
+    tex["up to four layer textures"] --> make
+    make["the terrain package, at the scene's bind<br/>heights cut into chunks,<br/>the splat map and layers made the material"]
+    make --> draw["its render feature<br/>one draw a chunk,<br/>lit and shadowed as meshes are"]
+    make --> ground["the scene's ground<br/>heights, normals, splat weights"]
+    ground --> phys["physics<br/>a static heightfield"]
+    ground --> grass["the grass package<br/>the terrain's grass"]
+    ground --> scr["scripts<br/>terrain_height, terrain_normal,<br/>terrain_slope, terrain_surface"]
+    ground --> pk["a package's fixed step<br/>SceneGround"]
+    class hm,sp,rec,tex file
+    class make,phys,grass,scr,pk pkg
+    class draw gpu
+    class ground kernel
 ```
-Heightmap PNG          flint-terrain              flint-render
-  grayscale    ──►  Chunked mesh generation  ──►  TerrainPipeline
-  257x257           positions/normals/UVs          PBR lighting
-                    triangle indices               splat-map blending
-                                                   cascaded shadows
 
-Splat Map PNG                                    flint-physics
-  RGBA channels  ──►  4-layer texture blend      Rapier heightfield
-  R=grass G=dirt       tiled from world pos       collision collider
-  B=rock  A=sand
-```
+<p class="diagram-key"><span class="file">files</span><span class="pkg">a package</span><span class="kernel">the kernel's data</span><span class="gpu">GPU work</span></p>
 
 The heightmap is a grayscale PNG (8-bit or 16-bit) where black is the lowest point and white is the highest. The terrain is divided into chunks for efficient rendering --- each chunk is an independent draw call with its own vertex and index buffers.
+
+A host with no renderer, such as `flint playtest` without `--render`, makes the same ground with no GPU, so its bodies stand on the terrain and its scripts read the same heights. A [far ring](#a-far-ring) is the one terrain that is drawn and is no one's ground.
 
 ## Adding Terrain to a Scene
 
@@ -67,7 +89,7 @@ The heightmap is a grayscale PNG image. Each pixel encodes a height value:
 - **8-bit** grayscale --- 256 height levels
 - **16-bit** grayscale --- 65,536 height levels (recommended for large terrains)
 
-The heightmap resolution determines mesh detail. A 257x257 image with `chunk_resolution = 64` produces a 4x4 grid of chunks, each with 65x65 vertices (16,641 vertices per chunk, 24,576 triangles per chunk).
+The heightmap resolution determines mesh detail. A 257x257 image with `chunk_resolution = 64` produces a 4x4 grid of chunks, each 64 quads a side: 65x65 vertices (4,225 per chunk) and 8,192 triangles per chunk.
 
 Heights are sampled with **bilinear interpolation** for smooth surfaces, even with lower-resolution heightmaps.
 
@@ -122,7 +144,26 @@ flint gen --describe terrain_v1                                              # e
 
 A terrain spec is a procgen spec for the `terrain_v1` generator (Flint#1168). `flint gen` reads a `.terrain.toml` as one: `[meta]` and `[seed]` stay where they are, and the other tables are its `[params]`, so `--print-spec` writes the same recipe as a `*.procgen.toml` (`generator = "terrain_v1"`, `[params.geometry]`, `[[params.height_layers]]`), which bakes the same maps. Everything a procgen spec has, a terrain spec has: `--register` keeps both maps in the project's store and hands them back while the spec, seed and generator are unchanged; `--batch` makes variants by seed; `--validate` reads the written maps back; and the AI steps write and refine recipes (`flint gen --ai-create "rolling hills with a river valley" --ai-generator terrain_v1 -o terrain/`, where a word such as hills, mountains or valley picks `terrain_v1` without the flag).
 
-The height layers run in order, and each one works on the heights so far. Here is Relief's recipe cut after each of its seven layers:
+One bake turns a recipe into its two maps, and it is the same bake whoever asks. The height layers run in order, each on the heights so far. The result is normalized to 0..1. Then the splat rules paint the four layers over those heights. `flint gen` writes the two maps as PNGs, a terrain that names the spec bakes them when its scene loads (and keeps them in a cache), and the terrain editor bakes them for its preview and its export. A recipe's `[[scatter]]` rules are not part of the bake: they place trees and rocks over it when a scene loads ([What Grows On It](#what-grows-on-it)).
+
+```mermaid
+flowchart TB
+    spec[".terrain.toml<br/>geometry, height layers, splat rules, a seed"] --> h
+    h["the height layers run in order<br/>noise, flatten, erosion, falloff<br/>each on the heights so far"] --> n["the heights are normalized to 0..1"]
+    n --> s["the splat rules paint the four layers<br/>by height, slope and noise"]
+    s --> maps["two maps at the recipe's resolution<br/>16-bit heights, RGBA8 layer weights"]
+    maps --> gen["flint gen<br/>writes STEM_height.png and STEM_splat.png"]
+    maps --> load["a terrain that names the spec<br/>baked when its scene loads, then cached"]
+    maps --> ed["the terrain editor<br/>its preview and its Ctrl+E export"]
+    load --> sc["the recipe's scatter rules<br/>place trees and rocks over the bake"]
+    class spec file
+    class h,n,s,maps,load,sc pkg
+    class gen,ed host
+```
+
+<p class="diagram-key"><span class="file">a file</span><span class="pkg">the terrain package</span><span class="host">a command</span></p>
+
+Here is Relief's recipe cut after each of its seven layers:
 
 ![Relief's recipe after each height layer: perlin hills, a ridged spine kept with max, a slow swell multiplied in, an island falloff, the sea floor flattened, hydraulic erosion, thermal erosion](../images/terrain-relief-strata.jpg)
 
@@ -412,7 +453,7 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `width` | f32 | 256.0 | World-space extent along X axis |
 | `depth` | f32 | 256.0 | World-space extent along Z axis |
 | `height_scale` | f32 | 50.0 | Maximum height in world units |
-| `chunk_resolution` | i32 | 64 | Vertices per chunk edge (higher = more detail) |
+| `chunk_resolution` | i32 | 64 | Quads per chunk edge, so a chunk has one more vertex than that a side |
 | `lod_distance` | f32 | 0.0 | Metres within which a chunk draws every vertex; coarser past it ([Distance LOD](#distance-lod)). 0 draws every chunk whole |
 | `load_radius` | f32 | 0.0 | Metres from the camera within which a streamed terrain is in ([Tiles That Stream](#tiles-that-stream)). 0 keeps it in always |
 | `unload_radius` | f32 | 1.25 x `load_radius` | Metres past which a streamed terrain goes; never less than `load_radius` |
@@ -762,6 +803,25 @@ The distance is to the nearest point of the ground the tile covers, measured fla
 
 **What happens as the camera moves.** The scene's load builds only the streamed tiles near where the camera starts. As the camera nears another, its work goes to a thread of its own, one tile at a time: the recipe's bake (from the bake cache, which the first tile filled), the tile cut from it, its chunks and their levels of detail, its ground and what its scatter rules place. Its collider's shape is made there too. The frame then puts its ground in (the collider, `terrain_height` and the other `terrain_*` calls), and from the next frame uploads the rest in slices of half a millisecond: its splat map a band of rows at a time, its chunks one by one. It draws from the frame its last chunk is up, whole, and its trees come 64 a frame after it. A tile past its unload radius goes the same way, one a frame: out of the renderer, off the ground, its trees despawned 64 a frame. What a tile no longer needs is freed on a thread of its own, slowly, since freeing tens of megabytes at once stalls every thread. Its layer textures stay, so the next tile that uses them decodes no image.
 
+The same steps as a loop, for one tile. The streamer runs at the frame's `PreScripts` stage ([A Frame, Start to Finish](../architecture/frame.md#the-stages-of-tick)), before the scripts and before physics' frame, so both see a tile's ground in the frame it goes in.
+
+```mermaid
+flowchart TB
+    o(["the tile is out<br/>its stand-in draws"]) -- "the camera comes within load_radius" --> w
+    w["on a worker thread, one tile at a time<br/>the bake from the cache, the tile cut from it,<br/>chunks and levels of detail, the ground,<br/>scatter placements, the collider's shape"]
+    w --> g["one frame<br/>the ground goes in:<br/>the collider, and what terrain_height reads"]
+    g --> u["the next frames, half a millisecond each<br/>the splat map in bands of rows,<br/>then the chunks one by one"]
+    u --> d["the last chunk is up<br/>the tile draws whole, its stand-in goes"]
+    d --> t["its trees spawn, 64 a frame"]
+    t --> i(["the tile is in"])
+    i -- "the camera passes unload_radius" --> l["it leaves, one tile a frame<br/>out of the renderer, off the ground,<br/>its trees despawned 64 a frame"]
+    l --> o
+    class w,g,t,l pkg
+    class u,d gpu
+```
+
+<p class="diagram-key"><span class="pkg">the terrain package</span><span class="gpu">GPU uploads and draws</span></p>
+
 **Two things don't wait.** The tile the camera stands on is finished in the frame it is needed: a cut to another valley costs one long frame, never a fall through missing ground. And a host that must be the same every run loads each tile in the frame it decides to: `flint render` and `flint capture` load every tile their camera needs before the first frame, and `flint playtest` (or any player run on `--frame-step`) streams in lockstep with its clock, so two runs write the same report byte for byte. On the web, where threads aren't assumed, the work runs in slices on the main thread instead.
 
 ```bash
@@ -847,7 +907,7 @@ Terrain is the `terrain` package (`packages/terrain/`), its one crate `flint-ter
 
 - **`flint-terrain`** --- the package's crate. With no feature it is pure data (no GPU dependency): heightmap reading, the spec format and its bake, chunked mesh geometry (positions, normals, UVs, indices). Its `render` part builds a scene's terrain into the renderer; its `player` part registers that as a *scene binder*, which every host runs right after binding a scene (the player, the scene viewer and `flint render`), a *ground reader*, which makes the same ground with no GPU for a host that binds no renderer (`flint playtest` without `--render`), and the `terrain` script module; its `cli` part is the terrain editor.
 - **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
-- **`flint-render`** --- the render-feature seam the terrain's pipeline and `terrain_shader.wgsl` draw through. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738).
+- **`flint-render`** --- the render-feature seam the terrain's pipeline and `terrain_shader.wgsl` draw through. The package's `render` part assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738).
 - **The grass package** (`flint-grass`) --- the grass on a terrain, its part *with* terrain: its settings (`GrassConfig`), its pipelines, the terrain component's `grass.*` fields (a schema part the project reads only when it has both packages) and the recipe's `[grass]`, which the terrain carries without reading. A game with `grass = false` draws its terrain bare, and `flint check` names any `grass.*` key it still writes.
 - **`flint-physics`** --- `register_static_heightfield()` takes the ground's grid (the chunks' vertices as one grid) for collision; the player registers it from the `SceneGround`, so physics reads no terrain files and the terrain names no physics crate. A rebaked recipe hands physics the kernel's `Surfaces` again, and physics makes that entity's heightfield anew.
 - **`terrain_height(x, z)`** --- the package's `terrain` script module, which reads the ground the player kept for the scene.

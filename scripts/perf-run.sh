@@ -136,7 +136,7 @@ run_one() {
     local report="$dir/$tag.json"
     echo "perf-run: $what: $scene for ${exit_after} s" >&2
     if ! FLINT_VSYNC=0 "$exe" "$scene" --exit-after "$exit_after" --perf-report "$report" \
-        --no-activate --quiet --music-volume 0 --sfx-volume 0 \
+        --no-activate --quiet --mute \
         "${script_flags[@]}" "${extra[@]}" > "$dir/$tag.log" 2>&1; then
         echo "perf-run: $what failed; its log:" >&2
         tail -n 20 "$dir/$tag.log" >&2

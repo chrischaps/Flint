@@ -1945,3 +1945,89 @@ fn a_barrel_a_script_spawns_rests_on_its_convex_hull() {
     let said = d["warnings"]["messages"].to_string();
     assert!(!said.contains("no triangles"), "{said}");
 }
+
+/// #1667: no `character_controller` anywhere. The rider a script drives is
+/// the player because it says so in `on_init`; a door 1 m ahead of it and a
+/// decoy at the origin both answer `on_interact`, and only the door is near.
+const RIDER: &str = r#"
+fn on_init() {
+    set_player(self_entity());
+    let near = find_nearest_interactable();
+    test_log("near_at_init", if near == () { "nothing" } else { near.prompt_text });
+    test_assert(player() == self_entity(), "player() reads it back");
+}
+fn on_update() {
+    if is_action_pressed("move_right") {
+        let p = get_position(self_entity());
+        set_position(self_entity(), p.x + 4.0 * delta_time(), p.y, p.z);
+    }
+    let near = find_nearest_interactable();
+    test_log("near", if near == () { "nothing" } else { near.prompt_text });
+    if total_time() > 4.0 { set_player(()); }
+}
+"#;
+
+const ANSWERS: &str = r#"
+fn on_interact() {
+    let n = persist_get("answered_" + entity_name(self_entity()));
+    persist_set("answered_" + entity_name(self_entity()), if n == () { 1 } else { n + 1 });
+}
+"#;
+
+#[test]
+fn a_scripts_own_player_is_who_the_interactables_measure_from() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("set-player");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("scripts/rider.rhai"), RIDER).unwrap();
+    std::fs::write(dir.join("scripts/answers.rhai"), ANSWERS).unwrap();
+    let door = |name: &str, x: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x:.1}, 0.0, 0.0]\n\
+             [entities.{name}.interactable]\nrange = 2.0\nprompt_text = \"{name}\"\n\
+             [entities.{name}.script]\nsource = \"answers.rhai\"\n\n"
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Ride\"\n\n\
+             [entities.rider]\n[entities.rider.transform]\nposition = [10.0, 0.0, 0.0]\n\
+             [entities.rider.script]\nsource = \"rider.rhai\"\n\n{}{}{}",
+            door("decoy", 0.0),
+            door("door", 11.0),
+            door("gate", 18.0),
+        ),
+    )
+    .unwrap();
+    // The door from where it starts; the gate after a ride of 8 m; nothing
+    // once the script says there is no player
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect log near_at_init == 'door'\n\
+         0.2 tap KeyE\n\
+         0.5 expect persist answered_door == 1\n\
+         0.5 expect log near == 'door'\n\
+         1.0 down KeyD\n\
+         3.0 up KeyD\n\
+         3.2 expect log near == 'gate'\n\
+         3.2 tap KeyE\n\
+         3.5 expect persist answered_gate == 1\n\
+         4.2 expect log near == 'nothing'\n\
+         4.2 tap KeyE\n\
+         4.5 expect persist answered_gate == 1\n\
+         4.5 expect persist answered_door == 1\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 8, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert!(
+        d["persist"]["answered_decoy"].is_null(),
+        "the decoy at the origin is near nobody: {d:#}"
+    );
+}

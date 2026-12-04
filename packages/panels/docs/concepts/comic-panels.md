@@ -59,6 +59,34 @@ bloom and every style. A style in a panel sees the panel's size, depth, style
 mask and camera, and a style with history keeps it per panel. Then the panels
 are laid on the page, texel for texel, over the gutter, each inside its ink.
 
+```mermaid
+flowchart TB
+    tbl["the scene's panels table<br/>read when the scene is bound"] --> lay
+    scr["set_panels, set_panel, remove_panel<br/>from a script"] --> lay
+    lay["the composer lays out the page<br/>each panel's size, camera and look"]
+    subgraph each["once a panel, in order"]
+        draw["the whole frame at the panel's size<br/>shadows, scene, post chain, styles"]
+        pic["the panel's picture"]
+        draw --> pic
+    end
+    lay --> draw
+    pic --> page["the Panels pass lays the pictures on the page<br/>over the gutter, each inside its border"]
+    page --> hud["the HUD, over the whole page"]
+    class tbl file
+    class scr you
+    class lay,page pkg
+    class draw,pic kernel
+    class hud host
+```
+
+<p class="diagram-key"><span class="file">the scene file</span><span class="you">your script</span><span class="pkg">the panels package</span><span class="kernel">the kernel's renderer</span><span class="host">the player</span></p>
+
+The package decides where the panels are and lays them on the page. The
+drawing in between is the kernel's ordinary frame, run once a panel. Each
+panel but the last is sent to the GPU on its own, and the last goes with the
+page and the HUD in the frame's usual submission
+([below](#what-a-panel-shares-with-the-frame)).
+
 So a panel costs a frame at its size. Meshes, textures and pipelines are
 shared between panels, and each panel's targets are made once and kept for
 the scene. What a panel draws each frame is its own shadow pass, grass, culling
@@ -122,16 +150,19 @@ flint render flint-examples/comic_panels.scene.toml --anim-time 1.2 --no-grid -o
 flint render flint-examples/comic_panels.scene.toml --scripts --time 1,3.5,6.5,9 --no-grid -o beat.png
 ```
 
-`flint render` draws no HUD, so captions show only in the player.
+`flint render` draws the HUD only when it runs the scripts (`--scripts`, the
+second line above), so a plain render has no captions.
 
 ## What a panel shares with the frame
 
 - **Motion on twos is the frame's.** The poses held by `[post_process]
   motion_hold` follow the scene's own setting, so a panel's look can't hold
   poses the frame doesn't (its post time does follow the panel).
-- **ASCII's `temporal = "reproject"`** remembers one last camera for the whole
-  renderer, so with two panels it reprojects from the other panel's camera.
-  Plain per-cell history is per panel.
+- **A style's history is the panel's own** (#1913). Each panel counts its own
+  frames and keeps its own copy of what a style remembers: ASCII's cells and
+  edges, the last camera `temporal = "reproject"` reads from, a user style's
+  `history` targets. So a panel's frames are the frames its camera draws
+  alone. `reset_style_history()` resets every panel at once.
 - **One submission a panel.** Each panel's uniforms have to land before the
   next panel writes its own, so N panels are N GPU submissions. A scene without
   `[panels]` is still one.

@@ -51,14 +51,18 @@ fn placements(dir: &Path) -> Vec<Placement> {
     world
         .set_component(
             id,
-            comp::TERRAIN,
+            flint_terrain::components::TERRAIN,
             toml::from_str("spec = \"forest.terrain.toml\"").unwrap(),
         )
         .unwrap();
     let scene = dir.join("game.scene.toml");
     let project = flint_core::project::Project::for_scene(&scene);
-    let made = flint_terrain::source::make_terrain(&world.view(id, comp::TERRAIN), &project, dir)
-        .expect("the recipe makes a terrain");
+    let made = flint_terrain::source::make_terrain(
+        &world.view(id, flint_terrain::components::TERRAIN),
+        &project,
+        dir,
+    )
+    .expect("the recipe makes a terrain");
     let recipe = made.recipe.as_ref().unwrap();
     place(
         &recipe.source.spec,
@@ -238,14 +242,17 @@ fn a_ball_thrown_at_a_scattered_trunk_stops_at_its_capsule() {
     world
         .set_component(
             id,
-            comp::TERRAIN,
+            flint_terrain::components::TERRAIN,
             toml::from_str("spec = \"forest.terrain.toml\"").unwrap(),
         )
         .unwrap();
     let project = flint_core::project::Project::for_scene(&solid.join("game.scene.toml"));
-    let made =
-        flint_terrain::source::make_terrain(&world.view(id, comp::TERRAIN), &project, &solid)
-            .unwrap();
+    let made = flint_terrain::source::make_terrain(
+        &world.view(id, flint_terrain::components::TERRAIN),
+        &project,
+        &solid,
+    )
+    .unwrap();
     let (w, d, s) = (
         made.config.width,
         made.config.depth,
@@ -366,14 +373,17 @@ fn spawned_models(dir: &Path, spec: &str) -> Vec<(String, Option<PathBuf>)> {
     world
         .set_component(
             id,
-            comp::TERRAIN,
+            flint_terrain::components::TERRAIN,
             toml::from_str(&format!("spec = \"lib/forest/{spec}.terrain.toml\"")).unwrap(),
         )
         .unwrap();
     let project = flint_core::project::Project::for_scene(&scene_dir.join("run.scene.toml"));
-    let made =
-        flint_terrain::source::make_terrain(&world.view(id, comp::TERRAIN), &project, &scene_dir)
-            .expect("the recipe is found from the scene");
+    let made = flint_terrain::source::make_terrain(
+        &world.view(id, flint_terrain::components::TERRAIN),
+        &project,
+        &scene_dir,
+    )
+    .expect("the recipe is found from the scene");
     let report =
         flint_terrain::scatter::scatter_made(&mut world, id, "mountain", &made, &scene_dir)
             .expect("the recipe has a rule");

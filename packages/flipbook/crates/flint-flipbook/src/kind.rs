@@ -215,8 +215,7 @@ impl ClipKind for FlipbookKind {
         sheets.into_iter().map(str::to_string).collect()
     }
 
-    /// On a sprite, with an animator (or, for one release, the retired
-    /// `sprite_animator`, which the core reads as one).
+    /// On a sprite with an animator.
     fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
         let book = self.books.get(clip)?;
         world

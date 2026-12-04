@@ -16,6 +16,10 @@
 //! line. With no `[packages]` key there is no `InUse` and every package is
 //! in, as before the key existed.
 //!
+//! A package the manifests don't know (a player newer than the project's
+//! `engine/` subtree has one the subtree predates) is not left out: the
+//! list had no way to name it ([`InUse::is_on`], #1678).
+//!
 //! What it decides: which packages' schemas load
 //! ([`crate::project::schema_dirs`]), which script modules `flint script
 //! api` lists and `flint script check` accepts, and how `flint check` words
@@ -159,7 +163,8 @@ pub struct InUse {
     /// Every package in, by name: the kernel, the standard packages not
     /// set to `false`, the feature packages listed and what they require.
     pub on: BTreeSet<String>,
-    /// The manifests of every package left out, by tier then name.
+    /// The manifests of every package left out, by tier then name. Every
+    /// package the manifests know is here or in `on`.
     pub left_out: Vec<Package>,
     /// The names set to `false`.
     pub off: BTreeSet<String>,
@@ -277,8 +282,17 @@ impl InUse {
         })
     }
 
+    /// Whether the list lets `package` in: every package but those it
+    /// leaves out.
+    ///
+    /// One its manifests don't know is let in too, whatever its tier
+    /// (#1678). A run asks about the packages its launcher registered, and a
+    /// player newer than the project's engine has some the project's
+    /// manifests predate: what they run was the kernel's in that engine, or
+    /// is new, and the list could neither name it nor refuse it (a name no
+    /// manifest has is an error).
     pub fn is_on(&self, package: &str) -> bool {
-        self.on.contains(package)
+        self.on.contains(package) || !self.left_out.iter().any(|p| p.name == package)
     }
 
     /// The left-out package that provides `item`, if one does.

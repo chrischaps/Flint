@@ -2,6 +2,11 @@
 
 > **Package:** `ocean`, standard: in unless a game writes `ocean = false` ([Packages](packages.md)). The sea, the water bodies and the contact foam are its render feature (#1741), and the `ocean` script module is its own; a game that leaves it out links none of it, and a scene with water there says it draws no water.
 
+The ocean package gives a scene water: an endless sea, lakes and rivers on
+their own meshes, foam round what floats, and script functions that read the
+same waves the picture shows. You want it for any game with a boat, a shore or
+a swimmer, since what floats can sit on the surface that is drawn.
+
 Flint renders an endless, physically-grounded ocean: a sum of Gerstner waves
 shaped by a JONSWAP wind-sea spectrum, drawn on a camera-following grid and
 shaded in hard cel bands. The waves are believable — real dispersion, real
@@ -41,9 +46,36 @@ what lets a script ask `ocean_height(x, z)` and get the same answer the
 renderer drew, which is what buoyancy, splash detection and camera work all
 depend on.
 
+The path in full: the `ocean` component's spectrum fields are read into one
+set of parameters, and `WaveSpectrum::generate` turns them into the wave set.
+The renderer, the `ocean` script module and the debug panel's probe each build
+their spectrum from those parameters with that one function, and build it
+again only when a parameter changes. The renderer packs the waves and the
+frame's phases into the shader's uniforms, and the shader sums them for the
+sea's grid and for every water body. The script functions sum the same waves
+on the CPU at the same clock.
+
+```mermaid
+flowchart TB
+    comp["the ocean component<br/>seed, wavelength band, amplitude,<br/>wind, fetch"] --> spec
+    spec["one wave set<br/>WaveSpectrum::generate in flint-geometry<br/>made again only when a parameter changes"]
+    spec -- "the waves and this frame's phases, packed" --> shd["the ocean shader<br/>sums the array it is given"]
+    spec -- "the same sum on the CPU" --> scr["ocean_height<br/>ocean_velocity_y<br/>ocean_normal"]
+    spec -- "the same sum on the CPU" --> probe["the Wave probe<br/>in the Ocean Debug panel"]
+    shd --> sea["the sea's grid"]
+    shd --> body["water bodies<br/>the waves scaled by wave_scale"]
+    scr --> buoy["a script's buoyancy,<br/>splash cues, camera"]
+    class comp file
+    class spec kernel
+    class scr,probe,buoy pkg
+    class shd,sea,body gpu
+```
+
+<p class="diagram-key"><span class="file">scene data</span><span class="kernel">the kernel's wave math</span><span class="pkg">the ocean package, on the CPU</span><span class="gpu">GPU work</span></p>
+
 If you change the wave math, CPU and GPU must move together. Two guards exist:
 
-- `gpu_packing_matches_cpu_evaluation` in `flint-core` asserts the packed GPU
+- `gpu_packing_matches_cpu_evaluation` in `flint-geometry` asserts the packed GPU
   layout evaluates to the CPU result.
 - The Ocean Debug panel's **Wave probe** pins an orange cross to the CPU's
   height ahead of the camera, which visibly detaches from the surface the
@@ -153,7 +185,9 @@ projected into the nearest hull face*. A flat sea stays quiet, the lee side
 stays quiet, and the windward face flares. The hull's own velocity is what
 the player's physics gives a dynamic body; any other hull's drawn position is
 differenced from frame to frame (clamped at 5 m/s, so a teleport doesn't read
-as a slam). A host passes velocities in `FrameInputs::contact_velocities`.
+as a slam). A host passes velocities in `OceanInput::contact_velocities`, the
+ocean feature's own frame input (it was `FrameInputs::contact_velocities`
+before #1741).
 
 | Field | Effect |
 |-------|--------|
@@ -254,6 +288,29 @@ here would draw two suns.
 Surfaces seen from below flip their normal and drop both sky reflection and
 specular, so the underside of the water reads as water rather than as an opaque
 mirror of the sky.
+
+The grab gives the water a fixed place in the scene pass. The opaque scene is
+drawn first. On a frame with post-processing and any water (and no debug
+view), the pass is split there and the scene's colour and depth so far are
+copied. Then the `Water`
+band draws the sea and after it the water bodies, each writing depth. The rest
+of the scene pass (2D sprites, blended meshes, particles) draws over them, and
+the composite fogs the water by the depth it wrote. Without the grab there is
+no refraction and no shoreline foam, and the water is drawn at the same place.
+[A Frame, Start to Finish](../architecture/frame.md#the-stages-of-render) has
+the whole frame.
+
+```mermaid
+flowchart TB
+    a["the opaque scene<br/>sky, ground, meshes, billboards"] --> b["the grab<br/>the scene's colour and depth copied<br/>only with post-processing, only with water"]
+    b --> c["Water<br/>the sea, then the water bodies<br/>refracting the copy, writing depth"]
+    c --> d["the rest of the scene pass<br/>2D sprites, blended meshes, particles"]
+    d --> e["Composite<br/>fog by the depth the water wrote"]
+    class a,d,e gpu
+    class b,c pkg
+```
+
+<p class="diagram-key"><span class="gpu">the renderer's passes</span><span class="pkg">the ocean package's</span></p>
 
 ## The grid
 
@@ -411,12 +468,13 @@ flint render scene.toml --schemas schemas --width 2560 --height 1440 --no-grid \
   --distance 9 --pitch 18 --yaw 35 --target 0,0.4,0
 ```
 
-Note that `flint render` runs **no scripts**. If your hull floats by script,
-it will render at its authored transform rather than on the water — frame
-around it, or bake a fixture scene with the values you want.
+Note that a plain `flint render` runs **no scripts**. If your hull floats by
+script, it renders at its authored transform rather than on the water. Add
+`--scripts` (or `--script-time <T>` to capture at a game time) and the scripts
+run as the player runs them, so the hull sits where `ocean_height` puts it.
 
 ## See also
 
 - [Sky](sky.md) — the procedural sky the ocean reflects
-- [Post-Processing](post-processing.md) — including underwater render mode 5
+- [Post-Processing](post-processing.md) — including the `underwater` style (once render mode 5)
 - [Scripting](scripting.md) — the full Rhai API

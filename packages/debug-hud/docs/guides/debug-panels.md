@@ -1,6 +1,8 @@
 # Debug Panels
 
-> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's, and the Physics panel the `physics` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
+> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's, the Physics panel the `physics` package's and the Audio panel the `audio` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
+
+The debug panels let you change a running game's values while you watch (the sea, the grass, the post effects, a script's controller) and write what you settle on back into the scene file. Open them when a look or a feel has to be tuned by eye, or when you want to see what a system is doing.
 
 Flint's runtime tuning surface is a set of egui **debug panels** that live in the `debug-hud` package's crate, `flint-debug-ui`, and are hosted by the player. One of them, F4's Rendering & Effects panel, is the kernel's (`flint-widgets`, with the widgets every panel draws with), so the scene viewer hosts it too without the package (#1583). They exist so that a tuning session ends as a diff to the scene file rather than as notes: every panel edits live values, and most can write those values back into the scene TOML.
 
@@ -43,7 +45,7 @@ A package declares its subsystem's keys when it registers (`Registry::debug_keys
 
 ## Layout
 
-Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Living Props 40, Styles 24, Grass Debug 22, Particles 14, Physics 12, a schema's panel one for each row it draws, and anything else, including every panel a game's extension adds, 6. The assignment is deterministic and never produces an empty column.
+Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Styles 24, Grass Debug 22, Audio 20, Particles 14, Physics 12, Vehicles 4 plus, for every vehicle, 12 and one for each wheel, a schema's panel one for each row it draws, and anything else, Living Props and every panel a game's extension adds included, 6. The assignment is deterministic and never produces an empty column.
 
 A panel can instead ask for the `Bottom` layout, a full-width strip. The Manifest Map uses it; timeline-shaped panels should.
 
@@ -55,6 +57,34 @@ The panels are the top layer of the player's egui pass. Back to front, it draws 
 
 Scene-component panels are created **only when their driving component is present** on some entity, so a scene with no ocean never sees an ocean panel. A scene transition (`load_scene`) drops them and makes the new scene's; Rendering & Effects and a game's own panels stay, open or closed as they were.
 
+The panels come from several places and end up in one list, which two keys open:
+
+```mermaid
+flowchart TB
+    dh["the debug-hud package<br/>a panel from a schema, Camera, Styles"] --> all
+    pk["a package the scene uses<br/>Ocean Debug, Grass Debug, Particles,<br/>Physics, Audio, Vehicles, Living Props"] --> all
+    rh["the rhythm package, while a charted session plays<br/>Music Guide, Manifest Map"] --> all
+    kn["the kernel<br/>Rendering and Effects, Expression"] --> all
+    gm["a game's extension<br/>the panels it names"] --> all
+    all["the run's panels<br/>one list, each panel synced once a frame"]
+    all --> f3["F3<br/>opens or closes every panel<br/>but Rendering and Effects"]
+    all --> f4["F4<br/>opens or closes<br/>Rendering and Effects alone"]
+    class dh,pk,rh pkg
+    class kn,all kernel
+    class gm host
+    class f3,f4 you
+```
+
+<p class="diagram-key"><span class="pkg">a package</span><span class="kernel">the kernel</span><span class="host">a game's own binary</span><span class="you">a key you press</span></p>
+
+- The **debug-hud package** makes the panels that belong to no other package: one for each component whose schema asks for one, Camera, and Styles. It also lays every panel out and answers F3 and F4.
+- **A package with a panel** makes it for a scene that uses the package: ocean, grass, particles, physics, audio, vehicle and living each have one. A game whose `[packages]` leaves the package out gets no panel from it.
+- The **rhythm package** adds the Music Guide and the Manifest Map when a charted music session starts and takes them away when it ends. Its own keys open each.
+- The **kernel** has two. Rendering & Effects is its panel (the scene viewer shows it too), and the HUD makes it once for the run and keeps it across scenes. Expression is there while the run has an expression feed.
+- **A game's extension** names its own ([below](#adding-a-panel-from-a-game)).
+
+All of them need the debug HUD: a player without the debug-hud package has no list, so none is made. F3 flips every panel in the list except Rendering & Effects, which has F4 to itself so the two never get out of phase.
+
 | Panel | Component | What it tunes |
 |-------|-----------|---------------|
 | Ocean Debug | `ocean` | Wave spectrum, colours, foam, contact foam, cel band edges, clarity and turbidity, grid, CPU/GPU parity probe |
@@ -64,6 +94,8 @@ Scene-component panels are created **only when their driving component is presen
 | Rendering & Effects | always, when a renderer exists | See below |
 | Particles | `particle_emitter` or `particle_effect` | Alive counts per effect instance, play / stop / burst, the global particle budget, and a draw toggle that keeps simulating while hiding the result |
 | Physics | `rigidbody` or `collider` | Nothing to tune: the bodies by type, dynamic ones awake and asleep, colliders and sensors, joints, the last step's contact pairs and points, the step's time and the gravity; and the switch for the [physics view](../concepts/physics-and-runtime.md#seeing-the-colliders) (`--debug-mode physics`), with a box each for colliders, joints and contacts and the colours' legend |
+| Audio | `audio_source`, `audio_trigger` or `script` | Nothing to tune: the mixer's voices and the most there have been; the buses as a tree, each with the game's volume, the player's, its duck as it dips, its low-pass and its level; every sound playing, with who asked for it, its volume and pitch, how far off it is and what the distance leaves of it; the one-shots let go and the names that are no sound or bus; and the switch for the [audio view](../concepts/audio.md#seeing-the-sound) (`--debug-mode audio`), with a box each for reach, listener and one-shots |
+| Vehicles | `vehicle` | Each vehicle's speed, slip and yaw rate against the assist's target, each wheel's contact, compression and slip, and sliders for the `vehicle` component's tuning, written to the component as they move |
 | Styles | a `[post_process.styles]` table, or a `style_mask` entity | The [style editor](../concepts/stylize-passes.md) F4 has, plus the scene's styled entities, each with its style and that style's mask-view hue |
 | Living Props | `living_prop` | Every knob of a grove live, the warped clock as a curve, freeze and single-step, a pose overlay, picking a tree in the world to tune its species, and presets saved as TOML. [Below](#living-props-f3) |
 | Music Guide | active music session | Upcoming input windows and per-channel targets |
@@ -249,6 +281,19 @@ Every panel follows one ownership model:
 2. When you **edit** a field the panel becomes dirty. Its `sync` applies the panel's state back to the engine, routing expensive work by per-group change flags (a post-config upload is cheap; a shadow-pass rebuild or a debug-mode pipeline swap is not), then clears the dirty flag.
 3. Fields a script stamps each frame are visibly **reclaimed** on the next frame. The panel does not pretend to own a value it does not own.
 
+```mermaid
+flowchart TB
+    s(["each frame, before the panels draw:<br/>the panel's sync"]) --> q{"edited since the last sync?"}
+    q -- "no: clean" --> rd["read the live values<br/>into the panel"]
+    q -- "yes: dirty" --> wr["write the panel's values<br/>back to the engine"]
+    wr --> cl["clear the dirty flag"]
+    rd --> draw["the panel draws<br/>moving a control makes it dirty"]
+    cl --> draw
+    draw --> nx(["the next frame"])
+    draw -. "Commit to File" .-> f["the scene file<br/>the panel's fields, the rest untouched"]
+    class f file
+```
+
 For the render panel the player adds **Freeze script post overrides**: while frozen, script and ladder stamps on the post fields are skipped so panel edits stick. It is a tuning aid, not a way to override a game.
 
 **Commit to File** on a scene-component panel writes its current values back into the scene TOML through the scene document patcher, field by field, keeping the rest of the file untouched. Values a game script owns each frame (a day counter, a published factor) are deliberately never committed.
@@ -291,6 +336,8 @@ pub trait DebugPanel {
     fn layout(&self) -> PanelLayout { PanelLayout::SideRight }
     fn outlives_scene(&self) -> bool { false } // F4's and a game's: true
     fn sync(&mut self, ctx: &mut PanelCtx) {} // apply edits, read state back
+    fn paint_world(&mut self, ctx: &egui::Context, view_proj: &[[f32; 4]; 4]) {} // flat marks over the world
+    fn world_lines(&mut self, view: &WorldView, out: &mut Vec<WorldLine>) {}     // lines in the world, depth-tested
     fn weight(&self) -> u32 { 6 }           // rows tall, for the columns
     fn is_dirty(&self) -> bool;             // unapplied edits?
     fn clear_dirty(&mut self);
@@ -299,7 +346,9 @@ pub trait DebugPanel {
 }
 ```
 
-The run's panels are its `DebugPanels` resource, there only when the launcher lists the debug-hud package, and the package's HUD (`flint_package::hud::DebugHud`) makes, syncs and draws them. Construction follows one pattern: look for the first entity carrying the driving component, build a config from that component, and push the panel with the scene path and entity name so Commit to File knows where to write. Each frame, before the panels draw, the HUD hands every panel one `PanelCtx` (the world, the renderer and its device, the camera, the run's resources, where the particles package's Particles panel finds the `ParticleSystem`, and a `PanelHost` for what a panel tells the player: F4's freeze switch and look, a style it committed, whether particles draw), and each panel's `sync` applies its own edits. The player never asks a panel its name to know what to do with it (#744). Nothing needs registering.
+The run's panels are its `DebugPanels` resource, there only when the launcher lists the debug-hud package, and the package's HUD (`flint_package::hud::DebugHud`) makes, syncs and draws them. Construction follows one pattern: look for the first entity carrying the driving component, build a config from that component, and push the panel with the scene path and entity name so Commit to File knows where to write. Each frame, before the panels draw, the HUD hands every panel one `PanelCtx` (the world, the renderer and its device, the camera, the run's resources, where the particles package's Particles panel finds the `ParticleSystem`, and a `PanelHost` for what a panel tells the player: F4's freeze switch and look, a style it committed, whether particles draw), and each panel's `sync` applies its own edits. The player never asks a panel its name to know what to do with it (#744).
+
+A package's panel for a scene is a function it adds to the kernel's `ScenePanels` point when it registers: `fn(&PanelScene) -> Option<Box<dyn DebugPanel>>`, which returns `None` for a scene that doesn't use the package. The player calls each at a scene's entry, in the order the packages registered, and skips a package the project's `[packages]` leaves out. A panel that comes and goes inside a scene (rhythm's two, the expression feed's) is pushed onto the `DebugPanels` resource by its subsystem instead.
 
 The game's panels go through this trait too, on a small panel the player holds for each name, whose contents it draws by calling the extension.
 

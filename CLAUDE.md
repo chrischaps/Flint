@@ -49,7 +49,7 @@ flint-cli           CLI binary. Commands: init, entity, scene, query, schema, sc
   ├── flint-procgen-cli `flint gen` and the spec editors
   ├── flint-procgen-ai AI-assisted procgen specs
   └── flint-ai-core   Paid AI calls: retries, prices, ledger
-flint-android       Android entry point (NativeActivity)
+flint-android       Android entry point (GameActivity)
 flint-player        Player: game loop, subsystems, egui HUD
   ├── flint-rhythm-game Rhythm's subsystem; flint-rhythm: charts, judging
   ├── flint-music    Suites, buses, tempo maps, conductor

@@ -765,7 +765,34 @@ impl PhysicsSystem {
         self.between.clear();
     }
 
-    /// Register a static trimesh collider from raw geometry
+    /// Register a static trimesh collider for the surface of a solid (a
+    /// spline's swept road or wall), its triangles wound counter-clockwise
+    /// seen from outside, as a `mesh` collider's are (#1767): met from
+    /// outside alone, and a contact's normal held to what the neighbouring
+    /// faces allow, so a car on a flat road isn't stopped by the edge
+    /// between two of its triangles (#1674).
+    pub fn register_static_solid(
+        &mut self,
+        entity_id: EntityId,
+        vertices: Vec<[f32; 3]>,
+        indices: Vec<[u32; 3]>,
+        friction: f32,
+        restitution: f32,
+    ) {
+        self.sync.register_static_solid(
+            entity_id,
+            &mut self.physics_world,
+            vertices,
+            indices,
+            friction,
+            restitution,
+        );
+    }
+
+    /// Register a static trimesh collider from raw geometry, met from both
+    /// sides. What slides over it can catch on its inner edges, so the
+    /// surface of a solid is better off
+    /// [`register_static_solid`](Self::register_static_solid).
     pub fn register_static_trimesh(
         &mut self,
         entity_id: EntityId,

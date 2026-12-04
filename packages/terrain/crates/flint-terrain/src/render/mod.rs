@@ -29,9 +29,9 @@ pub use pipeline::{
     source, TerrainFrameFlags, TerrainLayerUniforms, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR,
 };
 
+use crate::components as comp;
 use crate::terrain::LayerSurface;
 use chunks::{TerrainRenderer, TextureNames};
-use flint_core::components as comp;
 use flint_core::project::AssetScope;
 use flint_core::{EntityId, Transform};
 use flint_ecs::FlintWorld;

@@ -135,15 +135,8 @@ impl Playbacks {
         for kind in kinds.registered.iter_mut() {
             kind.meet(world);
         }
-        let animated = world.entities_with_component(comp::ANIMATOR);
-        for &entity in animated {
+        for &entity in world.entities_with_component(comp::ANIMATOR) {
             self.follow_one(world, kinds, when, entity);
-        }
-        // For one release, the retired `sprite_animator` read as an animator
-        for &entity in world.entities_with_component(comp::SPRITE_ANIMATOR) {
-            if !animated.contains(&entity) {
-                self.follow_one(world, kinds, when, entity);
-            }
         }
     }
 

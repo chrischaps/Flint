@@ -28,6 +28,9 @@ pub struct Vehicles {
     steps: u64,
     /// The chase camera, on the vehicle the game is played as (#1631)
     chase: Option<Chase>,
+    /// The chased vehicle the view was last told is the player: told once,
+    /// so a script's `set_player` after it stands (#1667)
+    said: Option<EntityId>,
     /// The fixed steps since the last `Stage::View`
     frame_steps: u32,
 }
@@ -41,7 +44,7 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     if ctx.world.entities_with_component(VEHICLE).is_empty() {
         return None;
     }
-    let vehicles = Vehicles::new(ctx.world);
+    let mut vehicles = Vehicles::new(ctx.world);
     // The chased vehicle is who the game is played as, before the scripts'
     // `on_init` and the first frame (the cursor and the controls line read
     // it at the entry), as physics' builder says its walker (#1617)
@@ -92,6 +95,7 @@ impl Vehicles {
             looked_at: EntityId::from_raw(0),
             steps: 0,
             chase: None,
+            said: None,
             frame_steps: 0,
         };
         vehicles.find(world);
@@ -146,7 +150,7 @@ impl Vehicles {
     /// vehicle, which doesn't look with the mouse and reads the vehicle's
     /// actions. Nothing without a chase camera, so a scene's other
     /// controller keeps the view.
-    fn enter_view(&self, resources: &mut Resources) {
+    fn enter_view(&mut self, resources: &mut Resources) {
         let Some(chase) = &self.chase else {
             return;
         };
@@ -154,6 +158,7 @@ impl Vehicles {
             view.player = Some(chase.entity);
             view.mouse_look = false;
             view.controls = &ACTIONS;
+            self.said = Some(chase.entity);
         }
     }
 
@@ -183,6 +188,7 @@ impl Vehicles {
     ) {
         let steps = std::mem::take(&mut self.frame_steps);
         let Some(entity) = self.chase.as_ref().map(|c| c.entity) else {
+            self.said = None;
             return;
         };
         if !world.contains(entity) {
@@ -195,7 +201,10 @@ impl Vehicles {
         // The share of a step physics drew the bodies at (#1683)
         let alpha = flint_physics::of(resources).map_or(1.0, |p| p.drawn_alpha()) as f32;
         if let (Some(view), false) = (resources.get_mut::<PlayerView>(), mods.release) {
-            view.player = Some(entity);
+            if self.said != Some(entity) {
+                view.player = Some(entity);
+                self.said = Some(entity);
+            }
             view.eye = match self.chase.as_ref() {
                 // Before its first step (a frame with none, a capture,
                 // which steps nothing): where it would be placed, kept for

@@ -38,10 +38,10 @@ fn one_joint() -> Skeleton {
         inverse_bind_matrices: vec![IDENT],
         parent_offsets: vec![None],
         local_poses: vec![JointPose::default()],
+        posed: Vec::new(),
         rest_poses: vec![JointPose::default()],
         bone_matrices: vec![IDENT],
         global_matrices: vec![IDENT],
-        posed: Vec::new(),
     }
 }
 

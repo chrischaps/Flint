@@ -267,6 +267,14 @@ impl Mixer {
             Command::FilterCutoff { hz, tween: t } => {
                 self.filter.set_cutoff(hz as f64, tween(t));
             }
+            // The main track, over every bus and stem bus (#2071)
+            Command::BusVolume {
+                bus: protocol::BUS_MAIN,
+                db,
+                tween: t,
+            } => {
+                self.manager.main_track().set_volume(Decibels(db), tween(t));
+            }
             Command::BusVolume { bus, db, tween: t } => {
                 self.bus(bus)?.set_volume(Decibels(db), tween(t));
             }

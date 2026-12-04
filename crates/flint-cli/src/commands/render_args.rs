@@ -603,8 +603,9 @@ pub struct MeasureArgs {
 pub struct DebugArgs {
     /// Debug visualization mode: wireframe, wireframe-overlay, normals,
     /// depth, uv, unlit, metalrough, style, edges; or a package's view drawn
-    /// as lines over the picture (physics: every collider, joint and
-    /// contact, made from the scene as authored)
+    /// as lines over the picture, made from the scene as authored (physics:
+    /// every collider, joint and contact; audio: how far each placed sound
+    /// reaches)
     #[arg(long, value_parser = parse_debug_mode)]
     pub debug_mode: Option<flint_package::debug_view::DebugChoice>,
 
