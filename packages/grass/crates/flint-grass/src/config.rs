@@ -943,8 +943,8 @@ some_key_of_a_later_engine = 1
         recipe.blade_curve = 0.11;
         recipe.density_layer = 2;
 
-        let (world, id) = world_with(comp::TERRAIN, "\"grass.preset\" = \"lawn\"");
-        let grass = GrassConfig::over(&world.view(id, comp::TERRAIN), &recipe);
+        let (world, id) = world_with(crate::components::TERRAIN, "\"grass.preset\" = \"lawn\"");
+        let grass = GrassConfig::over(&world.view(id, crate::components::TERRAIN), &recipe);
         let lawn = GrassConfig::of_preset(GrassPreset::Lawn);
         assert_eq!(grass.blade_height, lawn.blade_height);
         assert_eq!(grass.blade_curve, lawn.blade_curve, "not the recipe's");
@@ -954,8 +954,8 @@ some_key_of_a_later_engine = 1
         assert_eq!(grass.density_layer, 2);
 
         // With no preset written, the recipe's grass is the component's
-        let (world, id) = world_with(comp::TERRAIN, "\"grass.blades\" = 2");
-        let grass = GrassConfig::over(&world.view(id, comp::TERRAIN), &recipe);
+        let (world, id) = world_with(crate::components::TERRAIN, "\"grass.blades\" = 2");
+        let grass = GrassConfig::over(&world.view(id, crate::components::TERRAIN), &recipe);
         assert_eq!(grass.blade_curve, 0.11);
         assert_eq!(grass.blades, 2);
         assert_eq!(grass.preset, GrassPreset::Wild);
@@ -1007,9 +1007,15 @@ some_key_of_a_later_engine = 1
         let schema: toml::Table = toml::from_str(text).unwrap();
         assert_eq!(schema.keys().collect::<Vec<_>>(), ["component"]);
         let parts = schema["component"].as_table().unwrap();
-        assert_eq!(parts.keys().collect::<Vec<_>>(), [comp::TERRAIN]);
-        assert_eq!(parts[comp::TERRAIN]["extend"].as_bool(), Some(true));
-        let fields = schema_fields(text, comp::TERRAIN);
+        assert_eq!(
+            parts.keys().collect::<Vec<_>>(),
+            [crate::components::TERRAIN]
+        );
+        assert_eq!(
+            parts[crate::components::TERRAIN]["extend"].as_bool(),
+            Some(true)
+        );
+        let fields = schema_fields(text, crate::components::TERRAIN);
         assert!(fields.keys().all(|k| k.starts_with("grass.")), "{fields:?}");
         holds_the_keys(&fields, GrassConfig::fields(), "false");
     }

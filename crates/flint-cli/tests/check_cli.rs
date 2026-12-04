@@ -815,6 +815,106 @@ fn bundle_and_check_report_the_same_references() {
     assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
 }
 
+/// #1680: which fields name a file is the schemas' to say (`kind =
+/// "files"`), so a component the engine never heard of is held to the
+/// project's search as a terrain's maps are: each miss once, with the paths
+/// tried, at any depth, in `check` and `bundle` alike. The scene's
+/// `missing-asset` and the bare-string pass's `missing-file` both said it
+/// before, unless the component was on a list in the check.
+#[test]
+fn a_file_field_of_any_schema_is_asked_of_the_search_and_said_once() {
+    let quilt = "[component.quilt]\n\n[component.quilt.fields]\n\
+         cloth = { type = \"asset\", kind = \"files\" }\n\
+         patches = { type = \"array\", element = { type = \"table\", \
+         fields = { image = { type = \"asset\", kind = \"files\" } } } }\n\
+         trim = { type = \"table\", fields = { \
+         image = { type = \"asset\", kind = \"files\" } } }\n";
+    let scene = "[scene]\nname = \"Dock\"\n\n\
+         [entities.bed.quilt]\ncloth = \"linen.png\"\n\
+         patches = [{ image = \"art/patch.png\" }, { image = \"art/torn.png\" }]\n\
+         trim = { image = \"lace.png\" }\n\n\
+         [entities.cot.quilt]\ncloth = \"linen.png\"\n\n\
+         [prefabs.spare]\ntemplate = \"spare\"\nprefix = \"spare\"\n";
+    let dir = project(
+        "file_fields",
+        &[
+            ("schemas/components/quilt.toml", quilt),
+            ("scenes/dock.scene.toml", scene),
+            ("art/patch.png", ""),
+            // Where no loader looks for a file named from a scene: the
+            // bare-string pass finds both, the search neither
+            ("textures/lace.png", ""),
+            ("terrain/linen.png", ""),
+            (
+                "prefabs/spare.prefab.toml",
+                "[prefab]\nname = \"spare\"\n\n\
+                 [entities.roll.quilt]\ncloth = \"lace.png\"\n",
+            ),
+        ],
+    );
+    let misses = |doc: &serde_json::Value| {
+        let mut found: Vec<(String, String, String)> = doc["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                let text = |key: &str| d[key].as_str().unwrap_or_default().to_string();
+                (text("code"), text("entity"), text("field"))
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let miss = |entity: &str, field: &str| {
+        (
+            "missing-asset".to_string(),
+            entity.to_string(),
+            field.to_string(),
+        )
+    };
+    let doc = json(&flint(&dir, &["check", "--json"]));
+    assert_eq!(
+        misses(&doc),
+        [
+            miss("bed", "cloth"),
+            miss("bed", "patches[1].image"),
+            miss("bed", "trim.image"),
+            // An instance is asked by the scene pass alone, which keeps its word
+            miss("spare_roll", "cloth"),
+        ],
+        "{doc:#}"
+    );
+    let cloth = diagnostic(&doc, "missing-asset", Some("bed"));
+    assert_eq!(
+        cloth["message"],
+        "file `linen.png` is not found (also named by 'cot')"
+    );
+    assert_eq!(
+        cloth["tried"],
+        serde_json::json!(["scenes/linen.png", "linen.png"])
+    );
+
+    // A bundle's check names the same ones: the prefab's instance is the
+    // schema pass's, which a bundle doesn't run
+    let packed = flint(&dir, &["bundle", ".", "--dry-run"]);
+    assert_eq!(packed.status.code(), Some(1), "{}", stdout(&packed));
+    let said = missing_lines(&stderr(&packed));
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(
+        said.iter().all(|l| l.starts_with("error[missing-asset]")),
+        "{said:#?}"
+    );
+
+    // The files there, both pass
+    for file in ["linen.png", "lace.png", "art/torn.png"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let o = flint(&dir, &["check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    let o = flint(&dir, &["bundle", ".", "--dry-run"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+}
+
 /// #1060: a project's `[project.diagnostics] allow` reaches the bundle's
 /// reference pass as it reaches `flint check`'s. A script names a poster
 /// nobody made (`missing-file`, found outside any scene's own check); the

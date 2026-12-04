@@ -8,10 +8,9 @@
 # Its crate is in this folder: crates/flint-flipbook, whose `player` feature
 # registers the flipbook clip kind on animation's `ClipKinds` point, loads
 # the scene's `.sprite.toml` clips, and declares the `flipbook` script
-# module (`play_sprite`, `stop_sprite`, `set_sprite_speed`,
-# `is_sprite_playing` and their deprecated spellings). Drawing a sprite is
-# the sprite package's (#1665), which it requires: `sprite = false` takes
-# flipbook too.
+# module (`play_sprite`, `stop_sprite`, `set_sprite_speed` and
+# `is_sprite_playing`). Drawing a sprite is the sprite package's (#1665),
+# which it requires: `sprite = false` takes flipbook too.
 
 [package]
 name = "flipbook"
@@ -32,15 +31,11 @@ player = "flint-flipbook"
 
 [provides]
 crates = ["flint-flipbook"]
-# sprite_animator is animator now (ADR 0139 section 7): its schema stays for
-# one release, its fields retired, and Animator::of reads it as an alias
-components = ["sprite_animator"]
 archetypes = ["animated_sprite"]
 script_modules = ["flipbook"]
 # Every function those modules declare (#1641)
 script_functions = [
-    "is_sprite_playing", "play_sprite", "set_sprite_speed", "sprite_is_playing", "sprite_play",
-    "sprite_set_speed", "sprite_stop", "stop_sprite"
+    "is_sprite_playing", "play_sprite", "set_sprite_speed", "stop_sprite"
 ]
 
 # What a player built without it still knows (ADR 0137 decision 8).

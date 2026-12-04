@@ -824,8 +824,12 @@ flint-script link none at all.
   state. It is not given to the projector: `screen_to_heightfield`
   and `ground_height` still read only a game's own ground (ADR 0095), as
   before; #1681 asks whether a terrain should be the default ground. Three
-  spellings of `"terrain"` stay in kernel source as scoped
-  `package-names-check.py` exceptions, which #1680 removes.
+  spellings of `"terrain"` stayed in kernel source as scoped
+  `package-names-check.py` exceptions. They are gone: the pipeline label
+  with terrain's GPU half (#1740), and with #1680 the component's constant
+  (`flint_terrain::components::TERRAIN`), whose last readers, the CLI's
+  asset rows, are now any schema's `asset` fields of `kind = "files"`, and
+  the reference check's `terrain/` folder, which no loader searched.
 - **`terrain_v1` is procgen's `[with.terrain]` part, not terrain's
   `[with.procgen]`.** The generator is registered by
   `GeneratorRegistry::with_built_ins`, which every host asks; as terrain's

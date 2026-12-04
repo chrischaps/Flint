@@ -18,6 +18,15 @@
 /// The package's name (`packages/grass/package.toml`).
 pub const PACKAGE_NAME: &str = "grass";
 
+/// The component of another package that grass reads (#1680): its own,
+/// `grass_ground`, is still flint-core's.
+pub mod components {
+    /// The terrain package's component, which this package's part extends
+    /// with its `grass.*` fields (`schemas/with/terrain/`). Spelled here
+    /// since the F3 panel and the key list are in a build without terrain.
+    pub const TERRAIN: &str = "terrain";
+}
+
 pub mod config;
 pub use config::GrassConfig;
 
