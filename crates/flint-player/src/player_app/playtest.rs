@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use flint_core::sound::SoundReport;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -371,6 +372,11 @@ pub struct PlaytestReport {
     /// entity that isn't there is `null`.
     pub entities: BTreeMap<String, Value>,
     pub perf: PerfReport,
+    /// What became of the sounds asked for (#2076): a playtest has no
+    /// mixer, so it counts the plays asked of it and names each sound and
+    /// bus that isn't one. Left out when nothing was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundReport>,
     /// What was drawn, with `render`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderReport>,
@@ -433,6 +439,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms: None,
             wall_ms_per_frame: None,
         },
+        sound: None,
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -988,6 +995,9 @@ fn report(
             wall_ms: options.timings.then_some(wall_ms),
             wall_ms_per_frame: options.timings.then(|| wall_ms / (frames.max(1) as f64)),
         },
+        sound: flint_package::sound::of(&app.core.resources)
+            .map(|s| s.report())
+            .filter(|s| !s.is_empty()),
         render: None,
         save: None,
         screenshots: app

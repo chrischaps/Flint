@@ -130,7 +130,7 @@ loop = true
 autoplay = true
 ```
 
-A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
+A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` (`"master"` is the main track: `set_bus_volume("master", 0.5)` halves everything, the music's stems included) and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
 
 ### Ducking
 
@@ -139,12 +139,15 @@ A bus with a `duck` dips while anything plays on its `under` bus, or on a bus un
 The engine knows what it started on each bus, so a duck needs no metering: a script's sounds (until they end or are stopped), placed one-shots, an extension's or a trigger's one-shot (for its length), and `audio_source`s that are playing (not paused out of earshot or at volume 0). A line played at volume 0 still ducks; a loop an extension plays itself doesn't. The dip multiplies the volume the game asked for, so `set_bus_volume` while ducked keeps the dip, and it reaches the mixer as a bus volume, here or in the browser's worklet. A bus can't duck under itself, nor under a bus above or below it (its own sounds would duck it).
 
 
-The CLI's flags scale the built-in two from where the game starts them:
+The CLI's flags scale the built-in two for the whole run, under every volume the game sets them to, and `--mute` silences the main track, over every bus a game declares, whatever a script sets:
 
 ```bash
 flint play scene.toml --music-volume 0.8 --sfx-volume 1.0
 flint play scene.toml --music-volume 0     # mute the score, keep the world
+flint play scene.toml --mute               # nothing to the speakers; sounds still play
 ```
+
+`flint capture` passes `--mute`, so a take's stepped frames never play minutes of sound on the wall clock.
 
 **Bus gain multiplies underneath per-sound volume.** A script crossfading
 between two music beds keeps working at any bus gain.
@@ -173,6 +176,8 @@ fn on_init() {
 `set_user_bus_volume(bus, volume)` takes 0 to 1 (a value outside is
 clamped; a boost is the game's own volume) and is read back by
 `user_bus_volume(bus)` on the same frame; a bus the player never set reads 1.
+`"master"` is the main track, so one slider can set everything:
+`set_user_bus_volume("master", 0.5)`.
 The player keeps the setting between runs without the game saving it: it is
 written half a second after the last change, at a scene transition and on
 exit, and read at the next start before the first sound and before `on_init`.
@@ -335,7 +340,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; see [Finding what plays](#finding-what-plays) |
 | `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
 | `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
-| `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
+| `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it; `"master"` scales everything |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
@@ -490,6 +495,37 @@ Where the number comes from:
 `audio_output_latency()` is the time from mixing to hearing: the browser's `baseLatency + outputLatency`. Show `audio_position(e) - audio_output_latency()` to light what is heard rather than what is being mixed. kira's desktop stream doesn't say what its device adds, so there it is `-1.0` and a game keeps its own estimate.
 
 [`flint-examples/audio_clock.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/audio_clock.scene.toml) lights four pads from a looping click track: Space stalls the frame for 500 ms and E pauses, and the pads stay on the clicks while the summed `delta_time()` shown above them falls behind.
+
+## Seeing the sound
+
+A mix that is wrong is hard to hear as wrong: a loop that nobody stopped is masked by the one beside it, and a one-shot refused for distance is silence, which is also what success sounds like far away. Three things show it.
+
+**The Audio panel (F3).** In any scene with a source, a trigger or a script. From the top: the voices the mixer runs, how many are paused, and the most sounds there have been at once. The buses as the tree they are, each in its colour, with the game's volume, the player's, its duck, its low-pass, and a bar for its level (bright: what reaches the listener through the buses above it). While a duck is down, its cell counts the decibels as they dip (`-7.5 of -12 dB`). Then every sound playing: its file, the entity or the part of the game that asked for it (`script`, `trigger`, `game`), its volume and pitch, how far off it is and the gain distance leaves it, and `paused` in grey when it is out of earshot. Last, what was let go and every name asked for that is no sound or no bus.
+
+**The audio view.** `--debug-mode audio` on `flint play` and `flint-player`, and the panel's **Draw the audio view**, draw the sound in the world:
+
+| Drawn | Means |
+|-------|-------|
+| A solid sphere | `min_distance`: full volume inside it |
+| A dashed sphere | `max_distance`: silent past it |
+| A solid line from the listener | What is heard, brighter the louder |
+| A dashed line | What is too far to hear |
+| Grey | A source paused because nobody can hear it |
+| A cross, fading over two seconds | A one-shot that played |
+| A red X | One refused: the listener was past its `max` |
+| An amber X | One stolen by the cap on one sound's placed one-shots |
+
+Each is in its bus's colour, the one the panel shows. `flint render <scene> --debug-mode audio` draws the scene's sources as authored, heard from the still's camera, and says how many are within earshot. It runs no game, so a sound a script places isn't in it.
+
+**The report.** A run that asked for a sound says so at its end:
+
+```text
+[sound] 214 sounds started, 19 at once at most; 3 past their max distance, 1 stolen by the cap, 0 still decoding
+[sound] unknown sounds: "bel" x2
+[sound] unknown buses: "muzic" x1
+```
+
+The same figures, with each sound's own, are `sound` in `flint play --perf-report`'s file and in the report of `flint playtest` (`--report`, `--json`). A playtest has no mixer, so nothing starts in one: its scripts' plays are counted as `unheard` and its misspelled names are named, which is enough for a test to fail on. Its `audio_source`s and triggers, which only play through a mixer, aren't in it.
 
 ## From Rust: Player Extensions
 

@@ -66,6 +66,8 @@ const OFFSET: [f32; 3] = [-20.0, 1.5, 7.0];
 enum Collider {
     /// The chunks' triangles, as the player registered them before #1219
     Trimesh,
+    /// The same triangles as a solid's surface, as a swept road is (#1674)
+    Solid,
     Heightfield,
 }
 
@@ -81,13 +83,17 @@ fn with_terrain(
     let id = world.spawn("terrain").unwrap();
     let [x, y, z] = OFFSET;
     match kind {
-        Collider::Trimesh => {
+        Collider::Trimesh | Collider::Solid => {
             let (verts, tris) = terrain.trimesh_data();
             let verts = verts
                 .iter()
                 .map(|v| [v[0] + x, v[1] + y, v[2] + z])
                 .collect();
-            sys.register_static_trimesh(id, verts, tris, 0.8, 0.1);
+            if kind == Collider::Solid {
+                sys.register_static_solid(id, verts, tris, 0.8, 0.1);
+            } else {
+                sys.register_static_trimesh(id, verts, tris, 0.8, 0.1);
+            }
         }
         Collider::Heightfield => {
             let grid = terrain.height_grid();
@@ -265,9 +271,14 @@ fn roll(kind: Collider) -> (f32, f32) {
 fn a_ball_rolled_across_a_chunk_seam_does_not_hop() {
     let (field, field_at) = roll(Collider::Heightfield);
     let (mesh, mesh_at) = roll(Collider::Trimesh);
+    let (solid, solid_at) = roll(Collider::Solid);
     eprintln!(
         "rose off the slope: heightfield {field} m at x = {field_at}, \
-         trimesh {mesh} m at x = {mesh_at}"
+         trimesh {mesh} m at x = {mesh_at}, solid {solid} m at x = {solid_at}"
+    );
+    assert!(
+        solid < 0.005,
+        "the solid's ball rose {solid} m at x = {solid_at}"
     );
     assert!(
         field < 0.005,

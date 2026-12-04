@@ -27,8 +27,10 @@ args = ["--no-grid"]
 
 # The example fox a third of the way into its walk: a cutout rig's clip
 # played on animation's clock, the pose written onto its bones (the sprite
-# parts turned with them), and its mesh-deform tail
+# parts turned with them), and its mesh-deform tail. scenes/fox.scene.toml
+# is a frozen copy of the example's scene and clips, as every golden's scene
+# is (its script left out); the textures stay the example's (ADR 0122)
 [[case]]
 name = "rig-2d-fox"
-scene = "packages/rig-2d/examples/fox/fox.scene.toml"
+scene = "packages/rig-2d/goldens/scenes/fox.scene.toml"
 args = ["--no-grid", "--anim-time", "0.3"]

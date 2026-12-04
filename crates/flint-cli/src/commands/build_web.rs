@@ -422,7 +422,7 @@ mod tests {
         // The feature packages nothing lists are out too (vehicle)
         assert_eq!(
             without_procgen.lacks,
-            ["procgen", "living", "music", "rhythm", "vehicle"]
+            ["procgen", "living", "music", "rhythm", "rig-2d", "vehicle"]
         );
         assert!(
             without_procgen.left_out.iter().any(|p| p == "ai"),
@@ -498,7 +498,10 @@ mod tests {
         web.dist = dir.clone();
         write_facts(&web).unwrap();
         let said: Vec<String> = lacks(&dir).unwrap().into_iter().collect();
-        assert_eq!(said, ["living", "music", "procgen", "rhythm", "vehicle"]);
+        assert_eq!(
+            said,
+            ["living", "music", "procgen", "rhythm", "rig-2d", "vehicle"]
+        );
 
         std::fs::write(dir.join(PLAYER_FILE), "{\"format\": \"something-else\"}").unwrap();
         assert!(lacks(&dir).is_err(), "another file of that name is refused");
