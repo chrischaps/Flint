@@ -39,17 +39,20 @@ pub struct AudioSubsystem {
 pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     // Before the load, so a bundle landing meanwhile is loaded next frame
     let generation = flint_core::vfs::generation();
-    // The player's `--music-volume` / `--sfx-volume`, once a run, over the
-    // game's buses: each scales the volume its bus starts at
-    let scales = ctx.resources.remove::<super::VolumeArgs>();
+    // The player's `--music-volume` / `--sfx-volume` / `--mute`, once a
+    // run, before any sound: each holds for the whole run, under whatever
+    // the game sets (#2071)
+    let flags = ctx.resources.remove::<super::VolumeArgs>();
     if let Some(system) = system_of_mut(ctx.resources) {
-        if let Some(scales) = scales {
-            for (bus, scale) in [
-                (crate::Bus::MUSIC, scales.music_volume),
-                (crate::Bus::SFX, scales.sfx_volume),
-            ] {
-                let declared = system.engine.bus_volume(bus).unwrap_or(1.0);
-                system.set_bus_volume(bus, declared * scale);
+        if let Some(flags) = flags {
+            system
+                .engine
+                .set_run_scale(crate::Bus::MUSIC, flags.music_volume);
+            system
+                .engine
+                .set_run_scale(crate::Bus::SFX, flags.sfx_volume);
+            if flags.mute {
+                system.engine.set_muted(true);
             }
         }
         let _note = frame_notes::begin(NoteKind::AudioLoad, String::new);

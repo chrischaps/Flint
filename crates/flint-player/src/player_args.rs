@@ -46,8 +46,8 @@ pub struct PlayerArgs {
     #[arg(long)]
     pub input_config: Option<String>,
 
-    // `--music-volume` and `--sfx-volume` are the audio package's flags
-    // since #1619 (`flint_audio::player::VolumeArgs`)
+    // `--music-volume`, `--sfx-volume` and `--mute` are the audio package's
+    // flags since #1619 (`flint_audio::player::VolumeArgs`)
     /// MSAA sample count for the scene passes: 1 (off) or 4 (ADR 0058)
     #[arg(long, default_value_t = 1)]
     pub msaa: u32,
@@ -719,8 +719,9 @@ impl PlayerArgs {
         // own type, for its builder to read when the first scene is built
         args.packages.put_in(&mut app.core.resources);
 
-        // The game's buses (#730). The audio package's `--music-volume` and
-        // `--sfx-volume` scale them when the first scene is built (#1619)
+        // The game's buses (#730). The audio package's `--music-volume`,
+        // `--sfx-volume` and `--mute` hold over them for the whole run from
+        // when the first scene is built (#1619, #2071)
         app.refresh_project();
 
         // The registry and its directories, kept for transitions and chunks

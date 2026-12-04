@@ -79,19 +79,27 @@ impl Package for AudioPackage {
     }
 }
 
-/// The player's flags for the sound's starting volumes (they were the
-/// kernel's `PlayerArgs` until #1619).
-#[derive(Debug, Clone, clap::Args)]
+/// The player's flags for the run's volume (they were the kernel's
+/// `PlayerArgs` until #1619; for the whole run since #2071).
+#[derive(Debug, Clone, Default, clap::Args)]
 pub struct VolumeArgs {
-    /// Scales the music bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
+    /// Scales the music bus for the whole run (linear, 0.0 = muted, 1.0 = as
+    /// the game sets it), under every volume the game's flint.toml or its
+    /// scripts give it
     #[arg(long, default_value_t = 1.0)]
     pub music_volume: f64,
 
-    /// Scales the SFX bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
+    /// Scales the SFX bus for the whole run (linear, 0.0 = muted, 1.0 = as
+    /// the game sets it), under every volume the game's flint.toml or its
+    /// scripts give it
     #[arg(long, default_value_t = 1.0)]
     pub sfx_volume: f64,
+
+    /// Sends no sound to the speakers: the main track stays silent over
+    /// every bus, whatever a script sets. Sounds still play, so the game
+    /// runs as it would (`flint capture` passes it)
+    #[arg(long)]
+    pub mute: bool,
 }
 
 /// The run's sound, if a host opened one (the player, a playtest): the
