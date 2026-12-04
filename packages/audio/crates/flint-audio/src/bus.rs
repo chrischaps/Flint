@@ -29,6 +29,28 @@ use flint_core::{FlintError, Result};
 /// The key in `flint.toml` that holds the audio settings.
 pub const MANIFEST_TABLE: &str = "audio";
 
+/// The keys `[audio]` may hold: the buses, and the project's Doppler
+/// factor (#2075, [`crate::doppler::from_manifest`]).
+const MANIFEST_KEYS: [&str; 2] = ["buses", "doppler"];
+
+/// A project's `flint.toml` as tables, with its name as errors show it;
+/// `None` when it has none. Read through the vfs, so a bundle's counts.
+pub(crate) fn read_manifest(
+    project: &flint_core::project::Project,
+) -> Result<Option<(toml::Table, String)>> {
+    let file = project.manifest_path();
+    if !flint_core::vfs::is_file(&file) {
+        return Ok(None);
+    }
+    let shown = flint_core::project::shown(&file);
+    let text = flint_core::vfs::read_to_string(&file)
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    let tables: toml::Table = text
+        .parse()
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    Ok(Some((tables, shown)))
+}
+
 /// What a parent may be called to mean the main track.
 pub const MAIN: &str = "master";
 
@@ -186,8 +208,8 @@ impl Buses {
         let audio = audio
             .as_table()
             .ok_or_else(|| bad("", "should be a table"))?;
-        if let Some(key) = audio.keys().find(|k| k.as_str() != "buses") {
-            return Err(bad(key, "unknown key (the one key is `buses`)"));
+        if let Some(key) = audio.keys().find(|k| !MANIFEST_KEYS.contains(&k.as_str())) {
+            return Err(bad(key, "unknown key (the keys are `buses` and `doppler`)"));
         }
         let Some(list) = audio.get("buses") else {
             return Ok(buses);
@@ -272,17 +294,10 @@ impl Buses {
     /// The buses a project's `flint.toml` declares (read through the vfs, so
     /// a bundle's manifest counts), or the built-in two when it has none.
     pub fn for_project(project: &flint_core::project::Project) -> Result<Self> {
-        let file = project.manifest_path();
-        if !flint_core::vfs::is_file(&file) {
-            return Ok(Self::new());
+        match read_manifest(project)? {
+            Some((tables, shown)) => Self::from_manifest(&tables, &shown),
+            None => Ok(Self::new()),
         }
-        let shown = flint_core::project::shown(&file);
-        let text = flint_core::vfs::read_to_string(&file)
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        let tables: toml::Table = text
-            .parse()
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        Self::from_manifest(&tables, &shown)
     }
 
     /// Declare `wanted[i]`, after its parent, once.

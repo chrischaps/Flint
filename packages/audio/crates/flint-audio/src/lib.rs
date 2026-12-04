@@ -19,6 +19,7 @@ pub(crate) mod bus_filter;
 pub mod clock;
 pub mod clocked;
 pub mod decode;
+pub mod doppler;
 pub mod engine;
 pub mod handle;
 pub mod meter;
@@ -45,11 +46,18 @@ use flint_runtime::{GameEvent, RuntimeSystem};
 use sync::AudioSync;
 use trigger::{AudioCommand, AudioTrigger};
 
+/// A followed sound whose entity is gone: a loop fades out over this, and
+/// a one-shot plays out where the entity last was (#2075).
+pub const FOLLOW_GONE_FADE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Top-level audio system integrating engine, sync, and triggers
 pub struct AudioSystem {
     pub engine: AudioEngine,
     pub sync: AudioSync,
     pub triggers: AudioTrigger,
+    /// Script sounds that follow an entity (`play_sound_on`, #2075): each
+    /// key moved to its entity's world position every frame.
+    followers: Vec<(u64, flint_core::EntityId)>,
     /// Silent on purpose ([`AudioSystem::silent`]): a run with no sound to
     /// play doesn't warn that it has none.
     meant_silent: bool,
@@ -67,6 +75,7 @@ impl AudioSystem {
             engine: AudioEngine::new(),
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
+            followers: Vec::new(),
             meant_silent: false,
         }
     }
@@ -79,6 +88,7 @@ impl AudioSystem {
             engine: AudioEngine::silent(),
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
+            followers: Vec::new(),
             meant_silent: true,
         }
     }
@@ -110,6 +120,56 @@ impl AudioSystem {
         self.triggers = AudioTrigger::new();
         self.engine.clear_oneshots();
         self.engine.stop_keyed_loops();
+        self.followers.clear();
+    }
+
+    /// Keep the placed sound under `key` on `entity`, moved to its world
+    /// position each [`update`](RuntimeSystem::update) until the sound ends
+    /// (`play_sound_on`, #2075). When the entity is gone a loop fades out
+    /// over [`FOLLOW_GONE_FADE`] and a one-shot plays out where it last was.
+    /// A key already following moves to the new entity.
+    pub fn follow(&mut self, key: u64, entity: flint_core::EntityId) {
+        self.unfollow(key);
+        self.followers.push((key, entity));
+    }
+
+    /// Stop moving `key` with its entity: it stays where it is, for a
+    /// script to place (`set_sound_position`).
+    pub fn unfollow(&mut self, key: u64) {
+        self.followers.retain(|&(k, _)| k != key);
+    }
+
+    /// The entity `key` follows, if it does.
+    pub fn followed(&self, key: u64) -> Option<flint_core::EntityId> {
+        self.followers
+            .iter()
+            .find(|&&(k, _)| k == key)
+            .map(|&(_, e)| e)
+    }
+
+    /// Forget how everything moved, so no Doppler shift is heard across a
+    /// camera cut (`reset_style_history`'s signal, #2075).
+    pub fn reset_motion(&mut self) {
+        self.engine.reset_motion();
+        self.sync.reset_motion();
+    }
+
+    /// Move each followed sound to its entity.
+    fn follow_entities(&mut self, world: &FlintWorld) {
+        let engine = &mut self.engine;
+        self.followers.retain(|&(key, entity)| {
+            if !world.contains(entity) {
+                if engine.keyed_loops(key) {
+                    engine.stop_keyed(key, FOLLOW_GONE_FADE);
+                }
+                return false;
+            }
+            match world.get_world_position(entity) {
+                Some(at) => engine.set_keyed_position(key, at),
+                // No transform (yet): it stays where it is
+                None => engine.keyed_position(key).is_some(),
+            }
+        });
     }
 
     /// Update the listener position (called from PlayerApp after camera update)
@@ -230,7 +290,7 @@ impl RuntimeSystem for AudioSystem {
         Ok(())
     }
 
-    fn update(&mut self, world: &mut FlintWorld, _dt: f64) -> Result<()> {
+    fn update(&mut self, world: &mut FlintWorld, dt: f64) -> Result<()> {
         if !self.engine.is_available() {
             return Ok(());
         }
@@ -257,6 +317,9 @@ impl RuntimeSystem for AudioSystem {
 
             // Propagate per-frame pitch/volume changes from ECS to Kira handles
             self.sync.update_parameters(world);
+
+            // Script sounds that follow an entity (#2075)
+            self.follow_entities(world);
         }
 
         // Pause loops nobody can hear: out of earshot, or at volume 0
@@ -268,6 +331,17 @@ impl RuntimeSystem for AudioSystem {
             let ears = self.engine.ears();
             self.sync.pan_sources(&ears);
             self.engine.pan_oneshots();
+        }
+
+        // Each placed sound's Doppler shift from how it and the listener
+        // moved since the last frame (#2075)
+        {
+            flint_core::scope!("audio::doppler");
+            self.engine.move_sounds(dt);
+            let ear = self.engine.ears().position;
+            let ear_v = self.engine.listener_velocity();
+            let ear_v = glam::Vec3::new(ear_v.x, ear_v.y, ear_v.z);
+            self.sync.move_sources(dt, ear, ear_v);
         }
 
         // Reload trigger rules for any new entities

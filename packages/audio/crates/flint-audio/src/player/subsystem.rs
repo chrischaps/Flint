@@ -87,6 +87,43 @@ fn keyed(system: &mut AudioSystem, play: &SoundPlay) -> KeyedPlay {
     }
 }
 
+/// How a script's placed sound falls off and shifts: its opts map's
+/// distances, rolloff and Doppler factor, each `None` for the default.
+struct Placed {
+    distances: Option<(f32, f32)>,
+    rolloff: Option<f32>,
+    doppler: Option<f64>,
+}
+
+/// Start a script's placed sound under `handle`, warning as `function` on a
+/// failure. Whether it plays (a one-shot out of earshot doesn't).
+fn place(
+    system: &mut AudioSystem,
+    handle: u64,
+    name: &str,
+    at: Vec3,
+    play: &SoundPlay,
+    placed: Placed,
+    function: &str,
+) -> bool {
+    let play = keyed(system, play);
+    if let Err(e) = system.engine.play_keyed_at(
+        handle,
+        name,
+        at,
+        placed.distances.unwrap_or(DEFAULT_DISTANCES),
+        placed.rolloff.unwrap_or(DEFAULT_ROLLOFF),
+        play,
+    ) {
+        tracing::warn!(target: "script", "{function} error: {:?}", e);
+        return false;
+    }
+    if let Some(factor) = placed.doppler {
+        system.engine.set_keyed_doppler(handle, factor);
+    }
+    system.engine.keyed_position(handle).is_some()
+}
+
 impl AudioSubsystem {
     /// The listener to `PlayerView::listener`, when the kernel moved it.
     fn follow_listener(&self, stage: Stage, ctx: &mut StageCtx) {
@@ -194,6 +231,14 @@ impl Subsystem for AudioSubsystem {
     // host's: it keeps them in its settings file.
     fn script_command(&mut self, command: &ScriptCommand, ctx: &mut StageCtx) -> bool {
         use SoundCommand as C;
+        // A cut (`reset_style_history`): no Doppler shift across it (#2075).
+        // Heard, not taken: the renderer's styles start over too
+        if let ScriptCommand::ResetStyleHistory = command {
+            if let Some(system) = system_of_mut(ctx.resources) {
+                system.reset_motion();
+            }
+            return false;
+        }
         let ScriptCommand::Module(module) = command else {
             return false;
         };
@@ -224,23 +269,51 @@ impl Subsystem for AudioSubsystem {
                 play,
                 distances,
                 rolloff,
+                doppler,
             } => {
                 // As `play_sound`: with no device there's nothing to say
                 // (#714 found it warning on every call in a silent run)
                 if system.engine.is_available() {
                     let pos = Vec3::new(position.0 as f32, position.1 as f32, position.2 as f32);
-                    let play = keyed(system, play);
-                    if let Err(e) = system.engine.play_keyed_at(
-                        *handle,
-                        name,
-                        pos,
-                        distances.unwrap_or(DEFAULT_DISTANCES),
-                        rolloff.unwrap_or(DEFAULT_ROLLOFF),
-                        play,
-                    ) {
-                        tracing::warn!(target: "script", "play_sound_at error: {:?}", e);
+                    let placed = Placed {
+                        distances: *distances,
+                        rolloff: *rolloff,
+                        doppler: *doppler,
+                    };
+                    place(system, *handle, name, pos, play, placed, "play_sound_at");
+                }
+            }
+            C::PlaySoundOn {
+                handle,
+                entity,
+                name,
+                play,
+                distances,
+                rolloff,
+                doppler,
+            } => {
+                if system.engine.is_available() {
+                    // Where it is now: its world position, else (no
+                    // transform) the origin of the frame it sits in
+                    let pos = ctx.world.get_world_position(*entity).unwrap_or_else(|| {
+                        let m = ctx.world.get_frame_matrix(*entity);
+                        Vec3::new(m[3][0], m[3][1], m[3][2])
+                    });
+                    let placed = Placed {
+                        distances: *distances,
+                        rolloff: *rolloff,
+                        doppler: *doppler,
+                    };
+                    if place(system, *handle, name, pos, play, placed, "play_sound_on") {
+                        system.follow(*handle, *entity);
                     }
                 }
+            }
+            C::SetSoundPosition { handle, position } => {
+                let pos = Vec3::new(position.0 as f32, position.1 as f32, position.2 as f32);
+                // The script places it now: it stops following an entity
+                system.unfollow(*handle);
+                system.engine.set_keyed_position(*handle, pos);
             }
             C::StopSound { sound, fade } => {
                 let fade = Duration::from_secs_f64(fade.max(0.0));

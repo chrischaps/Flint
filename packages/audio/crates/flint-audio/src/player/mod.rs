@@ -72,6 +72,7 @@ impl Package for AudioPackage {
                 page: sound::page,
                 check_buses: |project| {
                     crate::Buses::for_project(project)
+                        .and(crate::doppler::for_project(project))
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 },

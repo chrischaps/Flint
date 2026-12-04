@@ -42,6 +42,9 @@ mod keyed;
 #[cfg(test)]
 mod listener_tests;
 mod local;
+mod motion;
+#[cfg(test)]
+mod motion_tests;
 mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
@@ -142,6 +145,12 @@ struct OneShot {
     ramp: Option<keyed::Ramp>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pace: keyed::Pace,
+    /// Its Doppler factor (#2075): 0 is none, 1 physical.
+    doppler: f64,
+    /// How it moves, for its Doppler shift.
+    motion: crate::doppler::Motion,
+    /// The Doppler shift its rate was last sent with: 1 is none.
+    shift: f64,
 }
 
 impl OneShot {
@@ -247,6 +256,11 @@ pub struct AudioEngine {
     /// Where the listener was last put and which way it faces
     listener_position: Option<Vec3>,
     listener_orientation: glam::Quat,
+    /// How the listener moves, for Doppler (#2075).
+    listener_motion: crate::doppler::Motion,
+    /// The Doppler factor a placed sound takes when its caller names none:
+    /// `flint.toml`'s `[audio] doppler`, 0 unless it says (#2075).
+    default_doppler: f64,
     skipped_oneshots: u64,
     stolen_oneshots: u64,
     /// Mix as before #138 (the web's `?mix=old`): placed one-shots on kira
@@ -325,6 +339,8 @@ impl AudioEngine {
             keyed: Vec::new(),
             listener_position: None,
             listener_orientation: glam::Quat::IDENTITY,
+            listener_motion: Default::default(),
+            default_doppler: 0.0,
             skipped_oneshots: 0,
             stolen_oneshots: 0,
             old_mix: false,
@@ -1320,6 +1336,9 @@ impl AudioEngine {
             looping,
             ramp: None,
             pace: keyed::Pace::steady(pitch, now),
+            doppler: self.default_doppler,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
         });
         Ok(())
     }
@@ -1368,6 +1387,9 @@ impl AudioEngine {
             looping: false,
             ramp: None,
             pace: keyed::Pace::steady(pitch, Instant::now()),
+            doppler: 0.0,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
         });
         Ok(())
     }
