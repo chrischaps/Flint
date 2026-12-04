@@ -7,7 +7,7 @@
 use super::module::{PlayingSound, SoundClock, SoundCommand, SoundFilter, SoundPlay, SoundRef};
 use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
-use crate::AudioSystem;
+use crate::{AudioSystem, Moment};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
 use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
@@ -198,6 +198,8 @@ impl AudioSubsystem {
     /// The frame's sound, before animation moves on.
     fn sound(&mut self, ctx: &mut StageCtx) {
         let runs = ctx.runs(POLICY);
+        // Who an `on_interact` sound is in reach of (#2072)
+        let player = ctx.resources.get::<PlayerView>().and_then(|v| v.player);
         let Some(system) = system_of_mut(ctx.resources) else {
             return;
         };
@@ -223,7 +225,11 @@ impl AudioSubsystem {
 
         // Audio triggers from game events (skip when paused)
         if runs {
-            system.process_events(ctx.events, ctx.world);
+            let moment = Moment {
+                now: ctx.clock.total_time,
+                player,
+            };
+            system.process_events(ctx.events, ctx.world, moment);
             system.update(ctx.world, ctx.clock.delta_time).ok();
         }
     }

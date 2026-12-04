@@ -144,6 +144,8 @@ mod trace_tests;
 mod transition;
 #[cfg(test)]
 mod transition_tests;
+#[cfg(test)]
+mod trigger_sound_tests;
 mod user_audio;
 #[cfg(test)]
 mod user_audio_tests;

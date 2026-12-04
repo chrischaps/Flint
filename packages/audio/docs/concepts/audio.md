@@ -260,9 +260,29 @@ Two component schemas define audio behavior:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `on_collision` | string | | Sound to play on collision start |
-| `on_interact` | string | | Sound to play on player interaction |
+| `on_interact` | string | | Sound when the player presses `interact` within the entity's reach: its `interactable`'s `range` (3 m without one), while `enabled`. The same rule a script's `on_interact` is called by, so a sound and a script agree |
 | `on_enter` | string | | Sound when entering a trigger volume |
 | `on_exit` | string | | Sound when exiting a trigger volume |
+| `volume` | float | 1.0 | Volume of each of the trigger's sounds |
+| `pitch` | float | 1.0 | Playback rate of each of its sounds |
+| `bus` | string | `"sfx"` | Mixer bus, as an `audio_source`'s |
+| `min_distance` / `max_distance` | float | 1.0 / 25.0 | Full volume within the first, silent past the second |
+| `rolloff` | float | 2.0 | How it fades between them: 2 holds up most of the way, under 1 falls fast and tails off |
+| `impulse_volume` | [low, high] | | A collision at or under `low` (N s) plays nothing, at or over `high` plays at `volume`, and between in proportion to its impulse. Unset, every collision plays at `volume` |
+| `pitch_spread` | float | 0.0 | Semitones either way each play may wander, seeded by the entity's name |
+| `min_gap` | float | 0.0 | Seconds after a play before the trigger plays again; a collision too soft to play doesn't count |
+
+**A knock as hard as the hit.** The impulse is about the mass times the speed the contact took away, so a 1 kg ball dropped 2 m lands at about 10 N s. With `impulse_volume`, a sound is as loud as the impact was hard: a ball that keeps 70% of its speed each bounce is heard at 70% each time, even steps down in decibels, as a real bounce dies away, and the resting contact's last nudges fall under `low` and play nothing.
+
+```toml
+[entities.plate.audio_trigger]
+on_collision = "knock"
+impulse_volume = [0.2, 12.0]   # quiet below 0.2 N s, full from 12
+pitch_spread = 0.5             # no two knocks quite alike
+min_gap = 0.04                 # one knock, however many contact points
+bus = "props"
+max_distance = 12.0
+```
 
 ## Dynamic Parameter Sync
 
