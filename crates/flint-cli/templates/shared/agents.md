@@ -4,7 +4,7 @@ The guide to this project for a coding agent is `CLAUDE.md`, in this folder: the
 
 ## Packages
 
-The game has only the engine packages it lists under `[packages]` in `flint.toml`. `flint init` wrote that table at the end of the file: empty, or for the 2d template seventeen `= false` lines and `sprite = "*"`. The kernel is always in, and so are the standard packages (`physics`, `first-person`, `audio`, `animation`, `flipbook`, `rig`, `particles`, `terrain`, `grass`, `panels`, `ocean`, `sprite`, `invert`, `palette-style`, `contour`, `kuwahara`, `display-bloom`, `reality`, `watercolor`, `pencil`, `ascii`, `procgen`, `debug-hud`) unless set to `false`. The feature packages `living`, `music`, `rhythm`, `vehicle` and `ai` are in only when listed. `flint package list` shows each one and what it owns.
+The game has only the engine packages it lists under `[packages]` in `flint.toml`. `flint init` wrote that table at the end of the file: empty, or for the 2d template seventeen `= false` lines and `sprite = "*"`. The kernel is always in, and so are the standard packages (`physics`, `first-person`, `audio`, `animation`, `flipbook`, `rig`, `particles`, `terrain`, `grass`, `panels`, `ocean`, `sprite`, `invert`, `palette-style`, `contour`, `kuwahara`, `display-bloom`, `reality`, `watercolor`, `pencil`, `ascii`, `procgen`, `debug-hud`) unless set to `false`. The feature packages `living`, `music`, `rhythm`, `rig-2d`, `vehicle` and `ai` are in only when listed. `flint package list` shows each one and what it owns.
 
 To add one, `living` for example, from this folder:
 

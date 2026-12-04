@@ -58,6 +58,7 @@
     ["living", "feature"],
     ["music", "feature"],
     ["rhythm", "feature"],
+    ["rig-2d", "feature"],
     ["vehicle", "feature"]
   ]
 }
