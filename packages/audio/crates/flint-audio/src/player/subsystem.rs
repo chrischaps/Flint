@@ -93,6 +93,7 @@ fn keyed(system: &mut AudioSystem, play: &SoundPlay) -> KeyedPlay {
         pitch: play.pitch,
         looping: play.looping,
         bus: system.engine.bus_or_sfx(&play.bus),
+        max_same: None,
     }
 }
 
@@ -354,11 +355,15 @@ impl Subsystem for AudioSubsystem {
                 play,
                 distances,
                 rolloff,
+                max_same,
             } => {
                 let sound = entry(system, *handle, name, play, *owner, true);
                 start_script_sound(system, sound, play, now, |system| {
                     let pos = Vec3::new(position.0 as f32, position.1 as f32, position.2 as f32);
-                    let keyed = keyed(system, play);
+                    let keyed = KeyedPlay {
+                        max_same: *max_same,
+                        ..keyed(system, play)
+                    };
                     system.engine.play_keyed_at(
                         *handle,
                         name,

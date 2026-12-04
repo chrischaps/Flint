@@ -102,6 +102,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
                 play: SoundPlay::default(),
                 distances: None,
                 rolloff: None,
+                max_same: None,
             },
         ),
         sound(

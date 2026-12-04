@@ -177,6 +177,7 @@ fn a_scripts_sound_is_listed_at_the_volume_it_fades_to() {
         pitch: 1.5,
         looping: true,
         bus: Bus::MUSIC,
+        max_same: None,
     };
     engine.play_keyed(7, "voice", play).unwrap();
     engine
