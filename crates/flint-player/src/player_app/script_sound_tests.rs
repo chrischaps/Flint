@@ -41,7 +41,7 @@ source = "speaker.rhai"
 "#;
 
 /// What the engine wrote to the mixer since the last call, as commands.
-fn sent(link: &Link) -> Vec<Command> {
+pub(super) fn sent(link: &Link) -> Vec<Command> {
     let out = link.take();
     let mut reader = Reader::new(&out.batch);
     let commands: Vec<Command> = reader.by_ref().collect();
@@ -53,9 +53,19 @@ fn sent(link: &Link) -> Vec<Command> {
 /// the sound card, each of `sounds` a tone that many seconds long; `run`
 /// gets it once the scene has started, with what the start sent taken.
 fn with_sounds(script: &str, sounds: &[(&str, f32)], run: impl FnOnce(&mut PlayerApp, &Link)) {
+    in_scene(SCENE, script, sounds, run)
+}
+
+/// [`with_sounds`] on a scene of its own, whose script is `speaker.rhai`.
+pub(super) fn in_scene(
+    scene: &str,
+    script: &str,
+    sounds: &[(&str, f32)],
+    run: impl FnOnce(&mut PlayerApp, &Link),
+) {
     let mut files = MemorySource::new();
     files.insert("game/flint.toml", "");
-    files.insert("game/scenes/sounds.scene.toml", SCENE);
+    files.insert("game/scenes/sounds.scene.toml", scene);
     files.insert("game/scripts/speaker.rhai", script);
     vfs::scoped(Arc::new(files), || {
         let path = "game/scenes/sounds.scene.toml";
