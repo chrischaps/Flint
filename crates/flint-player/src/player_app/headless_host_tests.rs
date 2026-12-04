@@ -147,6 +147,8 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             },
         ),
         sound("set_audio_lowpass", S::SetAudioLowpass { cutoff_hz: 800.0 }),
+        sound("play_audio", S::PlayAudio { entity }),
+        sound("stop_audio", S::StopAudio { entity, fade: 0.5 }),
         C::FireEvent {
             name: s("bell"),
             data: toml::Value::Boolean(true),

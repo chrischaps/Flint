@@ -278,6 +278,16 @@ impl Subsystem for AudioSubsystem {
             C::SetBusLowpass { bus, hz } => {
                 let _ = system.engine.set_bus_lowpass_named(bus, *hz);
             }
+            // An entity's own source (#2069): started from 0 now, at the
+            // drain as a script's sounds are, or cued until it can be
+            C::PlayAudio { entity } => {
+                system.sync.play(*entity, ctx.world, &mut system.engine);
+            }
+            C::StopAudio { entity, fade } => {
+                system
+                    .sync
+                    .stop(*entity, Duration::from_secs_f64(fade.max(0.0)));
+            }
             C::SetAudioLowpass { .. } => unreachable!("held above"),
         }
         true
