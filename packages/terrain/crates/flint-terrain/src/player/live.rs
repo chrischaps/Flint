@@ -18,9 +18,9 @@
 //! grows the terrain's grass, and which names them live here (#1863:
 //! [`TerrainLiveFields`]).
 
+use crate::components as comp;
 use crate::source::SpecSource;
 use crate::{TerrainConfig, TerrainLiveFields};
-use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_render::SceneRenderer;

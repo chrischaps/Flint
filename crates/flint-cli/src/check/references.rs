@@ -11,11 +11,12 @@
 //! the project's one resolver instead (`scene::ASSET_FIELDS`), and this pass
 //! leaves those fields of a scene alone.
 
-use super::{scene, Subject};
+use super::scene::{self, Asked};
+use super::Subject;
 use flint_core::diagnostic::{codes, Diagnostic};
 use flint_core::project::{AssetKind, AssetScope, Project};
 use flint_core::vfs::{self, normalize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Extensions that mark a string in a scene or script as a file.
@@ -38,7 +39,6 @@ const ASSET_DIRS: &[&str] = &[
     "animations",
     "prefabs",
     "fonts",
-    "terrain",
     "specs",
     "levels",
     "scenes",
@@ -220,11 +220,17 @@ impl Reference {
 }
 
 /// Collect every string in a TOML value that names a file, plus each
-/// `model.asset` (a bare model name, as `<name>.glb`). `typed` leaves out
-/// what the scene pass checks through the resolver: the fields of
-/// [`scene::ASSET_FIELDS`] under `[entities.*]`, and the scene tables' own.
-pub(super) fn toml_refs(value: &toml::Value, typed: bool) -> Vec<Reference> {
-    fn walk(value: &toml::Value, at: &mut Vec<String>, typed: bool, out: &mut Vec<Reference>) {
+/// `model.asset` (a bare model name, as `<name>.glb`). `asked`, a checked
+/// scene's, leaves out what the scene pass checks through the resolver: the
+/// fields of [`scene::ASSET_FIELDS`] under `[entities.*]`, the ones its
+/// check asked about by schema, and the scene tables' own.
+pub(super) fn toml_refs(value: &toml::Value, asked: Option<&Asked>) -> Vec<Reference> {
+    fn walk(
+        value: &toml::Value,
+        at: &mut Vec<String>,
+        asked: Option<&Asked>,
+        out: &mut Vec<Reference>,
+    ) {
         match value {
             toml::Value::String(s) if looks_like_file(s) => out.push(Reference {
                 name: s.clone(),
@@ -234,7 +240,7 @@ pub(super) fn toml_refs(value: &toml::Value, typed: bool) -> Vec<Reference> {
                 let key = at.last().cloned().unwrap_or_default();
                 for (k, v) in t {
                     at.push(k.clone());
-                    let skip = typed && scene::is_asset_field(at);
+                    let skip = asked.is_some_and(|asked| scene::is_asset_field(at, asked));
                     let bare_model = key == "model"
                         && k == "asset"
                         && v.as_str().is_some_and(|name| !looks_like_file(name));
@@ -246,17 +252,17 @@ pub(super) fn toml_refs(value: &toml::Value, typed: bool) -> Vec<Reference> {
                             at: at.clone(),
                         });
                     } else {
-                        walk(v, at, typed, out);
+                        walk(v, at, asked, out);
                     }
                     at.pop();
                 }
             }
-            toml::Value::Array(a) => a.iter().for_each(|v| walk(v, at, typed, out)),
+            toml::Value::Array(a) => a.iter().for_each(|v| walk(v, at, asked, out)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    walk(value, &mut Vec::new(), typed, &mut out);
+    walk(value, &mut Vec::new(), asked, &mut out);
     out
 }
 
@@ -334,8 +340,13 @@ pub(super) fn parent_of(path: &str) -> String {
 /// Every reference in `files` (paths under the subject's root) that names
 /// nothing there: a `missing-file` naming the file it is in, where in that
 /// file, and every path tried. A file that should be TOML and isn't is a
-/// `toml-parse`, except a scene, whose own pass has said so.
-pub(super) fn check(subject: &Subject, files: &BTreeSet<String>) -> Vec<Diagnostic> {
+/// `toml-parse`, except a scene, whose own pass has said so. `asked` is what
+/// each scene's check asked the resolver about, by the scene's key.
+pub(super) fn check(
+    subject: &Subject,
+    files: &BTreeSet<String>,
+    asked: &BTreeMap<String, Asked>,
+) -> Vec<Diagnostic> {
     let scenes: BTreeSet<&String> = files
         .iter()
         .chain(&subject.scenes)
@@ -380,6 +391,7 @@ pub(super) fn check(subject: &Subject, files: &BTreeSet<String>) -> Vec<Diagnost
     };
 
     let mut found = Vec::new();
+    let nothing = Asked::new();
     for path in files {
         let shown = subject.path(path);
         // A scene this run checks has its typed fields asked of the resolver
@@ -392,7 +404,10 @@ pub(super) fn check(subject: &Subject, files: &BTreeSet<String>) -> Vec<Diagnost
                 continue;
             };
             match text.parse::<toml::Value>() {
-                Ok(value) => toml_refs(&value, is_scene),
+                Ok(value) => {
+                    let asked = is_scene.then(|| asked.get(path).unwrap_or(&nothing));
+                    toml_refs(&value, asked)
+                }
                 Err(_) if is_scene => continue,
                 Err(e) => {
                     found.push(
@@ -554,7 +569,7 @@ mod tests {
             ..subject
         };
         vfs::scoped(Arc::new(source), || {
-            check(&subject, &keys)
+            check(&subject, &keys, &BTreeMap::new())
                 .into_iter()
                 .map(|d| {
                     let name = d.message.split('`').nth(1).unwrap_or_default().to_string();
@@ -687,7 +702,9 @@ mod tests {
         source.insert("levels/textures/tavern/plank.jpg", "jpg");
         let keys: BTreeSet<String> = ["levels/models/bar.glb".to_string()].into();
         let subject = Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
-        let found = vfs::scoped(Arc::new(source), || check(&subject, &keys));
+        let found = vfs::scoped(Arc::new(source), || {
+            check(&subject, &keys, &BTreeMap::new())
+        });
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, codes::MISSING_FILE);
         assert!(found[0].message.contains("../textures/tavern/iron.jpg"));
@@ -769,7 +786,9 @@ path = \"rock_color.png\"
         );
         let keys: BTreeSet<String> = ["prefabs/kart.prefab.toml".to_string()].into();
         let subject = Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
-        let found = vfs::scoped(Arc::new(source), || check(&subject, &keys));
+        let found = vfs::scoped(Arc::new(source), || {
+            check(&subject, &keys, &BTreeMap::new())
+        });
         assert_eq!(found.len(), 1);
         let d = &found[0];
         assert_eq!(d.code, codes::MISSING_FILE);
@@ -857,7 +876,7 @@ path = \"rock_color.png\"
         };
 
         vfs::scoped(Arc::new(source), || {
-            let refused: Vec<String> = check(&subject, &keys)
+            let refused: Vec<String> = check(&subject, &keys, &BTreeMap::new())
                 .into_iter()
                 .map(|d| d.message.split('`').nth(1).unwrap_or_default().to_string())
                 .collect();

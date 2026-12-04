@@ -25,6 +25,14 @@ pub mod brush;
 pub mod chunk;
 #[cfg(feature = "cli")]
 pub mod cli;
+/// The name of terrain's component (#1680), the one spelling its readers
+/// use: the kernel names it nowhere. Grass, whose schema part extends the
+/// component, has its own (`flint_grass::components`): a build may have
+/// grass and no terrain.
+pub mod components {
+    /// `schemas/components/terrain.toml`.
+    pub const TERRAIN: &str = "terrain";
+}
 pub mod far;
 pub mod heightmap;
 #[cfg(feature = "player")]
@@ -83,7 +91,7 @@ impl TerrainLiveFields {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flint_core::components as comp;
+    use crate::components as comp;
     use flint_ecs::FlintWorld;
 
     fn world_with(component: &str, text: &str) -> (FlintWorld, flint_core::EntityId) {
