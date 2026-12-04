@@ -198,8 +198,9 @@ pub struct PlayerArgs {
     /// Draw a debug view from the first frame, as `flint render
     /// --debug-mode` does (#1770): a shading mode (wireframe, normals,
     /// depth, ...) or a package's view (physics: every collider, joint and
-    /// contact, which the F3 Physics panel turns off and on). A word it
-    /// doesn't know lists every name
+    /// contact; audio: each placed sound's reach and the one-shots), which
+    /// its F3 panel turns off and on. A word it doesn't know lists every
+    /// name
     #[arg(long, value_name = "NAME")]
     pub debug_mode: Option<String>,
 

@@ -40,7 +40,7 @@ impl AudioEngine {
         let Some(bus) = self.buses.get(name) else {
             let names: Vec<&str> = self.buses.names().collect();
             let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-            if self.unknown_buses.insert(name.to_string()) {
+            if self.account.unknown_bus(name) {
                 tracing::warn!("[flint-audio] set_bus_lowpass: {message}");
             }
             return Err(FlintError::AudioError(message));
@@ -76,12 +76,7 @@ impl AudioEngine {
                     .filter(|o| o.is_sounding(now))
                     .map(|o| o.bus),
             )
-            .chain(
-                self.tails
-                    .iter()
-                    .filter(|&&(_, end)| now < end)
-                    .map(|&(bus, _)| bus),
-            );
+            .chain(self.tails.iter().filter(|t| now < t.ends_at).map(|t| t.bus));
         let mut sounding = vec![false; self.buses.len()];
         for bus in also.into_iter().chain(held) {
             for up in self.buses.with_parents(bus) {

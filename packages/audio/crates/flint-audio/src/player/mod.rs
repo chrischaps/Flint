@@ -24,12 +24,17 @@
 //! - **The `audio` script module** ([`module::AUDIO_MODULE`]) is on in
 //!   every scene of a run with the package.
 //! - **A game's extension** plays on it through [`audio`].
+//! - **Seeing it** (#2076): the F3 Audio panel ([`panel`]), the `audio`
+//!   debug view ([`view`]) and the exit report's `[sound]` lines, all of
+//!   them reading the engine's account ([`crate::engine::account`]).
 
 pub mod extension;
 pub mod loading;
 pub mod module;
+pub mod panel;
 mod sound;
 mod subsystem;
+pub mod view;
 
 use crate::AudioSystem;
 use flint_core::components as comp;
@@ -57,8 +62,8 @@ impl Package for AudioPackage {
     }
 
     /// Its builder (every scene has one), its policy name, its line for a
-    /// project that leaves it out, the `audio` module, the volume flags,
-    /// and how a host opens the sound.
+    /// project that leaves it out, the `audio` module, the volume flags, how
+    /// a host opens the sound, and its debug view and panel.
     fn register(&self, registry: &mut Registry) {
         registry
             .scene_subsystem(subsystem::for_scene)
@@ -66,6 +71,7 @@ impl Package for AudioPackage {
             .when_left_out(left_out)
             .every_scene_modules(&[&module::AUDIO_MODULE])
             .player_args::<VolumeArgs>()
+            .debug_view(view::VIEW, view::DOES, view::draw)
             .insert_point(SoundPoint {
                 open: sound::open,
                 unlock: sound::unlock,
@@ -76,6 +82,9 @@ impl Package for AudioPackage {
                         .map_err(|e| e.to_string())
                 },
             });
+        if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
+            panels.0.push((PACKAGE_NAME, panel::for_scene));
+        }
     }
 }
 

@@ -679,7 +679,7 @@ impl Stage {
         // A package's debug view (#1770), from the world this moment holds
         if let Some(view) = self.view.as_mut() {
             let models = ModelLoadConfig::in_project(self.project.clone(), &args.scene);
-            view.draw(self.game.world_mut(), &models);
+            view.draw(self.game.world_mut(), &models, &self.camera);
         }
         let style_time = args
             .style

@@ -37,6 +37,7 @@ pub mod web;
 pub mod worklet;
 
 pub use bus::{Bus, BusDecl, Buses};
+use engine::account::Asker;
 use engine::AudioEngine;
 pub use engine::{MixCounts, Unhosted};
 use flint_core::{Result, Vec3};
@@ -150,6 +151,27 @@ impl AudioSystem {
         Some(counts)
     }
 
+    /// What became of the sounds the run asked for (#2076): the engine's
+    /// account, with each autoplay source whose sound never came.
+    pub fn report(&self) -> flint_core::sound::SoundReport {
+        let mut report = self.engine.account().clone();
+        for name in self.sync.waiting_for() {
+            if !self.engine.is_queued(name) {
+                *report.unknown_sounds.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        report
+    }
+
+    /// Every sound playing now (#2076): the sources, then what scripts,
+    /// triggers and a game's Rust play
+    /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    pub fn playing(&self) -> Vec<engine::account::Playing> {
+        let mut playing = self.sync.playing(&self.engine);
+        playing.extend(self.engine.playing());
+        playing
+    }
+
     /// Mix as before #138, to compare against (the web's `?mix=old`):
     /// placed sounds on kira spatial tracks, and every sound mixed whether
     /// anyone can hear it or not. Off by default, which is the lean mix:
@@ -178,6 +200,7 @@ impl AudioSystem {
         }
         flint_core::scope!("audio::triggers", events.len());
         let commands = self.triggers.process_events(events, world);
+        self.engine.set_asker(Asker::Trigger);
 
         for cmd in commands {
             match cmd {
@@ -204,6 +227,7 @@ impl AudioSystem {
                 }
             }
         }
+        self.engine.set_asker(Asker::Game);
     }
 }
 
@@ -278,6 +302,11 @@ impl RuntimeSystem for AudioSystem {
 
         // Duck each bus whose `under` bus has something sounding (#1218)
         self.engine.update_ducks(self.sync.sounding_buses());
+
+        // The run's most voices at once (#2076)
+        if let Some(counts) = self.mix_counts() {
+            self.engine.note_voices(counts.live_voices());
+        }
 
         Ok(())
     }
