@@ -244,7 +244,7 @@ fn thin_strokes_stay_stamped_and_wide_ones_and_glows_dont() {
 }
 
 #[test]
-fn a_still_label_makes_one_texture_and_a_dropped_one_frees_it() {
+fn a_label_that_comes_back_makes_no_texture_and_an_idle_one_is_freed() {
     let ctx = context(1.0);
     let mut halos = TextHalos::default();
     let spec = HaloSpec {
@@ -252,6 +252,7 @@ fn a_still_label_makes_one_texture_and_a_dropped_one_frees_it() {
         glow: Some(([1.0; 4], 8.0)),
     };
     let frame = |halos: &mut TextHalos, text: Option<&str>| {
+        let mut drawn = None;
         let _ = run_headless_frame(&ctx, Default::default(), |ui| {
             let ctx = &ui.ctx().clone();
             halos.begin_frame();
@@ -266,19 +267,81 @@ fn a_still_label_makes_one_texture_and_a_dropped_one_frees_it() {
                 // On a whole pixel, and reaching left of the galley.
                 assert_eq!(m.vertices[0].pos.x.fract(), 0.0);
                 assert!(m.vertices[0].pos.x < 10.0);
+                drawn = Some(m.texture_id);
             }
         });
+        drawn
     };
-    frame(&mut halos, Some("42"));
-    frame(&mut halos, Some("42"));
+    let first = frame(&mut halos, Some("42"));
+    assert_eq!(frame(&mut halos, Some("42")), first);
     assert_eq!(halos.len(), 1);
-    frame(&mut halos, Some("43"));
-    assert_eq!(halos.len(), 2, "last frame's is kept a frame");
-    frame(&mut halos, Some("43"));
-    assert_eq!(halos.len(), 1);
-    frame(&mut halos, None);
-    frame(&mut halos, None);
-    assert_eq!(halos.len(), 0);
+    let other = frame(&mut halos, Some("43"));
+    assert_ne!(other, first);
+    for _ in 0..10 {
+        frame(&mut halos, None);
+    }
+    assert_eq!(halos.len(), 2, "both are kept");
+    assert_eq!(frame(&mut halos, Some("42")), first, "the same texture");
+    assert_eq!(halos.len(), 2);
+    for _ in 0..IDLE_FRAMES + 2 {
+        halos.begin_frame();
+    }
+    assert_eq!(halos.len(), 0, "undrawn long enough, they are freed");
+}
+
+/// What the last frame drew stays whatever it weighs; what it didn't is held
+/// to the limits, the longest undrawn going first.
+#[test]
+fn idle_pictures_are_held_to_their_limits_oldest_first() {
+    let ctx = context(1.0);
+    let mut halos = TextHalos::default();
+    let texture = || {
+        let image = egui::ColorImage::filled([1, 1], egui::Color32::WHITE);
+        ctx.load_texture("t", image, egui::TextureOptions::LINEAR)
+    };
+    let put = |halos: &mut TextHalos, id: u64, bytes: usize| {
+        let used = halos.frame;
+        halos.entries.insert(
+            id,
+            Entry {
+                texture: texture(),
+                origin_px: [0, 0],
+                size_px: [1, 1],
+                bytes,
+                used,
+            },
+        );
+    };
+    let ids = |halos: &TextHalos| {
+        let mut ids: Vec<u64> = halos.entries.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    };
+    // Three of 15 MB, one a frame: the oldest goes once it and the next are
+    // both undrawn and the three are past the limit
+    let big = 15 << 20;
+    for id in 1..=3 {
+        halos.begin_frame();
+        put(&mut halos, id, big);
+    }
+    halos.begin_frame();
+    assert_eq!(ids(&halos), [1, 2, 3], "30 MB undrawn is under the limit");
+    halos.begin_frame();
+    assert_eq!(ids(&halos), [2, 3], "45 MB undrawn is over it");
+    // On screen, anything goes
+    put(&mut halos, 4, 100 << 20);
+    halos.begin_frame();
+    assert_eq!(ids(&halos), [2, 3, 4]);
+    // By count, too
+    let mut halos = TextHalos::default();
+    halos.begin_frame();
+    for id in 0..MAX_ENTRIES as u64 + 3 {
+        put(&mut halos, id, 4);
+    }
+    halos.begin_frame();
+    assert_eq!(halos.len(), MAX_ENTRIES + 3, "drawn last frame");
+    halos.begin_frame();
+    assert_eq!(halos.len(), MAX_ENTRIES);
 }
 
 /// #657: a glow round lettering too wide for the device's textures is drawn

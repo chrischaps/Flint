@@ -2,9 +2,40 @@
 
 > **Package:** `procgen`, a standard package: a game has it unless its `[packages]` sets `procgen = false`. Living props and the wooze field (`living_prop`, `shallow_wooze`, `[living]`, `[wooze]` and their script modules) are the `living` package's, a feature a game lists as `living = "*"` ([Packages](packages.md)).
 
+The `procgen` package makes models and textures from small TOML specs, so a game keeps a tree, a wall texture or a creature as a few lines of parameters and a seed. Use it when an asset is easier to describe by rules than to model by hand, when you want many variants of one thing, or when a scene should name an asset that is built when it loads.
+
 The `flint-procgen` crate produces game-ready assets from small TOML specs: trees as glTF meshes with LOD chains, PBR texture sets from pattern parameters or a node graph, and skinned creatures from a bone hierarchy. Generation is deterministic (same spec, same seed, same bytes), runs from the CLI with `flint gen`, previews live in `flint edit`, and resolves on demand inside the player so a scene can reference a spec by name as if it were a file on disk.
 
+```mermaid
+flowchart TB
+    spec["a spec<br/>NAME.procgen.toml"] --> gen["the generator the spec names<br/>reads its params and its seed"]
+    gen --> out["the output<br/>a mesh, an image set or a skinned mesh"]
+    out --> cli["flint gen<br/>writes it as GLB or PNG files"]
+    out --> edit["flint edit<br/>previews it as you change the spec"]
+    out --> play["the player<br/>makes it at load, under the spec's name"]
+    class spec file
+    class gen,out pkg
+    class cli,edit,play host
+```
+
+<p class="diagram-key"><span class="file">a file</span><span class="pkg">the procgen package</span><span class="host">a program that asks for the asset</span></p>
+
+One spec serves three hosts. A spec names a generator, and the generator reads the spec's parameters and seed and returns a mesh, an image set or a skinned mesh. `flint gen` writes that to files, `flint edit` previews it while you edit, and the player makes it while a scene loads and draws it under the spec's name.
+
 Procgen is the offline, rule-driven half of asset creation; [AI asset generation](ai-generation.md) is the other half. They share the content store and the provenance sidecars.
+
+| On this page | |
+|---|---|
+| [A Spec](#a-spec) | The file format, and how its parameters are checked |
+| [Examples](#examples) | Commented specs to start from |
+| [Generators](#generators) | `tree_v1`, `texture_v1`, `creature_v1`, `form_v1`, `terrain_v1`, `sweep_v1` |
+| [Determinism and Seeds](#determinism-and-seeds) | What a seed fixes |
+| [Living Props](#living-props) | Props that hold and glide, the wooze field, Woozy Grove (the `living` package) |
+| [`flint gen`](#flint-gen) | The command: flags, registering, validation |
+| [Previewing](#previewing) | The two editors `flint edit` opens |
+| [Specs in Scenes](#specs-in-scenes) | How the player resolves a name: catalog, spec, file, placeholder |
+| [Architecture](#architecture) | The crate's parts |
+| [AI assistance and cost](#ai-assistance-and-cost) | `--ai-create`, `--ai-assist`, `--ai-refine` and the cost meter |
 
 ## A Spec
 
@@ -67,7 +98,7 @@ The same check runs wherever a spec is read. `flint validate` and `flint check` 
 
 ## Examples
 
-Six commented specs in `specs/examples/` are the place to start: each opens by saying how its generator thinks, and notes every key that isn't obvious.
+Seven commented specs in `specs/examples/` are the place to start: each opens by saying how its generator thinks, and notes every key that isn't obvious.
 
 | Spec | Makes | Shows |
 |------|-------|-------|
@@ -77,6 +108,7 @@ Six commented specs in `specs/examples/` are the place to start: each opens by s
 | `stone_wall` | Fieldstone in mortar, three tiling maps | `texture_v1`, the `voronoi_brick` pattern |
 | `wood_plank` | Oak floorboards, three maps | `texture_v1`, a pipeline of ops |
 | `brass_coil` | A brass tube coiled up a helix | `sweep_v1`, a smooth profile on an inline path |
+| `form_living` | A held flame, as a living prop | `form_v1`, a body swept round a spine with cards that boil |
 
 ![The four example specs in one scene: the oak and the pine, the stone wall behind, a deck of the wood planks](../images/procgen-examples.png)
 
@@ -353,6 +385,27 @@ lineage_seed = 9           # which tree this is. Unset: the spec's lineage_seed
 ```
 
 An entity's lineage says which tree it is, and its name says which way it moves: its shape seeds come from the name and the step index, never from an entity id or the wall clock. So two props of a lineage are the same tree moving differently, a prop looks the same on every run, and a slow frame can only change when a pose is ready, not which pose it is.
+
+```mermaid
+flowchart TB
+    spec["a spec with a [living] table"] --> lin["the lineage seed<br/>the entity's, else the spec's"]
+    lin --> st["the structure and its rig<br/>segments, leaf cards, their bones"]
+    st --> rest["the skinned rest mesh<br/>uploaded once a lineage"]
+    name["the entity's name<br/>and the step's index"] --> ss["a shape seed for each step"]
+    ss --> ring["the prop's ring of poses<br/>kept a few steps ahead of its clock"]
+    st --> ring
+    ring --> blend["each frame, per segment:<br/>the two poses either side of the warped clock, blended"]
+    blend --> bones["bone matrices<br/>written to the prop's own bone buffer"]
+    rest --> draw(["the skinned draw"])
+    bones --> draw
+    class spec file
+    class lin,st,name,ss,ring,blend pkg
+    class rest,bones,draw gpu
+```
+
+<p class="diagram-key"><span class="file">a file</span><span class="pkg">the living package, on the CPU</span><span class="gpu">on the GPU</span></p>
+
+The lineage seed grows the structure once, and its skinned rest mesh goes to the GPU once for every prop of that lineage. Each step of a prop's clock has a shape seed, made from the entity's name and the step's index, and each shape seed gives one pose of that structure. The prop keeps a ring of them ahead of its clock, blends the two it stands between each frame, and writes the result to its own bones.
 
 What a prop costs:
 
@@ -766,9 +819,9 @@ A few things the grove had to work around, which any scene like it will meet:
 
 - **Every species is the built-in L-system with no `[[lod]]`.** The conifer is a cypress and not a fir because the rule makes too few scaffold limbs for whorls. When the grove was planted, space colonization couldn't live at all. Now a pine can, by [noise](#noise-poses) (`grove_pine`, in [`flint-examples/noise_trees.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/noise_trees.scene.toml)).
 - **A trunk's collider is a sibling, not on the tree.** Physics assumes unit scale, and the trees are scaled. Trunks hold still, so they can be solid. Limbs drift, so they aren't.
-- **The floor is a `texture_v1` spec covering the ground once.** A box's UVs are in metres, so `texture_scale = 1 / width` fits it, which is also the only way to avoid seams while pipeline noise doesn't tile.
+- **The floor is a `texture_v1` spec covering the ground once.** A box's UVs are in metres, so `texture_scale = 1 / width` fits it. When the grove was planted that was also the only way to avoid seams, since pipeline noise didn't tile. It does now: `seamless` is on by default ([`texture_v1`](#texture_v1)).
 - **A character starts facing +Z** unless its `character_controller` gives a `start_yaw`, so the grove's way in is laid out along +Z.
-- **Lights are `[entities.x.light]` with a `type`,** and a directional light's `direction` points toward the light. `flint schema light` lists the fields. No system reads a `directional_light` table, and `flint validate` still lets one through, so a scene with only that has the renderer's default light and no warning.
+- **Lights are `[entities.x.light]` with a `type`,** and a directional light's `direction` points toward the light. `flint schema light` lists the fields. No system reads a `directional_light` table: `flint validate` and `flint check` report one as an unknown component, with a hint naming the `light` component, and a scene with only that has the renderer's default light.
 
 ### The sweet spot: `linklater`
 
@@ -860,6 +913,30 @@ flint gen specs/oak_tree.procgen.toml --validate --style-guide styles/medieval_t
 
 Image sets write one PNG per map with the map name suffixed.
 
+A run checks everything it can before it generates, since a generation can take seconds:
+
+```mermaid
+flowchart TB
+    s["the spec file"] --> ai["AI steps, if a flag asks<br/>--ai-create, --ai-assist, --ai-refine"]
+    ai --> c1["the generator is found<br/>an unknown one is refused"]
+    c1 --> c2["params checked against its schema<br/>a bad value stops the run, an ignored key warns"]
+    c2 --> c3["the output path and --format<br/>must suit what the generator makes"]
+    c3 --> d{"--dry-run?"}
+    d -- "yes" --> est(["the cost estimate<br/>nothing is written"])
+    d -- "no" --> v["for each seed<br/>one, or N with --batch"]
+    v --> r{"--register, and this spec and seed<br/>are stored by this generator revision?"}
+    r -- "yes" --> cached(["Cached: the files are checked<br/>or copied back from the store"])
+    r -- "no" --> g["generate<br/>write the files"]
+    g --> reg["--register: the content store,<br/>a sidecar, the cache entry"]
+    reg --> val["--validate: the files are read back<br/>and checked"]
+    class s file
+    class ai,c1,c2,c3,v,g,reg,val pkg
+```
+
+<p class="diagram-key"><span class="file">a file</span><span class="pkg">the command's steps</span></p>
+
+In words: the AI steps come first when a flag asks for them, because they make the spec everything after them checks. Then the generator must exist, the params must be ones it can use, and the output path must suit what it makes. `--dry-run` stops there with the estimate. Otherwise each seed is made in turn: with `--register`, a spec and seed already stored by this revision of the generator is not made again (unless `--force`), and anything else is generated, written, registered and, with `--validate`, read back and checked. [Registering outputs](#registering-outputs) and [Validation](#validation) have the detail.
+
 ### Refining toward a reference
 
 ```bash
@@ -943,7 +1020,7 @@ flint edit specs/alien_organic.procgen.toml     # pipeline pattern, opens the no
 
 ## Specs in Scenes
 
-The player indexes every `*.procgen.toml` the scene can see by `meta.name`: those in `specs/` and `models/` (with their subfolders) beside the scene, beside each directory above it up to the project root, and in the engine's ([where the engine looks](assets.md#where-the-engine-looks-for-a-file)). The nearest spec of a name wins, so a scene's own spec beats the game's, and `flint asset where specs <name> --scene <scene>` prints which file that is. Each name an entity's `model.asset`, `material.texture` or `sprite.texture` asks for resolves in one order: **catalog > procgen > file**. An asset catalog entry wins outright. A name with an indexed spec is generated and uploaded straight to the GPU under that name before any file is looked at, so a baked `models/<name>.glb` beside the spec is not drawn while the spec works. Anything else loads from its file, as before:
+The player indexes every `*.procgen.toml` the scene can see by `meta.name`: those in `specs/` and `models/` (with their subfolders) beside the scene, beside each directory above it up to the project root, and in the engine's ([where the engine looks](assets.md#where-the-engine-looks-for-a-file)). The nearest spec of a name wins, so a scene's own spec beats the game's, and `flint asset where specs <name> --scene <scene>` prints which file that is. Each name an entity's `model.asset`, `material.texture` or `sprite.texture` asks for (and the `collider.model` of a `mesh` or `convex` collider) resolves in one order: **catalog > procgen > file**. An asset catalog entry wins outright. A name with an indexed spec is generated and uploaded straight to the GPU under that name before any file is looked at, so a baked `models/<name>.glb` beside the spec is not drawn while the spec works. Anything else loads from its file, as before:
 
 ```toml
 [entities.old_oak.model]
@@ -953,9 +1030,33 @@ asset = "garden_tree"            # specs/garden_tree.procgen.toml
 texture = "crypt_floor"          # specs/crypt_floor.procgen.toml, an image set
 ```
 
+The whole path of one name, with the caches and the fallbacks the paragraphs below describe:
+
+```mermaid
+flowchart TB
+    n(["a name a scene asks for"]) --> q1{"in the asset catalog?"}
+    q1 -- "yes" --> cat["the catalog's entry<br/>loaded from the content store"]
+    q1 -- "no" --> q2{"a spec with that meta.name?"}
+    q2 -- "no" --> fl["the file loader<br/>as for any other name"]
+    q2 -- "yes" --> q3{"made before?<br/>memory, then the disk cache"}
+    q3 -- "yes" --> up["uploaded to the GPU<br/>under the spec's name"]
+    q3 -- "no" --> g["the generator runs"]
+    g -- "made" --> up
+    g -- "can't be made" --> q4{"a file of that name?"}
+    q4 -- "yes" --> fl
+    q4 -- "no" --> ph(["a magenta placeholder"])
+    class cat,fl kernel
+    class q3,g pkg
+    class up gpu
+```
+
+<p class="diagram-key"><span class="kernel">the kernel's loaders</span><span class="pkg">the procgen package</span><span class="gpu">on the GPU</span></p>
+
+The procgen package does its part before the kernel's model loader runs ([From Files to a Frame](../architecture/files-to-frame.md#3-a-host-enters-the-scene)), and the loader then leaves alone every name procgen uploaded.
+
 A mesh's sub-meshes (a tree's bark and each leaf shade) upload as parts of the one model, each with its own material, and a material's generated normal map comes along. An image set uploads its first map under the spec's name and the rest as `<name>_normal`, `<name>_roughness` and so on, the companion names the material path looks for.
 
-When procgen can't make an asset (its generator isn't registered, as a game's own generator isn't in the stock `flint-player`; the generator fails; or the output can't be drawn that way: a skinned creature as a model, a mesh as a texture) the player logs a warning saying why and falls through to the file. With no file either, a placeholder stays under the name: a magenta box standing on the entity's origin for a model, a 1x1 magenta texture for a texture.
+When procgen can't make an asset (its generator isn't registered, as a game's own generator isn't in the stock `flint-player`; the generator fails; or the output can't be drawn that way: a mesh as a texture) the player logs a warning saying why and falls through to the file. A skinned mesh named as a model is not such a case: it draws as its rest mesh, holding still. With no file either, a placeholder stays under the name: a magenta box standing on the entity's origin for a model, a 1x1 magenta texture for a texture.
 
 Outputs are cached in memory keyed by spec hash and seed under a 256 MB budget; the resolver lives as long as the player, so a scene loaded again (or another scene naming the same spec) is served from the cache. A `random` seed makes every instance unique; a `fixed` seed makes them identical, which is the difference between a cave full of beetles and one boss.
 
@@ -967,12 +1068,12 @@ Under the memory there is a disk tier, so the next launch doesn't pay for genera
 [procgen] 3 asset(s) in 45 ms: 0 generated, 3 from disk, 0 from memory
 ```
 
-Headless `flint render` does not run the resolver. For snapshots of procgen-backed scenes, generate the assets first with `flint gen -o models/<name>.glb` so they resolve as files.
+Headless `flint render` runs the resolver only for a scene with living props, where it makes the scene's specs as the player does at load. For snapshots of any other procgen-backed scene, generate the assets first with `flint gen -o models/<name>.glb` so they resolve as files.
 
 ## Architecture
 
 - **Algorithms**: noise (Perlin, simplex, Worley, FBM), an L-system engine, space colonization, and a mesh builder with primitives, extrusion, normals, tangents, UVs and simplification.
-- **Generators**: `tree`, `texture` (patterns, node graph, map derivation) and `creature` (body parts, limb chains, skeleton builder), registered through `GeneratorRegistry`.
+- **Generators**: `tree`, `texture` (patterns, node graph, map derivation), `creature` (body parts, limb chains, skeleton builder), `form`, `sweep` and `terrain`, registered through `GeneratorRegistry`.
 - **Spec, seed and RNG**: `ProcGenSpec`, `Seed`, `SeededRng`.
 - **Output**: `MeshData`, `ImageData`, `SkinnedMeshData`, GLB export with LOD chains and skins.
 - **Runtime**: `ProcGenResolver` (discovery, cache, frame-budgeted queue), used by the player, and beside it `flint_living::LivingProps` (the living props' rings, clocks and knobs, on what the queue left of the frame budget).

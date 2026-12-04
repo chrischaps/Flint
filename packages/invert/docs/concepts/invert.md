@@ -43,4 +43,28 @@ smallest. What it shows a style package needs:
   a `default_order` of 6, the index it had as a built-in, so a scene's
   `order = n` means what it did, whichever style packages a game lists.
 
+Put together, this is the style's way into a frame:
+
+```mermaid
+flowchart TB
+    part["the invert package<br/>registers its style once a run"] --> reg["each host's style registry<br/>the kernel's styles, then the packages'"]
+    tbl["the scene's styles table"] --> on["invert is switched on, by name"]
+    cli["--style on the command line,<br/>or F4's Styles rows"] --> on
+    scr["set_post_style from a script"] --> on
+    reg --> pass
+    on --> pass
+    comp["the composite<br/>the finished picture"] --> pass["the invert pass<br/>one full-screen draw among the display styles"]
+    pass --> out["FXAA if it is on, then the frame"]
+    class part,pass pkg
+    class reg,on,comp,out kernel
+    class tbl file
+    class cli,scr you
+```
+
+<p class="diagram-key"><span class="pkg">the invert package</span><span class="kernel">the kernel</span><span class="file">the scene file</span><span class="you">you</span></p>
+
+The package hands over a value and never runs a stage of its own: the
+kernel's style frame calls the pass, in its place among the styles that draw
+after the composite.
+
 A game that leaves it out loses nothing else: no other style reads it.

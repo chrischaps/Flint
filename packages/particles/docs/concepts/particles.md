@@ -6,6 +6,20 @@ Flint's particle system (`flint-particles`, `packages/particles/`) provides GPU-
 
 ![Campfire effect: flames, embers, puffs and smoke from one asset](../images/particles-campfire-scene.png)
 
+## On this page
+
+| Section | What it covers |
+|---|---|
+| [Two Ways to Author](#two-ways-to-author) | An inline emitter on an entity, or a reusable effect file |
+| [How It Works](#how-it-works) | The path from a component to a draw, and which clock steps it |
+| [Ranges and Curves](#ranges-and-curves), [Emission Shapes](#emission-shapes), [Motion and Forces](#motion-and-forces), [Bursts](#bursts) | What an emitter can say |
+| [Prewarm](#prewarm) | An effect, or a whole scene, that opens already running |
+| [Sub-emitters](#sub-emitters), [Variations: `extends`](#variations-extends) | Emitters that feed or start from each other |
+| [Rendering](#rendering), [Budget and Performance](#budget-and-performance) | Blend modes, sorting, textures and the caps |
+| [Component Schema](#component-schema) | Every field of `particle_effect` and `particle_emitter` |
+| [Scripting Integration](#scripting-integration) | The `particle` module's functions |
+| [Headless Verification](#headless-verification), [Recipes](#recipes) | Checking an effect with `flint render`, and starting points |
+
 ## Two Ways to Author
 
 | | Inline `particle_emitter` | Effect asset + `particle_effect` |
@@ -110,17 +124,42 @@ An inline `particle_emitter` is held to the same reader by `flint validate` and 
 
 ## How It Works
 
-```
-authoring                  simulation (CPU)                     rendering (GPU)
-particle_emitter  ─┐                                          ParticlePipeline
-particle_effect   ─┼─► EffectInstance ─► EmitterState pool ─► one shared 64-byte
-*.particles.toml  ─┘   (transform,      spawn / forces /      instance buffer,
-                        seed, budget)    curves / kill         sorted draw calls
+An emitter on an entity, an effect an entity names and an effect a script plays all become the same thing: an effect instance, simulated on the CPU and drawn by the package's own render feature.
+
+```mermaid
+flowchart TB
+    em["particle_emitter<br/>on a scene entity"] --> inst
+    fx["particles/NAME.particles.toml"] -- "named by" --> ref["particle_effect<br/>on a scene entity"]
+    fx -- "named by" --> play["play_effect<br/>from a script"]
+    ref --> inst
+    play --> inst
+    inst["an effect instance<br/>one pool of particles per emitter<br/>one seeded random stream per emitter"]
+    inst --> step["step<br/>spawn, gravity and damping, forces,<br/>curves, deaths, sub-emitter spawns"]
+    step --> pack["pack<br/>each emitter's particles in its sort order<br/>64 bytes a particle"]
+    pack --> up["upload<br/>one storage buffer, one write a frame"]
+    up --> draw["draw in the Scene pass<br/>one instanced draw per emitter<br/>after the blended meshes"]
+    class em,fx,ref,play file
+    class inst,step,pack pkg
+    class up,draw gpu
 ```
 
-Each effect instance owns one pool per emitter. Particles are integrated on the CPU (gravity, exponential damping, forces, curves) and packed into a single shared storage buffer; the renderer issues one instanced draw per emitter, order-dependent blends far-to-near, additive last. Nothing is an ECS entity, so an emitter can own thousands of particles cheaply.
+<p class="diagram-key"><span class="file">what a scene or script names</span><span class="pkg">the particles package, on the CPU</span><span class="gpu">GPU work</span></p>
 
-The simulation is **deterministic**: every emitter has its own RNG seeded from the effect seed, the owning entity's name and the emitter index, instances step in a fixed order, and `flint render --particle-time` advances in fixed 1/60 s steps. Two renders at the same time are byte-identical, which is what makes particle work reviewable by agents.
+- **An instance** belongs to an entity, or to the handle `play_effect` returned. It owns one pool per emitter. Nothing is an ECS entity, so an emitter can own thousands of particles cheaply.
+- **The step** integrates particles on the CPU (gravity, exponential damping, forces, curves) and removes the dead. It also picks up a component a script changed ([Live Fields](#live-fields)).
+- **The pack** sorts each emitter's particles by its `sort` and writes them into one shared buffer. In the player it happens once the frame's camera is final.
+- **The draw** is one instanced draw per emitter with particles alive: order-dependent blends far-to-near by emitter distance, additive last.
+
+The simulation is **deterministic**: every emitter has its own RNG seeded from the effect seed, the owning entity's name and the emitter index, and instances step in a fixed order. The same steps always give the same particles. What differs between hosts is the size of a step:
+
+| Host | How it steps |
+|---|---|
+| `flint play`, `flint-player` | Once a frame, by the frame's delta time, at the `Animation` stage ([A Frame, Start to Finish](../architecture/frame.md#the-stages-of-tick)). A game state whose `particles` policy is `pause` skips it. `--frame-step` makes every frame's delta the same |
+| `flint render --particle-time`, `--time` | Fixed 1/60 s steps up to the time asked for |
+| A [prewarm](#prewarm) | Fixed 1/60 s steps |
+| The [effect editor](../guides/particle-editor.md) | Fixed 1/120 s steps, replayed from 0 on every scrub |
+
+So two renders at the same time are byte-identical, which is what makes particle work reviewable by agents.
 
 ## Ranges and Curves
 
@@ -207,6 +246,24 @@ prewarm = 14              # the director has flown the flock for 14 s by frame 1
 `flint play --prewarm 14` does the same for one run (`?prewarm=14` on the web page), over the scene's key, and `--prewarm 0` turns a scene's off. The frames run at the run's step (`--frame-step`, else 1/60 s) through the player's own frame, so a take whose scene prewarms 14 s draws on its first frame exactly what the same take draws 14 s in, frame for frame after it: Murmuration's prewarmed take is byte-identical to frames 421 to 451 of a cold one at 30 fps. Nothing is drawn and nothing is heard while it runs (sounds a script plays are dropped, sources start with the first frame), and no scene transition moves on until it ends. Scripts see the time: `total_time()` reads 14 on the first frame. The run's own clocks don't: `--exit-after`, `--screenshot-at`, `--screenshot-every`, an input script's times and `flint capture`'s takes count from the first frame drawn, so a shot list needs no change to start mid-scene. The cost is load time, the whole game's frames rather than one effect's: Murmuration's 14 s are 420 frames of 1/30 s, about 1.8 s of a debug build's load. A scene prewarm is at most 120 s, like an effect's. The effects' own prewarm runs first, when each is placed, and the scene's seconds go on from there. `flint render` doesn't warm a scene: its clock starts at the scene's start, and it says so, so `flint render --script-time 14` draws the moment a 14 s prewarm opens on.
 
 ## Sub-emitters
+
+A particle can feed another emitter of its own effect at three moments: when it is born, while it lives, and when it dies. Each is a request to spawn into the emitter it names, made at the particle's position.
+
+```mermaid
+flowchart TB
+    p["a particle of one emitter"]
+    p -- "on_birth<br/>count, as it spawns" --> req
+    p -- "on_life<br/>rate a second, per_meter a metre" --> req
+    p -- "on_death<br/>count, where it dies" --> req
+    req["spawn requests<br/>gathered through the step"]
+    req --> cap{"room in the effect's budget<br/>and the global cap?"}
+    cap -- "yes" --> spawn["spawned in the target emitter<br/>at the end of the same step"]
+    cap -- "no" --> drop["not spawned"]
+    spawn -- "its own on_birth requests" --> wait["held for the next step"]
+    class p,req,cap,spawn,drop,wait pkg
+```
+
+A request made during a step is carried out at the end of that step. A particle spawned that way may ask for more (its own `on_birth`), and those wait for the next step: one hop a step, so a chain of sub-emitters can't run away inside one frame.
 
 `on_death = { emitter = "puff", count = 1, inherit_velocity = 0.2 }` spawns into a sibling emitter where each particle dies; `on_birth` does the same at spawn. Targets are resolved by name inside the effect, self-targeting is rejected, and chains are bounded to one hop per frame with the global budget applied, so an effect cannot run away.
 
@@ -418,7 +475,7 @@ fn on_update() {
 - **`sim.rs`** — spawning, forces, curves, bursts, sub-emitter requests; operates on one emitter and a read-only frame, which is the seam a future GPU compute path would replace
 - **`sync.rs`** — `EffectInstance` per entity (or detached handle), world sync with fingerprints, deterministic packing and per-emitter sorting
 - **`ParticleSystem`** — the `RuntimeSystem`; `step`, `simulate_to`, `pack`
-- **`flint-render` `scene_renderer/particles.rs`** — the single upload bridge used by the player, viewer, editor and `flint render`; four blend pipelines over one shared instance buffer
+- **`render/`** (`ParticlesFeature`) — the package's own render feature, which every host's renderer is given: the single upload used by the player, viewer, editor and `flint render`; four blend pipelines over one shared instance buffer. `flint-render` has no particle code
 
 Deferred by [ADR 0068](https://github.com/chrischaps/Flint/blob/main/docs/adr/0068-particle-effect-assets-and-deterministic-sim.md): GPU compute simulation, ribbons/trails (the `trail` key is reserved), mesh particles, soft particles and distance fade, collision.
 

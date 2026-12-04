@@ -165,20 +165,12 @@ EXCEPTIONS = {
     ("flint-player", "string", "music", "crates/flint-player/src/logging.rs"): "a log "
     "target the engine's warnings are counted under (`flint_target`), as `load` and "
     "`perf` are: the music package logs as `music`, and so did the player before it",
-    ("flint-core", "string", "terrain", "crates/flint-core/src/components.rs"): "the "
-    "`terrain` component's name (`components::TERRAIN`), the one spelling the kernel's "
-    "readers of a terrain use: frame replay's fresh-only note, the scene check's "
-    "lone-collider rule, the CLI's asset fields. The component is the terrain package's "
-    "(#1623), and so is its GPU half since #1740 (ADR 0141); #1680 takes the rest",
     ("flint-core", "string", "sprite", "crates/flint-core/src/components.rs"): "the "
     "`sprite` component's name (`components::SPRITE`), the one spelling the kernel's "
     "readers of a sprite's `texture` use (the renderer's texture loads, the player's late "
     "and missing textures, `flint check`'s asset fields) and the packages that read its "
     "size or rect (physics, flipbook). The component and its drawing are the sprite "
     "package's (#1665); #1852 takes the kernel's reads out",
-    ("flint-cli", "string", "terrain", "crates/flint-cli/src/check/references.rs"): "a "
-    "folder the reference check looks a bare file name up in (`ASSET_DIRS`), where "
-    "projects keep their heightmaps: a folder name, not the package",
     # The frame's fixed-step part is named `physics` wherever the kernel
     # times or labels it, whichever package steps in it (#1617): the word,
     # not the package

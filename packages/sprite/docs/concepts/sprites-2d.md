@@ -8,13 +8,27 @@ Flint's 2D sprite system provides GPU-instanced flat-quad rendering for side-scr
 
 2D sprites render as axis-aligned quads on the XY plane using a dedicated `Sprite2dPipeline` in the sprite package's render feature (`flint-sprite`'s `SpriteFeature`, which draws at the scene pass's `Sprites` band, after the billboards and before the blended meshes). The pipeline follows the same storage-buffer instancing pattern as the particle system --- one draw call per texture batch, quads generated from `vertex_index` in the shader, no vertex buffers needed.
 
+One `sprite` component draws in either of two ways, and its `mode` picks which. The sprite package reads each sprite as the renderer walks the world. A billboard goes back to the renderer, which draws it as its own camera-facing quad. A `sprite2d` is collected with the frame's other 2D instances, sorted by layer and then by texture, and drawn in batches.
+
+```mermaid
+flowchart TB
+    s["a sprite component<br/>read as the renderer walks the world"] --> m{"mode"}
+    m -- "billboard<br/>the component's default" --> bb["handed back to the renderer<br/>a camera-facing quad in the 3D scene"]
+    m -- "sprite2d" --> col["collected as a 2D instance<br/>position, size, UV rectangle,<br/>tint, flip, turn"]
+    txt["ui_text<br/>one instance a glyph"] --> col
+    col --> srt["sorted by layer, then texture<br/>each run of one texture is a batch"]
+    srt --> draw["one instanced draw per batch<br/>lower layers first"]
+    bb --> scene["the Scene pass<br/>billboards, then the 2D batches,<br/>then the blended meshes"]
+    draw --> scene
+    class s,txt file
+    class m,col,srt pkg
+    class bb kernel
+    class draw,scene gpu
 ```
-Scene TOML              CPU collection              GPU rendering
-sprite component  ──►  Collect instances   ──►  Sprite2dPipeline
-  mode = "sprite2d"    batch by texture           instanced draw
-  texture, layer       sort by layer              storage buffer
-  tint, flip           pack Sprite2dInstanceGpu    orthographic proj
-```
+
+<p class="diagram-key"><span class="file">scene data</span><span class="pkg">the sprite package</span><span class="kernel">the renderer's own draw</span><span class="gpu">GPU work</span></p>
+
+Both kinds are drawn in the frame's one Scene pass ([A Frame, Start to Finish](../architecture/frame.md#the-stages-of-render)). A 2D scene sees its sprites flat because its camera is orthographic, not because they are drawn in a pass of their own.
 
 Key differences from 3D billboard sprites:
 
@@ -36,7 +50,7 @@ name = "My 2D Game"
 
 [camera]
 projection = "orthographic"
-ortho_height = 10.0            # visible height in world units
+ortho_height = 10.0            # half the visible height, in world units
 position = [0.0, 0.0, 50.0]   # Z offset doesn't affect ortho rendering
 target = [0.0, 0.0, 0.0]
 
@@ -223,13 +237,29 @@ The `animated_sprite` archetype bundles `transform`, `sprite` (mode = `sprite2d`
 
 A sprite's animator is the one every clip uses (see [Animation](animation.md)): `clip`, `playing`, `speed` (`-10..10`, negative plays backwards), `loop`, `autoplay` and `sequence` all work on it. A `blend_target` (or a sequence's `blend` step) is a cut on a sprite: frames don't crossfade.
 
-### `sprite_animator` is `animator` now
-
-Before #1620 a sprite played through its own `sprite_animator` component, with rules of its own. Its three fields are retired for one release: a scene that still writes them keeps animating (the animator reads an entity's `sprite_animator` when it has no `animator`), and `flint check` and the load say, for each field, ``sprite_animator` has no field `clip` any more``, with what to write instead. Rename the table: `[entities.player.sprite_animator]` becomes `[entities.player.animator]`, with the same keys.
-
 ### How Playback Works
 
-The flipbook is a clip kind on the animation package's clock, at the end of the frame's animation (after property clips, sequences and skeletal clips):
+The flipbook is a clip kind on the animation package's clock, at the end of the frame's animation (after property clips, sequences and skeletal clips). It reads the clip files and the entity's `animator`, and what it writes is two fields of the `sprite` component, which the sprite package then draws as it would any sprite.
+
+```mermaid
+flowchart TB
+    clips["animations/NAME.sprite.toml<br/>clips, each a list of frames"] --> kind
+    anim["the entity's animator<br/>clip, playing, speed, loop"] --> kind
+    kind["the flipbook clip kind<br/>stepped by the animation package<br/>at the Animate stage"]
+    kind -- "when the frame shown changes" --> rect["sprite.source_rect"]
+    kind -- "when a clip that names a sheet starts" --> tex["sprite.texture"]
+    kind -- "a frame with an event is shown" --> ev["on_animation_event<br/>in the entity's script"]
+    kind -- "a one-shot ends" --> done["on_animation_end<br/>in the entity's script"]
+    rect --> draw["the sprite is drawn<br/>from that rectangle of the sheet"]
+    tex --> draw
+    class clips,anim,rect,tex,ev,done file
+    class kind pkg
+    class draw gpu
+```
+
+<p class="diagram-key"><span class="file">the game's files, fields and scripts</span><span class="pkg">the flipbook kind, on animation's clock</span><span class="gpu">the sprite's draw</span></p>
+
+Each frame the kind does three things:
 
 1. **Follow the animator** --- a new clip cuts to its start, `playing` is live (a pause holds the frame and resumes there), a finished one-shot replays from its start
 2. **Step the frames** --- each frame's `duration_ms` at `speed`, landing on the same frames as before the package

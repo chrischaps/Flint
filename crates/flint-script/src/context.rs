@@ -437,6 +437,20 @@ pub struct FrameRequests {
     pub quality: bool,
 }
 
+/// What scripts said of who the game is played as (`set_player`,
+/// `set_mouse_look`; #1667), for the host's `PlayerView`. Not one of
+/// [`FrameRequests`], which wait for the frame's drain: the cursor and the
+/// controls line at a scene's entry read the view before its first frame,
+/// so a host takes this as soon as a batch of calls is done
+/// ([`crate::ScriptSystem::take_player_request`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerRequest {
+    /// The player asked for: `Some(None)` is `set_player(())`, no player.
+    pub player: Option<Option<EntityId>>,
+    /// Whether the player looks with the mouse.
+    pub mouse_look: Option<bool>,
+}
+
 /// Host-installed text measurement: `(text, size, font family, letter spacing)`
 /// → `(width, height)` in logical points.
 pub type TextMeasurer = Arc<dyn Fn(&str, f32, Option<&str>, f32) -> (f32, f32) + Send + Sync>;
@@ -628,8 +642,12 @@ pub struct ScriptCallContext {
     pub resources: *const Resources,
     /// Who the game is played as (`flint_runtime::PlayerView::player`,
     /// ADR 0138): what `on_interact` and `find_nearest_interactable`
-    /// measure from. The host sets it each frame (#1614).
+    /// measure from. The host sets it each frame (#1614), and a script's
+    /// `set_player` as it is called, so the rest of the batch reads it
+    /// (#1667).
     pub player: Option<EntityId>,
+    /// What scripts said of the player since the host last took it
+    pub player_request: PlayerRequest,
     /// Camera position and direction for weapon aiming
     pub camera_position: [f32; 3],
     pub camera_direction: [f32; 3],
@@ -833,6 +851,7 @@ impl ScriptCallContext {
             total_time: 0.0,
             screen_width: 1280.0,
             screen_height: 720.0,
+            player_request: PlayerRequest::default(),
             requests: FrameRequests::default(),
             lod_scale: 1.0,
             draw_distance_scale: 1.0,

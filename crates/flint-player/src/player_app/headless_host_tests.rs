@@ -662,3 +662,31 @@ fn the_name_table_is_what_each_default_reports() {
     }
     assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
+
+/// A capture's script says who the player is, as in the player (#1667):
+/// the view holds it from `on_init`, before the first step.
+#[test]
+fn a_captures_script_says_who_the_player_is() {
+    let (dir, scene) = scene_folder(
+        "set_player",
+        &[(
+            "rider.rhai",
+            "fn on_init() { set_player(self_entity()); set_mouse_look(true); }",
+        )],
+    );
+    let mut world = FlintWorld::new();
+    let rider = world.spawn("rider").unwrap();
+    world
+        .set_field(rider, "script", "source", "rider.rhai".into())
+        .unwrap();
+    std::fs::write(
+        &scene,
+        "[scene]\nname = \"stage\"\n\n[entities.rider.script]\nsource = \"rider.rhai\"\n",
+    )
+    .unwrap();
+    let game = load(&scene, world);
+    let view = game.core.player_view();
+    assert_eq!(view.player, Some(rider));
+    assert!(view.mouse_look);
+    let _ = std::fs::remove_dir_all(&dir);
+}

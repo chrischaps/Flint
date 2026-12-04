@@ -240,33 +240,6 @@ fn the_kind_knows_its_clips() {
     assert!(kind.state(id).is_none());
 }
 
-/// An old scene's `sprite_animator`, which the animator reads for one
-/// release, still plays, and is the component told when a one-shot ends.
-#[test]
-fn a_retired_sprite_animator_still_plays() {
-    let mut world = FlintWorld::new();
-    let id = world.spawn("hero").unwrap();
-    let sprite: toml::Value = toml::from_str("mode = \"sprite2d\"").unwrap();
-    world.set_component(id, comp::SPRITE, sprite).unwrap();
-    let old: toml::Value = toml::from_str("clip = \"jump\"\nplaying = true\nspeed = 2.0").unwrap();
-    world.set_component(id, comp::SPRITE_ANIMATOR, old).unwrap();
-    let mut system = system_with(vec![clip("jump", LoopMode::Once, &[100; 3])]);
-    system.initialize(&mut world).unwrap();
-    system.update(&mut world, 0.1).unwrap();
-    assert_eq!(shown(&world, id), Some(2), "at speed 2");
-    system.update(&mut world, 0.1).unwrap();
-    assert_eq!(system.drain_clip_ends().len(), 1);
-    assert!(world
-        .get_components(id)
-        .unwrap()
-        .get(comp::ANIMATOR)
-        .is_none());
-    assert_eq!(
-        world.view(id, comp::SPRITE_ANIMATOR).bool("playing", true),
-        false
-    );
-}
-
 /// A clip on `sheet`, or on the sprite's own sheet with `None`.
 fn clip_on(name: &str, sheet: Option<&str>) -> SpriteAnimClip {
     SpriteAnimClip {

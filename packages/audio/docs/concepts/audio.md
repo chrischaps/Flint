@@ -4,6 +4,46 @@
 
 Flint's audio system provides spatial 3D sound via the `flint-audio` crate, built on [Kira](https://github.com/tesselode/kira) 0.11. Sounds can be positioned in 3D space with distance attenuation, played as ambient loops, or triggered by game events like collisions.
 
+| On this page | |
+|---|---|
+| [How a sound reaches the speakers](#how-a-sound-reaches-the-speakers) | The path every sound takes |
+| [Spatial Audio](#spatial-audio), [Ambient Loops](#ambient-loops), [Preloading](#preloading) | Sounds in a scene, and when their files load |
+| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [the player's own volume](#the-players-own-volume) |
+| [Audio Schemas](#audio-schemas) | `audio_source` and `audio_trigger`, field by field |
+| [Architecture](#architecture) | The types, and when in the frame each part runs |
+| [Scripting Integration](#scripting-integration) | Playing, stopping and fading from a script; [sound names](#sound-names) |
+| [Keeping time with the music](#keeping-time-with-the-music) | The audio clock |
+
+## How a sound reaches the speakers
+
+A sound starts in one of four ways, and all four end in the same mixer. The engine finds and decodes the file and, for a placed sound, works out its volume and pan from where the listener is. The sound then plays on a bus, `sfx` unless it names another. Every bus feeds the main track, where the master low-pass sits, and the main track feeds the device.
+
+```mermaid
+flowchart TB
+    subgraph mixer["the mixer: kira on the desktop, an AudioWorklet in the browser"]
+        direction TB
+        bus["the sound's bus<br/>sfx unless it names another"] --> main["the main track<br/>the master low-pass"]
+        stems["a music session's stems<br/>on the suite's own buses"] --> main
+    end
+    src["audio_source<br/>a sound on an entity"] --> eng
+    trg["audio_trigger<br/>a sound on a collision, an interaction<br/>or a trigger volume"] --> eng
+    scr["a script<br/>play_sound, play_sound_at"] --> eng
+    ext["a player extension<br/>from Rust"] --> eng
+    eng["the audio engine<br/>finds and decodes the file,<br/>places the sound for the listener"] --> bus
+    main --> out(["the sound device"])
+    class src,trg file
+    class scr,ext you
+    class eng,bus,main,stems pkg
+```
+
+<p class="diagram-key"><span class="file">a component in the scene</span><span class="you">your code</span><span class="pkg">the audio and music packages</span></p>
+
+The mixer is one of three, and the engine above it is the same for each:
+
+- **On the desktop** it is kira, on this thread's sound device.
+- **In the browser** it is kira again, in a second small wasm that runs in an `AudioWorklet` on the browser's audio thread. The page sends it each sound once, as samples, and one batch of commands a frame. If the worklet can't start, the page mixes on its main thread.
+- **With no device** (a headless machine, a capture, a build without the `sound` option) it is silent: sounds still load, so a missing file still warns, and nothing is heard.
+
 ## Spatial Audio
 
 Spatial sounds are attached to entities via the `audio_source` component. The sound's volume attenuates with distance from the listener (the player camera):
@@ -61,13 +101,22 @@ parent = "sfx"
 lowpass = 3000               # starts muffled: its own low-pass, Hz
 ```
 
+That table makes this tree. Each bus feeds its parent, and `sfx`, `music` and `voice` feed the main track:
+
+```mermaid
+flowchart TB
+    ui["ui<br/>starts at volume 0.7"] --> sfx
+    radio["radio<br/>low-pass 3000 Hz"] --> sfx
+    sfx["sfx<br/>the default: one-shots and sources<br/>that name no bus"] --> main
+    music["music<br/>starts at volume 0.8"] --> main
+    voice["voice<br/>starts at volume 0.9"] --> main
+    main["the main track"]
+    voice -. "while anything plays here,<br/>music dips 9 dB" .-> music
+    class main,sfx,music pkg
+    class voice,ui,radio file
 ```
-main  ──┬── sfx       (the default: one-shots and sources that name no bus)
-        │    ├── ui
-        │    └── radio   (low-pass 3000 Hz)
-        ├── music        (ducks 9 dB while voice plays)
-        └── voice
-```
+
+<p class="diagram-key"><span class="pkg">every game has it</span><span class="file">declared in this flint.toml</span></p>
 
 A bus's `parent` is another bus, or `master` (the default) for the main track; `volume` is where it starts, linear, 1 by default; `lowpass` is its own low-pass cutoff in Hz, from 10 to 20000 (open, the default). A bus's volume and low-pass act on everything under it, its children's buses included. A mistake in the table (a parent that isn't a bus, a loop, an unknown key, a negative volume, a cutoff out of range, a duck under no bus) is an error naming `flint.toml` and the key, and the game keeps the buses it had. The game's buses are numbered after the built-in two, by name with each parent first, and are made in the mixer whether it runs on this thread or in the browser's worklet.
 
@@ -152,15 +201,15 @@ When the page holds the game (it is hidden, or paused by the browser), every bus
 
 ## Music Sessions
 
-A scene that carries a `music_session` component turns the audio engine into the host for a rhythm-driven chart: `flint-rhythm` opens a `ChartSession` on the **same** Kira manager the ordinary buses use ([ADR 0017](https://github.com/chrischaps/Flint/blob/main/docs/adr/0017-one-shared-audio-manager.md), shared audio manager), so the world's sounds and the suite's stems mix together and one master low-pass muffles both. For the length of the session the gamepad is handed to a 1 kHz capture thread that stamps every stick and button event with the audio clock ([ADR 0018](https://github.com/chrischaps/Flint/blob/main/docs/adr/0018-gamepad-handoff-and-inputstate-downsample.md), gamepad handoff).
+A scene that carries a `music_session` component turns the audio engine into the host for a suite's stems, and with a chart for a rhythm game: the session opens on the **same** Kira manager the ordinary buses use ([ADR 0017](https://github.com/chrischaps/Flint/blob/main/docs/adr/0017-one-shared-audio-manager.md), shared audio manager), so the world's sounds and the suite's stems mix together and one master low-pass muffles both. For the length of a charted session the gamepad is handed to a 1 kHz capture thread that stamps every stick and button event with the audio clock ([ADR 0018](https://github.com/chrischaps/Flint/blob/main/docs/adr/0018-gamepad-handoff-and-inputstate-downsample.md), gamepad handoff).
 
-> **While a session is active, only the lean stick and the pulse button reach `InputState`.** Every other gamepad control is consumed by the capture thread; keyboard input still flows through winit as normal. Scripts that need the pad for anything else during a chart should read the [conducted parameters](scripting.md#conducted-parameters-api) instead.
+> **While a charted session is active, only the lean stick and the pulse button reach `InputState`.** Every other gamepad control is consumed by the capture thread; keyboard input still flows through winit as normal. Scripts that need the pad for anything else during a chart should read the [conducted parameters](scripting.md#conducted-parameters-api) instead.
 
-The component, its configuration files, the ladder and reintegration mechanics, and the seven `flint` subcommands that go with it are on the [Music Sessions](music-sessions.md) page.
+The component, its configuration files, the ladder and reintegration mechanics, and the six `flint music` subcommands that go with it are on the [Music Sessions](music-sessions.md) page.
 
 ## Audio Schemas
 
-Three component schemas define audio behavior:
+Two component schemas define audio behavior:
 
 **audio_source** (`audio_source.toml`) --- a sound attached to an entity:
 
@@ -217,6 +266,16 @@ The audio system has three main components:
 - **AudioTrigger** --- maps game events (collisions, interactions) to `AudioCommand`s that play sounds at specific positions.
 
 The system implements the `RuntimeSystem` trait: the player calls its `update()` once a frame, not at the fixed physics rate, since audio doesn't need fixed-timestep processing. A game state with `audio: "pause"` skips it.
+
+That update is one of several things the package does in a frame, each at a [stage](../architecture/frame.md#the-stages-of-tick) of the player's loop:
+
+| Stage | What the audio package does there |
+|---|---|
+| `PreScripts` | Reads where each `audio_source` is in its sound and which script sounds still play, so `audio_position` and `is_sound_playing` answer for this frame. Runs paused or not |
+| (the script command drains) | A script's `play_sound`, `stop_sound` and volume calls reach the engine |
+| `Physics`, `PostPhysics` | Moves the listener to the camera: a first-person eye at the first, a script-driven camera at the second |
+| `Sound` | Queues and decodes late sounds, plays the frame's triggers from its events, starts new sources and syncs their volume, pitch and position, updates the ducks. A state that pauses `audio` skips all of it but the decoding |
+| `Sync` | Applies a script's master low-pass, once a frame |
 
 ## Graceful Degradation
 

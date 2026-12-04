@@ -418,6 +418,9 @@ impl PlayerApp {
                 self.core.script.call_scene_enters(&mut self.core.world);
             }
         }
+        // A script's own controller said who its player is (#1667): the
+        // cursor and the controls line, at the end of the entry, read it
+        self.core.settle_player();
         Ok(())
     }
 }

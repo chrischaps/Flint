@@ -2,27 +2,43 @@
 
 > **Package:** `ai`, a feature package: a game has it only when its `[packages]` lists `ai = "*"`, which brings `procgen` with it ([Packages](packages.md)).
 
-Flint includes an integrated AI asset generation pipeline through the `flint-asset-gen` crate. The system connects to external AI services to produce textures, 3D models, and audio from text descriptions, while maintaining visual consistency through style guides and validating results against constraints.
+Flint includes an integrated AI asset generation pipeline through the `flint-asset-gen` crate. The system connects to external AI services to produce textures, 3D models, and audio from text descriptions, while maintaining visual consistency through style guides and validating results against constraints. Use it when a scene needs a texture, model or sound that nobody has made yet and a described one will do. The paid services cost money on every call, so each call is metered and can be capped.
 
 ## Overview
 
-The pipeline follows a request-enrich-generate-validate-catalog flow:
+The pipeline follows a request-enrich-generate-validate-catalog flow. This is what `flint asset generate` does for one asset:
 
+```mermaid
+flowchart TB
+    d["a description and a type<br/>texture, model or audio"] --> p
+    sg["a style guide, if one is named<br/>NAME.styleguide.toml"] --> p["the provider builds the prompt<br/>the style's prefix, palette, materials and suffix"]
+    p --> m{"the cost meter:<br/>does the call fit under --max-cost?"}
+    m -- "no" --> ref(["refused<br/>nothing is sent"])
+    m -- "yes, or no ceiling" --> paid["the paid call<br/>Flux, Meshy or ElevenLabs"]
+    paid -- "accepted" --> led["one line in the ledger<br/>.flint/ai_costs.jsonl"]
+    paid -- "Meshy, and Flux's queue" --> job["a job in .flint/jobs<br/>polled until the service is done"]
+    paid -- "an answer at once" --> dl
+    job --> dl["the file is downloaded<br/>to .flint/generated"]
+    dl --> v["a model is checked against the style guide<br/>each check is printed"]
+    v --> reg["registered under its name<br/>bytes in .flint/assets, a sidecar in assets/"]
+    reg --> use(["a scene names it<br/>and the catalog finds it"])
+    class d you
+    class sg,led,job,dl,reg file
+    class p,m,v pkg
 ```
-Description + Style Guide
-        │
-        ▼
-  Prompt Enrichment (palette, materials, constraints)
-        │
-        ▼
-  GenerationProvider (Flux / Meshy / ElevenLabs / Mock)
-        │
-        ▼
-  Post-generation Validation (geometry, materials)
-        │
-        ▼
-  Content-Addressed Storage + Asset Catalog
-```
+
+<p class="diagram-key"><span class="you">what you give</span><span class="pkg">the ai package</span><span class="file">files in the project</span></p>
+
+In words:
+
+1. The description, the type and the style guide (`--style`, else the config's `[generation] style`) go to the provider, which builds the prompt.
+2. The cost meter prices the call. With `--max-cost` set, a call that would pass it is refused before anything is sent.
+3. The provider sends the call. Once the service accepts it, the call is a line in the project's ledger.
+4. Meshy's models and Flux's queued textures become a [job](#jobs), which is polled until the service finishes. ElevenLabs answers at once and makes no job.
+5. The file is downloaded to `<project>/.flint/generated` (or `--output`). A model is then checked against the style guide and each check printed. The checks don't stop the asset being registered.
+6. The asset is registered under its name: its bytes go into the content store (`.flint/assets`) and a sidecar (`assets/<kind>/<name>.asset.toml`) records the prompt and the provider. From then on a scene finds it by name ([below](#runtime-catalog-integration)).
+
+The Mock provider writes its files locally: it sends no call, costs nothing and makes no job.
 
 ## Providers
 
@@ -216,7 +232,7 @@ api_key = "your-elevenlabs-key"
 enabled = true
 
 [generation]
-default_style = "medieval_tavern"
+style = "medieval_tavern"
 ```
 
 **Project config** (`.flint/config.toml`): overrides global settings for this project.

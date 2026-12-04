@@ -9,7 +9,7 @@
 //! style on an entity, asks for a built-in family's style and hears which
 //! package has it, and draws the style field.
 
-use flint_core::package::InUse;
+use flint_core::package::{InUse, Packages};
 use flint_ecs::FlintWorld;
 use flint_player::{SceneStyles, StyleApplied, StyleTweens};
 use flint_render::stylize::StyleRegistry;
@@ -22,10 +22,13 @@ use std::sync::Arc;
 /// The base registry of a game whose `[packages]` holds the kernel alone,
 /// with the game's own style after it.
 fn kernel_and_a_game_style() -> StyleRegistry {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages");
+    let mut left_out = Packages::read(folder.as_ref()).packages;
+    left_out.retain(|p| p.name != "engine");
     let kernel_only = InUse {
         manifest: "flint.toml".into(),
         on: BTreeSet::from(["engine".to_string()]),
-        left_out: Vec::new(),
+        left_out,
         off: BTreeSet::new(),
     };
     let mut styles = flint_player::packages::base_styles(Some(&kernel_only));

@@ -2,6 +2,8 @@
 
 > **Package:** `rig-2d`, a feature package: a game has it only when its `[packages]` lists `rig-2d = "*"`. It requires `rig` and `sprite`, so a 2D game that writes `rig = false` links none of it. It provides the `cutout` and `sprite_mesh` components. The `bone` component is the `rig` package's. A rig's clips play through the `animation` package's `animator`. Its parts are the `sprite` package's ([Animation](animation.md), [2D Sprites](sprites-2d.md), [Packages](packages.md)).
 
+This package animates a 2D character with bones, so a walk is a few keyed angles instead of a sheet of drawn frames. Use it for a character built from separate parts, or for one image that has to bend.
+
 A 2D character can be animated in two ways, and one rig can mix both:
 
 - **Cutout.** The character is a tree of bones, and rigid sprite parts hang from them: a thigh, a shin, a head. A clip turns the bones and the parts turn with them. This is how most Spine and DragonBones characters move.
@@ -10,6 +12,31 @@ A 2D character can be animated in two ways, and one rig can mix both:
 ![A ribbon bent the two ways: three cutout parts crack at each joint, one mesh bends through them](../images/rig-2d-bend.png)
 
 Both are the 2D cases of the one animation model. The clips play on the `animation` package's clock, so they follow the rules every clip follows: a crossfade with `blend_to`, layers with weights and masks, `set_anim_speed`, and `on_animation_event` for a clip's events.
+
+## From a clip to the picture
+
+Both ways share one path. A clip moves the bones, and the bones are ordinary entities, so everything after that reads their transforms.
+
+```mermaid
+flowchart TB
+    clips["NAME.cutout.toml<br/>per clip: bone tracks and events"] --> kind
+    anim["the root's animator<br/>clip, layers, crossfade, speed"] --> kind
+    kind["the cutout clip kind<br/>blends the clips joint by joint<br/>at the Animate stage"]
+    kind -- "after each step" --> bones["the bone entities' transforms"]
+    kind -- "the base clip passes an event" --> ev["on_animation_event<br/>in the root's script"]
+    bones --> ik["two-bone IK, if a bone has it<br/>at the Pose stage"]
+    ik --> parts["cutout parts<br/>sprite2d children that turn<br/>and scale with their bone"]
+    ik --> mesh["a sprite_mesh<br/>each vertex follows one bone,<br/>or two across a joint"]
+    parts --> draw["drawn among the 2D sprites,<br/>each at its layer"]
+    mesh --> draw
+    class clips,anim,bones,ev file
+    class kind,ik,parts,mesh pkg
+    class draw gpu
+```
+
+<p class="diagram-key"><span class="file">the game's files, entities and scripts</span><span class="pkg">packages: rig-2d, rig, sprite</span><span class="gpu">GPU work</span></p>
+
+The cutout kind runs after glTF skeletal clips and before node clips and flipbooks, so a flipbook face on a cutout head reads this frame's pose. A mesh reads its bones when the frame is drawn, after every clip and IK solve, so the skin is the pose the scene shows. [A Frame, Start to Finish](../architecture/frame.md#the-stages-of-tick) has the stages.
 
 ## A cutout rig
 
