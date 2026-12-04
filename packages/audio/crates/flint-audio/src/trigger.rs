@@ -92,7 +92,7 @@ impl AudioTrigger {
                 GameEvent::TriggerEntered { entity: _, trigger } => {
                     if let Some(rules) = self.entity_rules.get(trigger) {
                         if let Some(sound) = &rules.on_enter {
-                            let pos = world.get_transform(*trigger).map(|t| t.position);
+                            let pos = sound_position(*trigger, world);
                             commands.push(AudioCommand::Play {
                                 sound: sound.clone(),
                                 position: pos,
@@ -104,7 +104,7 @@ impl AudioTrigger {
                 GameEvent::TriggerExited { entity: _, trigger } => {
                     if let Some(rules) = self.entity_rules.get(trigger) {
                         if let Some(sound) = &rules.on_exit {
-                            let pos = world.get_transform(*trigger).map(|t| t.position);
+                            let pos = sound_position(*trigger, world);
                             commands.push(AudioCommand::Play {
                                 sound: sound.clone(),
                                 position: pos,
@@ -129,7 +129,7 @@ impl AudioTrigger {
     fn check_collision(&self, entity: EntityId, world: &FlintWorld) -> Option<AudioCommand> {
         let rules = self.entity_rules.get(&entity)?;
         let sound = rules.on_collision.as_ref()?;
-        let pos = world.get_transform(entity).map(|t| t.position);
+        let pos = sound_position(entity, world);
 
         Some(AudioCommand::Play {
             sound: sound.clone(),
@@ -137,6 +137,16 @@ impl AudioTrigger {
             volume: 1.0,
         })
     }
+}
+
+/// Where a trigger's sound is played: the entity's place in the world, so a
+/// trigger under a parent sounds from where it is drawn, not from its offset
+/// under the parent, near the scene's origin (#2079). Falls back to the
+/// transform, as `sync.rs` places an `audio_source`.
+fn sound_position(entity: EntityId, world: &FlintWorld) -> Option<Vec3> {
+    world
+        .get_world_position(entity)
+        .or_else(|| world.get_transform(entity).map(|t| t.position))
 }
 
 #[cfg(test)]
@@ -275,5 +285,69 @@ mod tests {
             "error[bad-type] entity 'door' audio_trigger.on_collision: expected a string, got \
              integer 3 (read as if it were not set)"
         );
+    }
+
+    /// #2079: a trigger under a parent moved 20 m plays at the parent's place
+    /// plus its own, for a collision, an enter and an exit alike.
+    #[test]
+    fn a_child_trigger_sounds_from_its_place_in_the_world() {
+        let mut world = FlintWorld::new();
+        let root = world.spawn("exhibit").unwrap();
+        let plate = world.spawn("plate").unwrap();
+        let walker = world.spawn("walker").unwrap();
+        let at = |x: f64, z: f64| -> toml::Value {
+            toml::from_str(&format!("position = [{x:.1}, 0.0, {z:.1}]")).unwrap()
+        };
+        world
+            .set_component(root, "transform", at(20.0, 0.0))
+            .unwrap();
+        world
+            .set_component(plate, "transform", at(1.5, -2.0))
+            .unwrap();
+        world.set_parent(plate, root).unwrap();
+        let rules: toml::Value = toml::from_str(
+            "on_collision = \"knock.ogg\"\non_enter = \"in.ogg\"\non_exit = \"out.ogg\"",
+        )
+        .unwrap();
+        world.set_component(plate, "audio_trigger", rules).unwrap();
+
+        let mut trigger = AudioTrigger::new();
+        trigger.load_rules(&world);
+        let events = vec![
+            GameEvent::CollisionStarted {
+                entity_a: walker,
+                entity_b: plate,
+                contact: None,
+            },
+            GameEvent::TriggerEntered {
+                entity: walker,
+                trigger: plate,
+            },
+            GameEvent::TriggerExited {
+                entity: walker,
+                trigger: plate,
+            },
+        ];
+
+        let commands = trigger.process_events(&events, &world);
+        let heard: Vec<(&str, Vec3)> = commands
+            .iter()
+            .map(|c| match c {
+                AudioCommand::Play {
+                    sound, position, ..
+                } => (sound.as_str(), position.expect("a placed sound")),
+                _ => panic!("expected Play"),
+            })
+            .collect();
+        assert_eq!(
+            heard.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            ["knock.ogg", "in.ogg", "out.ogg"]
+        );
+        for (sound, pos) in heard {
+            assert!(
+                (pos.x - 21.5).abs() < 1e-4 && pos.y.abs() < 1e-4 && (pos.z + 2.0).abs() < 1e-4,
+                "{sound} played at {pos:?}, not the plate's place in the world (21.5, 0, -2)"
+            );
+        }
     }
 }
