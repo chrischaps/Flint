@@ -73,7 +73,7 @@ impl AudioSystem {
 
     /// A system that opens no device and plays nothing, saying nothing of
     /// it: sounds still load (so a missing file still warns), nothing is
-    /// heard. A headless playtest's (#714).
+    /// heard.
     pub fn silent() -> Self {
         Self {
             engine: AudioEngine::silent(),
@@ -81,6 +81,16 @@ impl AudioSystem {
             triggers: AudioTrigger::new(),
             meant_silent: true,
         }
+    }
+
+    /// A system with no device that mixes on the game clock (#2070): every
+    /// sound plays, nothing is heard, and [`advance`](Self::advance) moves
+    /// the mix a frame's game time at a time. A headless playtest's, so a
+    /// script that waits on a sound does what it does in the game.
+    pub fn stepped() -> Self {
+        let mut system = Self::silent();
+        system.engine.start_stepped();
+        system
     }
 
     /// Open the audio device if it isn't open, and pick up what
@@ -133,6 +143,28 @@ impl AudioSystem {
     /// known (the browser). See [`AudioEngine::output_latency`].
     pub fn output_latency(&self) -> Option<f64> {
         self.engine.output_latency()
+    }
+
+    /// A stepped run's frame (#2070): mix `secs` more of game time on a
+    /// mixer on the game clock ([`AudioEngine::start_stepped`]), then count
+    /// what sounds. Nothing to mix on any other mixer; it counts anyway.
+    pub fn advance(&mut self, secs: f64) {
+        self.engine.advance(secs);
+        self.count_sounding();
+    }
+
+    /// Count the sounds sounding now into the tally (#2070): the engine's
+    /// and the sources'.
+    pub fn count_sounding(&mut self) {
+        let now = self.engine.sound_now();
+        let n = self.engine.sounding_count() + self.sync.sounding_count(now);
+        self.engine.note_sounding(n);
+    }
+
+    /// What the sound did since the start (#2070), the sources' bus
+    /// choices included.
+    pub fn tally(&self) -> engine::SoundTally {
+        self.engine.tally()
     }
 
     /// Set the low-pass filter cutoff frequency on the master bus (Hz)
@@ -277,7 +309,9 @@ impl RuntimeSystem for AudioSystem {
         self.engine.cleanup_finished_oneshots();
 
         // Duck each bus whose `under` bus has something sounding (#1218)
-        self.engine.update_ducks(self.sync.sounding_buses());
+        let now = self.engine.sound_now();
+        self.engine.update_ducks(self.sync.sounding_buses(now));
+        self.count_sounding();
 
         Ok(())
     }

@@ -21,6 +21,19 @@ use std::time::Duration;
 /// 16.7 ms vsync (at 4 ms they slipped to 33 ms now and then).
 const DECODE_BUDGET: Duration = Duration::from_millis(2);
 
+/// The game time a frame moves a mix on the game clock by (#2070): the
+/// frame's step before `time_scale`, since a sound plays at its own rate
+/// in slow motion and under a pause; nothing on the clock's first tick.
+fn mix_step(clock: &flint_runtime::GameClock) -> f64 {
+    if clock.time_scale > 0.0 {
+        clock.delta_time / clock.time_scale
+    } else if clock.delta_time == 0.0 && clock.raw_delta_time == 0.0 {
+        0.0
+    } else {
+        clock.frame_step.unwrap_or(clock.raw_delta_time)
+    }
+}
+
 /// The scene's sound: built for every scene.
 pub struct AudioSubsystem {
     /// The scene's `[scene] preload_audio`, for a late bundle's sounds.
@@ -162,13 +175,22 @@ impl Subsystem for AudioSubsystem {
             // command from last frame's batch is in the engine by now
             // (the module's state, #1705, refreshed in place)
             Stage::PreScripts => {
+                let mixed = mix_step(ctx.clock);
                 if let Some(system) = system_of_mut(ctx.resources) {
+                    // A mix on the game clock (a playtest's, #2070) moves
+                    // on by the frame's game time first; a device's runs
+                    // itself
+                    system.advance(mixed);
                     system.sample_positions();
+                    let tally = &system.engine;
                     ctx.script.with_module_state(|clock: &mut SoundClock| {
                         clock.positions.clone_from(system.sync.positions());
                         clock.output_latency = system.output_latency();
                         clock.playing.clear();
-                        clock.playing.extend(system.engine.playing_keys());
+                        clock.playing.extend(tally.playing_keys());
+                        let counts = tally.tally();
+                        clock.sounding = counts.playing;
+                        clock.started = counts.by_sound;
                     });
                 }
             }

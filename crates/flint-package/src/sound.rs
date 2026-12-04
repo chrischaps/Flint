@@ -28,7 +28,7 @@
 
 use crate::Resources;
 use flint_core::project::Project;
-use flint_core::sound::MixCounts;
+use flint_core::sound::{MixCounts, SoundTally};
 use flint_ecs::FlintWorld;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -40,8 +40,14 @@ pub enum Output {
     /// gesture lets it start ([`Sound::start`]).
     Device,
     /// No device, nothing heard and nothing said of it: sounds still load,
-    /// so a missing file still warns (a headless playtest, #714).
+    /// so a missing file still warns, and none plays.
     Silent,
+    /// No device, mixed on the game clock (#2070): every sound plays and
+    /// nothing is heard, the mix moving a frame's game time a frame, so a
+    /// script that waits on a sound (`is_sound_playing`, `audio_position`)
+    /// does what it does in the game, the same every run. A headless
+    /// playtest's.
+    Stepped,
 }
 
 /// The sound's lines in the perf readout.
@@ -97,6 +103,11 @@ pub trait Sound: Any {
     /// Says whether it changed: a bus that isn't one, or the volume it
     /// already had, didn't.
     fn set_user_volume(&mut self, bus: &str, volume: f64) -> bool;
+
+    /// What the sound did since the run began (#2070): what started, by
+    /// sound and bus, the most at once, the names that found nothing and
+    /// the ducks. A playtest's report says it.
+    fn tally(&self) -> SoundTally;
 }
 
 /// The audio package's registration point (`Registry::point::<SoundPoint>()`):

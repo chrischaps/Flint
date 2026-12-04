@@ -138,6 +138,13 @@ pub(crate) trait MixerBackend {
     /// How long after it is mixed a sound is heard, seconds, if known.
     fn output_latency(&self) -> Option<f64>;
 
+    /// Mix `secs` more of game time: a mixer on the game clock (a stepped
+    /// run's, #2070) renders it now; one with a device runs itself.
+    fn advance(&mut self, secs: f64);
+    /// The game seconds a mixer on the game clock has mixed; `None` for one
+    /// on the wall clock (a device, the browser's) and for none.
+    fn game_clock(&self) -> Option<f64>;
+
     /// The mixer content with its own clock and stem buses starts on (a
     /// music suite, #1216), or why there is none here.
     fn host(&mut self) -> std::result::Result<&mut dyn ClockedMixer, Unhosted>;
@@ -216,6 +223,10 @@ impl MixerBackend for Silent {
         Some(epoch.elapsed().as_secs_f64())
     }
     fn output_latency(&self) -> Option<f64> {
+        None
+    }
+    fn advance(&mut self, _: f64) {}
+    fn game_clock(&self) -> Option<f64> {
         None
     }
     fn host(&mut self) -> std::result::Result<&mut dyn ClockedMixer, Unhosted> {

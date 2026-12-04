@@ -43,9 +43,15 @@ mod keyed;
 mod listener_tests;
 mod local;
 mod remote_mix;
+mod stepped;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
 pub use keyed::KeyedPlay;
+pub use stepped::STEPPED_RATE;
+
+/// What a run's sound did (#2070): plain data in the kernel
+/// (`flint_core::sound`), so a host reports it without naming this crate.
+pub use flint_core::sound::SoundTally;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
 /// the active file source (the disk, or the web's bundle) and are decoded
@@ -161,17 +167,21 @@ impl OneShot {
     fn is_sounding(&self, now: Instant) -> bool {
         use kira::sound::PlaybackState::*;
         !self.stolen
-            && match self.handle.local_state() {
-                Some(state) => !matches!(state, Stopping | Stopped),
-                None => self.ends_at.is_none_or(|t| now < t),
-            }
+            && self.ends_at.is_none_or(|t| now < t)
+            && self
+                .handle
+                .local_state()
+                .is_none_or(|state| !matches!(state, Stopping | Stopped))
     }
 
+    /// By kira's word or its known end, whichever comes first
+    /// ([`remote_end`](AudioEngine::remote_end)).
     fn is_finished(&self, now: Instant) -> bool {
-        match self.handle.local_state() {
-            Some(state) => state == kira::sound::PlaybackState::Stopped,
-            None => self.ends_at.is_some_and(|t| now >= t),
-        }
+        self.ends_at.is_some_and(|t| now >= t)
+            || self
+                .handle
+                .local_state()
+                .is_some_and(|state| state == kira::sound::PlaybackState::Stopped)
     }
 }
 
@@ -259,6 +269,9 @@ pub struct AudioEngine {
     sound_search: Option<AssetScope>,
     /// Names that search found nothing for, since it was set.
     searched_missing: HashSet<String>,
+    /// What the sound did since the start (#2070): started, by sound and
+    /// bus, the most at once, the names that found nothing, the ducks.
+    tally: SoundTally,
 }
 
 impl Default for AudioEngine {
@@ -331,6 +344,7 @@ impl AudioEngine {
             epoch: Instant::now(),
             sound_search: None,
             searched_missing: HashSet::new(),
+            tally: SoundTally::default(),
         }
     }
 
@@ -424,6 +438,85 @@ impl AudioEngine {
     /// one end; a test can take the outbox itself.
     pub fn start_remote(&mut self, link: Link) {
         self.install(Box::new(remote_mix::Remote::new(link)));
+    }
+
+    /// Mix here on the game clock, with no device (#2070): kira rendered by
+    /// hand, [`advance`](Self::advance) by [`advance`](Self::advance), so
+    /// every handle, position, fade and duck answers as in play, a frame's
+    /// game time at a time, and the same every run. A headless playtest's.
+    pub fn start_stepped(&mut self) {
+        let clock = stepped::SteppedClock::new(STEPPED_RATE);
+        let settings = kira::AudioManagerSettings::<stepped::Stepped> {
+            backend_settings: clock.clone(),
+            ..Default::default()
+        };
+        if let Some(local) = local::Local::open(settings, self.filter_cutoff) {
+            self.install(Box::new(local.on_game_clock(clock)));
+        }
+    }
+
+    /// Mix `secs` more of game time, on a mixer on the game clock
+    /// ([`start_stepped`](Self::start_stepped)): what was played since the
+    /// last call starts, and everything playing moves on by `secs`. Nothing
+    /// on any other mixer, which runs itself.
+    pub fn advance(&mut self, secs: f64) {
+        self.mixer.advance(secs);
+    }
+
+    /// The game seconds a mixer on the game clock has mixed; `None` on a
+    /// device's, the browser's, or none.
+    pub fn game_clock(&self) -> Option<f64> {
+        self.mixer.game_clock()
+    }
+
+    /// Now, on the clock the sound runs on: the wall clock, or for a mix on
+    /// the game clock, the moment it has mixed up to. Every end, fade, ramp
+    /// and glide the engine works out itself is on it, so a stepped run's
+    /// one-shots end by game time.
+    pub fn sound_now(&self) -> Instant {
+        match self.mixer.game_clock() {
+            Some(secs) => self.epoch + Duration::from_secs_f64(secs),
+            None => Instant::now(),
+        }
+    }
+
+    /// [`sound_now`](Self::sound_now), as the engine's own code says it.
+    pub(crate) fn now(&self) -> Instant {
+        self.sound_now()
+    }
+
+    /// What the sound did since the engine was made (#2070).
+    pub fn tally(&self) -> SoundTally {
+        let mut tally = self.tally.clone();
+        tally.unknown_buses = self.unknown_buses.iter().cloned().collect();
+        tally
+    }
+
+    /// How many sounds the engine holds that are sounding now: keyed ones,
+    /// placed ones and the tails of the rest. An `audio_source`'s are the
+    /// sync's to count.
+    pub fn sounding_count(&self) -> usize {
+        let now = self.now();
+        self.keyed.iter().filter(|k| k.is_sounding(now)).count()
+            + self.oneshots.iter().filter(|o| o.is_sounding(now)).count()
+            + self.tails.iter().filter(|&&(_, end)| now < end).count()
+    }
+
+    /// `n` sounds are sounding now: the tally's count and its most at once.
+    pub fn note_sounding(&mut self, n: usize) {
+        self.tally.playing = n;
+        self.tally.most_at_once = self.tally.most_at_once.max(n);
+    }
+
+    /// A sound started on `bus`, kept under `name`.
+    fn count_start(&mut self, name: &str, bus: Bus) {
+        self.tally.started += 1;
+        *self.tally.by_sound.entry(name.to_string()).or_default() += 1;
+        let bus = self
+            .buses
+            .decl(bus)
+            .map_or_else(|| format!("bus {}", bus.index()), |d| d.name.clone());
+        *self.tally.by_bus.entry(bus).or_default() += 1;
     }
 
     /// Mix on `mixer` from now on, opened where the game already is: the
@@ -946,7 +1039,14 @@ impl AudioEngine {
                     "'{name}' skipped: still decoding, moved to the front of the queue"
                 )))
             }
-            None => Err(self.not_cached(name)),
+            None => {
+                *self
+                    .tally
+                    .missing_sounds
+                    .entry(name.to_string())
+                    .or_default() += 1;
+                Err(self.not_cached(name))
+            }
         }
     }
 
@@ -965,15 +1065,9 @@ impl AudioEngine {
         if self.knows_sound(name) {
             return name.into();
         }
-        let bare = name.strip_prefix("audio/").unwrap_or(name);
-        let mut candidates = vec![format!("audio/{bare}")];
-        candidates.extend(
-            SOUND_EXTENSIONS
-                .iter()
-                .map(|ext| format!("audio/{bare}.{ext}")),
-        );
-        candidates
+        sound_names_for(name)
             .into_iter()
+            .skip(1)
             .find(|c| self.knows_sound(c))
             .map_or(name.into(), Into::into)
     }
@@ -1153,7 +1247,9 @@ impl AudioEngine {
     ) -> Result<SoundHandle> {
         let sound_name = &*self.resolve_sound(sound_name);
         let voice = self.voice(&self.sound_cache, sound_name, volume, 0.0, pitch, looping)?;
-        self.mixer.play(voice, On::Track(track))
+        let handle = self.mixer.play(voice, On::Track(track))?;
+        self.count_start(sound_name, Bus::SFX);
+        Ok(handle)
     }
 
     /// Play a cached sound on a mixer bus (non-spatial, e.g. ambient/music).
@@ -1189,8 +1285,8 @@ impl AudioEngine {
         if !looping {
             if let Some(secs) = self.sound_length(sound_name) {
                 let secs = secs / pitch.abs().max(1e-3);
-                self.tails
-                    .push((bus, Instant::now() + Duration::from_secs_f64(secs)));
+                let now = self.now();
+                self.tails.push((bus, now + Duration::from_secs_f64(secs)));
             }
         }
         Ok(handle)
@@ -1214,7 +1310,9 @@ impl AudioEngine {
         let sound_name = &*self.resolve_sound(sound_name);
         self.ensure_decoded(sound_name)?;
         let voice = self.voice(&self.sound_cache, sound_name, volume, pan, pitch, looping)?;
-        self.mixer.play(voice, On::Bus(bus))
+        let handle = self.mixer.play(voice, On::Bus(bus))?;
+        self.count_start(sound_name, bus);
+        Ok(handle)
     }
 
     /// Play a one-shot sound at a 3D position. Its handle is kept until the
@@ -1301,7 +1399,7 @@ impl AudioEngine {
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
         let handle =
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
-        let now = Instant::now();
+        let now = self.now();
         if !looping {
             self.steal_beyond_cap(sound_name, now);
         }
@@ -1324,8 +1422,16 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// When a sound started now in the remote mixer will have played out,
-    /// which that mixer doesn't say; `None` mixing here, or for a loop.
+    /// When a sound started now will have played out, where kira's word
+    /// for it isn't the one to go by: the remote mixer doesn't say, and a
+    /// mix on the game clock (#2070) hears it say so a frame late. kira
+    /// marks a sound stopped once its resampler lets go of the last frame,
+    /// one to three output frames past its length (measured: 48, 44.1 and
+    /// 22.05 kHz sources), so a sound a whole number of frames long reads
+    /// playing a frame more than it lasts and a script queued on it starts
+    /// the next a frame late. By its length it ends on the game time it
+    /// does. `None` on a device here (kira's word, which no one waits a
+    /// frame for), and for a loop.
     pub(crate) fn remote_end(
         &self,
         sound_name: &str,
@@ -1333,7 +1439,15 @@ impl AudioEngine {
         looping: bool,
         now: Instant,
     ) -> Option<Instant> {
-        self.mixer.play_ends(sound_name, pitch, looping, now)
+        if let Some(end) = self.mixer.play_ends(sound_name, pitch, looping, now) {
+            return Some(end);
+        }
+        if looping || self.game_clock().is_none() {
+            return None;
+        }
+        let data = self.sound_cache.get(&*self.resolve_sound(sound_name))?;
+        let secs = data.duration().as_secs_f64() / pitch.abs().max(1e-3);
+        Some(now + std::time::Duration::from_secs_f64(secs))
     }
 
     /// A one-shot as before #138 (`?mix=old`): its own kira spatial track,
@@ -1348,10 +1462,11 @@ impl AudioEngine {
         bus: Bus,
     ) -> Result<()> {
         let voice = self.voice(&self.sound_cache, sound_name, volume, 0.0, pitch, false)?;
-        let Some((handle, track)) =
-            self.mixer
-                .play_on_own_track(voice, to_glam_vec3(position), falloff, bus)?
-        else {
+        let played = self
+            .mixer
+            .play_on_own_track(voice, to_glam_vec3(position), falloff, bus)?;
+        self.count_start(sound_name, bus);
+        let Some((handle, track)) = played else {
             return Ok(());
         };
         self.oneshots.push(OneShot {
@@ -1367,7 +1482,7 @@ impl AudioEngine {
             key: None,
             looping: false,
             ramp: None,
-            pace: keyed::Pace::steady(pitch, Instant::now()),
+            pace: keyed::Pace::steady(pitch, self.now()),
         });
         Ok(())
     }
@@ -1376,7 +1491,7 @@ impl AudioEngine {
     /// frame, after [`update_listener`](Self::update_listener).
     pub fn pan_oneshots(&mut self) {
         let ears = self.ears();
-        let now = Instant::now();
+        let now = self.now();
         for o in self.oneshots.iter_mut().filter(|o| o.track.is_none()) {
             let (gain, pan) = volume_and_pan(ears.gains(to_glam_vec3(o.position), &o.falloff));
             let volume = o.volume_now(now);
@@ -1429,7 +1544,7 @@ impl AudioEngine {
     /// Remove finished one-shot spatial sounds. Call once per frame. (A
     /// remote mixer sweeps the old mix's own.)
     pub fn cleanup_finished_oneshots(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         self.oneshots.retain(|o| !o.is_finished(now));
         self.keyed.retain(|k| !k.is_finished(now));
         self.tails.retain(|&(_, end)| now < end);
@@ -1558,6 +1673,21 @@ fn user_volume(v: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+/// The names a sound played as `name` may be kept under, in the order
+/// [`AudioEngine::resolve_sound`] tries them: as given, `audio/<name>`, then
+/// `audio/<name>.<ext>` for each sound extension (#629). A host that counts
+/// sounds by name without the engine (`sounds_started`, #2070) asks these.
+pub fn sound_names_for(name: &str) -> Vec<String> {
+    let bare = name.strip_prefix("audio/").unwrap_or(name);
+    let mut names = vec![name.to_string(), format!("audio/{bare}")];
+    names.extend(
+        SOUND_EXTENSIONS
+            .iter()
+            .map(|ext| format!("audio/{bare}.{ext}")),
+    );
+    names
 }
 
 /// Convert linear amplitude (0.0–2.0) to decibels

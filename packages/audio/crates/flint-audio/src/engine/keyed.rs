@@ -61,11 +61,14 @@ pub(crate) struct Keyed {
 }
 
 impl Keyed {
+    /// By kira's word or its known end, whichever comes first (a remote
+    /// one's, or one on the game clock: `AudioEngine::remote_end`).
     pub(crate) fn is_finished(&self, now: Instant) -> bool {
-        match self.handle.local_state() {
-            Some(state) => state == kira::sound::PlaybackState::Stopped,
-            None => self.ends_at.is_some_and(|t| now >= t),
-        }
+        self.ends_at.is_some_and(|t| now >= t)
+            || self
+                .handle
+                .local_state()
+                .is_some_and(|state| state == kira::sound::PlaybackState::Stopped)
     }
 
     /// Heard, or about to be: not stopped and not played out (#1218).
@@ -219,7 +222,7 @@ impl AudioEngine {
             play.bus,
         )?;
         let sound = self.resolve_sound(sound_name).into_owned();
-        let now = Instant::now();
+        let now = self.now();
         let ends_at = self.remote_end(&sound, play.pitch, play.looping, now);
         self.keyed.push(Keyed {
             key,
@@ -262,7 +265,7 @@ impl AudioEngine {
     /// [`MIN_FADE`]). Whether one was playing: a key that ended, was never
     /// started or is unknown does nothing.
     pub fn stop_keyed(&mut self, key: u64, fade: Duration) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let fade = fade.max(MIN_FADE);
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.stop(fade, now);
@@ -315,7 +318,7 @@ impl AudioEngine {
                 .set_volume(amplitude_to_db(volume * master), tween(fade));
             return true;
         }
-        let now = Instant::now();
+        let now = self.now();
         if let Some(o) = self
             .oneshots
             .iter_mut()
@@ -345,7 +348,7 @@ impl AudioEngine {
             1.0
         };
         let fade = fade.max(MIN_FADE);
-        let now = Instant::now();
+        let now = self.now();
         let (handle, pace, ends_at) =
             if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
                 (&mut k.handle, &mut k.pace, &mut k.ends_at)
@@ -374,7 +377,7 @@ impl AudioEngine {
     /// [`is_keyed_playing`](Self::is_keyed_playing) says each one, for a
     /// host to hand its scripts once a frame (`is_sound_playing`, #1000).
     pub fn playing_keys(&self) -> impl Iterator<Item = u64> + '_ {
-        let now = Instant::now();
+        let now = self.now();
         let on_a_bus = self
             .keyed
             .iter()
@@ -392,7 +395,7 @@ impl AudioEngine {
     /// one goes with [`clear_oneshots`](Self::clear_oneshots), and a keyed
     /// sound that ends by itself plays on, as a one-shot does.
     pub fn stop_keyed_loops(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         for k in self.keyed.iter_mut().filter(|k| k.looping && !k.stopped) {
             k.stop(MIN_FADE, now);
         }

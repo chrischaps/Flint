@@ -14,7 +14,6 @@
 use super::{AudioEngine, Bus};
 use crate::bus::clamp_lowpass;
 use flint_core::{FlintError, Result};
-use web_time::Instant;
 
 impl AudioEngine {
     /// A bus's own low-pass cutoff, Hz: 20000 is open, lower muffles what
@@ -64,7 +63,7 @@ impl AudioEngine {
     /// bus under it. `also` are the buses of sounds the engine doesn't
     /// hold, playing now (an `audio_source`'s).
     pub fn sounding_buses(&self, also: impl IntoIterator<Item = Bus>) -> Vec<bool> {
-        let now = Instant::now();
+        let now = self.now();
         let held = self
             .keyed
             .iter()
@@ -111,6 +110,14 @@ impl AudioEngine {
             .collect();
         for (bus, down, tween) in turns {
             self.ducked[bus.index()] = down;
+            if down {
+                let name = self.buses.decl(bus).map(|d| d.name.clone());
+                *self
+                    .tally
+                    .ducks
+                    .entry(name.unwrap_or_default())
+                    .or_default() += 1;
+            }
             self.send_bus_volume(bus, tween);
         }
     }

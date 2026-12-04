@@ -291,6 +291,72 @@ pub struct PerfReport {
     pub wall_ms_per_frame: Option<f64>,
 }
 
+/// What the run's sound did (#2070): the playtest mixes on the game clock
+/// with no device, so every sound a script, source or trigger starts plays
+/// for its length and is counted. Left out of a build without the audio
+/// package.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SoundReport {
+    /// Sounds started.
+    pub started: u64,
+    /// Of those, by the name each sound is kept under (`audio/bell.ogg`).
+    pub by_sound: BTreeMap<String, u64>,
+    /// Of those, by bus.
+    pub by_bus: BTreeMap<String, u64>,
+    /// The most sounding at once.
+    pub most_at_once: usize,
+    /// Sounding when the run ended.
+    pub playing_at_end: usize,
+    /// Names played that found no sound, and how many times each.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_sounds: BTreeMap<String, u64>,
+    /// Bus names asked for that are no bus (played on sfx).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_buses: Vec<String>,
+    /// How many times each bus ducked.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ducks: BTreeMap<String, u64>,
+}
+
+impl SoundReport {
+    fn of(tally: flint_core::sound::SoundTally) -> Self {
+        Self {
+            started: tally.started,
+            by_sound: tally.by_sound,
+            by_bus: tally.by_bus,
+            most_at_once: tally.most_at_once,
+            playing_at_end: tally.playing,
+            missing_sounds: tally.missing_sounds,
+            unknown_buses: tally.unknown_buses.into_iter().collect(),
+            ducks: tally.ducks,
+        }
+    }
+
+    /// One line for a terminal: `sound: 11 started (sfx 8, voice 3), at
+    /// most 3 at once`.
+    pub fn line(&self) -> String {
+        let buses: Vec<String> = self
+            .by_bus
+            .iter()
+            .map(|(bus, n)| format!("{bus} {n}"))
+            .collect();
+        let mut line = format!("sound: {} started", self.started);
+        if !buses.is_empty() {
+            line += &format!(" ({})", buses.join(", "));
+        }
+        line += &format!(", at most {} at once", self.most_at_once);
+        let ducks: u64 = self.ducks.values().sum();
+        if ducks > 0 {
+            line += &format!(", {ducks} duck{}", if ducks == 1 { "" } else { "s" });
+        }
+        if !self.missing_sounds.is_empty() {
+            let names: Vec<&str> = self.missing_sounds.keys().map(String::as_str).collect();
+            line += &format!("; no sound for {}", names.join(", "));
+        }
+        line
+    }
+}
+
 /// What a rendered run drew (#1191), on game time: the target and the
 /// draws summed over its frames.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -380,6 +446,9 @@ pub struct PlaytestReport {
     /// The save the run started from, with `save_from`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save: Option<SaveReport>,
+    /// What the sound did (#2070); left out with no audio package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundReport>,
 }
 
 impl PlaytestReport {
@@ -433,6 +502,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms: None,
             wall_ms_per_frame: None,
         },
+        sound: None,
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -519,7 +589,9 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         false,
         None,
         scene_file.scene.input_config.clone(),
-        flint_package::sound::Output::Silent,
+        // A mixer with no device on the game clock (#2070): a script that
+        // waits on a sound does here what it does in the game
+        flint_package::sound::Output::Stepped,
     );
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
@@ -898,6 +970,24 @@ fn report(
             at: None,
         });
     }
+    // A sound a script, source or trigger named that is nowhere (#2070):
+    // in play a warning nobody hears, and the moment is silent. Reported
+    // always, a failure under `strict`
+    let sound = flint_package::sound::of(&app.core.resources).map(|s| SoundReport::of(s.tally()));
+    if let Some(sound) = sound.as_ref().filter(|_| options.strict) {
+        for (name, times) in &sound.missing_sounds {
+            failures.push(Failure {
+                kind: "sound",
+                message: format!(
+                    "no sound '{name}' to play ({times} time{})",
+                    if *times == 1 { "" } else { "s" }
+                ),
+                file: None,
+                line: None,
+                at: None,
+            });
+        }
+    }
     if options.strict {
         for w in messages.iter().filter(|w| w.at_load > 0) {
             failures.push(Failure {
@@ -990,6 +1080,7 @@ fn report(
         },
         render: None,
         save: None,
+        sound,
         screenshots: app
             .capture
             .shots

@@ -35,3 +35,27 @@ impl MixCounts {
         self.tracks.saturating_sub(self.paused_tracks)
     }
 }
+
+/// What a run's sound did, counted from its start (#2070): what a headless
+/// playtest reports, and what its checks read (`sounds_started`,
+/// `sounds_playing`). Every mixer counts, a device's too; a run with no
+/// mixer starts nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundTally {
+    /// Sounds started: a script's, a source's, a trigger's, an extension's.
+    pub started: u64,
+    /// Of those, by the name the sound is kept under (`audio/bell.ogg`).
+    pub by_sound: std::collections::BTreeMap<String, u64>,
+    /// Of those, by the bus each played on.
+    pub by_bus: std::collections::BTreeMap<String, u64>,
+    /// How many are sounding now, as of the last count.
+    pub playing: usize,
+    /// The most sounding at once, counted as each frame began and ended.
+    pub most_at_once: usize,
+    /// Each name played that found no sound, and how many times.
+    pub missing_sounds: std::collections::BTreeMap<String, u64>,
+    /// Bus names asked for that are no bus (each played on sfx instead).
+    pub unknown_buses: std::collections::BTreeSet<String>,
+    /// How many times each bus ducked under the bus its `duck` names.
+    pub ducks: std::collections::BTreeMap<String, u64>,
+}

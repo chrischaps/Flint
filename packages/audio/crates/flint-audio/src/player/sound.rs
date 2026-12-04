@@ -18,6 +18,7 @@ pub(super) fn open(output: Output) -> Box<dyn Sound> {
             AudioSystem::new,
         ),
         Output::Silent => AudioSystem::silent(),
+        Output::Stepped => AudioSystem::stepped(),
     })
 }
 
@@ -88,6 +89,10 @@ impl Sound for AudioSystem {
 
     fn load_user_volumes(&mut self, volumes: BTreeMap<String, f64>) {
         self.engine.load_user_bus_volumes(volumes);
+    }
+
+    fn tally(&self) -> flint_core::sound::SoundTally {
+        AudioSystem::tally(self)
     }
 
     fn set_user_volume(&mut self, bus: &str, volume: f64) -> bool {

@@ -272,6 +272,12 @@ impl MixerBackend for Remote {
         self.link.clock().map(|[_, latency]| latency)
     }
 
+    // The browser's audio thread runs on its own clock.
+    fn advance(&mut self, _: f64) {}
+    fn game_clock(&self) -> Option<f64> {
+        None
+    }
+
     /// Commands sent while the worklet starts wait for it, as every call's
     /// do; the clock's ticks come back in its reports.
     fn host(&mut self) -> std::result::Result<&mut dyn ClockedMixer, Unhosted> {
