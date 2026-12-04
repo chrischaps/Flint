@@ -146,6 +146,22 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
                 hz: 800.0,
             },
         ),
+        sound(
+            "set_bus_reverb",
+            S::SetBusReverb {
+                bus: s("sfx"),
+                mix: 0.4,
+                fade: 2.0,
+            },
+        ),
+        sound(
+            "set_bus_echo",
+            S::SetBusEcho {
+                bus: s("sfx"),
+                mix: 0.4,
+                fade: 2.0,
+            },
+        ),
         sound("set_audio_lowpass", S::SetAudioLowpass { cutoff_hz: 800.0 }),
         C::FireEvent {
             name: s("bell"),

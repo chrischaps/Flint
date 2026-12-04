@@ -253,3 +253,59 @@ fn set_bus_lowpass_on_sfx_muffles_sfx_and_not_music() {
         );
     });
 }
+
+/// #2077: a hall for sounds to be sent to, and a script that turns a room
+/// up on `sfx` walking into the cave.
+const HALL: &str = r#"[project]
+id = "radio_play"
+
+[audio.buses.hall]
+reverb = { mix = 1, feedback = 0.9 }
+"#;
+
+const SPELUNKER: &str = r#"
+let frame = 0;
+fn on_update() {
+    if frame == 0 { play_sound("drip"); }
+    if frame == 3 { play_sound("drip", #{ send: "hall", send_volume: 0.5 }); }
+    if frame == 6 { set_bus_reverb("sfx", 0.5, 0.02); }
+    if frame == 9 { play_sound("drip"); }
+    if frame == 12 { play_sound("drip", #{ send: "nave" }); }
+    frame += 1;
+}
+"#;
+
+#[test]
+fn a_script_sends_a_sound_to_a_hall_and_turns_a_room_up_on_sfx() {
+    let sounds = [("drip", tone(1000.0, 0.02))];
+    Stage::run(HALL, SPELUNKER, &sounds, |stage| {
+        // A tenth of a second from 60 ms after the drip ends, then the
+        // rest of it.
+        let tail = |stage: &mut Stage| {
+            let heard = stage.loudness(30, 40);
+            stage.loudness(1500, 1);
+            heard
+        };
+        stage.tick(1);
+        assert_eq!(tail(stage), 0.0, "sfx is dry");
+        stage.tick(3);
+        let sent = tail(stage);
+        assert!(sent > 1e-3, "the hall answers: {sent}");
+        stage.tick(3); // frame 6: the cave
+        stage.loudness(20, 1);
+        stage.tick(3);
+        let cave = tail(stage);
+        assert!(cave > 1e-3, "the cave: {cave}");
+        let room = stage.app.test_audio().engine.bus_reverb(Bus::SFX);
+        assert_eq!(room.unwrap().mix, 0.5);
+
+        // No bus by that name: the drip is heard unsent.
+        stage.sent.clear();
+        stage.tick(3);
+        let plays = stage
+            .sent
+            .iter()
+            .filter(|c| matches!(c, Command::Play { .. }));
+        assert_eq!(plays.count(), 1);
+    });
+}

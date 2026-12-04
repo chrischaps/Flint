@@ -8,7 +8,7 @@ Flint's audio system provides spatial 3D sound via the `flint-audio` crate, buil
 |---|---|
 | [How a sound reaches the speakers](#how-a-sound-reaches-the-speakers) | The path every sound takes |
 | [Spatial Audio](#spatial-audio), [Ambient Loops](#ambient-loops), [Preloading](#preloading) | Sounds in a scene, and when their files load |
-| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [the player's own volume](#the-players-own-volume) |
+| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [rooms and echoes](#rooms-and-echoes), [the player's own volume](#the-players-own-volume) |
 | [Audio Schemas](#audio-schemas) | `audio_source` and `audio_trigger`, field by field |
 | [Architecture](#architecture) | The types, and when in the frame each part runs |
 | [Scripting Integration](#scripting-integration) | Playing, stopping and fading from a script; [sound names](#sound-names) |
@@ -99,6 +99,12 @@ duck = { under = "voice", by_db = -9, attack = 0.08, release = 0.6 }
 [audio.buses.radio]
 parent = "sfx"
 lowpass = 3000               # starts muffled: its own low-pass, Hz
+
+[audio.buses.cave]
+reverb = { mix = 0.4, feedback = 0.9, damping = 0.3 }   # a room
+
+[audio.buses.hall]           # a room other buses' sounds are sent to
+reverb = { mix = 1, feedback = 0.85 }
 ```
 
 That table makes this tree. Each bus feeds its parent, and `sfx`, `music` and `voice` feed the main track:
@@ -107,18 +113,20 @@ That table makes this tree. Each bus feeds its parent, and `sfx`, `music` and `v
 flowchart TB
     ui["ui<br/>starts at volume 0.7"] --> sfx
     radio["radio<br/>low-pass 3000 Hz"] --> sfx
+    cave["cave<br/>reverb 0.4"] --> main
+    hall["hall<br/>reverb only"] --> main
     sfx["sfx<br/>the default: one-shots and sources<br/>that name no bus"] --> main
     music["music<br/>starts at volume 0.8"] --> main
     voice["voice<br/>starts at volume 0.9"] --> main
     main["the main track"]
     voice -. "while anything plays here,<br/>music dips 9 dB" .-> music
     class main,sfx,music pkg
-    class voice,ui,radio file
+    class voice,ui,radio,cave,hall file
 ```
 
 <p class="diagram-key"><span class="pkg">every game has it</span><span class="file">declared in this flint.toml</span></p>
 
-A bus's `parent` is another bus, or `master` (the default) for the main track; `volume` is where it starts, linear, 1 by default; `lowpass` is its own low-pass cutoff in Hz, from 10 to 20000 (open, the default). A bus's volume and low-pass act on everything under it, its children's buses included. A mistake in the table (a parent that isn't a bus, a loop, an unknown key, a negative volume, a cutoff out of range, a duck under no bus) is an error naming `flint.toml` and the key, and the game keeps the buses it had. The game's buses are numbered after the built-in two, by name with each parent first, and are made in the mixer whether it runs on this thread or in the browser's worklet.
+A bus's `parent` is another bus, or `master` (the default) for the main track; `volume` is where it starts, linear, 1 by default; `lowpass` is its own low-pass cutoff in Hz, from 10 to 20000 (open, the default); `reverb` and `echo` are [its room and its echo](#rooms-and-echoes). A bus's volume and its effects act on everything under it, its children's buses included. A mistake in the table (a parent that isn't a bus, a loop, an unknown key, a negative volume, a cutoff out of range, a duck under no bus, a reverb's feedback of 1) is an error naming `flint.toml` and the key, and the game keeps the buses it had. The game's buses are numbered after the built-in two, by name with each parent first, and are made in the mixer whether it runs on this thread or in the browser's worklet.
 
 Opt a source into a bus in the scene:
 
@@ -130,13 +138,63 @@ loop = true
 autoplay = true
 ```
 
-A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
+A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`), and turns a room up with `set_bus_reverb("sfx", 0.4, 2)`. A name that is no bus is reported once: a sound plays on `sfx`, a send isn't made, and the `set_bus_*` calls change nothing.
 
 ### Ducking
 
 A bus with a `duck` dips while anything plays on its `under` bus, or on a bus under that one, and comes back once nothing does: `by_db` down (0 or less, -9 by default) over `attack` seconds (0.08), back over `release` (0.6). Only `under` is required. Music under dialogue is the usual one: a script plays its line on `voice` and the score makes room, with no fade written in the script that speaks.
 
 The engine knows what it started on each bus, so a duck needs no metering: a script's sounds (until they end or are stopped), placed one-shots, an extension's or a trigger's one-shot (for its length), and `audio_source`s that are playing (not paused out of earshot or at volume 0). A line played at volume 0 still ducks; a loop an extension plays itself doesn't. The dip multiplies the volume the game asked for, so `set_bus_volume` while ducked keeps the dip, and it reaches the mixer as a bus volume, here or in the browser's worklet. A bus can't duck under itself, nor under a bus above or below it (its own sounds would duck it).
+
+### Rooms and echoes
+
+Every bus has a reverb and an echo, in both mixers, turned all the way down until the game turns them up. A bus's `reverb` in `flint.toml` says what room it is and how much of it is heard; its `echo`, what comes back off a wall:
+
+| Key | Range | Default | What it is |
+|---|---|---|---|
+| `reverb.mix` | 0..1 | 0.3 | How much of what is heard is the room, at equal power: 0 none, 0.5 as much room as sound, 1 nothing but the room |
+| `reverb.feedback` | 0..0.98 | 0.85 | How long the tail is (the table below) |
+| `reverb.damping` | 0..1 | 0.3 | How fast the tail loses its highs: 0 a tiled hall, 0.6 a room full of coats |
+| `echo.time` | 0.01..4 s | 0.4 | How long a sound takes to come back |
+| `echo.feedback` | 0..0.95 | 0.35 | How much of each repeat comes round again: the first repeat is as loud as the sound (at `mix` 0.5), the next this much of that |
+| `echo.mix` | 0..1 | 0.3 | As the reverb's |
+
+On a bus the order is low-pass, echo, reverb, then the bus's volume, so a muffled bus has a muffled room and its echoes ring in it. A bus that declares no `reverb` has a hall at `mix` 0: `set_bus_reverb("sfx", 0.5)` gives it one. How long a tail takes to fall 60 dB, measured (`cargo run --release -p flint-audio-worklet --example space_bench`):
+
+| `feedback` | 0.5 | 0.7 | 0.8 | 0.85 | 0.9 | 0.95 | 0.98 |
+|---|---|---|---|---|---|---|---|
+| damping 0 | 0.33 s | 0.63 s | 1.0 s | 1.4 s | 2.2 s | 4.4 s | 11 s |
+| damping 0.3 | 0.29 s | 0.53 s | 0.85 s | 1.2 s | 1.8 s | 3.8 s | 9.6 s |
+
+A longer tail isn't a louder room: a steady sound comes out of a room at `mix` 1 as loud as it went in, whatever its feedback, so `mix` alone says how wet a bus is.
+
+A script turns them up and down, over a fade if it gives one:
+
+```rust
+fn on_enter_cave() {
+    set_bus_reverb("sfx", 0.5, 1.5);   // the drips and footsteps ring
+    set_bus_echo("voice", 0.25, 1.5);  // and shouts come back
+}
+fn on_leave_cave() {
+    set_bus_reverb("sfx", 0, 2);
+    set_bus_echo("voice", 0, 2);
+}
+```
+
+**A send** shares one room among sounds on several buses, each as wet as it asks to be. `play_sound("drip", #{ send: "hall", send_volume: 0.4 })` plays the drip on `sfx` as always, dry, and the same drip on `hall` at 0.4 of its volume, where only the room is heard. A send is a second voice of the sound, started, stopped, faded and pitched with it. It plays at the sound's volume times `send_volume` (1 by default), times the volumes of the buses the sound goes through and the send doesn't, so muting `sfx` also silences what `sfx` sends. A placed sound's send loses half the decibels the sound does with distance: 15 dB off, the send is 7.5 down, so a far sound is more room than sound, and the send is silent where the sound is. The room is heard from everywhere; the send has no pan. An `audio_source` or an `audio_trigger` doesn't send yet: put it on a bus with a `reverb`.
+
+What a room costs, per bus, in one 128-frame quantum at 48 kHz (2,667 µs of sound), measured on an i7-13700KF:
+
+| | Native (release) | The browser's worklet (its wasm, in Node 25) |
+|---|---|---|
+| A voice, for scale | 0.8 µs | 1.9 µs |
+| Reverb, sound on its bus | 3.5 µs | 5.9 µs |
+| Reverb, its bus gone quiet | 0.06 µs | 0.5 µs |
+| Echo (1 s), sound on its bus | 0.12 µs | 0.7 µs |
+| Either at `mix` 0 | 0.02 µs | |
+| kira's own reverb / 1 s delay, always | 2.3 / 5.9 µs | |
+
+A room or an echo isn't run while its mix is 0, and sleeps once its tail has fallen under -120 dB with nothing playing into it. Its memory (about 100 KB for a reverb, 375 KB a second of echo) is made the first time its mix goes above 0.
 
 
 The CLI's flags scale the built-in two from where the game starts them:
@@ -319,11 +377,11 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 |----------|-------------|
 | `play_sound(name)` | Play a non-spatial sound at default volume; returns its handle |
 | `play_sound(name, volume)` | Play a non-spatial sound at the given volume (0.0--1.0) |
-| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), each optional |
+| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), `send` and `send_volume` (a [send](#rooms-and-echoes) to a room's bus), each optional |
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
-| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `min_distance`, `max_distance`, `rolloff`, each optional |
+| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `send`, `send_volume`, `min_distance`, `max_distance`, `rolloff`, each optional |
 | `stop_sound(handle)` | Stop the sound that handle names |
 | `stop_sound(name)` | Stop every sound a script started by that name |
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
@@ -334,6 +392,10 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
+| `set_bus_reverb(bus, mix)` | Set how much of a [mixer bus](#rooms-and-echoes) is its reverb by name, 0..1: `set_bus_reverb("sfx", 0.4)`; the room is the bus's `reverb` in `flint.toml`, or a hall |
+| `set_bus_reverb(bus, mix, fade)` | Fade it there over `fade` seconds |
+| `set_bus_echo(bus, mix)` | Set how much of a mixer bus is its echo by name, 0..1; its time and feedback are the bus's `echo` in `flint.toml` |
+| `set_bus_echo(bus, mix, fade)` | Fade it there over `fade` seconds |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |

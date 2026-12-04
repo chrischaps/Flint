@@ -16,6 +16,9 @@ pub mod bus;
 /// filter alike.
 #[path = "../../flint-audio-worklet/src/bus_filter.rs"]
 pub(crate) mod bus_filter;
+/// Each bus's own echo and reverb (#2077), the worklet's file too.
+#[path = "../../flint-audio-worklet/src/bus_space.rs"]
+pub(crate) mod bus_space;
 pub mod clock;
 pub mod clocked;
 pub mod decode;
@@ -171,6 +174,16 @@ impl AudioSystem {
         self.engine.set_bus_lowpass(bus, hz);
     }
 
+    /// Turn a mixer bus's reverb to `mix` (0..1) over `fade` (#2077)
+    pub fn set_bus_reverb(&mut self, bus: Bus, mix: f64, fade: std::time::Duration) {
+        self.engine.set_bus_reverb(bus, mix, fade);
+    }
+
+    /// Turn a mixer bus's echo to `mix` (0..1) over `fade` (#2077)
+    pub fn set_bus_echo(&mut self, bus: Bus, mix: f64, fade: std::time::Duration) {
+        self.engine.set_bus_echo(bus, mix, fade);
+    }
+
     /// Process game events and execute resulting audio commands
     pub fn process_events(&mut self, events: &[GameEvent], world: &FlintWorld) {
         if !self.engine.is_available() {
@@ -268,6 +281,7 @@ impl RuntimeSystem for AudioSystem {
             let ears = self.engine.ears();
             self.sync.pan_sources(&ears);
             self.engine.pan_oneshots();
+            self.engine.steer_sends();
         }
 
         // Reload trigger rules for any new entities
