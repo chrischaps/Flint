@@ -1,16 +1,19 @@
-# The Fox at Dusk, frozen for the rig-2d package's golden (#1625): the scene,
-# its clips and its textures as packages/rig-2d/examples/fox had them when
-# the golden was blessed, so a change to the example moves no golden. The
-# case draws it a third of the way into the walk:
+# The Fox at Dusk, frozen for the rig-2d package's golden (#1625): the scene
+# and its clips (fox.cutout.toml, beside it) as packages/rig-2d/examples/fox
+# had them when the golden was blessed, so a change to the example's scene or
+# its animation moves no golden. Its textures are the example's own, read
+# from ../../../rig-2d/examples/fox/textures: no binary is tracked twice
+# (ADR 0122).
+# The case draws it a third of the way into the walk:
 #
-#   flint render packages/rig-2d/goldens/scenes/fox/fox.scene.toml --anim-time 0.3 --no-grid -o fox.png
+#   flint render packages/rig-2d/goldens/scenes/fox.scene.toml --anim-time 0.3 --no-grid -o fox.png
 #
 # The fox is a cutout rig: `fox` is its root (`cutout`, `animator`), and the
 # `bone` entities under it are its skeleton. Its sprite parts hang from the
-# bones, so the pose the clips write moves them. fox.cutout.toml holds its
-# walk and its run. The tail is a mesh-deform rig: one `sprite_mesh` skinned
-# to three bones. The example's script (the run layer's weight, the scrolling
-# meadow, the dust) is left out: a still runs none.
+# bones, so the pose the clips write moves them. The tail is a mesh-deform
+# rig: one `sprite_mesh` skinned to three bones. The example's script (the
+# run layer's weight, the scrolling meadow, the dust) is left out: a still
+# runs none.
 
 [scene]
 name = "The Fox at Dusk"
@@ -34,7 +37,7 @@ archetype = "sprite"
 position = [0.0, 0.0, 0.0]
 [entities.sky.sprite]
 mode = "sprite2d"
-texture = "sky.png"
+texture = "../../../rig-2d/examples/fox/textures/sky.png"
 width = 12.0
 height = 6.2
 anchor_y = 0.5
@@ -46,7 +49,7 @@ archetype = "sprite"
 position = [2.6, 1.55, 0.0]
 [entities.moon.sprite]
 mode = "sprite2d"
-texture = "moon.png"
+texture = "../../../rig-2d/examples/fox/textures/moon.png"
 width = 1.9
 height = 1.9
 anchor_y = 0.5
@@ -58,7 +61,7 @@ archetype = "sprite"
 position = [0.0, -1.2, 0.0]
 [entities.hills_far_a.sprite]
 mode = "sprite2d"
-texture = "hills_far.png"
+texture = "../../../rig-2d/examples/fox/textures/hills_far.png"
 width = 12.0
 height = 3.0
 anchor_y = 0.0
@@ -70,7 +73,7 @@ archetype = "sprite"
 position = [12.0, -1.2, 0.0]
 [entities.hills_far_b.sprite]
 mode = "sprite2d"
-texture = "hills_far.png"
+texture = "../../../rig-2d/examples/fox/textures/hills_far.png"
 width = 12.0
 height = 3.0
 anchor_y = 0.0
@@ -82,7 +85,7 @@ archetype = "sprite"
 position = [0.0, -1.7, 0.0]
 [entities.hills_near_a.sprite]
 mode = "sprite2d"
-texture = "hills_near.png"
+texture = "../../../rig-2d/examples/fox/textures/hills_near.png"
 width = 12.0
 height = 2.4
 anchor_y = 0.0
@@ -94,7 +97,7 @@ archetype = "sprite"
 position = [12.0, -1.7, 0.0]
 [entities.hills_near_b.sprite]
 mode = "sprite2d"
-texture = "hills_near.png"
+texture = "../../../rig-2d/examples/fox/textures/hills_near.png"
 width = 12.0
 height = 2.4
 anchor_y = 0.0
@@ -106,7 +109,7 @@ archetype = "sprite"
 position = [0.0, -1.62, 0.0]
 [entities.ground.sprite]
 mode = "sprite2d"
-texture = "ground.png"
+texture = "../../../rig-2d/examples/fox/textures/ground.png"
 width = 12.0
 height = 1.6
 anchor_y = 1.0
@@ -119,7 +122,7 @@ archetype = "sprite"
 position = [-4.2, -1.78, 0.0]
 [entities.tuft_a.sprite]
 mode = "sprite2d"
-texture = "tuft.png"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
 width = 0.9
 height = 0.68
 anchor_y = 0.0
@@ -131,7 +134,7 @@ archetype = "sprite"
 position = [-0.9, -1.85, 0.0]
 [entities.tuft_b.sprite]
 mode = "sprite2d"
-texture = "tuft.png"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
 width = 0.7
 height = 0.5
 anchor_y = 0.0
@@ -143,7 +146,7 @@ archetype = "sprite"
 position = [2.7, -1.8, 0.0]
 [entities.tuft_c.sprite]
 mode = "sprite2d"
-texture = "tuft.png"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
 width = 1.0
 height = 0.74
 anchor_y = 0.0
@@ -156,7 +159,7 @@ archetype = "sprite"
 position = [0.0, -9.0, 0.0]
 [entities.puff_a.sprite]
 mode = "sprite2d"
-texture = "puff.png"
+texture = "../../../rig-2d/examples/fox/textures/puff.png"
 width = 0.3
 height = 0.3
 anchor_y = 0.5
@@ -169,7 +172,7 @@ archetype = "sprite"
 position = [0.0, -9.0, 0.0]
 [entities.puff_b.sprite]
 mode = "sprite2d"
-texture = "puff.png"
+texture = "../../../rig-2d/examples/fox/textures/puff.png"
 width = 0.3
 height = 0.3
 anchor_y = 0.5
@@ -205,7 +208,7 @@ parent = "body"
 position = [0.0, 0.0, 0.0]
 [entities.torso_art.sprite]
 mode = "sprite2d"
-texture = "torso.png"
+texture = "../../../rig-2d/examples/fox/textures/torso.png"
 width = 2.2
 height = 0.96
 anchor_y = 0.5
@@ -224,7 +227,7 @@ parent = "head"
 position = [0.26, 0.16, 0.0]
 [entities.head_art.sprite]
 mode = "sprite2d"
-texture = "head.png"
+texture = "../../../rig-2d/examples/fox/textures/head.png"
 width = 1.1
 height = 1.1
 anchor_y = 0.5
@@ -259,7 +262,7 @@ parent = "body"
 position = [-0.92, 0.18, 0.0]
 rotation = [0.0, 0.0, 168.0]
 [entities.tail.sprite_mesh]
-texture = "tail.png"
+texture = "../../../rig-2d/examples/fox/textures/tail.png"
 width = 1.9
 height = 0.72
 anchor_x = 0.0
@@ -286,7 +289,7 @@ parent = "front_near_thigh"
 position = [0.0, 0.1, 0.0]
 [entities.front_near_thigh_art.sprite]
 mode = "sprite2d"
-texture = "thigh.png"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
 width = 0.3
 height = 0.66
 anchor_y = 1.0
@@ -305,7 +308,7 @@ parent = "front_near_shin"
 position = [0.0, 0.06, 0.0]
 [entities.front_near_shin_art.sprite]
 mode = "sprite2d"
-texture = "shin.png"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
 width = 0.24
 height = 0.7
 anchor_y = 1.0
@@ -329,7 +332,7 @@ parent = "front_far_thigh"
 position = [0.0, 0.1, 0.0]
 [entities.front_far_thigh_art.sprite]
 mode = "sprite2d"
-texture = "thigh.png"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
 width = 0.3
 height = 0.66
 anchor_y = 1.0
@@ -349,7 +352,7 @@ parent = "front_far_shin"
 position = [0.0, 0.06, 0.0]
 [entities.front_far_shin_art.sprite]
 mode = "sprite2d"
-texture = "shin.png"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
 width = 0.24
 height = 0.7
 anchor_y = 1.0
@@ -374,7 +377,7 @@ parent = "back_near_thigh"
 position = [0.0, 0.14, 0.0]
 [entities.back_near_thigh_art.sprite]
 mode = "sprite2d"
-texture = "thigh.png"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
 width = 0.4
 height = 0.72
 anchor_y = 1.0
@@ -393,7 +396,7 @@ parent = "back_near_shin"
 position = [0.0, 0.06, 0.0]
 [entities.back_near_shin_art.sprite]
 mode = "sprite2d"
-texture = "shin.png"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
 width = 0.24
 height = 0.7
 anchor_y = 1.0
@@ -412,7 +415,7 @@ parent = "back_far_thigh"
 position = [0.0, 0.14, 0.0]
 [entities.back_far_thigh_art.sprite]
 mode = "sprite2d"
-texture = "thigh.png"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
 width = 0.4
 height = 0.72
 anchor_y = 1.0
@@ -432,7 +435,7 @@ parent = "back_far_shin"
 position = [0.0, 0.06, 0.0]
 [entities.back_far_shin_art.sprite]
 mode = "sprite2d"
-texture = "shin.png"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
 width = 0.24
 height = 0.7
 anchor_y = 1.0
