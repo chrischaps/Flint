@@ -566,7 +566,8 @@ pub enum ArgFail {
 
 /// What a parameter accepts and becomes. The kinds are unit structs passed
 /// to [`Func::arg`]: [`Num`], [`Int`], [`Bool`], [`Entity`],
-/// [`MaybeEntity`], [`Str`], [`Map`](MapKind), [`Array`](ArrayKind),
+/// [`MaybeEntity`], [`EntityOrNone`], [`Str`], [`Map`](MapKind),
+/// [`Array`](ArrayKind),
 /// [`Color`], [`Any`], [`FnPtr`](FnKind).
 pub trait Kind: Copy + Send + Sync + 'static {
     /// What the body gets.
@@ -618,6 +619,11 @@ pub struct Entity;
 /// warning: for the functions that ask whether it does.
 #[derive(Clone, Copy)]
 pub struct MaybeEntity;
+/// An entity id as [`Entity`] takes it (a gone one skips the body and
+/// warns), or `()` for no entity, as `Option<EntityId>`: for a function
+/// that can be told "none", where `-1` is still a name it couldn't find.
+#[derive(Clone, Copy)]
+pub struct EntityOrNone;
 /// A string, as `ImmutableString`.
 #[derive(Clone, Copy)]
 pub struct Str;
@@ -641,8 +647,8 @@ pub struct FnKind;
 /// The kinds under their script names, for `.arg("m", kind::Map)`.
 pub mod kind {
     pub use super::{
-        Any, ArrayKind as Array, Bool, Color, Entity, FnKind as Fn, Int, MapKind as Map,
-        MaybeEntity, Num, Str,
+        Any, ArrayKind as Array, Bool, Color, Entity, EntityOrNone, FnKind as Fn, Int,
+        MapKind as Map, MaybeEntity, Num, Str,
     };
 }
 
@@ -760,6 +766,25 @@ impl Kind for MaybeEntity {
         let eid = EntityId::from_raw(id.max(0) as u64);
         let live = id >= 0 && call.cx.try_world().is_some_and(|w| w.contains(eid));
         Ok(live.then_some(eid))
+    }
+}
+
+impl Kind for EntityOrNone {
+    type Out = Option<EntityId>;
+    type Typed = i64;
+    const NAME: &'static str = "entity or ()";
+    const TYPED_NAME: &'static str = "entity";
+    const WANTS: &'static str = "an entity id (an int, as get_entity returns), or () for none";
+    #[inline]
+    fn convert(call: &mut Call<'_>, v: &mut Dynamic) -> Result<Option<EntityId>, Conv> {
+        if v.is_unit() {
+            return Ok(None);
+        }
+        Entity::convert(call, v).map(Some)
+    }
+    #[inline]
+    fn from_typed(call: &mut Call<'_>, id: i64) -> Result<Option<EntityId>, Conv> {
+        Entity::from_typed(call, id).map(Some)
     }
 }
 

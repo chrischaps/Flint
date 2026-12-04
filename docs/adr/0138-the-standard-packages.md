@@ -321,6 +321,14 @@ pub struct Eye { pub position: Vec3, pub target: Vec3, pub yaw: f32, pub pitch: 
   steps once a fixed step from the pose that step left, so the vehicle
   holds still in the shot between steps; `chase_camera.release` hands a
   frame to a script's camera, which then also moves the listener.
+  *As built (#1667):* `set_player(id)`, `set_player(())` for none,
+  `player()` and `set_mouse_look(on)` in the kernel's `camera` module. The
+  rest of the calling batch reads the new player at once; the host takes
+  the request (`ScriptSystem::take_player_request`) after `on_init`, before
+  the entry's cursor and controls line, and around each update. It is not a
+  `ScriptCommand`, whose drain is after the first frame's steps. A script's
+  word replaces a controller's: the chase camera says its vehicle once,
+  when it starts to chase it, where it used to say it every frame.
 - **This supersedes ADR 0134 decision 4.** All three of its reasons are gone.
   Packages have a fixed step (`fixed_update`, #1551). A Rust package costs
   nothing over a built-in. And the host reads the player from `PlayerView`,

@@ -1068,3 +1068,22 @@ fn at_144_hz_a_rival_passing_the_chase_camera_moves_on_every_frame() {
         "and the chased kart holds still in the shot: {kart_after} px"
     );
 }
+
+/// #1667: the chase camera says its vehicle is the player once, so a
+/// script's `set_player` after it stands; a vehicle newly chased says so.
+#[test]
+fn a_player_a_script_names_stands_while_the_chase_camera_runs() {
+    let mut world = FlintWorld::new();
+    ground(&mut world);
+    let k = chased_kart(&mut world, "");
+    let driver = world.spawn("driver").unwrap();
+    let mut run = Run::new(world);
+    run.seconds(0.1);
+    let player = |run: &Run| run.resources.get::<PlayerView>().unwrap().player;
+    assert_eq!(player(&run), Some(k));
+
+    run.resources.get_mut::<PlayerView>().unwrap().player = Some(driver);
+    run.seconds(0.1);
+    assert_eq!(player(&run), Some(driver), "the script's word stands");
+    assert!(run.eye().is_some(), "and the camera still chases the kart");
+}

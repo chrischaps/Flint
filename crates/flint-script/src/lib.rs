@@ -341,7 +341,6 @@ impl ScriptSystem {
         }
     }
 
-    /// Set camera position and direction for weapon aiming
     /// Who the game is played as (`PlayerView::player`, ADR 0138, #1614):
     /// what `on_interact` and `find_nearest_interactable` measure from.
     /// `None`: no player, and neither finds anything.
@@ -349,6 +348,15 @@ impl ScriptSystem {
         crate::lock_or_recover(&self.engine.ctx).player = player;
     }
 
+    /// What scripts said of the player (`set_player`, `set_mouse_look`;
+    /// #1667) since this was last called, for the host to write into its
+    /// `PlayerView`: after the scene's `on_init`, before the cursor and the
+    /// controls line read the view, and around each update.
+    pub fn take_player_request(&mut self) -> context::PlayerRequest {
+        std::mem::take(&mut crate::lock_or_recover(&self.engine.ctx).player_request)
+    }
+
+    /// Set camera position and direction for weapon aiming
     pub fn set_camera(&mut self, position: [f32; 3], direction: [f32; 3]) {
         let mut c = crate::lock_or_recover(&self.engine.ctx);
         c.camera_position = position;
