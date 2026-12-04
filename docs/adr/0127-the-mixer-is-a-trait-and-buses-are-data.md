@@ -68,7 +68,9 @@ returning `None` from the worklet by a wildcard arm.
   worklet says it can't host, and a music scene on the web mixes on the
   main thread as before.
 - **Buses in a scene table.** Buses are the game's, not a scene's: a
-  transition would have to agree with the last scene's table.
+  transition would have to agree with the last scene's table. (Since #2078,
+  [ADR 0144](0144-a-scene-lays-its-own-buses-over-the-projects.md): a
+  scene's table is laid over the project's and taken off with it.)
 
 ## Consequences
 

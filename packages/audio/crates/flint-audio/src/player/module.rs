@@ -19,7 +19,7 @@
 
 use flint_core::EntityId;
 use flint_package::sound::{UserVolume, UserVolumes};
-use flint_script::api::builder::kind::{Any, Bool, Entity, Int, Num, Str};
+use flint_script::api::builder::kind::{Any, Array, Bool, Entity, Int, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::{ScriptCallContext, ScriptCommand};
 use flint_script::{ModuleCommand, ScriptModule};
@@ -144,6 +144,24 @@ pub struct SoundClock {
     /// The handles of the sounds scripts started that are playing, for
     /// `is_sound_playing` (#1000).
     pub playing: HashSet<u64>,
+}
+
+/// The mixer's buses as a script lists them (`audio_buses`, #2078): each
+/// one's name and its parent's, in the mixer's order. The audio module's
+/// state, set as the scene is built, sound or none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BusTree(pub Vec<(String, String)>);
+
+impl BusTree {
+    /// `buses` as a script lists them: `master` is what the top ones hang
+    /// off, as a manifest's `parent` says it.
+    pub fn of(buses: &crate::Buses) -> Self {
+        let entry = |(bus, decl): (crate::Bus, &crate::BusDecl)| {
+            let parent = buses.parent_name(bus).unwrap_or(crate::bus::MAIN);
+            (decl.name.clone(), parent.to_string())
+        };
+        Self(buses.iter().map(entry).collect())
+    }
 }
 
 /// Queue `command` as `function`'s, for the subsystem.
@@ -335,8 +353,27 @@ impl ScriptModule for AudioModule {
         .run(|call, ()| clock(call).output_latency.unwrap_or(-1.0));
 
         m.func(
+            "audio_buses",
+            "Every mixer bus, in the mixer's order (a bus comes after its parent): sfx, music, the game's from flint.toml's [audio.buses], then the scene's own.",
+        )
+        .returns(
+            Array,
+            "a map for each: name, and parent (the bus it hangs off, or \"master\" for the main track)",
+        )
+        .run(|call, ()| {
+            let tree = call.ctx().module_state.get_mut::<BusTree>();
+            let bus = |(name, parent): &(String, String)| {
+                let mut map = rhai::Map::new();
+                map.insert("name".into(), name.into());
+                map.insert("parent".into(), parent.into());
+                Dynamic::from_map(map)
+            };
+            tree.0.iter().map(bus).collect::<rhai::Array>()
+        });
+
+        m.func(
             "set_bus_volume",
-            "A mixer bus's volume (0 mutes, 1 is unity), by name: sfx, music or one the game declares in flint.toml's [audio.buses]; it scales the bus's children too.",
+            "A mixer bus's volume (0 mutes, 1 is unity), by name: sfx, music or one the game declares in [audio.buses] (flint.toml, or the scene); it scales the bus's children too.",
         )
         .arg("bus", Str)
         .arg("volume", Num)
@@ -684,6 +721,38 @@ mod tests {
         assert!(
             !eval::<bool>(&mut s, &asks),
             "each frame's set replaces the last"
+        );
+    }
+
+    /// #2078: a script lists the buses, each after its parent, and a system
+    /// nothing has told of any lists none.
+    #[test]
+    fn audio_buses_lists_each_bus_and_its_parent() {
+        let mut s = system();
+        assert_eq!(eval::<i64>(&mut s, "audio_buses().len()"), 0);
+        let project = crate::Buses::from_manifest(
+            &"[audio.buses.ui]\nparent = \"sfx\"\n".parse().unwrap(),
+            "flint.toml",
+        )
+        .unwrap();
+        let scene = "[audio.buses.bells]\nparent = \"world\"\n[audio.buses.world]\n";
+        let all = project
+            .with_scene(&scene.parse().unwrap(), "a.scene.toml")
+            .unwrap()
+            .unwrap()
+            .all;
+        s.set_module_state(BusTree::of(&all));
+        let listed: String = eval(
+            &mut s,
+            r#"
+            let out = "";
+            for b in audio_buses() { out += `${b.name}<${b.parent} `; }
+            out
+            "#,
+        );
+        assert_eq!(
+            listed,
+            "sfx<master music<master ui<sfx world<master bells<world "
         );
     }
 

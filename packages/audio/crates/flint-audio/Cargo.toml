@@ -17,6 +17,10 @@ device = ["kira/cpal"]
 # turn it on for `engine::of_mut`.
 player = ["dep:flint-package", "dep:flint-script", "dep:rhai", "dep:clap"]
 
+# Its CLI part (`cli::extensions()`, #2078): a scene's buses in `flint check`.
+# flint-cli's `audio` turns it on.
+cli = ["dep:flint-package", "dep:clap", "dep:anyhow"]
+
 [dependencies]
 flint-core = { workspace = true }
 flint-ecs = { workspace = true }
@@ -34,6 +38,8 @@ flint-package = { workspace = true, optional = true }
 flint-script = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
+# `CliExtension::run`'s error (`cli`)
+anyhow = { workspace = true, optional = true }
 
 # The browser (#101). kira already turns on cpal's WebAudio host for wasm32;
 # naming it here keeps sound from hanging on that default, and cpal is what

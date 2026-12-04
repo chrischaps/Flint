@@ -4,10 +4,10 @@
 //! script's sounds are dropped, as a silent run drops them: there is
 //! nothing to play them on. (A capture refuses them by name before.)
 
-use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
+use super::module::{BusTree, SoundClock, SoundCommand, SoundPlay, SoundRef};
 use super::{loading, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
-use crate::AudioSystem;
+use crate::{AudioSystem, Buses, SceneBuses};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
 use flint_package::{SceneCtx, Stage, StageCtx, Subsystem};
@@ -42,16 +42,30 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     // The player's `--music-volume` / `--sfx-volume`, once a run, over the
     // game's buses: each scales the volume its bus starts at
     let scales = ctx.resources.remove::<super::VolumeArgs>();
+    let own = scene_buses(ctx);
+    let tree = match system_of_mut(ctx.resources) {
+        Some(_) => None,
+        // No sound to ask (a capture): what the files say, so a script
+        // that draws its buses draws them there too
+        None => Some(match &own {
+            Some(own) => own.all.clone(),
+            None => Buses::for_project(ctx.project).unwrap_or_default(),
+        }),
+    };
     if let Some(system) = system_of_mut(ctx.resources) {
         if let Some(scales) = scales {
             for (bus, scale) in [
                 (crate::Bus::MUSIC, scales.music_volume),
                 (crate::Bus::SFX, scales.sfx_volume),
             ] {
-                let declared = system.engine.bus_volume(bus).unwrap_or(1.0);
-                system.set_bus_volume(bus, declared * scale);
+                system.engine.scale_starting_volume(bus, scale);
             }
         }
+        // ...and over those the scene's own (#2078), before its sources and
+        // its scripts' `on_init` name one
+        system.engine.set_scene_buses(own.as_ref());
+        ctx.script
+            .set_module_state(BusTree::of(system.engine.buses()));
         let _note = frame_notes::begin(NoteKind::AudioLoad, String::new);
         loading::load_audio_from_world(
             ctx.world,
@@ -68,11 +82,30 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
             .initialize(ctx.world)
             .unwrap_or_else(|e| tracing::warn!("Audio init failed: {:?}", e));
     }
+    if let Some(tree) = tree {
+        ctx.script.set_module_state(BusTree::of(&tree));
+    }
     Some(Box::new(AudioSubsystem {
         preload: ctx.preload_audio,
         generation,
         lowpass: None,
     }))
+}
+
+/// The scene's `[audio.buses]` over its project's (#2078); `None` when it
+/// declares none, or one that doesn't read, which is said: the scene plays
+/// on the project's.
+fn scene_buses(ctx: &SceneCtx) -> Option<SceneBuses> {
+    if !ctx.tables.contains_key(crate::bus::MANIFEST_TABLE) {
+        return None;
+    }
+    // A manifest that doesn't read was said when the host read it
+    let project = Buses::for_project(ctx.project).unwrap_or_default();
+    let file = flint_core::project::shown(std::path::Path::new(ctx.scene_path));
+    project.with_scene(ctx.tables, &file).unwrap_or_else(|e| {
+        tracing::error!(target: "load", "the scene's audio buses: {e}");
+        None
+    })
 }
 
 /// A script's sound as the engine plays it, on the bus it names: any the
@@ -151,6 +184,8 @@ impl Subsystem for AudioSubsystem {
         // have stopped by now (ADR 0017's producer→handles→device order)
         if let Some(system) = system_of_mut(ctx.resources) {
             system.clear();
+            // Its own buses go once its sounds are told to stop
+            system.engine.set_scene_buses(None);
         }
     }
 
@@ -169,6 +204,14 @@ impl Subsystem for AudioSubsystem {
                         clock.output_latency = system.output_latency();
                         clock.playing.clear();
                         clock.playing.extend(system.engine.playing_keys());
+                    });
+                    // Told at the scene's build; again when an extension
+                    // has declared one since
+                    let buses = system.engine.buses();
+                    ctx.script.with_module_state(|tree: &mut BusTree| {
+                        if tree.0.len() != buses.len() {
+                            *tree = BusTree::of(buses);
+                        }
                     });
                 }
             }

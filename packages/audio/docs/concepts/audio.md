@@ -8,7 +8,7 @@ Flint's audio system provides spatial 3D sound via the `flint-audio` crate, buil
 |---|---|
 | [How a sound reaches the speakers](#how-a-sound-reaches-the-speakers) | The path every sound takes |
 | [Spatial Audio](#spatial-audio), [Ambient Loops](#ambient-loops), [Preloading](#preloading) | Sounds in a scene, and when their files load |
-| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [the player's own volume](#the-players-own-volume) |
+| [Mixer Buses](#mixer-buses) | A game's own buses, [a scene's own](#a-scenes-own-buses), [ducking](#ducking), [the player's own volume](#the-players-own-volume) |
 | [Audio Schemas](#audio-schemas) | `audio_source` and `audio_trigger`, field by field |
 | [Architecture](#architecture) | The types, and when in the frame each part runs |
 | [Scripting Integration](#scripting-integration) | Playing, stopping and fading from a script; [sound names](#sound-names) |
@@ -130,7 +130,36 @@ loop = true
 autoplay = true
 ```
 
-A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
+A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing. `flint check` warns of it first (`unknown-bus`), for an `audio_source.bus` and for a script's literal: a parameter named `bus`, or `bus` in `play_sound` and `play_sound_at`'s options.
+
+`audio_buses()` lists every bus there is, a map each with its `name` and `parent` (`"master"` for the main track), in the mixer's order, so each comes after its parent. A mixer desk can draw its tree from it rather than from a copy:
+
+```rhai
+fn on_init() {
+    for b in audio_buses() {
+        log(`${b.name} feeds ${b.parent}`);
+    }
+}
+```
+
+### A scene's own buses
+
+A project of many scenes, a set of demos say, may want a mix one scene needs and the others don't. That scene declares its buses in its own file, under the same keys:
+
+```toml
+# soundings.scene.toml
+[audio.buses.world]
+
+[audio.buses.bells]
+parent = "world"
+
+[audio.buses.signal]
+
+[audio.buses.music]          # the project's bus: a volume, a low-pass, a duck
+duck = { under = "signal", by_db = -12, attack = 0.08, release = 0.8 }
+```
+
+The scene's buses are laid over the project's as it loads, before its sources start and its scripts' `on_init`, and taken off when the next scene loads, so a scene after this one has only the project's. Its own buses are numbered after every other. A bus the project already has (`sfx` and `music` included) takes the scene's `volume`, `lowpass` and `duck` and keeps its parent; when the scene goes, the bus gets back what it had when the scene came. A sound still playing on one of the scene's buses at the change plays to its end. A mistake in the table is an error naming the scene file and the key (`flint check`'s `bad-buses`), and the scene plays on the project's buses. `flint check` holds each scene's `bus` fields, and its scripts' bus names, to that scene's buses; a script two scenes run may name a bus of either.
 
 ### Ducking
 
@@ -223,7 +252,7 @@ Two component schemas define audio behavior:
 | `min_distance` | f32 | 1.0 | Distance at full volume |
 | `max_distance` | f32 | 25.0 | Distance at silence |
 | `autoplay` | bool | true | Start playing on scene load |
-| `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one the game declares in `flint.toml` ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
+| `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one declared in `flint.toml` or the scene ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
 
 > **Looping component sources must keep `autoplay = true`.** Components have no
 > play/stop API — scripts can only fade their volume. If you need a sound that
@@ -319,7 +348,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 |----------|-------------|
 | `play_sound(name)` | Play a non-spatial sound at default volume; returns its handle |
 | `play_sound(name, volume)` | Play a non-spatial sound at the given volume (0.0--1.0) |
-| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), each optional |
+| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game or the scene declares), each optional |
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
@@ -332,6 +361,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `set_sound_pitch(handle, pitch)` | Set a playing sound's pitch, a playback-rate multiplier as `play_sound`'s is (2 is an octave up, 0.5 one down), held to 1/16..16 |
 | `set_sound_pitch(handle, pitch, fade)` | Glide it there over `fade` seconds |
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
+| `audio_buses()` | Every [mixer bus](#mixer-buses), the project's and the scene's: an array of `#{ name, parent }` in the mixer's order, `parent` `"master"` for the main track |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |

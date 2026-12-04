@@ -16,6 +16,10 @@ pub mod bus;
 /// filter alike.
 #[path = "../../flint-audio-worklet/src/bus_filter.rs"]
 pub(crate) mod bus_filter;
+/// The package's part of the `flint` command line (#2078): a scene's buses,
+/// as `flint check` holds them.
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod clock;
 pub mod clocked;
 pub mod decode;
@@ -36,7 +40,7 @@ pub mod web;
 #[cfg(target_arch = "wasm32")]
 pub mod worklet;
 
-pub use bus::{Bus, BusDecl, Buses};
+pub use bus::{Bus, BusDecl, Buses, SceneBuses};
 use engine::AudioEngine;
 pub use engine::{MixCounts, Unhosted};
 use flint_core::{Result, Vec3};

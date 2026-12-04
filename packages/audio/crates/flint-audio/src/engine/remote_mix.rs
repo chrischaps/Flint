@@ -124,6 +124,10 @@ impl MixerBackend for Remote {
         Ok(())
     }
 
+    fn drop_bus(&mut self, bus: Bus) {
+        self.link.send(Command::BusDrop { bus: bus.code() });
+    }
+
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64) {
         self.link.send(Command::BusLowpass {
             bus: bus.code(),

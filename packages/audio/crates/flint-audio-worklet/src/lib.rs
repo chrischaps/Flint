@@ -74,9 +74,12 @@ fn vec3(p: [f32; 3]) -> glam::Vec3 {
 }
 
 /// A bus's track: at `db`, through its own low-pass at `lowpass` Hz
-/// (#1218), as `flint_audio`'s kira mixer makes one.
+/// (#1218), as `flint_audio`'s kira mixer makes one. Dropped (a scene's,
+/// #2078), it lasts until what plays on it has ended.
 fn bus_track(db: f32, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
-    let mut builder = TrackBuilder::new().volume(Decibels(db));
+    let mut builder = TrackBuilder::new()
+        .volume(Decibels(db))
+        .persist_until_sounds_finish(true);
     let filter = builder.add_effect(BusFilterBuilder {
         cutoff: lowpass as f64,
     });
@@ -286,6 +289,14 @@ impl Mixer {
                     parent => self.bus(parent)?.add_sub_track(builder).ok()?,
                 };
                 self.buses.push((track, filter));
+            }
+            Command::BusDrop { bus } => {
+                // Only ever the last, and never a built-in, so no number
+                // moves.
+                if bus <= protocol::BUS_MUSIC || bus as usize + 1 != self.buses.len() {
+                    return None;
+                }
+                self.buses.pop();
             }
             Command::BusLowpass { bus, hz, tween: t } => {
                 let (_, filter) = self.buses.get_mut(bus as usize)?;
@@ -708,6 +719,59 @@ mod tests {
             tween: 0.0,
         }]));
         assert_eq!(m.errors, 2);
+    }
+
+    /// #2078: the last bus made can be let go of, and no other; what plays
+    /// on it plays on, and its number is the next bus's.
+    #[test]
+    fn a_scenes_bus_is_let_go_of_and_its_number_used_again() {
+        let mut m = mixer_with_tone();
+        let new = |bus, db| Command::BusNew {
+            bus,
+            parent: BUS_MAIN,
+            db,
+            lowpass: LOWPASS_OPEN,
+        };
+        let play = |voice, bus| Command::Play {
+            voice,
+            sound: 1,
+            target: Target::Bus(bus),
+            db: 0.0,
+            rate: 1.0,
+            pan: 0.0,
+            looping: true,
+        };
+        m.apply(&batch(&[new(2, 0.0), new(3, 0.0), play(1, 3)]));
+        loudness(&mut m, 2);
+        let (before, _) = loudness(&mut m, 40);
+        m.apply(&batch(&[
+            Command::BusDrop { bus: 1 }, // a built-in
+            Command::BusDrop { bus: 2 }, // not the last
+            Command::BusDrop { bus: 4 }, // not a bus
+        ]));
+        assert_eq!(m.errors, 3);
+
+        m.apply(&batch(&[
+            Command::BusDrop { bus: 3 },
+            Command::BusDrop { bus: 2 },
+        ]));
+        assert_eq!(m.errors, 3);
+        let (after, _) = loudness(&mut m, 40);
+        assert!((after - before).abs() < 0.01, "{before} then {after}");
+        // Its voice still answers; then nothing is left of it.
+        m.apply(&batch(&[Command::VoiceStop {
+            voice: 1,
+            tween: 0.01,
+        }]));
+        loudness(&mut m, 20);
+        assert!(loudness(&mut m, 40).0 < 1e-4);
+
+        // Another scene's bus 2 is another bus: at its own volume.
+        m.apply(&batch(&[new(2, -6.0), play(2, 2)]));
+        assert_eq!(m.errors, 3);
+        loudness(&mut m, 2);
+        let (next, _) = loudness(&mut m, 40);
+        assert!((next / before - 0.501).abs() < 0.03, "-6 dB: {next}");
     }
 
     /// A 3 kHz tone, mono, a second long: bright enough that an 800 Hz

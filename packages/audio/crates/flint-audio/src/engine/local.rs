@@ -43,9 +43,9 @@ pub(crate) struct Local<B: Hosts = AudioBackend> {
     /// built-in two hang off the main track, and so does every other bus
     /// without a parent.
     buses: Vec<Option<(TrackHandle, BusFilterHandle)>>,
-    /// How many buses hang off another bus: kira counts those among the
-    /// parent's sub-tracks, beside the spatial tracks.
-    child_buses: usize,
+    /// The buses that hang off another bus, by number: kira counts those
+    /// among the parent's sub-tracks, beside the spatial tracks.
+    child_buses: Vec<usize>,
     listener: Option<kira::listener::ListenerHandle>,
 }
 
@@ -79,7 +79,7 @@ impl<B: Hosts> Local<B> {
             manager,
             filter,
             buses,
-            child_buses: 0,
+            child_buses: Vec::new(),
             listener: None,
         })
     }
@@ -111,9 +111,12 @@ impl<B: Hosts> Local<B> {
 }
 
 /// A bus's track: at `db`, through its own low-pass at `lowpass` Hz
-/// (#1218), as the worklet's mixer makes one.
+/// (#1218), as the worklet's mixer makes one. Dropped (a scene's, #2078), it
+/// lasts until what plays on it has ended.
 fn bus_track(db: Decibels, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
-    let mut builder = TrackBuilder::new().volume(db);
+    let mut builder = TrackBuilder::new()
+        .volume(db)
+        .persist_until_sounds_finish(true);
     let filter = builder.add_effect(BusFilterBuilder {
         cutoff: lowpass as f64,
     });
@@ -163,13 +166,21 @@ impl<B: Hosts> MixerBackend for Local<B> {
         let track = match parent {
             None => self.manager.add_sub_track(builder),
             Some(p) => {
-                self.child_buses += 1;
+                self.child_buses.push(bus.index());
                 self.bus(p)?.add_sub_track(builder)
             }
         }
         .map_err(|e| FlintError::AudioError(format!("bus {}: {e}", bus.index())))?;
         self.buses.push(Some((track, filter)));
         Ok(())
+    }
+
+    fn drop_bus(&mut self, bus: Bus) {
+        // Only ever the last, and never a built-in, so no number moves.
+        if bus.index() + 1 == self.buses.len() && bus.index() >= Bus::BUILT_IN.len() {
+            self.buses.pop();
+            self.child_buses.retain(|&child| child != bus.index());
+        }
     }
 
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64) {
@@ -273,7 +284,7 @@ impl<B: Hosts> MixerBackend for Local<B> {
             counts.voices += bus.num_sounds();
             counts.tracks += bus.num_sub_tracks();
         }
-        counts.tracks = counts.tracks.saturating_sub(self.child_buses);
+        counts.tracks = counts.tracks.saturating_sub(self.child_buses.len());
         counts.voices += held.on_tracks;
         Some(())
     }
