@@ -2,7 +2,7 @@
 
 > **Package:** `music`, a feature package: a game has `music_session` and the `music` script module only when its `[packages]` lists `music = "*"`. Charts judged against the music, and the `conducted` module, are the `rhythm` package's, which brings `music` with it ([Packages](packages.md)).
 
-A music session gives a scene its music: a suite's stems play sample-locked on the audio clock, and scripts keep time by it with `music_beat()`, `music_bar()` and `music_section()`. Give it a beatmap chart as well and it becomes a rhythm game: the chart says what the player's controller should be doing on each beat, and the world's audio and visuals come apart or re-gather as one thing depending on how well the two agree. The machinery lives in three engine crates, `flint-music`, `flint-rhythm` and `flint-input-capture`, and is switched on per scene by a `music_session` component. The rhythm half grew out of Starchild but nothing in it is game-specific: any scene with a suite manifest and a chart can run one.
+A music session gives a scene its music: a suite's stems play sample-locked on the audio clock, and scripts keep time by it with `music_beat()`, `music_bar()` and `music_section()`. Give it a beatmap chart as well and it becomes a rhythm game: the chart says what the player's controller should be doing on each beat, and the world's audio and visuals come apart or re-gather as one thing depending on how well the two agree. The machinery lives in the `music` package's crate, `flint-music`, and the `rhythm` package's three, `flint-rhythm`, `flint-input-capture` and `flint-rhythm-game`, and is switched on per scene by a `music_session` component. The rhythm half grew out of Starchild but nothing in it is game-specific: any scene with a suite manifest and a chart can run one.
 
 The design rule throughout is "linear composition, adaptive playback": the music is authored once as a suite, and the engine adapts *how it is played back*, never what it is.
 
@@ -14,11 +14,34 @@ The design rule throughout is "linear composition, adaptive playback": the music
 
 **`flint-input-capture`** owns the gamepad on a dedicated thread polling at 1 kHz (default), far above frame rate, so pulse timing resolves at millisecond granularity instead of once per frame. Every event is stamped with a *compensated suite sample*: the bridged audio-clock sample minus the total judgment offset (measured output latency plus tap calibration), so the event carries the musical moment the player was responding to. On Windows the crate uses gilrs on the XInput backend rather than the default ([ADR 0011](https://github.com/chrischaps/Flint/blob/main/docs/adr/0011-gilrs-on-the-xinput-backend.md), gilrs XInput backend), because the default backend delivers nothing to console applications.
 
-The player always links `flint-music`. `flint-rhythm` and `flint-input-capture` come with its `rhythm` Cargo feature, on by default (and in `flint play`); a game built with `default-features = false` and without `rhythm` links neither, and plays a charted suite as music, saying on the console that the chart isn't judged. Without an audio device or a gamepad a session degrades, as described below.
+**`flint-rhythm-game`** joins the two to the player and the CLI: it fills the chart judge `flint-music` leaves open with the rhythm session, and adds `flint music calibrate` and `flint music chart`.
+
+A player links `flint-music` when the game's `[packages]` lists `music`, and the rhythm crates when it lists `rhythm`. A game with `music` alone links none of the three, and plays a charted suite as music, saying on the console that the chart isn't judged. Without an audio device or a gamepad a session degrades, as described below.
 
 ## Keeping Time
 
-A suite with no chart is music for a scene to keep time by. [`flint-examples/music_clock.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/music_clock.scene.toml) is one: two stems, a pad and a bell, on buses its suite names itself, and an event script that opens the pad's low-pass on the way into the second section. Its script reads nothing but these three functions:
+A suite with no chart is music for a scene to keep time by. [`flint-examples/music_clock.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/music_clock.scene.toml) is one: two stems, a pad and a bell, on buses its suite names itself, and an event script that opens the pad's low-pass on the way into the second section. The path from the suite's files to a script's beat is short:
+
+```mermaid
+flowchart TB
+    man["NAME.suite.toml<br/>tempo map, sections, buses"] --> ses
+    wav["the stems<br/>one sound file for each bus that has one"] --> ses
+    ev["NAME.events.toml<br/>bus changes at bars and beats"] --> sch["the scheduler<br/>turns each musical time into a sample, once"]
+    sch --> ses
+    ses["the suite session<br/>starts every stem on one clock tick"] --> mix["the audio package's mixer<br/>one bus for each of the suite's buses"]
+    mix --> clk["the mixer's clock<br/>counts samples, never changes speed"]
+    clk --> con["the conductor<br/>samples to beat, bar and section by the tempo map,<br/>less the measured output latency"]
+    con --> scr["a script reads<br/>music_beat, music_bar, music_section"]
+    class man,wav,ev file
+    class sch,ses,con,mix,clk pkg
+    class scr you
+```
+
+<p class="diagram-key"><span class="file">a file of the suite</span><span class="pkg">the music and audio packages</span><span class="you">your script</span></p>
+
+The clock only ever counts samples. Tempo changes, bars and sections are the conductor's arithmetic over that count, so the beat cannot drift from the sound. The session is started when the scene loads, or on the first frame a sound device is there, and the beat is set for scripts each frame before they run.
+
+The example's script reads nothing but these three functions:
 
 <!-- script-api:begin module:music -->
 <!-- Generated by `flint script api --book` from the engine's declarations (crates/flint-script/src/api/, or the ScriptModule of a feature that owns its module): edit the doc there, not here. CI's headless job runs --check-book. -->
@@ -151,7 +174,7 @@ quit_on_finish = false
 |-------|------|---------|-------------|
 | `manifest` | string | required | Suite manifest, from the project root |
 | `events` | string | | Event script of bus changes on the musical grid (`*.events.toml`, as `flint music render` plays) |
-| `chart` | string | | Beatmap chart: judge the player against it (the rhythm layer, the player's `rhythm` feature) |
+| `chart` | string | | Beatmap chart: judge the player against it (the rhythm layer, the `rhythm` package) |
 | `lean_mode` | string | `"arrival"` | `arrival` judges gross motion toward beat-anchored targets ([ADR 0013](https://github.com/chrischaps/Flint/blob/main/docs/adr/0013-arrival-lean-mode.md), arrival lean mode); `track` judges the stick against the curve on a fine grid |
 | `input_map` | string | `"prototype"` | Verb map, `prototype` or `full` |
 | `coherence_config` | string | `config/coherence.toml` if present | Explicit path must load; the default is optional |
@@ -179,6 +202,37 @@ The session is a player subsystem ([ADR 0117](https://github.com/chrischaps/Flin
 > **While a session is active only `lean` and `pulse` reach `InputState`.** Every other pad control is dropped inside the capture crate. Keyboard input stays on winit throughout. This is an accepted gap of [ADR 0018](https://github.com/chrischaps/Flint/blob/main/docs/adr/0018-gamepad-handoff-and-inputstate-downsample.md); design your session scenes so that nothing else needs the pad.
 
 A chart session ticks once per frame, first, before the game clock ticks and in place of the player's own pad polling. Each tick drains capture events, judges them, advances coherence, observes the ladder, runs the reintegration sequencer and applies the resolved mixer state; then, before the scripts run, it publishes a `ConductedSnapshot` and the music clock.
+
+```mermaid
+flowchart TB
+    subgraph core["the chart session, once a frame"]
+        direction TB
+        judge["judgment<br/>the input against the chart"] --> coh["coherence<br/>one number, 0 to 1"]
+        coh --> lad["the ladder picks a rung<br/>the reintegration sequencer runs a full fail"]
+    end
+    pad["the gamepad<br/>read at 1 kHz on its own thread"] --> st["each event stamped with<br/>the suite sample it answers"]
+    chart["NAME.chart.toml<br/>curves, pulses, cues"] --> judge
+    st --> judge
+    lad -- "the audio half" --> mix["the stem mixer<br/>gain, low-pass, detune on each bus"]
+    lad -- "the visual half" --> post["post-processing<br/>blur, chromatic aberration, desaturation"]
+    core --> snap["the conducted snapshot<br/>what a script's conducted calls read"]
+    class pad you
+    class chart file
+    class st,judge,coh,lad,mix,snap pkg
+    class post kernel
+```
+
+<p class="diagram-key"><span class="you">the player</span><span class="file">a file</span><span class="pkg">the rhythm and music packages</span><span class="kernel">the kernel</span></p>
+
+Where each part sits in [the frame](../architecture/frame.md#the-stages-of-tick):
+
+| Stage | What the session does there |
+|---|---|
+| `Clock` | Drains the capture, judges, advances coherence, the ladder and the sequencer, and sets the mixer |
+| `PreScripts` | Publishes the conducted snapshot and the music clock for this frame's scripts |
+| `MadeAssets` | Writes the rung's visual half into the frame's post-processing values, where no script overrode them |
+
+The sections below take the boxes one at a time.
 
 ## Coherence
 
@@ -270,7 +324,7 @@ Every judgment is logged, and the input stream can be recorded to `logs/sessions
 
 ## Debug Surfaces
 
-All of these compile only with the player's `debug-hud` cargo feature (on by default) and never ship in the felt experience:
+All of these are there only in a game that also has the `debug-hud` package (a standard one: on unless `[packages]` writes `debug-hud = false`) and never ship in the felt experience:
 
 | Key | Surface |
 |-----|---------|
@@ -297,7 +351,7 @@ Once the suite plays well in the harness, the `music_session` component brings t
 
 ## Further Reading
 
-- [Audio](audio.md): the two-bus `flint-audio` mixer the session shares a device with
+- [Audio](audio.md): the `flint-audio` mixer and its buses, which the session shares a device with
 - [Post-Processing](post-processing.md): the fields the ladder drives
 - [Scripting](scripting.md): the `conducted_*` surface
 - [Debug Panels](../guides/debug-panels.md): how the Music Guide and Manifest Map fit the panel system

@@ -107,7 +107,7 @@ HEADING_CMD_RES = [
 # Shell words that end the flint invocation on a line.
 STOP_WORDS = {"|", "||", "&&", ";", ">", ">>", "2>", "2>&1", "&"}
 # A code block in one of these languages holds no shell commands.
-NON_SHELL = {"toml", "rhai", "rust", "wgsl", "json", "text", "txt", "glsl", "ini", "yaml", "yml", "csv", "diff", "html", "js", "javascript", "python", "py"}
+NON_SHELL = {"toml", "rhai", "rust", "wgsl", "json", "text", "txt", "glsl", "ini", "yaml", "yml", "csv", "diff", "html", "js", "javascript", "python", "py", "mermaid"}
 # The maps (#756): counts of the workspace, and command lists.
 CRATE_COUNT_RES = [re.compile(r"\b(\d+)-crate\b"), re.compile(r"\b(\d+) crates under `crates/`")]
 MEMBER_COUNT_RE = re.compile(r"\b(\d+)-member\b")

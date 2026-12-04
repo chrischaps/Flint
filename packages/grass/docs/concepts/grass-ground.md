@@ -2,12 +2,34 @@
 
 > **Package:** `grass`: standard, so every game has it unless its `flint.toml` writes `grass = false` under `[packages]` ([Packages](packages.md)). Without it a scene's `grass_ground` is `unlisted-package`, a terrain grows no grass, and neither launcher links the `flint-grass` crate (or builds a grass pipeline). The 2d template writes `grass = false`. A terrain's grass is the package's `[with.terrain]` part, and woozy grass its `[with.living]` part. The terrain's `grass.*` keys are the grass's too: the manifest lists them as `[provides] fields = ["terrain.grass.*"]`. So `flint package used` names `grass` for a terrain that writes one. With `grass = false`, `flint check` and the player's load report an `unlisted-package` error with `remove grass = false` as the hint, and the player says the terrain grows no grass.
 
+The grass package draws a field of grass on the GPU: tufts of blades scattered round the camera each frame, swaying in the wind, bending where the player stands and casting shadows. You want it for any outdoor ground that should not look bare, and this page is about growing it on ground that is not a terrain.
+
 The [terrain](terrain.md#grass) grows grass from its own heightmap and splat map. A game whose ground is something else, such as a mesh it builds itself, a level made of boxes or a race track, can give the grass pass its own ground instead ([ADR 0089](https://github.com/chrischaps/Flint/blob/main/docs/adr/0089-compute-grass-over-any-ground.md)). That ground is two things over a world-space rectangle:
 
 - **a density mask.** One byte per texel: 0 grows no grass and 255 grows full density.
 - **a height.** Either level ground at one `y`, or a heightmap of world `y` values.
 
 Everything else is the same grass: the same blades, wind, bend, colours and shadows, tuned by the same `grass.*` fields.
+
+A scene has one grass field, and it comes from one of three places: a terrain (its heights, and one layer of its splat map as the mask), a `grass_ground` component (a mask over level ground), or a game's own Rust (`set_grass_ground`, a mask with level ground or a height map). A `grass_ground` replaces a terrain's grass, and a ground set from Rust replaces whatever was loaded. Whichever it is, each frame runs the same three steps, in the order [A Frame, Start to Finish](../architecture/frame.md#the-stages-of-render) draws them: the `Grass` compute fills a buffer with the tufts in reach of the camera and in its view, the first two sun cascades of `Shadows` draw them, and the `Scene` pass draws them right after the terrain's chunks.
+
+```mermaid
+flowchart TB
+    t["a terrain<br/>its heights and a splat layer"] --> g
+    gg["a grass_ground component<br/>a mask over level ground"] --> g
+    rs["a game's Rust<br/>set_grass_ground"] --> g
+    g["one grass field a scene<br/>a density mask and a height"]
+    g --> c["Grass, before the shadows<br/>three compute dispatches: count, scan, write<br/>the tufts in reach of the camera and in its view"]
+    c --> buf["the tuft buffer, in grid order<br/>and the count the draws read"]
+    buf --> sh["Shadows<br/>the first two sun cascades"]
+    buf --> sc["Scene<br/>after the terrain's chunks"]
+    class t,gg file
+    class rs host
+    class g pkg
+    class c,buf,sh,sc gpu
+```
+
+<p class="diagram-key"><span class="file">scene data</span><span class="host">a game's own code</span><span class="pkg">the grass package</span><span class="gpu">GPU work</span></p>
 
 ![Mesh Meadow: grass on a plain box under a painted mask](../images/grass-ground.png)
 
@@ -89,7 +111,9 @@ Code that drives a `SceneRenderer` directly reaches the same feature with `rende
 
 ## Only the reach of the camera
 
-The compute pass covers only the grid cells within `max_distance` of the camera, on X and Z, clipped to the ground. The instance buffer holds what that disc can grow, plus 10%, or half the ground's area if that's smaller. So the cost follows the grass near the camera, not the size of the ground. A 3 km ground at density 40 needs a 21 MB buffer. Sizing it by area, as before, would have needed 5.7 GB.
+The compute pass covers only the grid cells within `max_distance` of the camera, on X and Z, clipped to the ground. The instance buffer holds what that disc can grow once the far tufts are thinned (`grass.lod_distance`), plus 10%, or half the ground's area if that's smaller. So the cost follows the grass near the camera, not the size of the ground. A 3 km ground at density 40 with a 70 m reach needs a 5.8 MB buffer at the default `lod_distance` of 10 m, and 21 MB with thinning off. Sizing it by area, as before, would have needed 5.7 GB.
+
+An instance is a tuft, a handful of blades from one root ([ADR 0142](https://github.com/chrischaps/Flint/blob/main/docs/adr/0142-grass-is-tufts-of-blades-thinned-by-distance.md)). Where the rest of this page says a blade is kept, culled or counted, it is a tuft.
 
 Each cell keeps its place in the whole grid, so a blade doesn't move as the window follows the camera. Terrain grass gets the same windowing, and grows exactly as it did before.
 
