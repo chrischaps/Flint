@@ -1,0 +1,4 @@
+### `sprite_animator` and the old `sprite_play` family are gone: a sprite plays through `animator` (#1670)
+**Package.** flipbook
+**What changed.** The alias that read a retired `sprite_animator` (#1620) is removed, with its schema. A sprite that still writes `[entities.<name>.sprite_animator]` draws its whole sheet, still, until a script plays a clip on it, and `flint check` reports `unknown-component`. The scripts' old spellings `sprite_play`, `sprite_stop`, `sprite_set_speed` and `sprite_is_playing` are removed: calling one is an unknown function.
+**What to do.** Rename `[entities.<name>.sprite_animator]` to `[entities.<name>.animator]` (the same keys), and in scripts `sprite_play` to `play_sprite`, `sprite_stop` to `stop_sprite`, `sprite_set_speed` to `set_sprite_speed` and `sprite_is_playing` to `is_sprite_playing`.

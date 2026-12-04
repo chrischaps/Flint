@@ -103,20 +103,18 @@ fn for_scene(_ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 }
 
 /// What a scene with flipbooks hears when the project's `[packages]`
-/// leaves `flipbook` out: a sprite with an animator, or the retired
-/// `sprite_animator`.
+/// leaves `flipbook` out: a sprite with an animator.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let animated = |c: &str| {
-        ctx.world.entities_with_component(c).iter().any(|&id| {
+    let animated = ctx
+        .world
+        .entities_with_component(comp::ANIMATOR)
+        .iter()
+        .any(|&id| {
             ctx.world
                 .get_components(id)
                 .is_some_and(|comps| comps.has(comp::SPRITE))
-        })
-    };
-    let uses: Vec<&str> = [comp::ANIMATOR, comp::SPRITE_ANIMATOR]
-        .into_iter()
-        .filter(|c| animated(c))
-        .collect();
-    flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "show their first frame")
+        });
+    let uses: &[&str] = if animated { &[comp::ANIMATOR] } else { &[] };
+    flint_package::left_out_line(in_use, PACKAGE_NAME, uses, "show their first frame")
 }
