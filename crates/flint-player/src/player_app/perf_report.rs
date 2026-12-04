@@ -13,7 +13,8 @@
 //! pass knobs (#1317) names them in `pass_knobs` (#1429), which the compare
 //! refuses to put beside a run without them, and the GPU memory at the exit
 //! is `gpu_memory`, the `[perf] GPU memory at exit` line's figures, which is
-//! printed from it ([`GpuMemory::words`]).
+//! printed from it ([`GpuMemory::words`]). `sound` is what became of the
+//! sounds the run asked for (#2076), the `[sound]` lines' figures.
 //!
 //! The field names are held by `the_report_keeps_its_field_names`: a reader
 //! keys on them, so a change is a `version` bump.
@@ -24,6 +25,7 @@
 use super::frame_history::FrameHistory;
 use super::pacing::Spread;
 use super::perf::Phase;
+use flint_core::sound::SoundReport;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -458,6 +460,9 @@ pub(crate) struct PerfReport {
     pub throughput: Option<Throughput>,
     pub gpu: Option<Gpu>,
     pub hitches: Hitches,
+    /// What became of the sounds the run asked for (#2076); `null` in a run
+    /// that opened none
+    pub sound: Option<SoundReport>,
 }
 
 /// Where the run ran: what makes two reports comparable or not.
@@ -617,6 +622,7 @@ impl PerfReport {
             throughput: None,
             gpu: None,
             hitches: Hitches::default(),
+            sound: None,
         }
     }
 }
@@ -799,6 +805,7 @@ impl super::PlayerApp {
         }
         report.gpu = self.report_gpu(numbers);
         report.hitches = Hitches::of(&self.stats.watch);
+        report.sound = flint_package::sound::of(&self.core.resources).map(|s| s.report());
         report
     }
 
@@ -1081,6 +1088,7 @@ mod tests {
             "hitches.worst_ms",
             "hitches.worst_at_s",
             "hitches.worst_cause",
+            "sound",
         ];
         want.sort();
         assert_eq!(got, want);

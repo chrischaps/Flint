@@ -84,12 +84,7 @@ impl AudioEngine {
                     .filter(|o| o.is_sounding(now))
                     .map(|o| o.bus),
             )
-            .chain(
-                self.tails
-                    .iter()
-                    .filter(|&&(_, end)| now < end)
-                    .map(|&(bus, _)| bus),
-            );
+            .chain(self.tails.iter().filter(|t| now < t.ends_at).map(|t| t.bus));
         let mut sounding = vec![false; self.buses.len()];
         for bus in also.into_iter().chain(held) {
             for up in self.buses.with_parents(bus) {
@@ -127,7 +122,7 @@ impl AudioEngine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::KeyedPlay;
     use super::*;
     use crate::bus::Buses;
@@ -306,7 +301,7 @@ mod tests {
 
     /// Where an engine's mix is heard: kira here, or the browser's worklet
     /// mixer fed what the engine wrote down its link.
-    enum Ear {
+    pub(in crate::engine) enum Ear {
         Here(Box<Renderer>),
         Worklet(Link, Box<flint_audio_worklet::Mixer>),
     }
@@ -314,7 +309,7 @@ mod tests {
     impl Ear {
         /// RMS of the left side over the last half of `quanta` 128-frame
         /// renders, after handing the mixer what was sent.
-        fn loudness(&mut self, quanta: usize) -> f32 {
+        pub(in crate::engine) fn loudness(&mut self, quanta: usize) -> f32 {
             let mut buf = vec![0.0f32; 256];
             let (mut sum, mut n) = (0.0f32, 0usize);
             for q in 0..quanta {
@@ -351,7 +346,7 @@ mod tests {
 
     /// An engine with `manifest`'s buses and the two tones, mixing on each
     /// mixer in turn.
-    fn both_mixers(manifest: &str) -> [(AudioEngine, Ear, &'static str); 2] {
+    pub(in crate::engine) fn both_mixers(manifest: &str) -> [(AudioEngine, Ear, &'static str); 2] {
         let make = || {
             let mut e = AudioEngine::silent();
             e.load_sound_from_samples("bright", 44_100, &[&bright()])
@@ -382,7 +377,7 @@ mod tests {
         ]
     }
 
-    fn looping(bus: Bus, volume: f64) -> KeyedPlay {
+    pub(in crate::engine) fn looping(bus: Bus, volume: f64) -> KeyedPlay {
         KeyedPlay {
             volume,
             looping: true,

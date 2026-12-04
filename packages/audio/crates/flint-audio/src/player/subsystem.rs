@@ -5,12 +5,12 @@
 //! nothing to play them on. (A capture refuses them by name before.)
 
 use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
-use super::{loading, system_of_mut, POLICY};
+use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use crate::AudioSystem;
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
-use flint_package::{SceneCtx, Stage, StageCtx, Subsystem};
+use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
 use flint_runtime::{PlayerView, RuntimeSystem};
 use flint_script::context::ScriptCommand;
 use std::time::Duration;
@@ -40,17 +40,20 @@ pub struct AudioSubsystem {
 pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     // Before the load, so a bundle landing meanwhile is loaded next frame
     let generation = flint_core::vfs::generation();
-    // The player's `--music-volume` / `--sfx-volume`, once a run, over the
-    // game's buses: each scales the volume its bus starts at
-    let scales = ctx.resources.remove::<super::VolumeArgs>();
+    // The player's `--music-volume` / `--sfx-volume` / `--mute`, once a
+    // run, before any sound: each holds for the whole run, under whatever
+    // the game sets (#2071)
+    let flags = ctx.resources.remove::<super::VolumeArgs>();
     if let Some(system) = system_of_mut(ctx.resources) {
-        if let Some(scales) = scales {
-            for (bus, scale) in [
-                (crate::Bus::MUSIC, scales.music_volume),
-                (crate::Bus::SFX, scales.sfx_volume),
-            ] {
-                let declared = system.engine.bus_volume(bus).unwrap_or(1.0);
-                system.set_bus_volume(bus, declared * scale);
+        if let Some(flags) = flags {
+            system
+                .engine
+                .set_run_scale(crate::Bus::MUSIC, flags.music_volume);
+            system
+                .engine
+                .set_run_scale(crate::Bus::SFX, flags.sfx_volume);
+            if flags.mute {
+                system.engine.set_muted(true);
             }
         }
         let _note = frame_notes::begin(NoteKind::AudioLoad, String::new);
@@ -187,6 +190,15 @@ impl Subsystem for AudioSubsystem {
         }
     }
 
+    /// The run's account (#2076), for `--exit-after`'s report.
+    fn exit_report(&self, ctx: &ReportCtx, report: &mut ExitReport) {
+        if let Some(system) = system_of(ctx.resources) {
+            for line in system.report().lines() {
+                report.line(line);
+            }
+        }
+    }
+
     // A script's sounds are the engine's keyed ones (#699): the handle
     // `play_sound` returned is the key `stop_sound` and `set_sound_volume`
     // find it by, on kira here or in the browser's worklet alike. Each is
@@ -216,6 +228,8 @@ impl Subsystem for AudioSubsystem {
                     if let Err(e) = system.engine.play_keyed(*handle, name, play) {
                         tracing::warn!(target: "script", "play_sound error: {:?}", e);
                     }
+                } else {
+                    system.engine.play_unheard(name, &play.bus);
                 }
             }
             C::PlaySoundAt {
@@ -241,6 +255,8 @@ impl Subsystem for AudioSubsystem {
                     ) {
                         tracing::warn!(target: "script", "play_sound_at error: {:?}", e);
                     }
+                } else {
+                    system.engine.play_unheard(name, &play.bus);
                 }
             }
             C::StopSound { sound, fade } => {

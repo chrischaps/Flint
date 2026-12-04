@@ -19,6 +19,8 @@
 //!   #1217): the host keeps them in its settings file. A script's change
 //!   reaches the host as a [`UserVolume`], and the scripts read them as
 //!   [`UserVolumes`].
+//! - **The run's account** ([`Sound::report`], #2076): what was started,
+//!   refused, stolen and never found.
 //! - **The perf readout** ([`Sound::meter`], #138) and the web's old mix
 //!   (`?mix=old`, [`Sound::set_old_mix`]).
 //!
@@ -28,7 +30,7 @@
 
 use crate::Resources;
 use flint_core::project::Project;
-use flint_core::sound::MixCounts;
+use flint_core::sound::{MixCounts, SoundReport};
 use flint_ecs::FlintWorld;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -79,6 +81,11 @@ pub trait Sound: Any {
 
     /// What the perf readout says of the sound.
     fn meter(&self) -> Meter;
+
+    /// What became of the sounds the run asked for (#2076): the exit
+    /// report's `[sound]` lines, and `sound` in `--perf-report`'s file and a
+    /// playtest's report.
+    fn report(&self) -> SoundReport;
 
     /// Mix as before #138, to compare against (the web's `?mix=old`). Set
     /// it before the scene's sounds start.

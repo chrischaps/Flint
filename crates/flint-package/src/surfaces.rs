@@ -21,6 +21,11 @@ pub struct SurfaceMesh {
     pub entity: EntityId,
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+    /// The mesh is a solid, its triangles wound counter-clockwise seen from
+    /// outside: it is met from there alone, and nothing sliding over it
+    /// catches on the edges between its faces (#1674). A surface with no
+    /// inside is met from both sides, and has those bumps.
+    pub solid: bool,
     pub friction: f32,
     pub restitution: f32,
 }

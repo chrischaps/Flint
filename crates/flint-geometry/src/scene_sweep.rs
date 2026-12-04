@@ -57,6 +57,8 @@ pub struct SweptSplineMesh {
     pub look: MeshLook,
     /// What its collider is made of; `None` when it says `collider = false`.
     pub surface: Option<Surface>,
+    /// A closed profile's sweep: a solid, with an outside.
+    pub solid: bool,
     /// What is drawn and stood on: the entity's own mesh, or each chunk's.
     pub parts: Vec<SweptPart>,
 }
@@ -97,6 +99,9 @@ pub struct SplineCollider {
     pub entity: EntityId,
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+    /// A solid's: wound counter-clockwise from outside, and met from there
+    /// alone. An open profile's surface is met from both sides.
+    pub solid: bool,
     pub friction: f32,
     pub restitution: f32,
 }
@@ -112,7 +117,8 @@ impl SceneSweep {
                 m.parts.iter().map(move |part| SplineCollider {
                     entity: part.entity,
                     vertices: part.mesh.positions(),
-                    triangles: part.mesh.triangles(),
+                    triangles: part.mesh.collider_triangles(),
+                    solid: m.solid,
                     friction: surface.friction,
                     restitution: surface.restitution,
                 })
@@ -329,6 +335,7 @@ fn sweep_meshes(
                 texture: def.texture,
                 normal_texture: def.normal_texture,
             },
+            solid: def.profile.is_closed(),
             surface: def.collider.then_some(Surface {
                 friction: def.friction,
                 restitution: def.restitution,

@@ -3,6 +3,7 @@
 
 use crate::{AudioSystem, Buses};
 use flint_core::project::Project;
+use flint_core::sound::SoundReport;
 use flint_ecs::FlintWorld;
 use flint_package::sound::{Meter, Output, Sound};
 use std::any::Any;
@@ -72,6 +73,10 @@ impl Sound for AudioSystem {
                 .map(|b| (b.late, b.buffers, b.buffer_ms, b.mix_mean_ms)),
             mix: self.mix_counts(),
         }
+    }
+
+    fn report(&self) -> SoundReport {
+        AudioSystem::report(self)
     }
 
     fn set_old_mix(&mut self, old: bool) {

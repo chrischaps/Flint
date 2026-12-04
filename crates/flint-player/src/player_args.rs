@@ -46,8 +46,8 @@ pub struct PlayerArgs {
     #[arg(long)]
     pub input_config: Option<String>,
 
-    // `--music-volume` and `--sfx-volume` are the audio package's flags
-    // since #1619 (`flint_audio::player::VolumeArgs`)
+    // `--music-volume`, `--sfx-volume` and `--mute` are the audio package's
+    // flags since #1619 (`flint_audio::player::VolumeArgs`)
     /// MSAA sample count for the scene passes: 1 (off) or 4 (ADR 0058)
     #[arg(long, default_value_t = 1)]
     pub msaa: u32,
@@ -198,8 +198,9 @@ pub struct PlayerArgs {
     /// Draw a debug view from the first frame, as `flint render
     /// --debug-mode` does (#1770): a shading mode (wireframe, normals,
     /// depth, ...) or a package's view (physics: every collider, joint and
-    /// contact, which the F3 Physics panel turns off and on). A word it
-    /// doesn't know lists every name
+    /// contact; audio: each placed sound's reach and the one-shots), which
+    /// its F3 panel turns off and on. A word it doesn't know lists every
+    /// name
     #[arg(long, value_name = "NAME")]
     pub debug_mode: Option<String>,
 
@@ -719,8 +720,9 @@ impl PlayerArgs {
         // own type, for its builder to read when the first scene is built
         args.packages.put_in(&mut app.core.resources);
 
-        // The game's buses (#730). The audio package's `--music-volume` and
-        // `--sfx-volume` scale them when the first scene is built (#1619)
+        // The game's buses (#730). The audio package's `--music-volume`,
+        // `--sfx-volume` and `--mute` hold over them for the whole run from
+        // when the first scene is built (#1619, #2071)
         app.refresh_project();
 
         // The registry and its directories, kept for transitions and chunks

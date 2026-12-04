@@ -170,10 +170,15 @@ impl AudioEngine {
     }
 
     /// [`fade_bus_volume`](Self::fade_bus_volume) by name (a script's
-    /// `set_bus_volume("music", 0.0, 2.0)`). A name that is no bus changes
-    /// nothing, is warned about the first time, and is an error naming the
-    /// buses there are.
+    /// `set_bus_volume("music", 0.0, 2.0)`); `master` is the main track
+    /// ([`fade_main_volume`](Self::fade_main_volume)). A name that is no
+    /// bus changes nothing, is warned about the first time, and is an error
+    /// naming the buses there are.
     pub fn fade_bus_volume_named(&mut self, name: &str, volume: f64, secs: f64) -> Result<()> {
+        if name == crate::bus::MAIN {
+            self.fade_main_volume(volume, secs);
+            return Ok(());
+        }
         let bus = self.named_bus(name, "set_bus_volume")?;
         self.fade_bus_volume(bus, volume, secs);
         Ok(())
@@ -187,7 +192,7 @@ impl AudioEngine {
         }
         let names: Vec<&str> = self.buses.names().collect();
         let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-        if self.unknown_buses.insert(name.to_string()) {
+        if self.account.unknown_bus(name) {
             tracing::warn!("[flint-audio] {function}: {message}");
         }
         Err(FlintError::AudioError(message))
@@ -197,14 +202,20 @@ impl AudioEngine {
     /// hold) to where they are now asked to be, over `tween` seconds.
     pub(super) fn send_bus_volume(&mut self, bus: Bus, tween: f64) {
         let now = Instant::now();
+        // The Audio panel's duck line glides as the mixer does (#2076).
+        let duck = match self.buses.decl(bus).and_then(|d| d.duck) {
+            Some(d) if self.ducked[bus.index()] => d.gain(),
+            _ => 1.0,
+        };
+        self.account.duck(bus, 20.0 * duck.log10(), tween, now);
         let rest = self.rest_db(bus);
         self.bus_levels[bus.index()].move_rest(rest, tween, now);
         self.push_bus_level(bus, now);
     }
 
-    /// The rest of a bus's level, decibels: the player's volume times its
-    /// duck's gain while ducked, or silence while held (a child bus is held
-    /// through its parent).
+    /// The rest of a bus's level, decibels: the player's volume times the
+    /// run's scale (#2071) and its duck's gain while ducked, or silence
+    /// while held (a child bus is held through its parent).
     pub(super) fn rest_db(&self, bus: Bus) -> f64 {
         let decl = self.buses.decl(bus);
         let top = decl.is_some_and(|d| d.parent.is_none());
@@ -220,7 +231,8 @@ impl AudioEngine {
             .and_then(|d| self.user_volumes.get(&d.name))
             .copied()
             .unwrap_or(1.0);
-        amplitude_to_db(user).0 as f64 + amplitude_to_db(duck).0 as f64
+        let run = self.run_scales.get(bus.index()).copied().unwrap_or(1.0);
+        amplitude_to_db(user * run).0 as f64 + amplitude_to_db(duck).0 as f64
     }
 
     /// Send the mixer the bus's next stretch.

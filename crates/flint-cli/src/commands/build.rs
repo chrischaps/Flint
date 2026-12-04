@@ -1622,7 +1622,7 @@ mod tests {
         assert_eq!(plan.cli.options, ["sound", "gamepad", "dialogs"]);
         assert_eq!(
             plan.left_out,
-            ["ai", "living", "music", "rhythm", "vehicle"]
+            ["ai", "living", "music", "rhythm", "rig-2d", "vehicle"]
         );
     }
 
@@ -2117,6 +2117,7 @@ mod tests {
                 "reality",
                 "rhythm",
                 "rig",
+                "rig-2d",
                 "sprite",
                 "terrain",
                 "vehicle",
@@ -2152,6 +2153,7 @@ mod tests {
                 "reality",
                 "rhythm",
                 "rig",
+                "rig-2d",
                 "sprite",
                 "terrain",
                 "vehicle",
