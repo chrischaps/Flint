@@ -66,7 +66,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         t.insert(k.into(), v.into());
         toml::Value::Table(t)
     };
-    use flint_audio::player::module::{SoundCommand as S, SoundPlay, SoundRef};
+    use flint_audio::player::module::{SoundCommand as S, SoundFilter, SoundPlay, SoundRef};
     let sound = |function: &'static str, command: S| {
         ScriptCommand::Module(flint_script::ModuleCommand::new(function, command))
     };
@@ -89,6 +89,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
                 handle: 1,
                 name: s("ding"),
                 play: SoundPlay::default(),
+                owner: entity,
             },
         ),
         sound(
@@ -96,6 +97,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             S::PlaySoundAt {
                 handle: 2,
                 name: s("ding"),
+                owner: entity,
                 position: (0.0, 0.0, 0.0),
                 play: SoundPlay::default(),
                 distances: None,
@@ -107,6 +109,20 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             S::StopSound {
                 sound: SoundRef::Name(s("ding")),
                 fade: 0.0,
+            },
+        ),
+        sound(
+            "stop_sounds",
+            S::StopSounds {
+                filter: SoundFilter::default(),
+                fade: 0.0,
+            },
+        ),
+        sound(
+            "stop_sound_group",
+            S::StopSoundGroup {
+                group: s("dock"),
+                fade: 0.5,
             },
         ),
         sound(
