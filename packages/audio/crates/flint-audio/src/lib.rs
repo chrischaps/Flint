@@ -53,6 +53,9 @@ pub struct AudioSystem {
     /// Silent on purpose ([`AudioSystem::silent`]): a run with no sound to
     /// play doesn't warn that it has none.
     meant_silent: bool,
+    /// The sounds scripts started that still play (#2080), the run's.
+    #[cfg(feature = "player")]
+    pub(crate) scripts: player::account::ScriptSounds,
 }
 
 impl Default for AudioSystem {
@@ -68,6 +71,8 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: false,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
     }
 
@@ -80,7 +85,16 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: true,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
+    }
+
+    /// Whether it was opened silent on purpose ([`silent`](Self::silent)):
+    /// a playtest's, where the scripts' sounds are kept account of without
+    /// being played (#2080).
+    pub fn is_meant_silent(&self) -> bool {
+        self.meant_silent
     }
 
     /// Open the audio device if it isn't open, and pick up what
@@ -110,6 +124,8 @@ impl AudioSystem {
         self.triggers = AudioTrigger::new();
         self.engine.clear_oneshots();
         self.engine.stop_keyed_loops();
+        #[cfg(feature = "player")]
+        self.scripts.forget_loops();
     }
 
     /// Update the listener position (called from PlayerApp after camera update)

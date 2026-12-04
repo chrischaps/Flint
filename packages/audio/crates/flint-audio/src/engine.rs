@@ -46,6 +46,7 @@ mod remote_mix;
 pub use crate::bus::{Bus, BusDecl, Buses};
 pub use backend::Unhosted;
 pub use keyed::KeyedPlay;
+pub(crate) use keyed::PITCH_RANGE;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
 /// the active file source (the disk, or the web's bundle) and are decoded

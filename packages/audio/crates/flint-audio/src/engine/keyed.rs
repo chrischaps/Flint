@@ -388,6 +388,16 @@ impl AudioEngine {
         on_a_bus.chain(placed)
     }
 
+    /// How long `sound_name` plays at `pitch`, seconds, found and decoded
+    /// as a play would find it, for a run with no mixer that keeps account
+    /// of what would be playing (#2080). `None` for a sound there is none
+    /// of, or one still decoding, which a play would skip.
+    pub(crate) fn length_at(&mut self, sound_name: &str, pitch: f64) -> Option<f64> {
+        let sound = self.resolve_sound(sound_name).into_owned();
+        self.ensure_decoded(&sound).ok()?;
+        Some(self.sound_length(&sound)? / pitch.abs().max(1e-3))
+    }
+
     /// Stop the keyed loops on a bus (for a scene transition): a placed
     /// one goes with [`clear_oneshots`](Self::clear_oneshots), and a keyed
     /// sound that ends by itself plays on, as a one-shot does.
