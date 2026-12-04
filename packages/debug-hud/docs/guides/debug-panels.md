@@ -1,6 +1,6 @@
 # Debug Panels
 
-> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's, and the Physics panel the `physics` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
+> **Package:** `debug-hud`, a standard package: a game has the F3 panels, F2's graph and the corner cards unless its `[packages]` sets `debug-hud = false`. F4's Rendering & Effects panel is the kernel's. The Particles panel is the `particles` package's, the Physics panel the `physics` package's and the Audio panel the `audio` package's. The Living Props panel and the F5-F8 keys are the `living` package's, and the Music Guide, the Manifest Map and their keys are the `rhythm` package's; each draws in the HUD only when debug-hud is in ([Packages](../concepts/packages.md)).
 
 The debug panels let you change a running game's values while you watch (the sea, the grass, the post effects, a script's controller) and write what you settle on back into the scene file. Open them when a look or a feel has to be tuned by eye, or when you want to see what a system is doing.
 
@@ -45,7 +45,7 @@ A package declares its subsystem's keys when it registers (`Registry::debug_keys
 
 ## Layout
 
-Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Styles 24, Grass Debug 22, Particles 14, Physics 12, Vehicles 4 plus, for every vehicle, 12 and one for each wheel, a schema's panel one for each row it draws, and anything else, Living Props and every panel a game's extension adds included, 6. The assignment is deterministic and never produces an empty column.
+Side panels are fold-open headers distributed across up to three columns. Column assignment is a greedy lightest-bin pass over each panel's `weight()`, about how many rows tall it is, so the tall panels do not all land in one column: Rendering & Effects weighs 60, Ocean Debug 46, Styles 24, Grass Debug 22, Audio 20, Particles 14, Physics 12, Vehicles 4 plus, for every vehicle, 12 and one for each wheel, a schema's panel one for each row it draws, and anything else, Living Props and every panel a game's extension adds included, 6. The assignment is deterministic and never produces an empty column.
 
 A panel can instead ask for the `Bottom` layout, a full-width strip. The Manifest Map uses it; timeline-shaped panels should.
 
@@ -62,7 +62,7 @@ The panels come from several places and end up in one list, which two keys open:
 ```mermaid
 flowchart TB
     dh["the debug-hud package<br/>a panel from a schema, Camera, Styles"] --> all
-    pk["a package the scene uses<br/>Ocean Debug, Grass Debug, Particles,<br/>Physics, Vehicles, Living Props"] --> all
+    pk["a package the scene uses<br/>Ocean Debug, Grass Debug, Particles,<br/>Physics, Audio, Vehicles, Living Props"] --> all
     rh["the rhythm package, while a charted session plays<br/>Music Guide, Manifest Map"] --> all
     kn["the kernel<br/>Rendering and Effects, Expression"] --> all
     gm["a game's extension<br/>the panels it names"] --> all
@@ -78,7 +78,7 @@ flowchart TB
 <p class="diagram-key"><span class="pkg">a package</span><span class="kernel">the kernel</span><span class="host">a game's own binary</span><span class="you">a key you press</span></p>
 
 - The **debug-hud package** makes the panels that belong to no other package: one for each component whose schema asks for one, Camera, and Styles. It also lays every panel out and answers F3 and F4.
-- **A package with a panel** makes it for a scene that uses the package: ocean, grass, particles, physics, vehicle and living each have one. A game whose `[packages]` leaves the package out gets no panel from it.
+- **A package with a panel** makes it for a scene that uses the package: ocean, grass, particles, physics, audio, vehicle and living each have one. A game whose `[packages]` leaves the package out gets no panel from it.
 - The **rhythm package** adds the Music Guide and the Manifest Map when a charted music session starts and takes them away when it ends. Its own keys open each.
 - The **kernel** has two. Rendering & Effects is its panel (the scene viewer shows it too), and the HUD makes it once for the run and keeps it across scenes. Expression is there while the run has an expression feed.
 - **A game's extension** names its own ([below](#adding-a-panel-from-a-game)).
@@ -94,6 +94,7 @@ All of them need the debug HUD: a player without the debug-hud package has no li
 | Rendering & Effects | always, when a renderer exists | See below |
 | Particles | `particle_emitter` or `particle_effect` | Alive counts per effect instance, play / stop / burst, the global particle budget, and a draw toggle that keeps simulating while hiding the result |
 | Physics | `rigidbody` or `collider` | Nothing to tune: the bodies by type, dynamic ones awake and asleep, colliders and sensors, joints, the last step's contact pairs and points, the step's time and the gravity; and the switch for the [physics view](../concepts/physics-and-runtime.md#seeing-the-colliders) (`--debug-mode physics`), with a box each for colliders, joints and contacts and the colours' legend |
+| Audio | `audio_source`, `audio_trigger` or `script` | Nothing to tune: the mixer's voices and the most there have been; the buses as a tree, each with the game's volume, the player's, its duck as it dips, its low-pass and its level; every sound playing, with who asked for it, its volume and pitch, how far off it is and what the distance leaves of it; the one-shots let go and the names that are no sound or bus; and the switch for the [audio view](../concepts/audio.md#seeing-the-sound) (`--debug-mode audio`), with a box each for reach, listener and one-shots |
 | Vehicles | `vehicle` | Each vehicle's speed, slip and yaw rate against the assist's target, each wheel's contact, compression and slip, and sliders for the `vehicle` component's tuning, written to the component as they move |
 | Styles | a `[post_process.styles]` table, or a `style_mask` entity | The [style editor](../concepts/stylize-passes.md) F4 has, plus the scene's styled entities, each with its style and that style's mask-view hue |
 | Living Props | `living_prop` | Every knob of a grove live, the warped clock as a curve, freeze and single-step, a pose overlay, picking a tree in the world to tune its species, and presets saved as TOML. [Below](#living-props-f3) |

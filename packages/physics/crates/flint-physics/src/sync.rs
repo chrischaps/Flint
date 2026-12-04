@@ -2172,6 +2172,26 @@ impl PhysicsSync {
             .collect();
 
         let shape = SharedShape::trimesh(rapier_vertices, indices);
+        self.attach_trimesh(
+            entity_id,
+            physics,
+            shape,
+            body_handle,
+            friction,
+            restitution,
+        );
+    }
+
+    /// A host's trimesh on its body.
+    fn attach_trimesh(
+        &mut self,
+        entity_id: EntityId,
+        physics: &mut PhysicsWorld,
+        shape: SharedShape,
+        body_handle: RigidBodyHandle,
+        friction: f32,
+        restitution: f32,
+    ) {
         // On `default` until the next sync reads the entity's `collider`
         // layer, if it has one (`trimesh_pending`)
         let collider = ColliderBuilder::new(shape)
@@ -2247,6 +2267,38 @@ impl PhysicsSync {
         self.insert_collider(entity_id, col_handle);
         self.trimesh_pending.push(entity_id);
         self.synced_entities.insert(entity_id);
+    }
+
+    /// A fixed body holding the surface of a solid (#1674): triangles wound
+    /// counter-clockwise from outside, met from there alone, their internal
+    /// edges fixed ([`trimesh_flags`]). Triangles with two corners at one
+    /// point are left out; a mesh of nothing else makes no collider.
+    pub fn register_static_solid(
+        &mut self,
+        entity_id: EntityId,
+        physics: &mut PhysicsWorld,
+        vertices: Vec<[f32; 3]>,
+        mut indices: Vec<[u32; 3]>,
+        friction: f32,
+        restitution: f32,
+    ) {
+        let at = |i: u32| vertices[i as usize];
+        indices.retain(|&[a, b, c]| at(a) != at(b) && at(b) != at(c) && at(c) != at(a));
+        if indices.is_empty() {
+            return;
+        }
+        let points: Vec<Point<f32>> = vertices.iter().map(|v| Point::from(*v)).collect();
+        let shape = SharedShape::trimesh_with_flags(points, indices, trimesh_flags(false));
+        let body_handle = physics.insert_rigid_body(RigidBodyBuilder::fixed().build());
+        self.body_map.insert(entity_id, body_handle);
+        self.attach_trimesh(
+            entity_id,
+            physics,
+            shape,
+            body_handle,
+            friction,
+            restitution,
+        );
     }
 
     /// Create a static rigid body for a trimesh entity and return its handle.

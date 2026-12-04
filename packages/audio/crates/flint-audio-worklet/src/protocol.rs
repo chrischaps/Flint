@@ -35,6 +35,7 @@ pub enum Command {
         hz: f32,
         tween: f32,
     },
+    /// A bus's volume, dB; [`BUS_MAIN`] is the main track's (#2071).
     BusVolume {
         bus: u8,
         db: f32,

@@ -84,6 +84,75 @@ fn test_hot_reload_and_bad_edit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #2080: each hot reload is logged by its entity, and what the script's
+/// state holds after it is what its kept top-level variables hold: a new
+/// top level's value for a name the script already had is dropped, so a
+/// sound handle made there is held by nothing.
+#[test]
+fn a_reload_is_logged_and_the_state_it_keeps_is_asked() {
+    use crate::sync::ScriptSync;
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let id = world.spawn("director").unwrap();
+
+    let dir = std::env::temp_dir().join(format!("flint-reload-holds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("director.rhai");
+    std::fs::write(
+        &path,
+        "let rain = 41;\nlet station = #{ loops: [42, 43] };\nfn on_update() {}\n",
+    )
+    .unwrap();
+    let mut sync = ScriptSync::new();
+    sync.set_scripts_dir(dir.clone());
+    let ast = engine.compile_file(&path).unwrap();
+    engine.add_script(id, ast, "director.rhai".into());
+    // Added by hand, its file's stamp unknown: the first poll reloads it
+    // (the player's load records the stamp, and doesn't)
+    sync.check_hot_reload(&mut engine, &mut world);
+    engine.provide_context(InputSnapshot::default(), 0.016, 0.0);
+    engine.call_updates(&mut world);
+    let (_, base) = engine.reloads_since(0);
+    assert_eq!(engine.reloads_since(base), (&[][..], base), "none since");
+    for held in [41, 42, 43] {
+        assert!(
+            engine.state_holds_int(id, held),
+            "{held}, inside a map's array too"
+        );
+    }
+    assert!(!engine.state_holds_int(id, 44));
+    assert!(
+        !engine.state_holds_int(flint_core::EntityId(999), 41),
+        "no such script"
+    );
+
+    // The new source makes `rain` again (the old 41 is kept), no longer
+    // names the station's table, and adds `wind`
+    std::fs::write(&path, "let rain = 51;\nlet wind = 52;\nfn on_update() {}\n").unwrap();
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    drop(f);
+    sync.check_hot_reload(&mut engine, &mut world);
+    let (reloaded, seen) = engine.reloads_since(base);
+    assert_eq!((reloaded, seen), (&[id][..], base + 1));
+    assert_eq!(engine.reloads_since(seen), (&[][..], seen), "nothing new");
+    assert!(engine.state_holds_int(id, 41), "the kept rain");
+    assert!(
+        !engine.state_holds_int(id, 51),
+        "the new top level's rain is dropped"
+    );
+    assert!(engine.state_holds_int(id, 52), "a new name is kept");
+    assert!(
+        engine.state_holds_int(id, 42),
+        "a variable the new source no longer names is still in the state"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn test_hot_reload_compiles_on_the_worker() {
     // #633: with the worker, a frame only swaps finished ASTs in. An

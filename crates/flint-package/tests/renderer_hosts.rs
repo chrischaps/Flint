@@ -11,6 +11,8 @@
 //! editor, so a call to it needs nothing. A new construction without them
 //! fails here, naming its file and line.
 
+#![allow(clippy::disallowed_methods)] // a test: walks the repository's sources off the disk
+
 use std::path::{Path, PathBuf};
 
 /// What a construction's neighbourhood names when it has the run's features.

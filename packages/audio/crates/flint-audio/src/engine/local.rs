@@ -10,7 +10,6 @@ use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
 use flint_core::{FlintError, Result};
 use kira::backend::Backend;
-use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
 use kira::sound::static_sound::StaticSoundData;
 use kira::track::{SpatialTrackBuilder, SpatialTrackDistances, TrackBuilder, TrackHandle};
 use kira::{AudioManager, Decibels, Easing};
@@ -37,7 +36,7 @@ impl Hosts for AudioBackend {
 /// kira, here: its manager, the master filter and the buses, by number.
 pub(crate) struct Local<B: Hosts = AudioBackend> {
     manager: AudioManager<B>,
-    filter: FilterHandle,
+    filter: BusFilterHandle,
     /// Every bus, by number, with its own low-pass (#1218; `None`: kira
     /// refused to make it, and what would play on it says so). The
     /// built-in two hang off the main track, and so does every other bus
@@ -56,11 +55,11 @@ impl<B: Hosts> Local<B> {
     where
         B::Error: std::fmt::Display,
     {
-        let filter = settings.main_track_builder.add_effect(
-            FilterBuilder::new()
-                .mode(FilterMode::LowPass)
-                .cutoff(cutoff),
-        );
+        // A bus filter, as the worklet's master is (#2074): it glides in
+        // pitch, and open it isn't run.
+        let filter = settings
+            .main_track_builder
+            .add_effect(BusFilterBuilder { cutoff });
         let mut manager = AudioManager::<B>::new(settings)
             .map_err(|e| tracing::warn!("No audio device available ({e}), running silent"))
             .ok()?;
@@ -182,6 +181,12 @@ impl<B: Hosts> MixerBackend for Local<B> {
         if let Ok(handle) = self.bus(bus) {
             handle.set_volume(db, tween_ms((tween_secs * 1000.0) as u64));
         }
+    }
+
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.manager
+            .main_track()
+            .set_volume(db, tween_ms((tween_secs * 1000.0) as u64));
     }
 
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64) {

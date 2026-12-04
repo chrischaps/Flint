@@ -573,7 +573,7 @@ fn register_animation_data(
                     animation.add_skeletal_clip(clip);
                 }
 
-                // Add skeleton component so SkeletalSync::sync_from_world discovers this entity
+                // Add skeleton component so the skeletal kind plays this entity
                 let skeleton_comp = toml::Value::Table({
                     let mut s = toml::map::Map::new();
                     s.insert("skin".to_string(), toml::Value::String(String::new()));
@@ -1009,9 +1009,7 @@ impl PreviewApp {
         if sample_at.is_some() || !args.pose_bones.is_empty() || args.show_skeleton {
             if let (Some(anim_time), true) = (sample_at, self.anim_info.is_some()) {
                 // Sync and advance to the requested time
-                animation.sync_property_from_world(&state.world);
-                animation.sync_skeletal_from_world(&state.world);
-                animation.sync_node_from_world(&state.world);
+                animation.follow(&state.world);
 
                 let sequence = args.sequence.as_deref().and_then(|p| {
                     attach_sequence(p, animation, &state.world, entity_id, args.sequence_loop)
@@ -1347,8 +1345,8 @@ impl PreviewApp {
                         .playing(true);
                 }
 
-                // Reset skeletal playback state so it re-syncs with the new clip
-                self.animation.reset_skeletal_state(&eid);
+                // Forget the playback so it starts again with the new clip
+                self.animation.forget(&eid);
             }
         }
 
@@ -1460,12 +1458,11 @@ impl PreviewApp {
     /// take effect immediately while playback is paused.
     fn recompute_pose_now(&mut self) {
         if let Ok(state) = self.state.lock() {
-            self.animation.sync_skeletal_from_world(&state.world);
+            self.animation.follow(&state.world);
         }
         self.apply_layer_mutes();
-        self.animation.advance_skeletal(0.0);
         if let Ok(mut state) = self.state.lock() {
-            self.animation.write_back_skeletal(&mut state.world);
+            self.animation.advance_skeletal(&mut state.world, 0.0);
         }
         self.upload_bone_matrices();
         self.update_skeleton_overlay_from_model();
@@ -2651,8 +2648,7 @@ impl PreviewApp {
         if let Some(t) = scrub_time {
             if let Ok(state) = self.state.lock() {
                 if let Some(eid) = state.entity_id {
-                    self.animation.set_skeletal_playback_time(&eid, t);
-                    self.animation.set_node_playback_time(&eid, t);
+                    self.animation.set_playback_time(&eid, t);
                 }
             }
             repose = true;
@@ -3055,26 +3051,20 @@ impl Editor for PreviewApp {
                 }
             }
             if let Ok(state) = self.state.lock() {
-                // Sync from world picks up component changes (clip switches, speed, layers, etc.)
-                self.animation.sync_property_from_world(&state.world);
-                self.animation.sync_skeletal_from_world(&state.world);
-                self.animation.sync_node_from_world(&state.world);
+                // Following picks up component changes (clip switches, speed, layers, etc.)
+                self.animation.follow(&state.world);
             }
             self.apply_layer_mutes();
             if let Ok(mut state) = self.state.lock() {
                 // Advance all animation tiers
-                self.animation
-                    .advance_property_and_write(&mut state.world, dt_secs);
+                self.animation.advance_property(&mut state.world, dt_secs);
                 // The previewer has no scripts to hear a clip's events
                 // (#1656): said, as its sequence cues are, and let go
                 for e in self.animation.drain_clip_events() {
                     tracing::debug!(target: "viewer", "[animation] '{}' event '{}'", e.clip_name, e.event);
                 }
-                self.animation.advance_skeletal(dt_secs);
-                // Retire finished blends/fades or they re-arm next frame
-                self.animation.write_back_skeletal(&mut state.world);
-                self.animation
-                    .advance_node_and_apply(&mut state.world, dt_secs);
+                self.animation.advance_skeletal(&mut state.world, dt_secs);
+                self.animation.advance_nodes(&mut state.world, dt_secs);
 
                 self.anim_time_accumulator += dt_secs;
             }

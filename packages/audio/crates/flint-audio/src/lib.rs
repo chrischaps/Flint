@@ -37,6 +37,7 @@ pub mod web;
 pub mod worklet;
 
 pub use bus::{Bus, BusDecl, Buses};
+use engine::account::Asker;
 use engine::AudioEngine;
 pub use engine::{MixCounts, Unhosted};
 use flint_core::{Result, Vec3};
@@ -53,6 +54,9 @@ pub struct AudioSystem {
     /// Silent on purpose ([`AudioSystem::silent`]): a run with no sound to
     /// play doesn't warn that it has none.
     meant_silent: bool,
+    /// The sounds scripts started that still play (#2080), the run's.
+    #[cfg(feature = "player")]
+    pub(crate) scripts: player::account::ScriptSounds,
 }
 
 impl Default for AudioSystem {
@@ -68,6 +72,8 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: false,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
     }
 
@@ -80,7 +86,16 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: true,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
+    }
+
+    /// Whether it was opened silent on purpose ([`silent`](Self::silent)):
+    /// a playtest's, where the scripts' sounds are kept account of without
+    /// being played (#2080).
+    pub fn is_meant_silent(&self) -> bool {
+        self.meant_silent
     }
 
     /// Open the audio device if it isn't open, and pick up what
@@ -110,6 +125,8 @@ impl AudioSystem {
         self.triggers = AudioTrigger::new();
         self.engine.clear_oneshots();
         self.engine.stop_keyed_loops();
+        #[cfg(feature = "player")]
+        self.scripts.forget_loops();
     }
 
     /// Update the listener position (called from PlayerApp after camera update)
@@ -150,6 +167,27 @@ impl AudioSystem {
         Some(counts)
     }
 
+    /// What became of the sounds the run asked for (#2076): the engine's
+    /// account, with each autoplay source whose sound never came.
+    pub fn report(&self) -> flint_core::sound::SoundReport {
+        let mut report = self.engine.account().clone();
+        for name in self.sync.waiting_for() {
+            if !self.engine.is_queued(name) {
+                *report.unknown_sounds.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        report
+    }
+
+    /// Every sound playing now (#2076): the sources, then what scripts,
+    /// triggers and a game's Rust play
+    /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    pub fn playing(&self) -> Vec<engine::account::Playing> {
+        let mut playing = self.sync.playing(&self.engine);
+        playing.extend(self.engine.playing());
+        playing
+    }
+
     /// Mix as before #138, to compare against (the web's `?mix=old`):
     /// placed sounds on kira spatial tracks, and every sound mixed whether
     /// anyone can hear it or not. Off by default, which is the lean mix:
@@ -178,6 +216,7 @@ impl AudioSystem {
         }
         flint_core::scope!("audio::triggers", events.len());
         let commands = self.triggers.process_events(events, world);
+        self.engine.set_asker(Asker::Trigger);
 
         for cmd in commands {
             match cmd {
@@ -204,6 +243,7 @@ impl AudioSystem {
                 }
             }
         }
+        self.engine.set_asker(Asker::Game);
     }
 }
 
@@ -278,6 +318,11 @@ impl RuntimeSystem for AudioSystem {
 
         // Duck each bus whose `under` bus has something sounding (#1218)
         self.engine.update_ducks(self.sync.sounding_buses());
+
+        // The run's most voices at once (#2076)
+        if let Some(counts) = self.mix_counts() {
+            self.engine.note_voices(counts.live_voices());
+        }
 
         Ok(())
     }

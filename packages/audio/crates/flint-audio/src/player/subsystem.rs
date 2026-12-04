@@ -4,15 +4,17 @@
 //! script's sounds are dropped, as a silent run drops them: there is
 //! nothing to play them on. (A capture refuses them by name before.)
 
-use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
-use super::{loading, system_of_mut, POLICY};
+use super::module::{PlayingSound, SoundClock, SoundCommand, SoundFilter, SoundPlay, SoundRef};
+use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use crate::AudioSystem;
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
-use flint_package::{SceneCtx, Stage, StageCtx, Subsystem};
+use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
 use flint_runtime::{PlayerView, RuntimeSystem};
 use flint_script::context::ScriptCommand;
+use flint_script::ScriptSystem;
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// Frame time given to decoding sounds while a late audio bundle settles in
@@ -20,6 +22,9 @@ use std::time::Duration;
 /// spreads over a second or two, and Float's 10 ms frames stay inside one
 /// 16.7 ms vsync (at 4 ms they slipped to 33 ms now and then).
 const DECODE_BUDGET: Duration = Duration::from_millis(2);
+
+/// The fade a loop a hot-reloaded script let go of stops over (#2080).
+const LET_GO_FADE: Duration = Duration::from_millis(250);
 
 /// The scene's sound: built for every scene.
 pub struct AudioSubsystem {
@@ -31,7 +36,8 @@ pub struct AudioSubsystem {
     /// A script's master low-pass (`set_audio_lowpass`), the last asked
     /// since `Stage::Sync`, where it is set: once a frame, as the frame
     /// request it was until #1705.
-    lowpass: Option<f32>,
+    /// With its glide, seconds (#2074).
+    lowpass: Option<(f32, f64)>,
 }
 
 /// Every scene's: its sounds load as it is built, before its scripts'
@@ -39,17 +45,20 @@ pub struct AudioSubsystem {
 pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     // Before the load, so a bundle landing meanwhile is loaded next frame
     let generation = flint_core::vfs::generation();
-    // The player's `--music-volume` / `--sfx-volume`, once a run, over the
-    // game's buses: each scales the volume its bus starts at
-    let scales = ctx.resources.remove::<super::VolumeArgs>();
+    // The player's `--music-volume` / `--sfx-volume` / `--mute`, once a
+    // run, before any sound: each holds for the whole run, under whatever
+    // the game sets (#2071)
+    let flags = ctx.resources.remove::<super::VolumeArgs>();
     if let Some(system) = system_of_mut(ctx.resources) {
-        if let Some(scales) = scales {
-            for (bus, scale) in [
-                (crate::Bus::MUSIC, scales.music_volume),
-                (crate::Bus::SFX, scales.sfx_volume),
-            ] {
-                let declared = system.engine.bus_volume(bus).unwrap_or(1.0);
-                system.set_bus_volume(bus, declared * scale);
+        if let Some(flags) = flags {
+            system
+                .engine
+                .set_run_scale(crate::Bus::MUSIC, flags.music_volume);
+            system
+                .engine
+                .set_run_scale(crate::Bus::SFX, flags.sfx_volume);
+            if flags.mute {
+                system.engine.set_muted(true);
             }
         }
         let _note = frame_notes::begin(NoteKind::AudioLoad, String::new);
@@ -85,6 +94,85 @@ fn keyed(system: &mut AudioSystem, play: &SoundPlay) -> KeyedPlay {
         looping: play.looping,
         bus: system.engine.bus_or_sfx(&play.bus),
         max_same: None,
+    }
+}
+
+/// The bus a script's sound plays on, by name: the one it asked for, or
+/// `sfx` for a name that is no bus (where the engine plays it).
+fn bus_name(system: &AudioSystem, play: &SoundPlay) -> String {
+    match system.engine.bus(&play.bus) {
+        Some(_) => play.bus.clone(),
+        None => "sfx".into(),
+    }
+}
+
+/// Start a script's sound and enter it in the account (#2080). With a
+/// mixer, `start` plays it and the engine says from then on whether it
+/// plays. In a run silent on purpose (a playtest) nothing plays: the
+/// account keeps it as the mixer would, a loop until it is stopped and a
+/// one-shot for its sound's length, so a test can see it. Silent for want
+/// of a device (the web before Begin) a sound is dropped, as it always was.
+fn start_script_sound(
+    system: &mut AudioSystem,
+    sound: PlayingSound,
+    play: &SoundPlay,
+    now: f64,
+    start: impl FnOnce(&mut AudioSystem) -> flint_core::Result<()>,
+) {
+    let pitch = play.pitch.abs().max(1e-3);
+    if system.engine.is_available() {
+        match start(system) {
+            Ok(()) => system.scripts.add(sound, now, pitch, None),
+            Err(e) => tracing::warn!(target: "script", "{} error: {:?}",
+                if sound.placed { "play_sound_at" } else { "play_sound" }, e),
+        }
+    } else {
+        // Counted for the sound report, a wrong name or bus found out
+        // quietly (#714, #2076)
+        system.engine.play_unheard(&sound.name, &play.bus);
+        if system.is_meant_silent() {
+            if let Some(secs) = system.engine.length_at(&sound.name, pitch) {
+                let ends = (!play.looping).then_some(now + secs);
+                system.scripts.add(sound, now, pitch, ends);
+            }
+        }
+    }
+}
+
+/// Stop every script sound `filter` matches, fading over `fade`.
+fn stop_matching(system: &mut AudioSystem, filter: &SoundFilter, fade: Duration) {
+    for handle in system.scripts.take_matching(filter) {
+        system.engine.stop_keyed(handle, fade);
+    }
+}
+
+/// Settle the account as the frame begins: what ended is gone, and a
+/// script hot-reloaded since the last frame loses the loops it let go of
+/// (#2080). A reload keeps a script's top-level variables and drops what
+/// its new top level made under the old names, so a loop whose handle the
+/// script held before and holds no longer could never be stopped by it.
+fn settle_account(system: &mut AudioSystem, script: &ScriptSystem, now: f64) {
+    if system.engine.is_available() {
+        let playing: HashSet<u64> = system.engine.playing_keys().collect();
+        system.scripts.keep_playing(&playing);
+    } else {
+        system.scripts.keep_unfinished(now);
+    }
+    let reloaded = system.scripts.reloaded(|n| script.reloads_since(n));
+    let let_go = system.scripts.let_go_on_reload(&reloaded, |owner, h| {
+        script.state_holds_int(owner, h as i64)
+    });
+    for sound in &let_go {
+        system.engine.stop_keyed(sound.handle, LET_GO_FADE);
+    }
+    if !let_go.is_empty() {
+        let names: Vec<&str> = let_go.iter().map(|s| s.name.as_str()).collect();
+        tracing::info!(
+            target: "script",
+            "hot reload: stopped {} loop(s) a reloaded script no longer holds: {}",
+            let_go.len(),
+            names.join(", ")
+        );
     }
 }
 
@@ -159,17 +247,25 @@ impl Subsystem for AudioSubsystem {
         match stage {
             // Where each audio_source is in its sound (#658), read every
             // frame, paused or not: loops play on under a pause menu. And
-            // which of the sounds scripts started still play (#1000): a
-            // command from last frame's batch is in the engine by now
-            // (the module's state, #1705, refreshed in place)
+            // which of the sounds scripts started still play (#1000, #2080):
+            // a command from last frame's batch is in the engine by now
+            // (the module's state, #1705, refreshed in place). With no
+            // mixer to say, a silent run's account says.
             Stage::PreScripts => {
                 if let Some(system) = system_of_mut(ctx.resources) {
                     system.sample_positions();
+                    let now = ctx.clock.total_time;
+                    settle_account(system, ctx.script, now);
                     ctx.script.with_module_state(|clock: &mut SoundClock| {
                         clock.positions.clone_from(system.sync.positions());
                         clock.output_latency = system.output_latency();
                         clock.playing.clear();
-                        clock.playing.extend(system.engine.playing_keys());
+                        if system.engine.is_available() {
+                            clock.playing.extend(system.engine.playing_keys());
+                        } else {
+                            clock.playing.extend(system.scripts.handles());
+                        }
+                        system.scripts.hand_over(now, &mut clock.sounds);
                     });
                 }
             }
@@ -177,13 +273,22 @@ impl Subsystem for AudioSubsystem {
             Stage::Sound => self.sound(ctx),
             // A script's master low-pass, once a frame
             Stage::Sync => {
-                if let Some(cutoff) = self.lowpass.take() {
+                if let Some((cutoff, fade)) = self.lowpass.take() {
                     if let Some(system) = system_of_mut(ctx.resources) {
-                        system.set_filter_cutoff(cutoff);
+                        system.engine.fade_filter_cutoff(cutoff, fade);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The run's account (#2076), for `--exit-after`'s report.
+    fn exit_report(&self, ctx: &ReportCtx, report: &mut ExitReport) {
+        if let Some(system) = system_of(ctx.resources) {
+            for line in system.report().lines() {
+                report.line(line);
+            }
         }
     }
 
@@ -202,61 +307,90 @@ impl Subsystem for AudioSubsystem {
             return false;
         };
         // Held for this frame's `Stage::Sync`, sound or none
-        if let C::SetAudioLowpass { cutoff_hz } = command {
-            self.lowpass = Some(*cutoff_hz);
+        if let C::SetAudioLowpass { cutoff_hz, fade } = command {
+            self.lowpass = Some((*cutoff_hz, *fade));
             return true;
         }
         let Some(system) = system_of_mut(ctx.resources) else {
             return true;
         };
+        let now = ctx.clock.total_time;
+        // What the account says of a script's sound (#2080)
+        let entry = |system: &AudioSystem, handle, name: &str, play: &SoundPlay, owner, placed| {
+            PlayingSound {
+                handle,
+                name: name.to_string(),
+                bus: bus_name(system, play),
+                group: play.group.clone(),
+                looping: play.looping,
+                placed,
+                seconds: 0.0,
+                owner,
+            }
+        };
         match command {
-            C::PlaySound { handle, name, play } => {
-                if system.engine.is_available() {
-                    let play = keyed(system, play);
-                    if let Err(e) = system.engine.play_keyed(*handle, name, play) {
-                        tracing::warn!(target: "script", "play_sound error: {:?}", e);
-                    }
-                }
+            C::PlaySound {
+                handle,
+                name,
+                play,
+                owner,
+            } => {
+                let sound = entry(system, *handle, name, play, *owner, false);
+                start_script_sound(system, sound, play, now, |system| {
+                    let keyed = keyed(system, play);
+                    system.engine.play_keyed(*handle, name, keyed)
+                });
             }
             C::PlaySoundAt {
                 handle,
                 name,
+                owner,
                 position,
                 play,
                 distances,
                 rolloff,
                 max_same,
             } => {
-                // As `play_sound`: with no device there's nothing to say
-                // (#714 found it warning on every call in a silent run)
-                if system.engine.is_available() {
+                let sound = entry(system, *handle, name, play, *owner, true);
+                start_script_sound(system, sound, play, now, |system| {
                     let pos = Vec3::new(position.0 as f32, position.1 as f32, position.2 as f32);
-                    let play = KeyedPlay {
+                    let keyed = KeyedPlay {
                         max_same: *max_same,
                         ..keyed(system, play)
                     };
-                    if let Err(e) = system.engine.play_keyed_at(
+                    system.engine.play_keyed_at(
                         *handle,
                         name,
                         pos,
                         distances.unwrap_or(DEFAULT_DISTANCES),
                         rolloff.unwrap_or(DEFAULT_ROLLOFF),
-                        play,
-                    ) {
-                        tracing::warn!(target: "script", "play_sound_at error: {:?}", e);
-                    }
-                }
+                        keyed,
+                    )
+                });
             }
             C::StopSound { sound, fade } => {
                 let fade = Duration::from_secs_f64(fade.max(0.0));
                 match sound {
                     SoundRef::Handle(h) => {
                         system.engine.stop_keyed(*h, fade);
+                        system.scripts.remove(*h);
                     }
                     SoundRef::Name(name) => {
                         system.engine.stop_keyed_named(name, fade);
+                        let named = SoundFilter {
+                            name: Some(name.clone()),
+                            ..SoundFilter::default()
+                        };
+                        system.scripts.take_matching(&named);
                     }
                 }
+            }
+            C::StopSounds { filter, fade } => {
+                stop_matching(system, filter, Duration::from_secs_f64(*fade));
+            }
+            C::StopSoundGroup { group, fade } => {
+                let fade = Duration::from_secs_f64(*fade);
+                stop_matching(system, &SoundFilter::group(group), fade);
             }
             C::SetSoundVolume {
                 handle,
@@ -273,15 +407,20 @@ impl Subsystem for AudioSubsystem {
             } => {
                 let fade = Duration::from_secs_f64(fade.max(0.0));
                 system.engine.set_keyed_pitch(*handle, *pitch, fade);
+                // A silent one-shot's end moves as the engine's would
+                if pitch.is_finite() {
+                    let (lo, hi) = crate::engine::PITCH_RANGE.into_inner();
+                    system.scripts.repitch(*handle, pitch.clamp(lo, hi), now);
+                }
             }
             // Kept while silent too, so the mixer opens at it (the web's
             // Begin). A name that is no bus is warned about once, by the
             // engine.
-            C::SetBusVolume { bus, volume } => {
-                let _ = system.engine.set_bus_volume_named(bus, *volume);
+            C::SetBusVolume { bus, volume, fade } => {
+                let _ = system.engine.fade_bus_volume_named(bus, *volume, *fade);
             }
-            C::SetBusLowpass { bus, hz } => {
-                let _ = system.engine.set_bus_lowpass_named(bus, *hz);
+            C::SetBusLowpass { bus, hz, fade } => {
+                let _ = system.engine.fade_bus_lowpass_named(bus, *hz, *fade);
             }
             C::SetAudioLowpass { .. } => unreachable!("held above"),
         }

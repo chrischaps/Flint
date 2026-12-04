@@ -1,12 +1,13 @@
 //! The cutout kind: each `cutout` root's clips played on animation's clock,
 //! by the rig's skeletal machinery, the pose written onto its bones.
 //!
-//! A root is met in `sync_from_world`: its bones become a skeleton
-//! ([`BoneRig`]), its `.cutout.toml` is read and folded into that
-//! skeleton's setup pose, and a [`SkeletalSync`] of its own plays them (two
+//! A root is met in `meet`, before the rules run: its bones become a
+//! skeleton ([`BoneRig`]), its `.cutout.toml` is read and folded into that
+//! skeleton's setup pose, and a [`SkeletalSync`] of its own poses it (two
 //! characters may each have a `walk`). From then the root's `animator` is
-//! read as every clip's is: `clip`, `playing`, `speed`, `loop`, a crossfade
-//! through `blend_target`, layers with masks and weights. After each step
+//! read as every clip's is, onto the core's one state (#1671): `clip`,
+//! `playing`, `speed`, `loop`, a crossfade through `blend_target`, layers
+//! with masks and weights. After each step
 //! the composed pose goes onto the bones' transforms, and the base clip's
 //! events that the step passed reach scripts as `on_animation_event`, by
 //! the property clips' rule ([`flint_animation::property::events_passed`]).
@@ -16,7 +17,7 @@ use crate::CUTOUT;
 use flint_animation::clip::AnimationEvent;
 use flint_animation::playback_state::Advanced;
 use flint_animation::property::events_passed;
-use flint_animation::{ClipKind, ClipNews, ClipPlaybackState};
+use flint_animation::{ClipKind, ClipNews, ClipPlaybackState, Playing};
 use flint_core::components as comp;
 use flint_core::project::{AssetKind, Project};
 use flint_core::EntityId;
@@ -121,7 +122,7 @@ impl CutoutKind {
     }
 
     /// A root met for the first time: its rig and its clips.
-    fn meet(&self, world: &FlintWorld, root: EntityId) -> Option<Character> {
+    fn meet_root(&self, world: &FlintWorld, root: EntityId) -> Option<Character> {
         let rig = BoneRig::of(world, root)?;
         let mut sync = SkeletalSync::new();
         sync.add_skeleton(root, rig.skeleton.clone());
@@ -157,7 +158,7 @@ impl CutoutKind {
 }
 
 /// What one step did to a playback's clock, read from before and after
-/// (the skeletal sync steps its clocks itself).
+/// (the skeletal sync steps the clock with the pose).
 fn advanced(before: &ClipPlaybackState, after: &ClipPlaybackState, duration: f64) -> Advanced {
     if !before.playing {
         return Advanced::Held;
@@ -200,62 +201,74 @@ impl ClipKind for CutoutKind {
         self.characters.values().map(|c| c.sync.clip_count()).sum()
     }
 
-    fn active_count(&self) -> usize {
-        self.characters
-            .values()
-            .map(|c| c.sync.active_count())
-            .sum()
-    }
-
     fn has_clip(&self, clip: &str) -> bool {
         self.characters
             .values()
             .any(|c| c.sync.get_clip_duration(clip).is_some())
     }
 
-    /// Each root met (its rig and clips, once), its animator read; a root
-    /// gone is dropped.
-    fn sync_from_world(&mut self, world: &FlintWorld) {
-        let roots: Vec<EntityId> = world
-            .entities_with_component(CUTOUT)
-            .iter()
-            .copied()
-            .collect();
+    /// Each root met (its rig and clips, once); a root gone is dropped.
+    fn meet(&mut self, world: &FlintWorld) {
+        let roots = world.entities_with_component(CUTOUT);
         self.characters.retain(|id, _| roots.contains(id));
-        for root in roots {
+        for &root in roots {
             if !self.characters.contains_key(&root) {
-                match self.meet(world, root) {
-                    Some(character) => {
-                        self.characters.insert(root, character);
-                    }
-                    None => continue,
-                }
-            }
-            if let Some(character) = self.characters.get_mut(&root) {
-                if world.view(root, comp::ANIMATOR).exists() {
-                    character.sync.sync_entity(world, root);
+                if let Some(character) = self.meet_root(world, root) {
+                    self.characters.insert(root, character);
                 }
             }
         }
     }
 
+    /// On a root it has met, with an `animator`: one of that character's own
+    /// clips.
+    fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
+        let character = self.characters.get(&entity)?;
+        if !world.get_components(entity)?.has(comp::ANIMATOR) {
+            return None;
+        }
+        character.sync.get_clip_duration(clip)
+    }
+
+    fn composes(&self) -> bool {
+        true
+    }
+
+    fn follow(
+        &mut self,
+        world: &FlintWorld,
+        entity: EntityId,
+        state: &mut ClipPlaybackState,
+        started: bool,
+    ) {
+        if let Some(character) = self.characters.get_mut(&entity) {
+            character.sync.follow(world, entity, state, started);
+        }
+    }
+
     /// Each character stepped and composed, its pose onto its bones, its
     /// base clip's passed events into `news`.
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews) {
+    fn advance(
+        &mut self,
+        world: &mut FlintWorld,
+        mut playing: Playing<'_>,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
         flint_core::scope!("animation::cutout");
-        for (&root, character) in &mut self.characters {
-            let before = character.sync.get_playback_state(&root).cloned();
-            character.sync.advance_and_compute(dt, news);
-            character.sync.write_back(world);
+        for (root, state) in playing.iter_mut() {
+            let Some(character) = self.characters.get_mut(&root) else {
+                continue;
+            };
+            let before = state.clone();
+            character.sync.advance_and_compute(root, state, dt, news);
+            character.sync.write_back(world, root, state);
             if let Some(skeleton) = character.sync.skeleton(&root) {
                 if !skeleton.posed.is_empty() {
                     write_pose(world, &character.rig.bones, &skeleton.posed);
                 }
             }
-            let (Some(before), Some(after)) = (before, character.sync.get_playback_state(&root))
-            else {
-                continue;
-            };
+            let after = &*state;
             // A clip that changed in the step (a crossfade settled) says
             // nothing for it
             if before.clip_name != after.clip_name {
@@ -276,15 +289,9 @@ impl ClipKind for CutoutKind {
         }
     }
 
-    fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState> {
-        self.characters
-            .get(&entity)
-            .and_then(|c| c.sync.get_playback_state(&entity))
-    }
-
-    fn reset(&mut self, entity: EntityId) {
+    fn forget(&mut self, entity: EntityId) {
         if let Some(c) = self.characters.get_mut(&entity) {
-            c.sync.reset_state(&entity);
+            c.sync.forget(&entity);
         }
     }
 
