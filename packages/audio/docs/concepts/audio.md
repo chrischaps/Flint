@@ -455,6 +455,37 @@ Where the number comes from:
 
 [`flint-examples/audio_clock.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/audio_clock.scene.toml) lights four pads from a looping click track: Space stalls the frame for 500 ms and E pauses, and the pads stay on the clicks while the summed `delta_time()` shown above them falls behind.
 
+## Seeing the sound
+
+A mix that is wrong is hard to hear as wrong: a loop that nobody stopped is masked by the one beside it, and a one-shot refused for distance is silence, which is also what success sounds like far away. Three things show it.
+
+**The Audio panel (F3).** In any scene with a source, a trigger or a script. From the top: the voices the mixer runs, how many are paused, and the most sounds there have been at once. The buses as the tree they are, each in its colour, with the game's volume, the player's, its duck, its low-pass, and a bar for its level (bright: what reaches the listener through the buses above it). While a duck is down, its cell counts the decibels as they dip (`-7.5 of -12 dB`). Then every sound playing: its file, the entity or the part of the game that asked for it (`script`, `trigger`, `game`), its volume and pitch, how far off it is and the gain distance leaves it, and `paused` in grey when it is out of earshot. Last, what was let go and every name asked for that is no sound or no bus.
+
+**The audio view.** `--debug-mode audio` on `flint play` and `flint-player`, and the panel's **Draw the audio view**, draw the sound in the world:
+
+| Drawn | Means |
+|-------|-------|
+| A solid sphere | `min_distance`: full volume inside it |
+| A dashed sphere | `max_distance`: silent past it |
+| A solid line from the listener | What is heard, brighter the louder |
+| A dashed line | What is too far to hear |
+| Grey | A source paused because nobody can hear it |
+| A cross, fading over two seconds | A one-shot that played |
+| A red X | One refused: the listener was past its `max` |
+| An amber X | One stolen by the cap on one sound's placed one-shots |
+
+Each is in its bus's colour, the one the panel shows. `flint render <scene> --debug-mode audio` draws the scene's sources as authored, heard from the still's camera, and says how many are within earshot. It runs no game, so a sound a script places isn't in it.
+
+**The report.** A run that asked for a sound says so at its end:
+
+```text
+[sound] 214 sounds started, 19 at once at most; 3 past their max distance, 1 stolen by the cap, 0 still decoding
+[sound] unknown sounds: "bel" x2
+[sound] unknown buses: "muzic" x1
+```
+
+The same figures, with each sound's own, are `sound` in `flint play --perf-report`'s file and in the report of `flint playtest` (`--report`, `--json`). A playtest has no mixer, so nothing starts in one: its scripts' plays are counted as `unheard` and its misspelled names are named, which is enough for a test to fail on. Its `audio_source`s and triggers, which only play through a mixer, aren't in it.
+
 ## From Rust: Player Extensions
 
 A game that wraps the player in its own binary reaches the same engine from Rust through `ExtensionCtx::audio` ([ADR 0084](https://github.com/chrischaps/Flint/blob/main/docs/adr/0084-extensions-reach-the-audio-engine.md)). It plays sounds with no script in between, chooses each placed sound's falloff, sets the bus volumes, and loads sounds it makes in memory (samples, or encoded bytes) rather than from files under `audio/`. A sound loaded there can be played by scripts and `audio_source`s by its name. See [Player Extensions: Sound](../guides/player-extensions.md#sound).

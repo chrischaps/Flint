@@ -5,12 +5,12 @@
 //! nothing to play them on. (A capture refuses them by name before.)
 
 use super::module::{SoundClock, SoundCommand, SoundPlay, SoundRef};
-use super::{loading, system_of_mut, POLICY};
+use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use crate::AudioSystem;
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
-use flint_package::{SceneCtx, Stage, StageCtx, Subsystem};
+use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
 use flint_runtime::{PlayerView, RuntimeSystem};
 use flint_script::context::ScriptCommand;
 use std::time::Duration;
@@ -186,6 +186,15 @@ impl Subsystem for AudioSubsystem {
         }
     }
 
+    /// The run's account (#2076), for `--exit-after`'s report.
+    fn exit_report(&self, ctx: &ReportCtx, report: &mut ExitReport) {
+        if let Some(system) = system_of(ctx.resources) {
+            for line in system.report().lines() {
+                report.line(line);
+            }
+        }
+    }
+
     // A script's sounds are the engine's keyed ones (#699): the handle
     // `play_sound` returned is the key `stop_sound` and `set_sound_volume`
     // find it by, on kira here or in the browser's worklet alike. Each is
@@ -215,6 +224,8 @@ impl Subsystem for AudioSubsystem {
                     if let Err(e) = system.engine.play_keyed(*handle, name, play) {
                         tracing::warn!(target: "script", "play_sound error: {:?}", e);
                     }
+                } else {
+                    system.engine.play_unheard(name, &play.bus);
                 }
             }
             C::PlaySoundAt {
@@ -240,6 +251,8 @@ impl Subsystem for AudioSubsystem {
                     ) {
                         tracing::warn!(target: "script", "play_sound_at error: {:?}", e);
                     }
+                } else {
+                    system.engine.play_unheard(name, &play.bus);
                 }
             }
             C::StopSound { sound, fade } => {
