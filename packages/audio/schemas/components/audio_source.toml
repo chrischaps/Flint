@@ -1,7 +1,7 @@
 # A sound on an entity (flint-audio `sync.rs`). Every default below is the
 # value the reader falls back to (#792).
 [component.audio_source]
-description = "A sound that plays from the entity, spatial or not"
+description = "A sound that plays from the entity, spatial or not; a script starts it from its beginning with play_audio and stops it with stop_audio (#2069)"
 
 [component.audio_source.fields]
 file = { type = "asset", kind = "audio", description = "The sound file: a path from the scene (`audio/hit.ogg`), else a file in an `audio/` folder the scene can see (`flint asset where audio <name>` shows the search)" }
@@ -11,5 +11,7 @@ loop = { type = "bool", default = false, description = "Loop continuously" }
 spatial = { type = "bool", default = true, description = "3D positioned sound (uses entity transform)" }
 min_distance = { type = "f32", default = 1.0, min = 0.0, description = "Distance at full volume" }
 max_distance = { type = "f32", default = 25.0, min = 0.0, description = "Distance at silence" }
-autoplay = { type = "bool", default = true, description = "Start playing on load" }
+rolloff = { type = "f32", default = 2.0, min = 0.01, description = "The falloff's curve between min_distance and max_distance, as play_sound_at's: -60 * r^rolloff dB at r of the way. 2 holds up and drops near max_distance (a room); below 1 falls away soon and carries far (open ground, water). Read live, as volume is" }
+autoplay = { type = "bool", default = true, description = "Start playing on load; false waits for a script's play_audio" }
+doppler = { type = "f32", min = 0.0, max = 10.0, description = "Doppler: the pitch rises as the entity and the listener close and falls as they part, by this factor of the physical shift (0 none, 1 physical, more exaggerates). No default on purpose: unset, it is flint.toml's [audio] doppler, 0 unless the project says (#2075)" }
 bus = { type = "string", default = "sfx", description = "Mixer bus: sfx, music, or one the game declares in flint.toml under [audio.buses] (#730); an unknown name is reported once and plays on sfx" }

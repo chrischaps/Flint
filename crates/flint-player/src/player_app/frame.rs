@@ -1491,7 +1491,7 @@ impl PlayerApp {
     /// the package's live state, after the scripts' and the panels'. One
     /// lookup a frame when none is shown.
     fn add_debug_view_lines(&mut self) {
-        use flint_package::debug_view::{ShownViews, ViewCx};
+        use flint_package::debug_view::{ShownViews, ViewCx, ViewEye};
         let shown = match self.core.resources.get::<ShownViews>() {
             Some(shown) if !shown.0.is_empty() => shown.clone(),
             _ => return,
@@ -1505,6 +1505,10 @@ impl PlayerApp {
                 resources: &mut self.core.resources,
                 live: true,
                 models: None,
+                eye: ViewEye {
+                    position: self.camera.position_array(),
+                    forward: self.camera.forward_vector(),
+                },
                 out: &mut self.hud.world_lines,
             };
             (view.draw)(&mut cx);

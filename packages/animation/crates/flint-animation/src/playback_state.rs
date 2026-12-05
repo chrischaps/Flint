@@ -1,4 +1,4 @@
-//! The one playback state for property, node and skeletal clips
+//! The one playback state every kind of clip plays on
 
 use flint_core::tween::Easing;
 
@@ -90,10 +90,10 @@ impl AnimLayer {
     // `crate::animator`, which holds every animator key (#733).
 }
 
-/// One entity's clip playback, the one state every `animator` sync keeps:
-/// property clips (`AnimationSync`), node clips (`NodeSync`) and skinned
-/// clips (`SkeletalSync`). What the animator asks of it is applied by
-/// [`crate::animator::Animator::apply_to`], with one rule set for all three
+/// One entity's clip playback, the one state an `animator` entity has,
+/// whichever kind plays its clip: the core's `playbacks` holds it (#1671).
+/// What the animator asks of it is applied by
+/// [`crate::animator::Animator::apply_to`], with one rule set for every kind
 /// (#733); the fields only a kind uses (the crossfade and layers are
 /// skeletal) stay empty in the others.
 #[derive(Debug, Clone)]

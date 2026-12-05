@@ -192,10 +192,10 @@ mod tests {
                 n + 1
             );
         }
-        let tally = e.tally();
-        assert_eq!(tally.started, 3);
-        assert_eq!(tally.by_sound.get("call"), Some(&3));
-        assert_eq!(tally.by_bus.get("sfx"), Some(&3));
+        let account = e.account();
+        assert_eq!(account.started, 3);
+        assert_eq!(account.sounds.get("call").map(|c| c.started), Some(3));
+        assert_eq!(account.by_bus.get("sfx"), Some(&3));
         assert!((e.game_clock().unwrap() - 2.0).abs() < 1e-3);
     }
 
@@ -278,10 +278,10 @@ mod tests {
             let off = (at - want).abs().min(0.25 - (at - want).abs());
             assert!(off < 1e-3, "at {t:.4} s: {at:.4}, not {want:.4}");
         }
-        assert_eq!(system.tally().most_at_once, 1);
+        assert_eq!(system.engine.account().playing, 1);
     }
 
-    /// A duck happens on the game clock, and the tally counts it.
+    /// A duck happens on the game clock, and the account counts it.
     #[test]
     fn a_line_on_voice_ducks_the_music_and_is_counted() {
         let mut e = stepped_with(&[("line", 0.5), ("song", 4.0)]);
@@ -310,14 +310,14 @@ mod tests {
             (held as f64 * STEP - 0.5).abs() <= 2.0 * STEP,
             "ducked for the line's half second: {held} frames"
         );
-        let tally = e.tally();
-        assert_eq!(tally.ducks.get("music"), Some(&1));
-        assert_eq!(tally.by_bus.get("voice"), Some(&1));
+        let account = e.account();
+        assert_eq!(account.ducks.get("music"), Some(&1));
+        assert_eq!(account.by_bus.get("voice"), Some(&1));
     }
 
     /// A name that finds no sound is counted, and so is a bus that is none.
     #[test]
-    fn a_missing_sound_and_an_unknown_bus_are_tallied() {
+    fn a_missing_sound_and_an_unknown_bus_are_counted() {
         let mut e = stepped_with(&[("line", 0.5)]);
         assert!(e
             .play_keyed(1, "nothing_here", KeyedPlay::default())
@@ -331,9 +331,9 @@ mod tests {
             ..Default::default()
         };
         e.play_keyed(3, "line", play).unwrap();
-        let tally = e.tally();
-        assert_eq!(tally.missing_sounds.get("nothing_here"), Some(&2));
-        assert!(tally.unknown_buses.contains("chorus"));
-        assert_eq!(tally.started, 1);
+        let account = e.account();
+        assert_eq!(account.unknown_sounds.get("nothing_here"), Some(&2));
+        assert!(account.unknown_buses.contains_key("chorus"));
+        assert_eq!(account.started, 1);
     }
 }

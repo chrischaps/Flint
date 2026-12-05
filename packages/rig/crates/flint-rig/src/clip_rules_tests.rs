@@ -1,27 +1,26 @@
 //! One set of behaviour tests for what an `animator` asks of a clip, run on
-//! every kind that plays one: property clips (`AnimationSync`), node clips
-//! (`NodeSync`) and skinned clips (`SkeletalSync`). They follow the animator
-//! by one rule set (`Animator::apply_to`, #733); these hold all three to it,
-//! so a kind can't drift from the others again the way skeletal clips
-//! ignored `play_clip` (#732).
+//! every kind that plays one: property clips, node clips and skinned clips.
+//! They follow the animator by one rule set (`Animator::apply_to`, #733) on
+//! the core's one state an entity (#1671); these hold all three to it, so a
+//! kind can't drift from the others again the way skeletal clips ignored
+//! `play_clip` (#732).
 //!
 //! Each test drives a rig through what scripts write (`play_clip`,
 //! `stop_clip`, `set_anim_speed`, through `animator::write`, as the Rhai
-//! calls do) and steps it as the player does: sync, advance, write back.
+//! calls do) and steps it as the player does: `AnimationSystem::update`.
 
+use crate::kind::{self, Rig as _};
 use crate::node_clip::NodeClip;
-use crate::node_sync::NodeSync;
 use crate::skeletal_clip::SkeletalClip;
-use crate::skeletal_sync::SkeletalSync;
 use crate::skeleton::{JointPose, Skeleton};
 use flint_animation::animator::{self, Animator};
 use flint_animation::clip::AnimationClip;
 use flint_animation::playback_state::ClipPlaybackState;
-use flint_animation::property::AnimationPlayer;
-use flint_animation::sync::AnimationSync;
+use flint_animation::{AnimationSystem, PROPERTY};
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
+use flint_runtime::RuntimeSystem;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,10 +41,7 @@ struct Rig {
     kind: Kind,
     world: FlintWorld,
     id: EntityId,
-    player: AnimationPlayer,
-    property: AnimationSync,
-    node: NodeSync,
-    skeletal: SkeletalSync,
+    system: AnimationSystem,
 }
 
 impl Rig {
@@ -59,26 +55,23 @@ impl Rig {
             kind,
             world,
             id,
-            player: AnimationPlayer::new(),
-            property: AnimationSync::new(),
-            node: NodeSync::new(),
-            skeletal: SkeletalSync::new(),
+            system: AnimationSystem::new(),
         };
         for (name, duration) in CLIPS {
             let name = name.to_string();
             match kind {
-                Kind::Property => rig.player.add_clip(AnimationClip {
+                Kind::Property => rig.system.add_property_clip(AnimationClip {
                     name,
                     duration,
                     tracks: vec![],
                     events: vec![],
                 }),
-                Kind::Node => rig.node.add_clip(NodeClip {
+                Kind::Node => rig.system.add_node_clip(NodeClip {
                     name,
                     duration,
                     node_tracks: vec![],
                 }),
-                Kind::Skeletal => rig.skeletal.add_clip(SkeletalClip {
+                Kind::Skeletal => rig.system.add_skeletal_clip(SkeletalClip {
                     name,
                     duration,
                     joint_tracks: vec![],
@@ -87,12 +80,12 @@ impl Rig {
         }
         match kind {
             Kind::Property => {}
-            Kind::Node => rig.node.register_entity(id, HashMap::new()),
+            Kind::Node => rig.system.register_node_entity(id, HashMap::new()),
             Kind::Skeletal => {
                 rig.world
                     .set_component(id, comp::SKELETON, toml::Value::Table(Default::default()))
                     .unwrap();
-                rig.skeletal.add_skeleton(id, one_joint_skeleton());
+                rig.system.add_skeleton(id, one_joint_skeleton());
             }
         }
         rig
@@ -101,41 +94,19 @@ impl Rig {
     /// `n` frames as the player steps them.
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            match self.kind {
-                Kind::Property => {
-                    self.property.sync_from_world(&self.world, &self.player);
-                    self.property.advance_and_write(
-                        &mut self.world,
-                        &self.player,
-                        DT,
-                        &mut flint_animation::ClipNews::default(),
-                    );
-                }
-                Kind::Node => {
-                    self.node.sync_from_world(&self.world);
-                    self.node.advance_and_apply(
-                        &mut self.world,
-                        DT,
-                        &mut flint_animation::ClipNews::default(),
-                    );
-                }
-                Kind::Skeletal => {
-                    self.skeletal.sync_from_world(&self.world);
-                    self.skeletal
-                        .advance_and_compute(DT, &mut flint_animation::ClipNews::default());
-                    self.skeletal.write_back(&mut self.world);
-                }
-            }
+            self.system.update(&mut self.world, DT).unwrap();
         }
     }
 
     fn state(&self) -> &ClipPlaybackState {
-        let state = match self.kind {
-            Kind::Property => self.property.playback_state(&self.id),
-            Kind::Node => self.node.get_playback_state(&self.id),
-            Kind::Skeletal => self.skeletal.get_playback_state(&self.id),
+        let kind = match self.kind {
+            Kind::Property => PROPERTY,
+            Kind::Node => kind::NODE,
+            Kind::Skeletal => kind::SKELETAL,
         };
-        state.unwrap_or_else(|| panic!("{:?}: no playback", self.kind))
+        self.system
+            .state_of(kind, &self.id)
+            .unwrap_or_else(|| panic!("{:?}: no playback", self.kind))
     }
 
     fn animator(&self) -> Animator<'_> {
