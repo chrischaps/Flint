@@ -12,7 +12,6 @@ use super::{to_glam_vec3, AudioEngine, FRAME_TWEEN};
 use crate::doppler;
 use flint_core::Vec3;
 use kira::PlaybackRate;
-use web_time::Instant;
 
 /// A Doppler shift has to move this much to be sent again: about a sixth
 /// of a cent.
@@ -98,7 +97,7 @@ impl AudioEngine {
         }
         let ear = self.ears().position;
         let ear_v = self.listener_motion.velocity();
-        let now = Instant::now();
+        let now = self.now();
         for o in self
             .oneshots
             .iter_mut()

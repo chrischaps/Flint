@@ -117,8 +117,9 @@ impl PlayerApp {
         )
     }
 
-    /// [`new`](Self::new) with its sound given: `Output::Silent` for a run
-    /// that must open no device (a headless playtest, #714). A build
+    /// [`new`](Self::new) with its sound given: `Output::Stepped` for a run
+    /// that must open no device and mixes on the game clock (a headless
+    /// playtest, #714, #2070). A build
     /// without the audio package opens none either way (#1619).
     pub fn with_audio(
         world: FlintWorld,

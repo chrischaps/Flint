@@ -102,7 +102,7 @@ impl AudioEngine {
     pub fn update_levels(&mut self) {
         self.levels.buses.resize(self.buses.len(), Level::SILENCE);
         self.mixer.read_levels(&mut self.levels);
-        let now = Instant::now();
+        let now = self.now();
         for k in &mut self.keyed {
             let ended = k.is_finished(now);
             follow(&mut k.level, &k.handle, ended);
@@ -137,7 +137,7 @@ impl AudioEngine {
     /// for a bus that isn't ducked or has no duck. The account's glide,
     /// which the Audio panel draws (#2076).
     pub fn bus_duck_db(&self, bus: Bus) -> f64 {
-        self.account.duck_db(bus, Instant::now())
+        self.account.duck_db(bus, self.now())
     }
 
     /// The keyed sound playing under `key`: on a bus, or placed.
@@ -166,7 +166,7 @@ impl AudioEngine {
     /// fade [`set_keyed_volume`](Self::set_keyed_volume) started: the one
     /// the caller set, before distance and the master volume.
     pub fn keyed_volume(&self, key: u64) -> Option<f64> {
-        let now = Instant::now();
+        let now = self.now();
         Some(match self.find_keyed(key)? {
             KeyedRef::Bus(k) => db_volume(k.volume_db.at(now)),
             KeyedRef::Placed(o) => o.ramp.map_or(o.volume, |r| r.at(now).0),
@@ -177,7 +177,7 @@ impl AudioEngine {
     /// `key` now, along a glide [`set_keyed_pitch`](Self::set_keyed_pitch)
     /// started.
     pub fn keyed_pitch(&self, key: u64) -> Option<f64> {
-        let now = Instant::now();
+        let now = self.now();
         Some(match self.find_keyed(key)? {
             KeyedRef::Bus(k) => k.pace.at(now),
             KeyedRef::Placed(o) => o.pace.at(now),
@@ -189,7 +189,7 @@ impl AudioEngine {
     /// last report run on to now at the sound's pitch. `None` for a key
     /// that isn't playing, and remote until the worklet has reported it.
     pub fn keyed_playhead(&self, key: u64) -> Option<f64> {
-        let now = Instant::now();
+        let now = self.now();
         let (handle, pace, sound, looping) = match self.find_keyed(key)? {
             KeyedRef::Bus(k) => (&k.handle, k.pace, &k.sound, k.looping),
             KeyedRef::Placed(o) => (&o.handle, o.pace, &o.sound, o.looping),
@@ -219,7 +219,7 @@ impl AudioEngine {
     pub fn sounds_playing(&self, also: impl IntoIterator<Item = Bus>) -> (usize, Vec<usize>) {
         let mut on = vec![0; self.buses.len()];
         let mut all = 0;
-        for bus in self.sounding(Instant::now(), also) {
+        for bus in self.sounding(self.now(), also) {
             all += 1;
             for up in self.buses.with_parents(bus) {
                 on[up.index()] += 1;

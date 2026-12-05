@@ -26,6 +26,19 @@ use std::time::Duration;
 /// 16.7 ms vsync (at 4 ms they slipped to 33 ms now and then).
 const DECODE_BUDGET: Duration = Duration::from_millis(2);
 
+/// The game time a frame moves a mix on the game clock by (#2070): the
+/// frame's step before `time_scale`, since a sound plays at its own rate
+/// in slow motion and under a pause; nothing on the clock's first tick.
+fn mix_step(clock: &flint_runtime::GameClock) -> f64 {
+    if clock.time_scale > 0.0 {
+        clock.delta_time / clock.time_scale
+    } else if clock.delta_time == 0.0 && clock.raw_delta_time == 0.0 {
+        0.0
+    } else {
+        clock.frame_step.unwrap_or(clock.raw_delta_time)
+    }
+}
+
 /// The fade a loop a hot-reloaded script let go of stops over (#2080).
 const LET_GO_FADE: Duration = Duration::from_millis(250);
 
@@ -91,9 +104,9 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 /// place.
 fn read_mix(system: &AudioSystem, r: &mut MixReadout) {
     let engine = &system.engine;
-    let (all, on) = engine.sounds_playing(system.sync.sounding_buses());
+    // Each bus's count; the whole one is #2070's `SoundClock::sounding`.
+    let (_, on) = engine.sounds_playing(system.sync.sounding_buses(engine.sound_now()));
     r.main = engine.main_level();
-    r.playing = all;
     r.buses.clear();
     for (bus, decl) in engine.buses().iter() {
         r.buses.insert(
@@ -334,7 +347,12 @@ impl Subsystem for AudioSubsystem {
             // (the module's state, #1705, refreshed in place). With no
             // mixer to say, a silent run's account says.
             Stage::PreScripts => {
+                let mixed = mix_step(ctx.clock);
                 if let Some(system) = system_of_mut(ctx.resources) {
+                    // A mix on the game clock (a playtest's, #2070) moves
+                    // on by the frame's game time first; a device's runs
+                    // itself
+                    system.advance(mixed);
                     system.sample_positions();
                     let now = ctx.clock.total_time;
                     settle_account(system, ctx.script, now);
@@ -348,6 +366,16 @@ impl Subsystem for AudioSubsystem {
                             clock.playing.extend(system.scripts.handles());
                         }
                         system.scripts.hand_over(now, &mut clock.sounds);
+                        // What sounds and what has started, for
+                        // `sounds_playing` / `sounds_started` (#2070)
+                        let account = system.engine.account();
+                        clock.sounding = account.playing;
+                        clock.started = account
+                            .sounds
+                            .iter()
+                            .filter(|(_, c)| c.started > 0)
+                            .map(|(name, c)| (name.clone(), c.started))
+                            .collect();
                     });
                     system.engine.update_levels();
                     ctx.script

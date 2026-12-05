@@ -15,6 +15,7 @@ use super::bus_level::{fade_secs, MIN_TWEEN};
 use super::{AudioEngine, Bus};
 use crate::bus::clamp_lowpass;
 use flint_core::Result;
+#[cfg(test)]
 use web_time::Instant;
 
 impl AudioEngine {
@@ -73,7 +74,7 @@ impl AudioEngine {
     /// hold, playing now (an `audio_source`'s).
     pub fn sounding_buses(&self, also: impl IntoIterator<Item = Bus>) -> Vec<bool> {
         let mut sounding = vec![false; self.buses.len()];
-        for bus in self.sounding(Instant::now(), also) {
+        for bus in self.sounding(self.now(), also) {
             for up in self.buses.with_parents(bus) {
                 sounding[up.index()] = true;
             }
@@ -101,10 +102,14 @@ impl AudioEngine {
             .collect();
         for (bus, down, tween) in turns {
             self.ducked[bus.index()] = down;
+            if down {
+                let name = self.buses.decl(bus).map(|d| d.name.clone());
+                self.account.ducked(&name.unwrap_or_default());
+            }
             self.send_bus_volume(bus, tween);
         }
         // A fade's next stretch, past a duck's turn in it (#2074)
-        self.follow_bus_levels(Instant::now());
+        self.follow_bus_levels(self.now());
     }
 }
 

@@ -367,11 +367,33 @@ pub struct SoundClock {
     pub playing: HashSet<u64>,
     /// Those sounds, oldest first, for `playing_sounds` (#2080).
     pub sounds: Vec<PlayingSound>,
+    /// How many sounds are sounding, every kind, for `sounds_playing`
+    /// (#2070).
+    pub sounding: usize,
+    /// How many sounds have started since the run began, by the name each
+    /// is kept under, for `sounds_started` (#2070).
+    pub started: std::collections::BTreeMap<String, u64>,
+}
+
+impl SoundClock {
+    /// How many times a sound `name` finds has started: the name as kept,
+    /// or as a script plays it (`bell` for `audio/bell.ogg`, as
+    /// `AudioEngine::resolve_sound` finds it); every sound for `""`.
+    pub fn started_of(&self, name: &str) -> u64 {
+        if name.is_empty() {
+            return self.started.values().sum();
+        }
+        crate::engine::sound_names_for(name)
+            .iter()
+            .find_map(|n| self.started.get(n))
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 /// The mixer as it was when the frame began (#2068), for the module's
 /// readers: how loud the mix, each bus and each script's sound is, what
-/// each bus is set to now and how many sounds play. The audio subsystem's
+/// each bus is set to now and how many sounds play on it. The audio subsystem's
 /// module state, set at `Stage::PreScripts` paused or not. A host with no
 /// sound never sets it, and a silent engine measures nothing: every level
 /// reads silence.
@@ -384,8 +406,6 @@ pub struct MixReadout {
     pub buses: HashMap<String, BusReadout>,
     /// Every sound a script started that is playing, by handle.
     pub sounds: HashMap<u64, SoundReadout>,
-    /// How many sounds play, on every bus.
-    pub playing: usize,
 }
 
 /// One bus, as [`MixReadout`] has it.
@@ -667,7 +687,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "is_sound_playing",
-            "Whether a sound a script started is still playing, by its handle, as the frame began: true from the frame after play_sound until it ends or is stopped. A playtest plays nothing and answers as a mixer would (a loop until stopped, a one-shot for its length); a capture (flint render --scripts) has no sound, so always false.",
+            "Whether a sound a script started is still playing, by its handle, as the frame began: true from the frame after play_sound until it ends or is stopped. A capture (flint render --scripts) has no sound, so always false there; a playtest mixes on the game clock and answers as in play.",
         )
         .arg("handle", Int)
         .returns(
@@ -742,6 +762,28 @@ impl ScriptModule for AudioModule {
         )
         .or_return(-1.0_f64)
         .run(|call, (id,)| clock(call).positions.get(&id).copied().unwrap_or(-1.0));
+
+        m.func(
+            "sounds_playing",
+            "How many sounds are sounding, as the frame began: a script's, a source's, a trigger's, the music's stems left out. In a headless playtest the mix runs on the game clock, so this counts there too.",
+        )
+        .returns(Int, "0 with no sound (a capture, flint render --scripts)")
+        .run(|call, ()| clock(call).sounding as i64);
+
+        m.func(
+            "sounds_started",
+            "How many sounds have started since the run began, every kind, as the frame began.",
+        )
+        .returns(Int, "0 with no sound")
+        .run(|call, ()| clock(call).started_of("") as i64);
+
+        m.func(
+            "sounds_started",
+            "How many times a sound has started since the run began, by its name as play_sound takes it (\"bell\" finds audio/bell.ogg), as the frame began.",
+        )
+        .arg("name", Str)
+        .returns(Int, "0 for a sound never started, and with no sound")
+        .run(|call, (name,)| clock(call).started_of(&name) as i64);
 
         m.func(
             "play_audio",
@@ -1032,13 +1074,8 @@ fn declare_readers(m: &mut Module<'_>) {
     )
     .run(|call, (h,)| sound(call, h).and_then(|s| s.position).unwrap_or(-1.0));
 
-    m.func(
-        "sounds_playing",
-        "How many sounds play now, on every bus: scripts', audio sources', triggers' and one-shots' (not a music suite's stems).",
-    )
-    .returns(Int, "0 with no sound")
-    .run(|call, ()| readout(call).playing as i64);
-
+    // sounds_playing() is #2070's, declared beside sounds_started: it
+    // counts on the game clock in a playtest too. This is its bus form.
     m.func(
         "sounds_playing",
         "How many sounds play now on a bus, by name, the buses under it included.",

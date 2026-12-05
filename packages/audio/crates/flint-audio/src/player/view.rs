@@ -255,7 +255,7 @@ fn draw_reaches(
 
 /// The placed one-shots of the last two seconds.
 fn draw_marks(system: &AudioSystem, eye: ViewEye, out: &mut Vec<WorldLine>) -> usize {
-    let now = web_time::Instant::now();
+    let now = system.engine.sound_now();
     let mut count = 0;
     for mark in system.engine.marks() {
         draw_mark(mark, mark.left(now), eye, out);
