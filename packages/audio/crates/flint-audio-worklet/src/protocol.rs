@@ -35,6 +35,7 @@ pub enum Command {
         hz: f32,
         tween: f32,
     },
+    /// A bus's volume, dB; [`BUS_MAIN`] is the main track's (#2071).
     BusVolume {
         bus: u8,
         db: f32,
@@ -54,6 +55,25 @@ pub enum Command {
     BusLowpass {
         bus: u8,
         hz: f32,
+        tween: f32,
+    },
+    /// A bus's own reverb (#2077), which every bus has, at a mix of 0 until
+    /// this: `mix` (0..1, equal power) moves over `tween`, the room changes
+    /// at once.
+    BusReverb {
+        bus: u8,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        tween: f32,
+    },
+    /// A bus's own echo (#2077), as its reverb: `time` seconds late, each
+    /// repeat `feedback` of the one before.
+    BusEcho {
+        bus: u8,
+        mix: f32,
+        time: f32,
+        feedback: f32,
         tween: f32,
     },
     /// Place the listener, making it if there is none yet.
@@ -307,10 +327,12 @@ mod op {
     pub const VOICE_RATE_AT: u8 = 30;
     pub const VOICE_STOP_AT: u8 = 31;
     pub const SOUND_DROP: u8 = 32;
+    pub const BUS_REVERB: u8 = 33;
+    pub const BUS_ECHO: u8 = 34;
     /// The highest op: every one from 1 to this reads back
     /// (`every_op_reads_back`).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const LAST: u8 = SOUND_DROP;
+    pub const LAST: u8 = BUS_ECHO;
 }
 
 struct Writer<'a>(&'a mut Vec<u8>);
@@ -368,6 +390,28 @@ impl Command {
             }
             Command::BusLowpass { bus, hz, tween } => {
                 w.u8(op::BUS_LOWPASS).u8(bus).f32(hz).f32(tween);
+            }
+            Command::BusReverb {
+                bus,
+                mix,
+                feedback,
+                damping,
+                tween,
+            } => {
+                w.u8(op::BUS_REVERB)
+                    .u8(bus)
+                    .f32s(&[mix, feedback, damping, tween]);
+            }
+            Command::BusEcho {
+                bus,
+                mix,
+                time,
+                feedback,
+                tween,
+            } => {
+                w.u8(op::BUS_ECHO)
+                    .u8(bus)
+                    .f32s(&[mix, time, feedback, tween]);
             }
             Command::Listener { pos, quat } => {
                 w.u8(op::LISTENER).f32s(&pos).f32s(&quat);
@@ -626,6 +670,20 @@ impl<'a> Reader<'a> {
                 hz: self.f32()?,
                 tween: self.f32()?,
             },
+            op::BUS_REVERB => Command::BusReverb {
+                bus: self.u8()?,
+                mix: self.f32()?,
+                feedback: self.f32()?,
+                damping: self.f32()?,
+                tween: self.f32()?,
+            },
+            op::BUS_ECHO => Command::BusEcho {
+                bus: self.u8()?,
+                mix: self.f32()?,
+                time: self.f32()?,
+                feedback: self.f32()?,
+                tween: self.f32()?,
+            },
             op::LISTENER => Command::Listener {
                 pos: self.vec3()?,
                 quat: [self.f32()?, self.f32()?, self.f32()?, self.f32()?],
@@ -797,6 +855,20 @@ mod tests {
             Command::BusLowpass {
                 bus: BUS_SFX,
                 hz: 800.0,
+                tween: 0.016,
+            },
+            Command::BusReverb {
+                bus: 3,
+                mix: 0.4,
+                feedback: 0.85,
+                damping: 0.3,
+                tween: 1.5,
+            },
+            Command::BusEcho {
+                bus: BUS_SFX,
+                mix: 0.25,
+                time: 1.28,
+                feedback: 0.35,
                 tween: 0.016,
             },
             Command::Listener {

@@ -5,6 +5,7 @@
 //! Also propagates per-frame pitch/volume changes from ECS to Kira sound handles.
 
 use crate::clock::{Observation, PlayClock};
+use crate::engine::account::{Asker, Playing};
 use crate::engine::{
     amplitude_to_db, AudioEngine, Bus, SoundHandle, SpatialTrack, DEFAULT_ROLLOFF, FRAME_TWEEN,
     MIN_FADE,
@@ -25,6 +26,8 @@ struct SpatialEntry {
     /// Its own kira spatial track (`?mix=old`). Without one, its sounds are
     /// panned voices on the bus that [`AudioSync::pan_sources`] steers.
     track: Option<SpatialTrack>,
+    /// The sound it plays (#2076)
+    file: String,
     handles: Vec<SoundHandle>,
     last_volume: f64,
     last_pitch: f64,
@@ -44,6 +47,8 @@ struct SpatialEntry {
 
 /// Non-spatial entry: sound handles + cached parameters
 struct NonSpatialEntry {
+    /// The sound it plays (#2076)
+    file: String,
     handles: Vec<SoundHandle>,
     last_volume: f64,
     last_pitch: f64,
@@ -118,7 +123,7 @@ pub struct AudioSync {
     synced_entities: HashSet<EntityId>,
     /// Autoplay sources that found their sound not yet loaded (a late
     /// bundle, a decode queue) and are waiting for it.
-    waiting: HashSet<EntityId>,
+    waiting: HashMap<EntityId, String>,
     /// Mix as before #138 (the web's `?mix=old`): every loop on, heard or
     /// not, and new placed sources on kira spatial tracks
     old_mix: bool,
@@ -148,7 +153,7 @@ impl AudioSync {
             spatial_map: HashMap::new(),
             non_spatial_map: HashMap::new(),
             synced_entities: HashSet::new(),
-            waiting: HashSet::new(),
+            waiting: HashMap::new(),
             old_mix: false,
             positions: HashMap::new(),
             cued: HashSet::new(),
@@ -226,6 +231,10 @@ impl AudioSync {
             let name = source.choice("bus", &names, "sfx");
             engine.bus(name).unwrap_or(Bus::SFX)
         };
+        let no_bus = source
+            .raw("bus")
+            .and_then(|v| v.as_str())
+            .filter(|name| engine.bus(name).is_none());
 
         if file.is_empty() {
             self.cued.remove(&entity_id);
@@ -237,10 +246,15 @@ impl AudioSync {
         // and starts once it is: on the web the audio arrives in a late
         // bundle after the first frame (#98).
         if autoplay && !engine.has_sound(file) {
-            self.waiting.insert(entity_id);
+            self.waiting
+                .entry(entity_id)
+                .or_insert_with(|| file.to_string());
             return;
         }
-        if self.waiting.remove(&entity_id) {
+        if let Some(name) = no_bus {
+            engine.count_unknown_bus(name);
+        }
+        if self.waiting.remove(&entity_id).is_some() {
             tracing::info!("audio_source {file} starts: its sound has loaded");
         }
         let sounding = Sounding {
@@ -279,6 +293,7 @@ impl AudioSync {
             };
             let mut entry = SpatialEntry {
                 track: None,
+                file: file.to_string(),
                 handles: Vec::new(),
                 last_volume: volume,
                 last_pitch: pitch,
@@ -347,6 +362,7 @@ impl AudioSync {
             self.non_spatial_map.insert(
                 entity_id,
                 NonSpatialEntry {
+                    file: file.to_string(),
                     handles,
                     last_volume: volume,
                     last_pitch: pitch,
@@ -661,6 +677,59 @@ impl AudioSync {
                     .map(|e| e.sounding.bus),
             )
             .collect()
+    }
+
+    /// Every source playing now (#2076), by entity: started and not played
+    /// out, the culled ones said so.
+    pub fn playing(&self, engine: &AudioEngine) -> Vec<Playing> {
+        let now = Instant::now();
+        let heard = |s: &Sounding, handles: &[SoundHandle], culled: bool| {
+            !handles.is_empty() && (culled || s.now(handles, culled, now))
+        };
+        let placed = self
+            .spatial_map
+            .iter()
+            .filter(|(_, e)| heard(&e.sounding, &e.handles, e.culled))
+            .map(|(id, e)| Playing {
+                sound: e.file.clone(),
+                bus: e.sounding.bus,
+                volume: e.last_volume,
+                pitch: e.last_pitch,
+                placed: Some(engine.placed(e.position, e.falloff)),
+                asker: Asker::Source,
+                entity: Some(*id),
+                looping: e.looping,
+                culled: e.culled,
+            });
+        let flat = self
+            .non_spatial_map
+            .iter()
+            .filter(|(_, e)| heard(&e.sounding, &e.handles, e.culled))
+            .map(|(id, e)| Playing {
+                sound: e.file.clone(),
+                bus: e.sounding.bus,
+                volume: e.last_volume,
+                pitch: e.last_pitch,
+                placed: None,
+                asker: Asker::Source,
+                entity: Some(*id),
+                looping: e.looping,
+                culled: e.culled,
+            });
+        let mut playing: Vec<Playing> = placed.chain(flat).collect();
+        playing.sort_by_key(|p| p.entity);
+        playing
+    }
+
+    /// The sound of each autoplay source still waiting for it.
+    pub fn waiting_for(&self) -> impl Iterator<Item = &str> {
+        self.waiting.values().map(String::as_str)
+    }
+
+    /// Whether `entity`'s sound is paused because nobody can hear it.
+    pub fn is_culled(&self, entity: EntityId) -> bool {
+        self.spatial_map.get(&entity).is_some_and(|e| e.culled)
+            || self.non_spatial_map.get(&entity).is_some_and(|e| e.culled)
     }
 
     /// Every source [`position`](Self::position) knows.

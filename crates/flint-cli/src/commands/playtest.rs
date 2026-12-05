@@ -240,6 +240,9 @@ fn summary(report: &PlaytestReport) -> String {
             }
         ));
     }
+    for line in report.sound.iter().flat_map(|s| s.lines()) {
+        out.push_str(&format!("  {line}\n"));
+    }
     for line in report.failure_lines() {
         out.push_str(&format!("  {line}\n"));
     }

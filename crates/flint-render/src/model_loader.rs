@@ -28,7 +28,7 @@ pub struct LoadedModel {
     pub is_skinned: bool,
     pub was_expanded: bool,
     /// For animated multi-node models: maps glTF node names to child entity IDs.
-    /// Used by NodeSync to write animation transforms to the correct entities.
+    /// Used by the node clip kind to write animation transforms to the correct entities.
     pub node_map: Option<HashMap<String, EntityId>>,
 }
 
@@ -154,7 +154,7 @@ fn resolve_for(config: &ModelLoadConfig, kind: AssetKind, name: &str) -> Result<
 /// renderer's `get_world_matrix()` parent chain compose them correctly.
 ///
 /// Returns a map from glTF node names to their corresponding entity IDs, used
-/// by `NodeSync` to route animation tracks to the right entities.
+/// by the node clip kind to route animation tracks to the right entities.
 ///
 /// Every copy of the asset draws its nodes from one upload, cached under
 /// `<asset>/<node>`: a node's mesh is uploaded only when `upload` says so
@@ -678,7 +678,7 @@ fn load_models(
 
                     was_expanded = true;
                     if has_animations {
-                        // Animated models need the import result for NodeSync
+                        // Animated models need the import result for the node clip kind
                         // registration; also cache for subsequent entities.
                         kept_result = Some(import_result);
                     } else {

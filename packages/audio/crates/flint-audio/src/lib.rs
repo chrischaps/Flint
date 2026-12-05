@@ -16,6 +16,9 @@ pub mod bus;
 /// filter alike.
 #[path = "../../flint-audio-worklet/src/bus_filter.rs"]
 pub(crate) mod bus_filter;
+/// Each bus's own echo and reverb (#2077), the worklet's file too.
+#[path = "../../flint-audio-worklet/src/bus_space.rs"]
+pub(crate) mod bus_space;
 pub mod clock;
 pub mod clocked;
 pub mod decode;
@@ -37,12 +40,14 @@ pub mod web;
 pub mod worklet;
 
 pub use bus::{Bus, BusDecl, Buses};
+use engine::account::Asker;
 use engine::AudioEngine;
 pub use engine::{MixCounts, Unhosted};
 use flint_core::{Result, Vec3};
 use flint_ecs::FlintWorld;
 use flint_runtime::{GameEvent, RuntimeSystem};
 use sync::AudioSync;
+pub use trigger::Moment;
 use trigger::{AudioCommand, AudioTrigger};
 
 /// Top-level audio system integrating engine, sync, and triggers
@@ -53,6 +58,9 @@ pub struct AudioSystem {
     /// Silent on purpose ([`AudioSystem::silent`]): a run with no sound to
     /// play doesn't warn that it has none.
     meant_silent: bool,
+    /// The sounds scripts started that still play (#2080), the run's.
+    #[cfg(feature = "player")]
+    pub(crate) scripts: player::account::ScriptSounds,
 }
 
 impl Default for AudioSystem {
@@ -68,6 +76,8 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: false,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
     }
 
@@ -80,7 +90,16 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             meant_silent: true,
+            #[cfg(feature = "player")]
+            scripts: Default::default(),
         }
+    }
+
+    /// Whether it was opened silent on purpose ([`silent`](Self::silent)):
+    /// a playtest's, where the scripts' sounds are kept account of without
+    /// being played (#2080).
+    pub fn is_meant_silent(&self) -> bool {
+        self.meant_silent
     }
 
     /// Open the audio device if it isn't open, and pick up what
@@ -97,7 +116,7 @@ impl AudioSystem {
             if let Err(e) = self.engine.create_listener(Vec3::new(0.0, 1.0, 0.0)) {
                 tracing::warn!("{e:?}");
             }
-            self.triggers.load_rules(world);
+            self.triggers.load_rules(world, self.engine.buses());
             self.sync.sync_new_sources(world, &mut self.engine);
         }
         true
@@ -110,6 +129,8 @@ impl AudioSystem {
         self.triggers = AudioTrigger::new();
         self.engine.clear_oneshots();
         self.engine.stop_keyed_loops();
+        #[cfg(feature = "player")]
+        self.scripts.forget_loops();
     }
 
     /// Update the listener position (called from PlayerApp after camera update)
@@ -150,6 +171,27 @@ impl AudioSystem {
         Some(counts)
     }
 
+    /// What became of the sounds the run asked for (#2076): the engine's
+    /// account, with each autoplay source whose sound never came.
+    pub fn report(&self) -> flint_core::sound::SoundReport {
+        let mut report = self.engine.account().clone();
+        for name in self.sync.waiting_for() {
+            if !self.engine.is_queued(name) {
+                *report.unknown_sounds.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        report
+    }
+
+    /// Every sound playing now (#2076): the sources, then what scripts,
+    /// triggers and a game's Rust play
+    /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    pub fn playing(&self) -> Vec<engine::account::Playing> {
+        let mut playing = self.sync.playing(&self.engine);
+        playing.extend(self.engine.playing());
+        playing
+    }
+
     /// Mix as before #138, to compare against (the web's `?mix=old`):
     /// placed sounds on kira spatial tracks, and every sound mixed whether
     /// anyone can hear it or not. Off by default, which is the lean mix:
@@ -171,39 +213,51 @@ impl AudioSystem {
         self.engine.set_bus_lowpass(bus, hz);
     }
 
-    /// Process game events and execute resulting audio commands
-    pub fn process_events(&mut self, events: &[GameEvent], world: &FlintWorld) {
+    /// Turn a mixer bus's reverb to `mix` (0..1) over `fade` (#2077)
+    pub fn set_bus_reverb(&mut self, bus: Bus, mix: f64, fade: std::time::Duration) {
+        self.engine.set_bus_reverb(bus, mix, fade);
+    }
+
+    /// Turn a mixer bus's echo to `mix` (0..1) over `fade` (#2077)
+    pub fn set_bus_echo(&mut self, bus: Bus, mix: f64, fade: std::time::Duration) {
+        self.engine.set_bus_echo(bus, mix, fade);
+    }
+
+    /// Play the `audio_trigger` sounds the frame's events call for, each
+    /// with its trigger's voice (#2072). `moment` is the game time and
+    /// who the player is.
+    pub fn process_events(&mut self, events: &[GameEvent], world: &FlintWorld, moment: Moment) {
         if !self.engine.is_available() {
             return;
         }
         flint_core::scope!("audio::triggers", events.len());
-        let commands = self.triggers.process_events(events, world);
-
+        let commands = self.triggers.process_events(events, world, moment);
+        self.engine.set_asker(Asker::Trigger);
         for cmd in commands {
-            match cmd {
-                AudioCommand::Play {
-                    sound,
-                    position,
-                    volume,
-                } => {
-                    if let Some(pos) = position {
-                        if let Err(e) = self.engine.play_at_position(&sound, pos, volume, 1.0) {
-                            tracing::warn!("{:?}", e);
-                        }
-                    } else if let Err(e) =
-                        self.engine
-                            .play_non_spatial(&sound, volume, 1.0, false, Bus::SFX)
-                    {
-                        // One-shot non-spatial: handle not needed
-                        tracing::warn!("{:?}", e);
-                    }
-                }
-                AudioCommand::Stop { entity: _ } => {
-                    // Track-level stop would require keeping sound handles;
-                    // for now one-shot sounds just play to completion
-                }
+            let AudioCommand::Play {
+                sound,
+                position,
+                volume,
+                pitch,
+                bus,
+                distances,
+                rolloff,
+            } = cmd;
+            let played = match position {
+                Some(pos) => self
+                    .engine
+                    .play_oneshot_at(&sound, pos, volume, pitch, distances, rolloff, bus),
+                // A one-shot: no handle needed
+                None => self
+                    .engine
+                    .play_non_spatial(&sound, volume, pitch, false, bus)
+                    .map(drop),
+            };
+            if let Err(e) = played {
+                tracing::warn!("{e:?}");
             }
         }
+        self.engine.set_asker(Asker::Game);
     }
 }
 
@@ -222,7 +276,7 @@ impl RuntimeSystem for AudioSystem {
         self.engine.create_listener(Vec3::new(0.0, 1.0, 0.0))?;
 
         // Load trigger rules
-        self.triggers.load_rules(world);
+        self.triggers.load_rules(world, self.engine.buses());
 
         // Initial sync of audio sources
         self.sync.sync_new_sources(world, &mut self.engine);
@@ -268,16 +322,22 @@ impl RuntimeSystem for AudioSystem {
             let ears = self.engine.ears();
             self.sync.pan_sources(&ears);
             self.engine.pan_oneshots();
+            self.engine.steer_sends();
         }
 
         // Reload trigger rules for any new entities
-        self.triggers.load_rules(world);
+        self.triggers.load_rules(world, self.engine.buses());
 
         // Clean up finished one-shot spatial sounds
         self.engine.cleanup_finished_oneshots();
 
         // Duck each bus whose `under` bus has something sounding (#1218)
         self.engine.update_ducks(self.sync.sounding_buses());
+
+        // The run's most voices at once (#2076)
+        if let Some(counts) = self.mix_counts() {
+            self.engine.note_voices(counts.live_voices());
+        }
 
         Ok(())
     }
@@ -305,7 +365,7 @@ mod tests {
 
     #[test]
     fn test_process_events_no_crash() {
-        let system = AudioSystem::new();
+        let mut system = AudioSystem::new();
         let world = FlintWorld::new();
 
         let events = vec![
@@ -318,7 +378,9 @@ mod tests {
         ];
 
         // Should not crash even with no loaded sounds
-        let commands = system.triggers.process_events(&events, &world);
+        let commands = system
+            .triggers
+            .process_events(&events, &world, Moment::default());
         assert!(commands.is_empty());
     }
 }

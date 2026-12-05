@@ -7,6 +7,7 @@
 //! same calls reach kira here and the worklet's mixer (`VoiceStop`,
 //! `VoiceVolume`, `VoiceRate`) through [`SoundHandle`].
 
+use super::send::{SendTo, Sent};
 use super::{amplitude_to_db, AudioEngine, Bus};
 use crate::handle::SoundHandle;
 use crate::pan::Falloff;
@@ -24,13 +25,21 @@ pub const MIN_FADE: Duration = Duration::from_millis(10);
 pub const PITCH_RANGE: std::ops::RangeInclusive<f64> = (1.0 / 16.0)..=16.0;
 
 /// How a keyed sound plays: its volume (0..1), pitch multiplier, whether it
-/// loops until stopped, and its bus.
+/// loops until stopped, its bus, the bus it is sent to as well (#2077),
+/// and for a placed one-shot how many of its sound may play at once.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeyedPlay {
     pub volume: f64,
     pub pitch: f64,
     pub looping: bool,
     pub bus: Bus,
+    pub send: Option<SendTo>,
+    /// A placed one-shot only (`play_keyed_at`, `play_sound_at`'s
+    /// `max_same`, #2073): how many of its sound may play at once, this one
+    /// included, before the oldest is faded out. `None` is the engine's
+    /// [`oneshots_per_sound`](AudioEngine::oneshots_per_sound). A sound on a
+    /// bus and a loop have no cap, so they ignore it.
+    pub max_same: Option<usize>,
 }
 
 impl Default for KeyedPlay {
@@ -40,6 +49,8 @@ impl Default for KeyedPlay {
             pitch: 1.0,
             looping: false,
             bus: Bus::SFX,
+            send: None,
+            max_same: None,
         }
     }
 }
@@ -47,7 +58,10 @@ impl Default for KeyedPlay {
 /// A sound on a bus, kept by its key until it ends.
 pub(crate) struct Keyed {
     key: u64,
-    sound: String,
+    pub(super) sound: String,
+    /// Its volume over time, for who looks (#2076): the handle's own tween
+    /// is what plays it.
+    pub(super) volume: Ramp,
     /// Its bus, which it counts as sounding on (#1218).
     pub(crate) bus: Bus,
     handle: SoundHandle,
@@ -55,12 +69,19 @@ pub(crate) struct Keyed {
     /// the worklet reports no voice it isn't asked to watch.
     ends_at: Option<Instant>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
-    pace: Pace,
-    looping: bool,
+    pub(super) pace: Pace,
+    pub(super) looping: bool,
     stopped: bool,
+    /// What it sends to another bus (#2077).
+    pub(crate) send: Option<Sent>,
 }
 
 impl Keyed {
+    /// Its volume now: along its fade, if it has one.
+    pub(crate) fn volume_now(&self, now: Instant) -> f64 {
+        self.volume.at(now).0
+    }
+
     pub(crate) fn is_finished(&self, now: Instant) -> bool {
         match self.handle.local_state() {
             Some(state) => state == kira::sound::PlaybackState::Stopped,
@@ -75,6 +96,9 @@ impl Keyed {
 
     fn stop(&mut self, fade: Duration, now: Instant) {
         self.handle.stop(tween(fade));
+        if let Some(send) = &mut self.send {
+            send.handle.stop(tween(fade));
+        }
         self.stopped = true;
         let faded = now + fade;
         self.ends_at = Some(self.ends_at.map_or(faded, |t| t.min(faded)));
@@ -91,6 +115,16 @@ pub(crate) struct Ramp {
 }
 
 impl Ramp {
+    /// `volume` from `now` on.
+    fn steady(volume: f64, now: Instant) -> Self {
+        Self {
+            from: volume,
+            to: volume,
+            start: now,
+            secs: 0.0,
+        }
+    }
+
     /// The volume at `now`, and whether the ramp is done.
     pub(crate) fn at(&self, now: Instant) -> (f64, bool) {
         let t = now.saturating_duration_since(self.start).as_secs_f64() / self.secs.max(1e-6);
@@ -218,18 +252,30 @@ impl AudioEngine {
             play.looping,
             play.bus,
         )?;
+        let send = play.send.and_then(|to| {
+            self.start_send(
+                sound_name,
+                play.volume,
+                play.pitch,
+                play.looping,
+                play.bus,
+                to,
+            )
+        });
         let sound = self.resolve_sound(sound_name).into_owned();
         let now = Instant::now();
         let ends_at = self.remote_end(&sound, play.pitch, play.looping, now);
         self.keyed.push(Keyed {
             key,
             sound,
+            volume: Ramp::steady(play.volume, now),
             bus: play.bus,
             handle,
             ends_at,
             pace: Pace::steady(play.pitch, now),
             looping: play.looping,
             stopped: false,
+            send,
         });
         Ok(())
     }
@@ -273,7 +319,7 @@ impl AudioEngine {
             .iter_mut()
             .find(|o| o.key == Some(key) && !o.stolen)
         {
-            o.handle.stop(tween(fade));
+            o.stop(tween(fade));
             o.stolen = true;
             let faded = now + fade;
             o.ends_at = Some(o.ends_at.map_or(faded, |t| t.min(faded)));
@@ -310,12 +356,18 @@ impl AudioEngine {
     pub fn set_keyed_volume(&mut self, key: u64, volume: f64, fade: Duration) -> bool {
         let fade = fade.max(MIN_FADE);
         let master = self.master_volume;
+        let now = Instant::now();
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.handle
                 .set_volume(amplitude_to_db(volume * master), tween(fade));
+            k.volume = Ramp {
+                from: k.volume.at(now).0,
+                to: volume,
+                start: now,
+                secs: fade.as_secs_f64(),
+            };
             return true;
         }
-        let now = Instant::now();
         if let Some(o) = self
             .oneshots
             .iter_mut()
@@ -346,19 +398,23 @@ impl AudioEngine {
         };
         let fade = fade.max(MIN_FADE);
         let now = Instant::now();
-        let (handle, pace, ends_at) =
+        let (handle, send, pace, ends_at) =
             if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
-                (&mut k.handle, &mut k.pace, &mut k.ends_at)
+                (&mut k.handle, &mut k.send, &mut k.pace, &mut k.ends_at)
             } else if let Some(o) = self
                 .oneshots
                 .iter_mut()
                 .find(|o| o.key == Some(key) && !o.stolen)
             {
-                (&mut o.handle, &mut o.pace, &mut o.ends_at)
+                (&mut o.handle, &mut o.send, &mut o.pace, &mut o.ends_at)
             } else {
                 return false;
             };
         handle.set_playback_rate(PlaybackRate(pitch), tween(fade));
+        if let Some(send) = send {
+            send.handle
+                .set_playback_rate(PlaybackRate(pitch), tween(fade));
+        }
         (*pace, *ends_at) = repace(*pace, *ends_at, pitch, fade, now);
         true
     }
@@ -386,6 +442,16 @@ impl AudioEngine {
             .filter(move |o| o.is_sounding(now))
             .filter_map(|o| o.key);
         on_a_bus.chain(placed)
+    }
+
+    /// How long `sound_name` plays at `pitch`, seconds, found and decoded
+    /// as a play would find it, for a run with no mixer that keeps account
+    /// of what would be playing (#2080). `None` for a sound there is none
+    /// of, or one still decoding, which a play would skip.
+    pub(crate) fn length_at(&mut self, sound_name: &str, pitch: f64) -> Option<f64> {
+        let sound = self.resolve_sound(sound_name).into_owned();
+        self.ensure_decoded(&sound).ok()?;
+        Some(self.sound_length(&sound)? / pitch.abs().max(1e-3))
     }
 
     /// Stop the keyed loops on a bus (for a scene transition): a placed
@@ -480,6 +546,8 @@ mod tests {
         pitch: 1.0,
         looping: true,
         bus: Bus::SFX,
+        send: None,
+        max_same: None,
     };
 
     /// `tone()`'s pitch: 0.0627 radians a sample at 44.1 kHz.
