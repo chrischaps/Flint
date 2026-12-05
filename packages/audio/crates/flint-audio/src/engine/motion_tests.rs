@@ -86,6 +86,7 @@ const LOOP: KeyedPlay = KeyedPlay {
     pitch: 1.0,
     looping: true,
     bus: Bus::SFX,
+    send: None,
     max_same: None,
 };
 
@@ -294,6 +295,59 @@ fn a_pitch_under_a_shift_and_the_projects_default() {
     assert!((rates[0] as f64 - 2.0 * shift).abs() < 1e-4, "{rates:?}");
     engine.set_default_doppler(f64::NAN);
     assert_eq!(engine.default_doppler(), 0.0);
+}
+
+/// A sound's send (#2077) is the same sound heard in the room, so it
+/// shifts with it: every rate the sound is sent, its send is sent too, a
+/// pitch change under a shift included.
+#[test]
+fn a_sends_voice_shifts_with_its_sound() {
+    use crate::remote::protocol::{Command, Reader};
+    let (mut engine, w) = remote_engine();
+    let at = Vec3::new(-40.0, 0.0, -3.0);
+    let sent = KeyedPlay {
+        send: Some(SendTo {
+            bus: Bus::MUSIC,
+            volume: 0.5,
+        }),
+        ..LOOP
+    };
+    engine
+        .play_keyed_at(1, "hum", at, (1.0, 400.0), 2.0, sent)
+        .unwrap();
+    assert!(engine.set_keyed_doppler(1, 1.0));
+    w.link.take();
+    // (voice, rate) of each rate sent
+    let rates = |batch: &[u8]| -> Vec<(u32, f32)> {
+        Reader::new(batch)
+            .filter_map(|c| match c {
+                Command::VoiceRate { voice, rate, .. } => Some((voice, rate)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut voices = std::collections::BTreeSet::new();
+    for f in 0..60 {
+        let x = at.x + 20.0 * (f as f32 * FRAME as f32);
+        engine.set_keyed_position(1, Vec3::new(x, 0.0, at.z));
+        engine.move_sounds(FRAME);
+        let frame = rates(&w.link.take().batch);
+        // Two voices or none, at one rate
+        assert!(frame.len() == 2 || frame.is_empty(), "{frame:?}");
+        if let [a, b] = frame[..] {
+            assert_eq!(a.1, b.1, "frame {f}: {frame:?}");
+            voices.extend([a.0, b.0]);
+        }
+    }
+    assert_eq!(voices.len(), 2, "the sound and its send: {voices:?}");
+    let shift = engine.keyed_shift(1).unwrap();
+    assert!(shift > 1.05, "{shift}");
+    assert!(engine.set_keyed_pitch(1, 2.0, Duration::ZERO));
+    let pitched = rates(&w.link.take().batch);
+    assert_eq!(pitched.len(), 2, "{pitched:?}");
+    for (_, rate) in pitched {
+        assert!((rate as f64 - 2.0 * shift).abs() < 1e-4, "{rate}");
+    }
 }
 
 /// The presentation's timeline: a loop passing 3 m in front at 20 m/s with

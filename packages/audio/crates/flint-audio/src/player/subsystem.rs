@@ -93,6 +93,10 @@ fn keyed(system: &mut AudioSystem, play: &SoundPlay) -> KeyedPlay {
         pitch: play.pitch,
         looping: play.looping,
         bus: system.engine.bus_or_sfx(&play.bus),
+        send: match play.send.as_str() {
+            "" => None,
+            bus => system.engine.send_to(bus, play.send_volume),
+        },
         max_same: None,
     }
 }
@@ -506,6 +510,14 @@ impl Subsystem for AudioSubsystem {
             }
             C::SetBusLowpass { bus, hz, fade } => {
                 let _ = system.engine.fade_bus_lowpass_named(bus, *hz, *fade);
+            }
+            C::SetBusReverb { bus, mix, fade } => {
+                let fade = Duration::from_secs_f64(fade.max(0.0));
+                let _ = system.engine.set_bus_reverb_named(bus, *mix, fade);
+            }
+            C::SetBusEcho { bus, mix, fade } => {
+                let fade = Duration::from_secs_f64(fade.max(0.0));
+                let _ = system.engine.set_bus_echo_named(bus, *mix, fade);
             }
             C::SetAudioLowpass { .. } => unreachable!("held above"),
         }

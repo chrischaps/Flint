@@ -3,8 +3,9 @@
 
 use super::backend::{Held, MixerBackend, On, Unhosted, Voice};
 use super::{tween_ms, AudioBackend, MixCounts};
-use crate::bus::Bus;
+use crate::bus::{Bus, Echo, Reverb};
 use crate::bus_filter::{BusFilterBuilder, BusFilterHandle, OPEN};
+use crate::bus_space::{BusEchoBuilder, BusEchoHandle, BusReverbBuilder, BusReverbHandle, Room};
 use crate::clocked::ClockedMixer;
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
@@ -37,11 +38,10 @@ impl Hosts for AudioBackend {
 pub(crate) struct Local<B: Hosts = AudioBackend> {
     manager: AudioManager<B>,
     filter: BusFilterHandle,
-    /// Every bus, by number, with its own low-pass (#1218; `None`: kira
-    /// refused to make it, and what would play on it says so). The
-    /// built-in two hang off the main track, and so does every other bus
-    /// without a parent.
-    buses: Vec<Option<(TrackHandle, BusFilterHandle)>>,
+    /// Every bus, by number (`None`: kira refused to make it, and what
+    /// would play on it says so). The built-in two hang off the main track,
+    /// and so does every other bus without a parent.
+    buses: Vec<Option<BusTrack>>,
     /// How many buses hang off another bus: kira counts those among the
     /// parent's sub-tracks, beside the spatial tracks.
     child_buses: usize,
@@ -66,12 +66,11 @@ impl<B: Hosts> Local<B> {
         let buses = Bus::BUILT_IN
             .iter()
             .map(|name| {
-                let (track, filter) = bus_track(Decibels::IDENTITY, OPEN as f32);
-                manager
-                    .add_sub_track(track)
-                    .map_err(|e| tracing::warn!("Failed to create the {name} bus: {e}"))
-                    .ok()
-                    .map(|t| (t, filter))
+                BusTrack::new(Decibels::IDENTITY, OPEN as f32, |t| {
+                    manager.add_sub_track(t)
+                })
+                .map_err(|e| tracing::warn!("Failed to create the {name} bus: {e}"))
+                .ok()
             })
             .collect();
         Some(Self {
@@ -84,10 +83,10 @@ impl<B: Hosts> Local<B> {
     }
 
     fn bus(&mut self, bus: Bus) -> Result<&mut TrackHandle> {
-        self.bus_and_filter(bus).map(|(track, _)| track)
+        self.bus_track(bus).map(|b| &mut b.track)
     }
 
-    fn bus_and_filter(&mut self, bus: Bus) -> Result<&mut (TrackHandle, BusFilterHandle)> {
+    fn bus_track(&mut self, bus: Bus) -> Result<&mut BusTrack> {
         self.buses
             .get_mut(bus.index())
             .and_then(Option::as_mut)
@@ -109,14 +108,36 @@ impl<B: Hosts> Local<B> {
     }
 }
 
-/// A bus's track: at `db`, through its own low-pass at `lowpass` Hz
-/// (#1218), as the worklet's mixer makes one.
-fn bus_track(db: Decibels, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
-    let mut builder = TrackBuilder::new().volume(db);
-    let filter = builder.add_effect(BusFilterBuilder {
-        cutoff: lowpass as f64,
-    });
-    (builder, filter)
+/// A bus: its track, and its own low-pass (#1218), echo and reverb (#2077),
+/// which its sounds go through in that order.
+struct BusTrack {
+    track: TrackHandle,
+    filter: BusFilterHandle,
+    echo: BusEchoHandle,
+    reverb: BusReverbHandle,
+}
+
+impl BusTrack {
+    /// A bus at `db`, its low-pass at `lowpass` Hz and no echo or reverb,
+    /// as the worklet's mixer makes one, on the track `add` makes.
+    fn new<E>(
+        db: Decibels,
+        lowpass: f32,
+        add: impl FnOnce(TrackBuilder) -> std::result::Result<TrackHandle, E>,
+    ) -> std::result::Result<Self, E> {
+        let mut builder = TrackBuilder::new().volume(db);
+        let filter = builder.add_effect(BusFilterBuilder {
+            cutoff: lowpass as f64,
+        });
+        let echo = builder.add_effect(BusEchoBuilder);
+        let reverb = builder.add_effect(BusReverbBuilder);
+        Ok(Self {
+            track: add(builder)?,
+            filter,
+            echo,
+            reverb,
+        })
+    }
 }
 
 fn play_error(name: &str, e: impl std::fmt::Display) -> FlintError {
@@ -158,22 +179,43 @@ impl<B: Hosts> MixerBackend for Local<B> {
                 bus.index()
             )));
         }
-        let (builder, filter) = bus_track(db, lowpass);
-        let track = match parent {
-            None => self.manager.add_sub_track(builder),
+        let failed = |e| FlintError::AudioError(format!("bus {}: {e}", bus.index()));
+        let made = match parent {
+            None => BusTrack::new(db, lowpass, |t| self.manager.add_sub_track(t)),
             Some(p) => {
+                let parent = self.bus(p)?;
+                let made = BusTrack::new(db, lowpass, |t| parent.add_sub_track(t));
                 self.child_buses += 1;
-                self.bus(p)?.add_sub_track(builder)
+                made
             }
         }
-        .map_err(|e| FlintError::AudioError(format!("bus {}: {e}", bus.index())))?;
-        self.buses.push(Some((track, filter)));
+        .map_err(failed)?;
+        self.buses.push(Some(made));
         Ok(())
     }
 
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64) {
-        if let Ok((_, filter)) = self.bus_and_filter(bus) {
-            filter.set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));
+        if let Ok(b) = self.bus_track(bus) {
+            b.filter
+                .set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));
+        }
+    }
+
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64) {
+        if let Ok(b) = self.bus_track(bus) {
+            let room = Room {
+                feedback: reverb.feedback as f32,
+                damping: reverb.damping as f32,
+            };
+            let tween = tween_ms((tween_secs * 1000.0) as u64);
+            b.reverb.set(room, reverb.mix, tween);
+        }
+    }
+
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64) {
+        if let Ok(b) = self.bus_track(bus) {
+            let tween = tween_ms((tween_secs * 1000.0) as u64);
+            b.echo.set(echo.time, echo.feedback as f32, echo.mix, tween);
         }
     }
 
@@ -274,9 +316,9 @@ impl<B: Hosts> MixerBackend for Local<B> {
     fn clear_oneshots(&mut self) {}
 
     fn add_counts(&self, counts: &mut MixCounts, held: &Held) -> Option<()> {
-        for (bus, _) in self.buses.iter().flatten() {
-            counts.voices += bus.num_sounds();
-            counts.tracks += bus.num_sub_tracks();
+        for bus in self.buses.iter().flatten() {
+            counts.voices += bus.track.num_sounds();
+            counts.tracks += bus.track.num_sub_tracks();
         }
         counts.tracks = counts.tracks.saturating_sub(self.child_buses);
         counts.voices += held.on_tracks;

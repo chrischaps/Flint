@@ -113,8 +113,12 @@ impl AudioEngine {
             if (shift - o.shift).abs() < SHIFT_STEP && !gliding {
                 continue;
             }
-            o.handle
-                .set_playback_rate(PlaybackRate(o.pace.at(now) * shift), FRAME_TWEEN);
+            let rate = PlaybackRate(o.pace.at(now) * shift);
+            o.handle.set_playback_rate(rate, FRAME_TWEEN);
+            // Its send is the same sound, heard in the room: it shifts too
+            if let Some(send) = &mut o.send {
+                send.handle.set_playback_rate(rate, FRAME_TWEEN);
+            }
             // A remote one-shot ends sooner heard higher, later lower
             if let Some(end) = o.ends_at {
                 let left = end.saturating_duration_since(now);

@@ -31,13 +31,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT_SOUND_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 /// What `play_sound`'s opts map takes, and `play_sound_at`'s.
-const PLAY_KEYS: &[&str] = &["volume", "pitch", "looping", "bus", "group"];
+const PLAY_KEYS: &[&str] = &[
+    "volume",
+    "pitch",
+    "looping",
+    "bus",
+    "group",
+    "send",
+    "send_volume",
+];
 const PLACE_KEYS: &[&str] = &[
     "volume",
     "pitch",
     "looping",
     "bus",
     "group",
+    "send",
+    "send_volume",
     "min_distance",
     "max_distance",
     "rolloff",
@@ -75,6 +85,11 @@ pub struct SoundPlay {
     /// The group it is started in, which `stop_sound_group` stops whole
     /// (#2080): a station's, a room's, a menu's.
     pub group: Option<String>,
+    /// A second bus it is sent to (#2077), a reverb's or an echo's; none
+    /// for empty.
+    pub send: String,
+    /// How loud its send is (1: as loud as the sound).
+    pub send_volume: f64,
 }
 
 impl Default for SoundPlay {
@@ -85,6 +100,8 @@ impl Default for SoundPlay {
             looping: false,
             bus: "sfx".into(),
             group: None,
+            send: String::new(),
+            send_volume: 1.0,
         }
     }
 }
@@ -314,6 +331,11 @@ pub enum SoundCommand {
     /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
     /// open), by name (#1218), gliding over `fade` seconds in pitch.
     SetBusLowpass { bus: String, hz: f64, fade: f64 },
+    /// `set_bus_reverb`: how much of a mixer bus is its reverb (0..1),
+    /// reached over `fade` seconds, by name (#2077).
+    SetBusReverb { bus: String, mix: f64, fade: f64 },
+    /// `set_bus_echo`: the same of its echo.
+    SetBusEcho { bus: String, mix: f64, fade: f64 },
     /// `set_audio_lowpass`: the master bus low-pass cutoff, gliding over
     /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
     /// where the last of a frame's is set.
@@ -382,7 +404,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound",
-            "Play a sound, not placed in the world: a volume (0..1), or a map of any of volume, pitch, looping (until stop_sound), bus (sfx, music or one the game declares).",
+            "Play a sound, not placed in the world: a volume (0..1), or a map of any of volume, pitch, looping (until stop_sound), bus (sfx, music or one the game declares), send (a second bus it is sent to, a reverb's) and send_volume.",
         )
         .arg("name", Str)
         .arg("volume_or_opts", Any)
@@ -411,7 +433,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, min_distance, max_distance, rolloff, doppler, max_same. doppler is 0 none, 1 physical; the project's [audio] doppler, 0, when unset. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
+            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, doppler, max_same. doppler is 0 none, 1 physical; the project's [audio] doppler, 0, when unset. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
         )
         .arg("name", Str)
         .arg("x", Num)
@@ -460,7 +482,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_on",
-            "Play a sound on an entity, following it: a volume, or a map of any of play_sound_at's (volume, pitch, looping, bus, min_distance, max_distance, rolloff, doppler, max_same).",
+            "Play a sound on an entity, following it: a volume, or a map of any of play_sound_at's (volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, doppler, max_same).",
         )
         .arg("id", Entity)
         .arg("name", Str)
@@ -686,6 +708,40 @@ impl ScriptModule for AudioModule {
         .run(|call, (bus, cutoff_hz, fade)| set_bus_lowpass(call, &bus, cutoff_hz, fade));
 
         m.func(
+            "set_bus_reverb",
+            "How much of what is heard on a mixer bus is its reverb, by name: 0 none, 1 nothing else, held until changed. The room is the bus's reverb in flint.toml, or a hall.",
+        )
+        .arg("bus", Str)
+        .arg("mix", Num)
+        .run(|call, (bus, mix)| set_reverb(call, &bus, mix, 0.0));
+
+        m.func(
+            "set_bus_reverb",
+            "Fade how much of a mixer bus is its reverb (0..1), by name, over seconds: up on walking into the cave.",
+        )
+        .arg("bus", Str)
+        .arg("mix", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, mix, fade)| set_reverb(call, &bus, mix, fade));
+
+        m.func(
+            "set_bus_echo",
+            "How much of what is heard on a mixer bus is its echo, by name: 0 none, 1 nothing else, held until changed. Its time and feedback are the bus's echo in flint.toml.",
+        )
+        .arg("bus", Str)
+        .arg("mix", Num)
+        .run(|call, (bus, mix)| set_echo(call, &bus, mix, 0.0));
+
+        m.func(
+            "set_bus_echo",
+            "Fade how much of a mixer bus is its echo (0..1), by name, over seconds.",
+        )
+        .arg("bus", Str)
+        .arg("mix", Num)
+        .arg("fade", Num)
+        .run(|call, (bus, mix, fade)| set_echo(call, &bus, mix, fade));
+
+        m.func(
             "set_audio_lowpass",
             "The master bus low-pass cutoff in Hz (20000 for none), held until changed.",
         )
@@ -854,6 +910,32 @@ fn set_pitch(call: &mut Call<'_>, handle: i64, pitch: f64, fade: f64) {
     queue(call, "set_sound_pitch", set);
 }
 
+/// A mix's fade, seconds: none for anything not a number, an hour at most.
+fn mix_fade(fade: f64) -> f64 {
+    if fade.is_nan() {
+        return 0.0;
+    }
+    fade.clamp(0.0, 3600.0)
+}
+
+fn set_reverb(call: &mut Call<'_>, bus: &str, mix: f64, fade: f64) {
+    let set = SoundCommand::SetBusReverb {
+        bus: bus.to_string(),
+        mix,
+        fade: mix_fade(fade),
+    };
+    queue(call, "set_bus_reverb", set);
+}
+
+fn set_echo(call: &mut Call<'_>, bus: &str, mix: f64, fade: f64) {
+    let set = SoundCommand::SetBusEcho {
+        bus: bus.to_string(),
+        mix,
+        fade: mix_fade(fade),
+    };
+    queue(call, "set_bus_echo", set);
+}
+
 /// The last argument of `play_sound` / `play_sound_at`: a volume, or an
 /// opts map of `keys`, whose problems warn once per function and key.
 fn volume_or_opts(
@@ -951,8 +1033,11 @@ impl SoundOpts {
                 },
                 // Any bus the game declares (#730): the engine says once
                 // when a name is none and plays it on sfx.
-                "bus" => match value.read_lock::<rhai::ImmutableString>() {
-                    Some(bus) if !bus.is_empty() => o.play.bus = bus.to_string(),
+                "bus" | "send" => match value.read_lock::<rhai::ImmutableString>() {
+                    Some(bus) if !bus.is_empty() => match key {
+                        "bus" => o.play.bus = bus.to_string(),
+                        _ => o.play.send = bus.to_string(),
+                    },
                     _ => problem(
                         key,
                         "should be a bus's name (sfx, music or the game's)".into(),
@@ -974,6 +1059,7 @@ impl SoundOpts {
                     match key {
                         "volume" => o.play.volume = v,
                         "pitch" => o.play.pitch = v,
+                        "send_volume" => o.play.send_volume = v,
                         "min_distance" => min = Some(v as f32),
                         "max_distance" => max = Some(v as f32),
                         "doppler" => o.doppler = Some(v),
@@ -1037,6 +1123,8 @@ mod tests {
             S::SetSoundPitch { .. } => "set_sound_pitch",
             S::SetBusVolume { .. } => "set_bus_volume",
             S::SetBusLowpass { .. } => "set_bus_lowpass",
+            S::SetBusReverb { .. } => "set_bus_reverb",
+            S::SetBusEcho { .. } => "set_bus_echo",
             S::SetAudioLowpass { .. } => "set_audio_lowpass",
         }
     }
@@ -1223,6 +1311,46 @@ mod tests {
             err.contains("stop_sound") && err.contains("handle"),
             "{err}"
         );
+    }
+
+    /// #2077: a bus's reverb and echo turned up, over a fade or at once,
+    /// and a sound's send in its opts.
+    #[test]
+    fn a_script_turns_a_room_up_and_sends_a_sound_to_one() {
+        let mut s = system();
+        s.rhai_engine_mut()
+            .run(
+                r#"
+                set_bus_reverb("sfx", 0.4, 2);
+                set_bus_reverb("sfx", 0);
+                set_bus_echo("shore", 1, -3.0);
+                play_sound("drip", #{ send: "hall", send_volume: 0.4 });
+                play_sound_at("horn", 1, 2, 3, #{ send: "shore", max_distance: 900 });
+                "#,
+            )
+            .unwrap();
+        let cmds = sounds(&mut s);
+        let reverb = |mix, fade| SoundCommand::SetBusReverb {
+            bus: "sfx".into(),
+            mix,
+            fade,
+        };
+        assert_eq!(cmds[0], reverb(0.4, 2.0));
+        assert_eq!(cmds[1], reverb(0.0, 0.0));
+        let echo = SoundCommand::SetBusEcho {
+            bus: "shore".into(),
+            mix: 1.0,
+            fade: 0.0,
+        };
+        assert_eq!(cmds[2], echo);
+        assert!(matches!(&cmds[3], SoundCommand::PlaySound { play, .. }
+            if play.send == "hall" && play.send_volume == 0.4 && play.bus == "sfx"));
+        assert!(matches!(&cmds[4], SoundCommand::PlaySoundAt { play, .. }
+            if play.send == "shore" && play.send_volume == 1.0));
+        let map: rhai::Map = eval(&mut s, r#"#{ send: 3, send_volume: "loud" }"#);
+        let (o, problems) = SoundOpts::from_map(&map, PLAY_KEYS);
+        assert_eq!(o.play, SoundPlay::default());
+        assert_eq!(problems.len(), 2);
     }
 
     /// #2080: `play_sound` takes a group and says who asked; `playing_sounds`

@@ -194,6 +194,22 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
                 fade: 0.0,
             },
         ),
+        sound(
+            "set_bus_reverb",
+            S::SetBusReverb {
+                bus: s("sfx"),
+                mix: 0.4,
+                fade: 2.0,
+            },
+        ),
+        sound(
+            "set_bus_echo",
+            S::SetBusEcho {
+                bus: s("sfx"),
+                mix: 0.4,
+                fade: 2.0,
+            },
+        ),
         C::FireEvent {
             name: s("bell"),
             data: toml::Value::Boolean(true),
