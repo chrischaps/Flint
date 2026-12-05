@@ -122,7 +122,8 @@ impl AudioEngine {
 
     /// A bus's level as of the last [`update_levels`](Self::update_levels):
     /// what it sends its parent, after its own volume (the player's, a duck
-    /// and a hold included) and low-pass, its child buses in it.
+    /// and a hold included) and effects (low-pass, echo, reverb), its child
+    /// buses in it.
     pub fn bus_level(&self, bus: Bus) -> Level {
         self.levels
             .buses
@@ -133,27 +134,10 @@ impl AudioEngine {
 
     /// How far a bus's duck has it down now, dB (0 or less): along the
     /// duck's attack or release, as the mixer moves it (#1218, #2068); 0
-    /// for a bus that isn't ducked or has no duck.
+    /// for a bus that isn't ducked or has no duck. The account's glide,
+    /// which the Audio panel draws (#2076).
     pub fn bus_duck_db(&self, bus: Bus) -> f64 {
-        self.duck_glides
-            .get(bus.index())
-            .map_or(0.0, |g| g.at(Instant::now()))
-    }
-
-    /// Glide a bus's duck reading to `down` (ducked) or back, over `over`.
-    pub(super) fn glide_duck(&mut self, bus: Bus, down: bool, over: f64) {
-        let now = Instant::now();
-        let i = bus.index();
-        if self.duck_glides.len() <= i {
-            self.duck_glides.resize(i + 1, Glide::still(0.0, now));
-        }
-        let by = self
-            .buses
-            .decl(bus)
-            .and_then(|d| d.duck)
-            .map_or(0.0, |d| d.by_db);
-        let to = if down { by } else { 0.0 };
-        self.duck_glides[i].retarget(to, now, Duration::from_secs_f64(over.max(0.0)));
+        self.account.duck_db(bus, Instant::now())
     }
 
     /// The keyed sound playing under `key`: on a bus, or placed.
@@ -184,7 +168,7 @@ impl AudioEngine {
     pub fn keyed_volume(&self, key: u64) -> Option<f64> {
         let now = Instant::now();
         Some(match self.find_keyed(key)? {
-            KeyedRef::Bus(k) => db_volume(k.volume.at(now)),
+            KeyedRef::Bus(k) => db_volume(k.volume_db.at(now)),
             KeyedRef::Placed(o) => o.ramp.map_or(o.volume, |r| r.at(now).0),
         })
     }
@@ -204,7 +188,7 @@ impl AudioEngine {
     /// for a loop: kira's own position here; in the browser, the worklet's
     /// last report run on to now at the sound's pitch. `None` for a key
     /// that isn't playing, and remote until the worklet has reported it.
-    pub fn keyed_position(&self, key: u64) -> Option<f64> {
+    pub fn keyed_playhead(&self, key: u64) -> Option<f64> {
         let now = Instant::now();
         let (handle, pace, sound, looping) = match self.find_keyed(key)? {
             KeyedRef::Bus(k) => (&k.handle, k.pace, &k.sound, k.looping),
@@ -261,12 +245,7 @@ impl AudioEngine {
                     .filter(|o| o.is_sounding(now))
                     .map(|o| o.bus),
             )
-            .chain(
-                self.tails
-                    .iter()
-                    .filter(|&&(_, end)| now < end)
-                    .map(|&(bus, _)| bus),
-            )
+            .chain(self.tails.iter().filter(|t| now < t.ends_at).map(|t| t.bus))
             .collect();
         also.into_iter().chain(held)
     }

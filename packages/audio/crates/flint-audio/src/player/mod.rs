@@ -13,7 +13,7 @@
 //! | when | what |
 //! |---|---|
 //! | the scene's build | the scene's sounds (each `audio_source`'s, then `audio/`), the listener, the trigger rules, the sources |
-//! | `Stage::PreScripts` | where each source is in its sound, the latency and the playing handles, for the scripts |
+//! | `Stage::PreScripts` | where each source is in its sound, the latency, the playing handles and the account of script sounds (#2080, `account`), for the scripts |
 //! | `Stage::Physics` | the listener to the eye a controller placed (`PlayerView::listener`), while the `audio` policy runs |
 //! | `Stage::PostPhysics` | the listener to the script's camera, where no controller placed an eye |
 //! | `Stage::Sound` | a late bundle's sounds, the decode queue, then (while the policy runs) the triggers from the frame's events and the sources |
@@ -24,12 +24,18 @@
 //! - **The `audio` script module** ([`module::AUDIO_MODULE`]) is on in
 //!   every scene of a run with the package.
 //! - **A game's extension** plays on it through [`audio`].
+//! - **Seeing it** (#2076): the F3 Audio panel ([`panel`]), the `audio`
+//!   debug view ([`view`]) and the exit report's `[sound]` lines, all of
+//!   them reading the engine's account ([`crate::engine::account`]).
 
+pub(crate) mod account;
 pub mod extension;
 pub mod loading;
 pub mod module;
+pub mod panel;
 mod sound;
 mod subsystem;
+pub mod view;
 
 use crate::AudioSystem;
 use flint_core::components as comp;
@@ -57,8 +63,8 @@ impl Package for AudioPackage {
     }
 
     /// Its builder (every scene has one), its policy name, its line for a
-    /// project that leaves it out, the `audio` module, the volume flags,
-    /// and how a host opens the sound.
+    /// project that leaves it out, the `audio` module, the volume flags, how
+    /// a host opens the sound, and its debug view and panel.
     fn register(&self, registry: &mut Registry) {
         registry
             .scene_subsystem(subsystem::for_scene)
@@ -66,32 +72,45 @@ impl Package for AudioPackage {
             .when_left_out(left_out)
             .every_scene_modules(&[&module::AUDIO_MODULE])
             .player_args::<VolumeArgs>()
+            .debug_view(view::VIEW, view::DOES, view::draw)
             .insert_point(SoundPoint {
                 open: sound::open,
                 unlock: sound::unlock,
                 page: sound::page,
                 check_buses: |project| {
                     crate::Buses::for_project(project)
+                        .and(crate::doppler::for_project(project))
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 },
             });
+        if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
+            panels.0.push((PACKAGE_NAME, panel::for_scene));
+        }
     }
 }
 
-/// The player's flags for the sound's starting volumes (they were the
-/// kernel's `PlayerArgs` until #1619).
-#[derive(Debug, Clone, clap::Args)]
+/// The player's flags for the run's volume (they were the kernel's
+/// `PlayerArgs` until #1619; for the whole run since #2071).
+#[derive(Debug, Clone, Default, clap::Args)]
 pub struct VolumeArgs {
-    /// Scales the music bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
+    /// Scales the music bus for the whole run (linear, 0.0 = muted, 1.0 = as
+    /// the game sets it), under every volume the game's flint.toml or its
+    /// scripts give it
     #[arg(long, default_value_t = 1.0)]
     pub music_volume: f64,
 
-    /// Scales the SFX bus's starting volume (linear, 0.0 = muted, 1.0 = the
-    /// volume the game's flint.toml gives it, or full)
+    /// Scales the SFX bus for the whole run (linear, 0.0 = muted, 1.0 = as
+    /// the game sets it), under every volume the game's flint.toml or its
+    /// scripts give it
     #[arg(long, default_value_t = 1.0)]
     pub sfx_volume: f64,
+
+    /// Sends no sound to the speakers: the main track stays silent over
+    /// every bus, whatever a script sets. Sounds still play, so the game
+    /// runs as it would (`flint capture` passes it)
+    #[arg(long)]
+    pub mute: bool,
 }
 
 /// The run's sound, if a host opened one (the player, a playtest): the

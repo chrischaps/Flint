@@ -15,6 +15,7 @@
 //! --profile worklet` before each build (crates/flint-player/Trunk.toml).
 
 pub mod bus_filter;
+pub mod bus_space;
 pub mod level;
 pub mod protocol;
 
@@ -40,6 +41,7 @@ use kira::{
 };
 
 use bus_filter::{BusFilterBuilder, BusFilterHandle};
+use bus_space::{BusEchoBuilder, BusEchoHandle, BusReverbBuilder, BusReverbHandle, Room};
 use level::{LevelCell, LevelMeterBuilder, Metered};
 use protocol::{At, Command, Reader, Target};
 
@@ -75,44 +77,47 @@ fn vec3(p: [f32; 3]) -> glam::Vec3 {
     glam::Vec3::from_array(p)
 }
 
-/// A bus's track: at `db`, through its own low-pass at `lowpass` Hz
-/// (#1218), as `flint_audio`'s kira mixer makes one.
-fn bus_track(db: f32, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
-    let mut builder = TrackBuilder::new().volume(Decibels(db));
-    let filter = builder.add_effect(BusFilterBuilder {
-        cutoff: lowpass as f64,
-    });
-    (builder, filter)
-}
-
-/// A bus as the mixer holds it (#2068): the track that measures it, where
-/// it hangs off its parent, and under that its own track (its volume and
-/// low-pass), where its sounds and child buses play.
-struct BusTracks {
+/// A bus as the mixer holds it: the track that measures it (#2068), where
+/// it hangs off its parent, and under that its own track (its volume), with
+/// its own low-pass (#1218), echo and reverb (#2077), which its sounds and
+/// child buses go through in that order.
+struct BusTrack {
     /// Kept for as long as the bus: dropping it would take the bus away.
     _meter_track: TrackHandle,
     track: TrackHandle,
     filter: BusFilterHandle,
+    echo: BusEchoHandle,
+    reverb: BusReverbHandle,
     level: Arc<LevelCell>,
 }
 
-/// Make a bus under `parent` (the manager's main track, or another bus's
-/// track): its meter track there, its own track under that.
-fn add_bus(
-    parent: impl FnOnce(TrackBuilder) -> Option<TrackHandle>,
-    db: f32,
-    lowpass: f32,
-) -> Option<BusTracks> {
-    let (meter, level) = level::meter_track();
-    let mut meter_track = parent(meter)?;
-    let (builder, filter) = bus_track(db, lowpass);
-    let track = meter_track.add_sub_track(builder).ok()?;
-    Some(BusTracks {
-        _meter_track: meter_track,
-        track,
-        filter,
-        level,
-    })
+impl BusTrack {
+    /// A bus at `db`, its low-pass at `lowpass` Hz and no echo or reverb,
+    /// as `flint_audio`'s kira mixer makes one: its meter track on the
+    /// track `add` makes, its own track under that.
+    fn new(
+        db: f32,
+        lowpass: f32,
+        add: impl FnOnce(TrackBuilder) -> Option<TrackHandle>,
+    ) -> Option<Self> {
+        let (meter, level) = level::meter_track();
+        let mut meter_track = add(meter)?;
+        let mut builder = TrackBuilder::new().volume(Decibels(db));
+        let filter = builder.add_effect(BusFilterBuilder {
+            cutoff: lowpass as f64,
+        });
+        let echo = builder.add_effect(BusEchoBuilder);
+        let reverb = builder.add_effect(BusReverbBuilder);
+        let track = meter_track.add_sub_track(builder).ok()?;
+        Some(Self {
+            _meter_track: meter_track,
+            track,
+            filter,
+            echo,
+            reverb,
+            level,
+        })
+    }
 }
 
 /// A bus low-pass's cutoff when it is open, Hz.
@@ -129,11 +134,11 @@ const SWEEP_EVERY: u32 = 32;
 pub struct Mixer {
     manager: AudioManager<Capture>,
     renderer: Renderer,
-    filter: FilterHandle,
+    filter: BusFilterHandle,
     /// By number: [`protocol::BUS_SFX`], [`protocol::BUS_MUSIC`], then each
-    /// [`Command::BusNew`] in turn (#730), with each bus's low-pass (#1218)
-    /// and its meter (#2068).
-    buses: Vec<BusTracks>,
+    /// [`Command::BusNew`] in turn (#730), each with its effects and its
+    /// meter (#2068).
+    buses: Vec<BusTrack>,
     /// The main track's level, after the master low-pass (#2068).
     main_level: Arc<LevelCell>,
     /// Each voice played on a bus or a track, measured (#2068), and the
@@ -170,14 +175,16 @@ impl Mixer {
             backend_settings: (sample_rate, slot.clone()),
             ..Default::default()
         };
-        let filter = settings.main_track_builder.add_effect(
-            FilterBuilder::new()
-                .mode(FilterMode::LowPass)
-                .cutoff(20_000.0),
-        );
+        // The master low-pass is a bus filter too (#2074): it glides in
+        // pitch, and open it isn't run. The main track's meter comes after
+        // it (#2068).
+        let filter = settings.main_track_builder.add_effect(BusFilterBuilder {
+            cutoff: bus_filter::OPEN,
+        });
         let main_level = settings.main_track_builder.add_effect(LevelMeterBuilder);
         let mut manager = AudioManager::new(settings).ok()?;
-        let mut builtin = || add_bus(|b| manager.add_sub_track(b).ok(), 0.0, LOWPASS_OPEN);
+        let mut builtin =
+            || BusTrack::new(0.0, LOWPASS_OPEN, |track| manager.add_sub_track(track).ok());
         let sfx = builtin()?;
         let music = builtin()?;
         let renderer = slot.lock().ok()?.take()?;
@@ -311,6 +318,14 @@ impl Mixer {
             Command::FilterCutoff { hz, tween: t } => {
                 self.filter.set_cutoff(hz as f64, tween(t));
             }
+            // The main track, over every bus and stem bus (#2071)
+            Command::BusVolume {
+                bus: protocol::BUS_MAIN,
+                db,
+                tween: t,
+            } => {
+                self.manager.main_track().set_volume(Decibels(db), tween(t));
+            }
             Command::BusVolume { bus, db, tween: t } => {
                 self.bus(bus)?.set_volume(Decibels(db), tween(t));
             }
@@ -324,20 +339,36 @@ impl Mixer {
                 if bus as usize != self.buses.len() {
                     return None;
                 }
-                let made = match parent {
-                    protocol::BUS_MAIN => {
-                        add_bus(|b| self.manager.add_sub_track(b).ok(), db, lowpass)?
-                    }
-                    parent => {
-                        let parent = self.bus(parent)?;
-                        add_bus(|b| parent.add_sub_track(b).ok(), db, lowpass)?
-                    }
-                };
+                let made = BusTrack::new(db, lowpass, |builder| match parent {
+                    protocol::BUS_MAIN => self.manager.add_sub_track(builder).ok(),
+                    parent => self.bus(parent)?.add_sub_track(builder).ok(),
+                })?;
                 self.buses.push(made);
             }
             Command::BusLowpass { bus, hz, tween: t } => {
                 let bus = self.buses.get_mut(bus as usize)?;
                 bus.filter.set_cutoff(hz as f64, tween(t));
+            }
+            Command::BusReverb {
+                bus,
+                mix,
+                feedback,
+                damping,
+                tween: t,
+            } => {
+                let room = Room { feedback, damping };
+                let bus = self.buses.get_mut(bus as usize)?;
+                bus.reverb.set(room, mix as f64, tween(t));
+            }
+            Command::BusEcho {
+                bus,
+                mix,
+                time,
+                feedback,
+                tween: t,
+            } => {
+                let bus = self.buses.get_mut(bus as usize)?;
+                bus.echo.set(time as f64, feedback, mix as f64, tween(t));
             }
             Command::Listener { pos, quat } => {
                 let orientation = glam::Quat::from_array(quat);

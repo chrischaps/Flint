@@ -25,6 +25,7 @@ use crate::decode::{decode_all, DecodeQueue, Need};
 pub use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::{volume_and_pan, Ears, Falloff};
 use crate::remote::Link;
+use account::{Account, Asker, MarkKind, Tail};
 use backend::{Held, MixerBackend, On, Silent, Voice};
 use flint_core::project::{AssetKind, AssetScope};
 use flint_core::{vfs, Result, Vec3};
@@ -36,18 +37,33 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
+pub mod account;
 mod backend;
+mod bus_level;
 mod duck;
 mod keyed;
 #[cfg(test)]
 mod listener_tests;
 mod local;
+#[cfg(test)]
+mod main_track_tests;
+mod motion;
+#[cfg(test)]
+mod motion_tests;
+#[cfg(test)]
+mod oneshot_cap_tests;
 mod readout;
 mod remote_mix;
-pub use crate::bus::{Bus, BusDecl, Buses};
+mod send;
+mod space;
+#[cfg(test)]
+mod test_mixers;
+pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb};
 pub use backend::Unhosted;
-pub use keyed::KeyedPlay;
+pub(crate) use keyed::PITCH_RANGE;
+pub use keyed::{KeyedPlay, MIN_FADE};
 pub use readout::MixLevels;
+pub use send::SendTo;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
 /// the active file source (the disk, or the web's bundle) and are decoded
@@ -84,9 +100,14 @@ pub const DEFAULT_ROLLOFF: f32 = 2.0;
 /// skipped while it moves to the front of the queue when it's bigger.
 pub const DECODE_NOW_BYTES: usize = 64 * 1024;
 
-/// How many placed one-shots of one sound may play at once. One more steals
-/// the oldest, which fades out over [`STEAL_FADE`]: raft creaks and drips
-/// come in bursts, and by then the oldest has mostly died away (#138).
+/// How many placed one-shots of one sound may play at once, unless the
+/// project says otherwise (`[audio] oneshots_per_sound`) or the call does
+/// (`play_sound_at`'s `max_same`, [`KeyedPlay::max_same`]; #2073). One more
+/// steals the oldest, which fades out over [`STEAL_FADE`]: raft creaks and
+/// drips come in bursts, and by then the oldest has mostly died away
+/// (#138). Counted by sound alone, whatever the pitch: a hail of impacts
+/// usually varies its pitch, and would slip a cap counted by pitch. A
+/// sound not placed (`play_sound`) and a placed loop have no cap.
 pub const MAX_ONESHOTS_PER_SOUND: usize = 4;
 
 /// The fade a stolen one-shot stops with.
@@ -119,6 +140,8 @@ struct OneShot {
     sound: String,
     /// The bus it plays on, which it counts as sounding on (#1218).
     bus: Bus,
+    /// Who played it, when it has no key (#2076).
+    asker: Asker,
     handle: SoundHandle,
     /// Its own kira spatial track (`?mix=old`, mixed here); without one
     /// it's a panned voice on its bus that [`AudioEngine::pan_oneshots`]
@@ -147,6 +170,14 @@ struct OneShot {
     level: crate::level::Level,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pace: keyed::Pace,
+    /// Its Doppler factor (#2075): 0 is none, 1 physical.
+    doppler: f64,
+    /// How it moves, for its Doppler shift.
+    motion: crate::doppler::Motion,
+    /// The Doppler shift its rate was last sent with: 1 is none.
+    shift: f64,
+    /// What it sends to another bus (#2077).
+    send: Option<send::Sent>,
 }
 
 impl OneShot {
@@ -160,6 +191,14 @@ impl OneShot {
             }
         }
         self.volume
+    }
+
+    /// Stop it, and what it sends.
+    fn stop(&mut self, tween: Tween) {
+        self.handle.stop(tween);
+        if let Some(send) = &mut self.send {
+            send.handle.stop(tween);
+        }
     }
 
     /// Heard, or about to be: not stolen, stopping or stopped.
@@ -213,22 +252,38 @@ pub struct AudioEngine {
     /// player's "music at 40%". By name, so a saved setting read before
     /// the game declares its buses finds its bus when it is declared.
     user_volumes: BTreeMap<String, f64>,
+    /// The game's volume for the main track (#2071; a script's
+    /// `set_bus_volume("master", v)`), over every bus and stem bus. The
+    /// player's own is `user_volumes["master"]`.
+    main_volume: f64,
+    /// The run is silent (#2071, `--mute`, which a capture passes): the
+    /// main track stays at nothing, whatever the game or the player sets.
+    muted: bool,
+    /// The run's own factor for `sfx` and `music` (`--sfx-volume`,
+    /// `--music-volume`), under whatever the game sets them to.
+    run_scales: [f64; 2],
     /// Each bus's low-pass cutoff as asked for, Hz, by number (#1218).
     bus_lowpass: Vec<f64>,
+    /// Each bus's reverb and echo as asked for, by number (#2077).
+    bus_reverb: Vec<Reverb>,
+    bus_echo: Vec<Echo>,
     /// Which buses are ducked now, by number (#1218): their volume goes to
     /// the mixer times their duck's gain.
     ducked: Vec<bool>,
-    /// Each bus's duck as the mixer moves it, dB, by number (#2068): for
-    /// a reader, since the mixer doesn't say.
-    duck_glides: Vec<readout::Glide>,
     /// The levels the mixer measured last (#2068), taken once a frame.
     levels: MixLevels,
-    /// When each sound played on a bus with no key and no loop ends, and
-    /// its bus (#1218): an extension's or a trigger's one-shot, kept only
-    /// to say what is sounding where.
-    tails: Vec<(Bus, Instant)>,
-    /// Bus names asked for that aren't buses, said once each.
-    unknown_buses: HashSet<String>,
+    /// Each bus's level as it moves, by number (#2074): the game's fade
+    /// and the rest (the player's volume, a duck, a hold), multiplied.
+    bus_levels: Vec<bus_level::BusLevel>,
+    /// Each sound played on a bus with no key and no loop, to its end
+    /// (#1218): an extension's or a trigger's one-shot, kept only to say
+    /// what is sounding where.
+    tails: Vec<Tail>,
+    /// What became of the sounds asked for (#2076), the names that are no
+    /// sound or no bus among them.
+    account: Account,
+    /// Who plays the sounds that come with no key (#2076).
+    asker: Asker,
     /// The table [`set_buses`](Self::set_buses) applied last.
     applied_buses: Option<Buses>,
     /// Every top-level bus quiet while the page holds the game
@@ -257,8 +312,15 @@ pub struct AudioEngine {
     /// Where the listener was last put and which way it faces
     listener_position: Option<Vec3>,
     listener_orientation: glam::Quat,
-    skipped_oneshots: u64,
-    stolen_oneshots: u64,
+    /// How the listener moves, for Doppler (#2075).
+    listener_motion: crate::doppler::Motion,
+    /// The Doppler factor a placed sound takes when its caller names none:
+    /// `flint.toml`'s `[audio] doppler`, 0 unless it says (#2075).
+    default_doppler: f64,
+    /// How many placed one-shots of one sound play at once when the call
+    /// names no `max_same`: [`MAX_ONESHOTS_PER_SOUND`], or the project's
+    /// `[audio] oneshots_per_sound` (#2073).
+    oneshots_per_sound: usize,
     /// Mix as before #138 (the web's `?mix=old`): placed one-shots on kira
     /// spatial tracks, none skipped or stolen
     old_mix: bool,
@@ -316,13 +378,25 @@ impl AudioEngine {
             filter_cutoff: 20000.0,
             bus_volumes: buses.iter().map(|(_, d)| d.volume).collect(),
             user_volumes: BTreeMap::new(),
+            main_volume: 1.0,
+            muted: false,
+            run_scales: [1.0; 2],
             bus_lowpass: buses.iter().map(|(_, d)| d.lowpass).collect(),
+            bus_reverb: buses.iter().map(|(_, d)| d.reverb).collect(),
+            bus_echo: buses.iter().map(|(_, d)| d.echo).collect(),
             ducked: vec![false; buses.len()],
-            duck_glides: Vec::new(),
             levels: MixLevels::default(),
+            bus_levels: buses
+                .iter()
+                .map(|(_, d)| {
+                    let db = amplitude_to_db(d.volume).0 as f64;
+                    bus_level::BusLevel::new(db, 0.0, Instant::now())
+                })
+                .collect(),
             tails: Vec::new(),
             buses,
-            unknown_buses: HashSet::new(),
+            account: Account::default(),
+            asker: Asker::default(),
             applied_buses: None,
             held: false,
             restarted: false,
@@ -337,8 +411,9 @@ impl AudioEngine {
             keyed: Vec::new(),
             listener_position: None,
             listener_orientation: glam::Quat::IDENTITY,
-            skipped_oneshots: 0,
-            stolen_oneshots: 0,
+            listener_motion: Default::default(),
+            default_doppler: 0.0,
+            oneshots_per_sound: MAX_ONESHOTS_PER_SOUND,
             old_mix: false,
             epoch: Instant::now(),
             sound_search: None,
@@ -454,16 +529,28 @@ impl AudioEngine {
             self.mixer.set_filter_cutoff(self.filter_cutoff as f32, 0.0);
         }
         self.make_buses(Bus::BUILT_IN.len());
+        if self.muted || self.main_mix() != 1.0 {
+            self.send_main_volume(0.0);
+        }
         let buses: Vec<Bus> = self.buses.iter().map(|(bus, _)| bus).collect();
         for bus in buses {
             let i = bus.index();
-            if self.held || self.ducked[i] || self.mixed_volume(bus) != 1.0 {
-                self.send_bus_volume(bus, 0.016);
+            let now = Instant::now();
+            if self.held
+                || self.ducked[i]
+                || self.mixed_volume(bus) != 1.0
+                || self.bus_levels[i].moving(now)
+            {
+                // Where it is now, and on through any fade.
+                self.push_bus_level(bus, now);
             }
             // The rest were made at theirs.
             if i < Bus::BUILT_IN.len() && self.bus_lowpass[i] < crate::bus::LOWPASS_OPEN {
                 self.mixer
                     .set_bus_lowpass(bus, self.bus_lowpass[i] as f32, 0.0);
+            }
+            if i < Bus::BUILT_IN.len() {
+                self.open_space(bus);
             }
         }
         self.let_go_of_sent_sounds();
@@ -471,25 +558,32 @@ impl AudioEngine {
 
     /// Make the buses numbered `from` on in the mixer, each at its volume.
     fn make_buses(&mut self, from: usize) {
+        let mut made = Vec::new();
         for (bus, decl) in self.buses.iter().skip(from) {
             let db = amplitude_to_db(self.mixed_volume(bus));
             let lowpass = self.bus_lowpass[bus.index()] as f32;
-            if let Err(e) = self.mixer.add_bus(bus, decl.parent, db, lowpass) {
-                tracing::warn!("[flint-audio] bus '{}': {e}", decl.name);
+            match self.mixer.add_bus(bus, decl.parent, db, lowpass) {
+                Ok(()) => made.push(bus),
+                Err(e) => tracing::warn!("[flint-audio] bus '{}': {e}", decl.name),
             }
+        }
+        for bus in made {
+            self.open_space(bus);
         }
     }
 
     /// Mix through these buses (#730): `sfx`, `music` and the game's, as a
     /// manifest's `[audio.buses]` declares them ([`Buses::from_manifest`]).
-    /// The first table sets every bus's starting volume, low-pass and duck
-    /// (#1218), the built-in two's included. A later, different one
+    /// The first table sets every bus's starting volume, low-pass, duck
+    /// (#1218), reverb and echo (#2077), the built-in two's included. A later, different one
     /// (another project's) only adds the buses it names that aren't here,
     /// each as it says: a bus already here keeps its number and what the
     /// game has given it. A new bus is made in the mixer now, or when it
     /// starts. None is removed. Applying the table applied last changes
     /// nothing, so a host can hand it over at every scene.
     pub fn set_buses(&mut self, table: &Buses) {
+        // The table's one setting that is no bus: the last table's holds
+        self.oneshots_per_sound = table.oneshots_per_sound();
         if self.applied_buses.as_ref() == Some(table) {
             return;
         }
@@ -509,17 +603,27 @@ impl AudioEngine {
                 Ok(bus) if bus.index() >= self.bus_volumes.len() => {
                     self.bus_volumes.push(decl.volume);
                     self.bus_lowpass.push(decl.lowpass);
+                    self.bus_reverb.push(decl.reverb);
+                    self.bus_echo.push(decl.echo);
                     self.ducked.push(false);
+                    let db = amplitude_to_db(decl.volume).0 as f64;
+                    let rest = self.rest_db(bus);
+                    self.bus_levels
+                        .push(bus_level::BusLevel::new(db, rest, Instant::now()));
                     self.buses.set_lowpass(bus, decl.lowpass);
+                    self.buses.set_reverb(bus, decl.reverb);
+                    self.buses.set_echo(bus, decl.echo);
                     taken.push((bus, decl));
                 }
                 Ok(bus) => {
                     if self.bus_volumes[bus.index()] != decl.volume {
-                        self.bus_volumes[bus.index()] = decl.volume;
-                        self.send_bus_volume(bus, 0.016);
+                        self.set_bus_volume(bus, decl.volume);
                     }
                     self.buses.set_lowpass(bus, decl.lowpass);
                     self.set_bus_lowpass(bus, decl.lowpass);
+                    self.buses.set_reverb(bus, decl.reverb);
+                    self.buses.set_echo(bus, decl.echo);
+                    self.set_space(bus, decl.reverb, decl.echo);
                     taken.push((bus, decl));
                 }
                 Err(e) => tracing::warn!("[flint-audio] {e}"),
@@ -555,7 +659,7 @@ impl AudioEngine {
         if let Some(bus) = self.buses.get(name) {
             return bus;
         }
-        if self.unknown_buses.insert(name.to_string()) {
+        if self.account.unknown_bus(name) {
             let names: Vec<&str> = self.buses.names().collect();
             tracing::warn!(
                 "[flint-audio] no bus '{name}' (the buses are {}): playing on sfx",
@@ -634,33 +738,21 @@ impl AudioEngine {
         None
     }
 
-    /// Set a mixer bus volume (linear amplitude, 0.0 = mute, 1.0 = unity).
-    /// Applies multiplicatively on top of per-sound volumes, so script-driven
-    /// fades keep working underneath, and over its children's.
+    /// Set a mixer bus volume (linear amplitude, 0.0 = mute, 1.0 = unity),
+    /// over a frame. Applies multiplicatively on top of per-sound volumes,
+    /// so script-driven fades keep working underneath, and over its
+    /// children's. To fade it: [`fade_bus_volume`](Self::fade_bus_volume).
     pub fn set_bus_volume(&mut self, bus: Bus, volume: f64) {
-        let Some(slot) = self.bus_volumes.get_mut(bus.index()) else {
-            tracing::warn!("[flint-audio] set_bus_volume: no bus {}", bus.index());
-            return;
-        };
-        *slot = volume;
-        self.send_bus_volume(bus, 0.016);
+        self.fade_bus_volume(bus, volume, bus_level::MIN_TWEEN);
     }
 
     /// [`set_bus_volume`](Self::set_bus_volume) by name (a script's
-    /// `set_bus_volume("voice", 0.5)`). A name that is no bus changes
-    /// nothing, is warned about the first time, and is an error naming the
-    /// buses there are.
+    /// `set_bus_volume("voice", 0.5)`); `master` is the main track
+    /// ([`set_main_volume`](Self::set_main_volume)). A name that is no bus
+    /// changes nothing, is warned about the first time, and is an error
+    /// naming the buses there are.
     pub fn set_bus_volume_named(&mut self, name: &str, volume: f64) -> Result<()> {
-        let Some(bus) = self.buses.get(name) else {
-            let names: Vec<&str> = self.buses.names().collect();
-            let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-            if self.unknown_buses.insert(name.to_string()) {
-                tracing::warn!("[flint-audio] set_bus_volume: {message}");
-            }
-            return Err(flint_core::FlintError::AudioError(message));
-        };
-        self.set_bus_volume(bus, volume);
-        Ok(())
+        self.fade_bus_volume_named(name, volume, bus_level::MIN_TWEEN)
     }
 
     /// A bus's volume as last asked for (not while held, which is silence).
@@ -677,10 +769,12 @@ impl AudioEngine {
     /// name that is no bus changes nothing and is an error naming the
     /// buses there are, as [`set_bus_volume_named`](Self::set_bus_volume_named) is.
     pub fn set_user_bus_volume(&mut self, name: &str, volume: f64) -> Result<()> {
-        let Some(bus) = self.buses.get(name) else {
+        // `master`: the player's one slider over everything (#2071)
+        let bus = self.buses.get(name);
+        if bus.is_none() && name != crate::bus::MAIN {
             let names: Vec<&str> = self.buses.names().collect();
             let message = format!("no bus '{name}' (the buses are {})", names.join(", "));
-            if self.unknown_buses.insert(name.to_string()) {
+            if self.account.unknown_bus(name) {
                 tracing::warn!("[flint-audio] set_user_bus_volume: {message}");
             }
             return Err(flint_core::FlintError::AudioError(message));
@@ -690,7 +784,10 @@ impl AudioEngine {
             return Ok(());
         }
         self.user_volumes.insert(name.to_string(), volume);
-        self.send_bus_volume(bus, 0.016);
+        match bus {
+            Some(bus) => self.send_bus_volume(bus, 0.016),
+            None => self.send_main_volume(0.016),
+        }
         Ok(())
     }
 
@@ -718,10 +815,12 @@ impl AudioEngine {
         for bus in buses {
             self.send_bus_volume(bus, 0.016);
         }
+        self.send_main_volume(0.016);
     }
 
     /// What the mixer is given for a bus: the game's volume times the
-    /// player's (before a hold, which silences the top-level buses).
+    /// player's, and the run's for the built-in two (before a hold, which
+    /// silences the top-level buses).
     fn mixed_volume(&self, bus: Bus) -> f64 {
         let game = self.bus_volumes[bus.index()];
         let user = self
@@ -730,7 +829,62 @@ impl AudioEngine {
             .and_then(|d| self.user_volumes.get(&d.name))
             .copied()
             .unwrap_or(1.0);
-        game * user
+        let run = self.run_scales.get(bus.index()).copied().unwrap_or(1.0);
+        game * user * run
+    }
+
+    /// The main track's volume (#2071; a script's `set_bus_volume("master",
+    /// v)`): everything is heard under it, the music's stems included, and
+    /// times the player's own `master` ([`set_user_bus_volume`](Self::set_user_bus_volume)).
+    pub fn set_main_volume(&mut self, volume: f64) {
+        self.fade_main_volume(volume, bus_level::MIN_TWEEN);
+    }
+
+    /// Fade the main track's volume over `secs` seconds (#2074; a script's
+    /// `set_bus_volume("master", 0.0, 2.0)`), in one command as a bus's
+    /// fade is; `secs` under a frame is a frame.
+    pub fn fade_main_volume(&mut self, volume: f64, secs: f64) {
+        self.main_volume = volume.max(0.0);
+        self.send_main_volume(bus_level::fade_secs(secs));
+    }
+
+    /// The main track's volume as the game last set it.
+    pub fn main_volume(&self) -> f64 {
+        self.main_volume
+    }
+
+    /// Silence the run (#2071; `--mute`, a capture's): the main track stays
+    /// at nothing whatever a script or the player sets, until unmuted. The
+    /// sounds still play, so a game that waits on one runs as it would.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.send_main_volume(0.0);
+    }
+
+    /// Whether [`set_muted`](Self::set_muted) holds the run silent.
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// The run's own factor for `sfx` or `music` (#2071; `--sfx-volume`,
+    /// `--music-volume`): under every volume the game or the player sets
+    /// that bus to, for the whole run. A game's own bus has none.
+    pub fn set_run_scale(&mut self, bus: Bus, scale: f64) {
+        if let Some(slot) = self.run_scales.get_mut(bus.index()) {
+            *slot = scale.max(0.0);
+            self.send_bus_volume(bus, 0.0);
+        }
+    }
+
+    /// The main track's volume, the game's times the player's.
+    fn main_mix(&self) -> f64 {
+        self.main_volume * self.user_bus_volume(crate::bus::MAIN)
+    }
+
+    /// Give the mixer the main track's volume: nothing while muted.
+    fn send_main_volume(&mut self, tween: f64) {
+        let volume = if self.muted { 0.0 } else { self.main_mix() };
+        self.mixer.set_main_volume(amplitude_to_db(volume), tween);
     }
 
     /// Hold the mix (FlintKart#27): every top-level bus fades out and stays
@@ -756,25 +910,6 @@ impl AudioEngine {
     /// Whether [`set_held`](Self::set_held) holds the mix.
     pub fn is_held(&self) -> bool {
         self.held
-    }
-
-    /// Give the mixer a bus's volume: the one asked for, times its duck's
-    /// gain while ducked (#1218), or none while held (a child bus is held
-    /// through its parent).
-    fn send_bus_volume(&mut self, bus: Bus, tween: f64) {
-        let decl = self.buses.decl(bus);
-        let top = decl.is_some_and(|d| d.parent.is_none());
-        let duck = match decl.and_then(|d| d.duck) {
-            Some(d) if self.ducked[bus.index()] => d.gain(),
-            _ => 1.0,
-        };
-        let volume = if self.held && top {
-            0.0
-        } else {
-            self.mixed_volume(bus) * duck
-        };
-        self.mixer
-            .set_bus_volume(bus, amplitude_to_db(volume), tween);
     }
 
     /// Whether audio is actually available
@@ -954,11 +1089,15 @@ impl AudioEngine {
             }
             Some(_) => {
                 self.decodes.promote(name, Need::Asked);
+                self.account.undecoded(name);
                 Err(flint_core::FlintError::AudioError(format!(
                     "'{name}' skipped: still decoding, moved to the front of the queue"
                 )))
             }
-            None => Err(self.not_cached(name)),
+            None => {
+                self.account.unknown_sound(name);
+                Err(self.not_cached(name))
+            }
         }
     }
 
@@ -1165,7 +1304,9 @@ impl AudioEngine {
     ) -> Result<SoundHandle> {
         let sound_name = &*self.resolve_sound(sound_name);
         let voice = self.voice(&self.sound_cache, sound_name, volume, 0.0, pitch, looping)?;
-        self.mixer.play(voice, On::Track(track))
+        let handle = self.mixer.play(voice, On::Track(track))?;
+        self.account.started(sound_name);
+        Ok(handle)
     }
 
     /// Play a cached sound on a mixer bus (non-spatial, e.g. ambient/music).
@@ -1201,8 +1342,15 @@ impl AudioEngine {
         if !looping {
             if let Some(secs) = self.sound_length(sound_name) {
                 let secs = secs / pitch.abs().max(1e-3);
-                self.tails
-                    .push((bus, Instant::now() + Duration::from_secs_f64(secs)));
+                let sound = self.resolve_sound(sound_name).into_owned();
+                self.tails.push(Tail {
+                    sound,
+                    bus,
+                    volume,
+                    pitch,
+                    ends_at: Instant::now() + Duration::from_secs_f64(secs),
+                    asker: self.asker,
+                });
             }
         }
         Ok(handle)
@@ -1220,13 +1368,16 @@ impl AudioEngine {
         looping: bool,
         bus: Bus,
     ) -> Result<SoundHandle> {
+        let sound_name = &*self.resolve_sound(sound_name);
         if !self.is_available() {
+            self.account.unheard(sound_name);
             return Err(flint_core::FlintError::AudioError("No audio device".into()));
         }
-        let sound_name = &*self.resolve_sound(sound_name);
         self.ensure_decoded(sound_name)?;
         let voice = self.voice(&self.sound_cache, sound_name, volume, pan, pitch, looping)?;
-        self.mixer.play(voice, On::Bus(bus))
+        let handle = self.mixer.play(voice, On::Bus(bus))?;
+        self.account.started(sound_name);
+        Ok(handle)
     }
 
     /// Play a one-shot sound at a 3D position. Its handle is kept until the
@@ -1274,6 +1425,8 @@ impl AudioEngine {
             pitch,
             looping: false,
             bus,
+            send: None,
+            max_same: None,
         };
         self.place(sound_name, position, falloff, play, None)
     }
@@ -1297,17 +1450,20 @@ impl AudioEngine {
             pitch,
             looping,
             bus,
+            send,
+            max_same,
         } = play;
         if self.old_mix && key.is_none() {
             return self.play_oneshot_on_track(sound_name, position, volume, pitch, falloff, bus);
         }
         if !self.is_available() {
+            self.account.unheard(sound_name);
             return Err(flint_core::FlintError::AudioError("No audio device".into()));
         }
         // Past `max` it would be mixed in silence, at the full price of a
         // voice. A loop plays on, for when the listener comes nearer.
         if !looping && self.is_out_of_earshot(position, falloff.max) {
-            self.skipped_oneshots += 1;
+            self.mark_placed(MarkKind::Refused, sound_name, bus, position, Instant::now());
             return Ok(());
         }
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
@@ -1318,14 +1474,21 @@ impl AudioEngine {
             handle.meter();
             handle.watch();
         }
+        let send = send.and_then(|to| {
+            let there = volume * self.send_falloff(position, &falloff);
+            self.start_send(sound_name, there, pitch, looping, bus, to)
+        });
         let now = Instant::now();
         if !looping {
-            self.steal_beyond_cap(sound_name, now);
+            let cap = max_same.unwrap_or(self.oneshots_per_sound);
+            self.steal_beyond_cap(sound_name, cap, now);
+            self.mark_placed(MarkKind::Played, sound_name, bus, position, now);
         }
         let ends_at = self.remote_end(sound_name, pitch, looping, now);
         self.oneshots.push(OneShot {
             sound: sound_name.to_string(),
             bus,
+            asker: self.asker,
             handle,
             track: None,
             position,
@@ -1338,6 +1501,10 @@ impl AudioEngine {
             ramp: None,
             level: Default::default(),
             pace: keyed::Pace::steady(pitch, now),
+            doppler: self.default_doppler,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
+            send,
         });
         Ok(())
     }
@@ -1372,9 +1539,13 @@ impl AudioEngine {
         else {
             return Ok(());
         };
+        let now = Instant::now();
+        self.account.started(sound_name);
+        self.mark_placed(MarkKind::Played, sound_name, bus, position, now);
         self.oneshots.push(OneShot {
             sound: sound_name.to_string(),
             bus,
+            asker: self.asker,
             handle,
             track: Some(track),
             position,
@@ -1386,7 +1557,11 @@ impl AudioEngine {
             looping: false,
             ramp: None,
             level: Default::default(),
-            pace: keyed::Pace::steady(pitch, Instant::now()),
+            pace: keyed::Pace::steady(pitch, now),
+            doppler: 0.0,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
+            send: None,
         });
         Ok(())
     }
@@ -1403,6 +1578,19 @@ impl AudioEngine {
                 .set_volume(amplitude_to_db(volume * gain as f64), FRAME_TWEEN);
             o.handle.set_panning(kira::Panning(pan), FRAME_TWEEN);
         }
+    }
+
+    /// How many placed one-shots of one sound play at once when a call
+    /// names no `max_same` ([`MAX_ONESHOTS_PER_SOUND`] unless set; #2073).
+    pub fn oneshots_per_sound(&self) -> usize {
+        self.oneshots_per_sound
+    }
+
+    /// Set [`oneshots_per_sound`](Self::oneshots_per_sound), at least 1. A
+    /// manifest's `[audio] oneshots_per_sound` arrives through
+    /// [`set_buses`](Self::set_buses).
+    pub fn set_oneshots_per_sound(&mut self, n: usize) {
+        self.oneshots_per_sound = n.max(1);
     }
 
     /// Mix as before #138, for comparing (the web's `?mix=old`): placed
@@ -1425,23 +1613,29 @@ impl AudioEngine {
     }
 
     /// Fade out the oldest one-shots of `sound` so one more fits under
-    /// [`MAX_ONESHOTS_PER_SOUND`]. Ones already stopping don't count.
-    fn steal_beyond_cap(&mut self, sound: &str, now: Instant) {
+    /// `cap` (at least 1): the new one's, so a call that asks for more
+    /// keeps more, and one that asks for fewer thins what's playing. Ones
+    /// already stopping don't count.
+    fn steal_beyond_cap(&mut self, sound: &str, cap: usize, now: Instant) {
         let mut playing: Vec<&mut OneShot> = self
             .oneshots
             .iter_mut()
             .filter(|o| o.sound == sound && !o.looping && o.is_sounding(now))
             .collect();
-        let excess = (playing.len() + 1).saturating_sub(MAX_ONESHOTS_PER_SOUND);
+        let excess = (playing.len() + 1).saturating_sub(cap.max(1));
+        let mut stolen = Vec::new();
         for oldest in playing.iter_mut().take(excess) {
-            oldest.handle.stop(Tween {
+            oldest.stop(Tween {
                 duration: STEAL_FADE,
                 ..Default::default()
             });
             oldest.stolen = true;
             let faded = now + STEAL_FADE;
             oldest.ends_at = Some(oldest.ends_at.map_or(faded, |t| t.min(faded)));
-            self.stolen_oneshots += 1;
+            stolen.push((oldest.bus, oldest.position));
+        }
+        for (bus, position) in stolen {
+            self.mark_placed(MarkKind::Stolen, sound, bus, position, now);
         }
     }
 
@@ -1451,7 +1645,7 @@ impl AudioEngine {
         let now = Instant::now();
         self.oneshots.retain(|o| !o.is_finished(now));
         self.keyed.retain(|k| !k.is_finished(now));
-        self.tails.retain(|&(_, end)| now < end);
+        self.tails.retain(|t| now < t.ends_at);
     }
 
     /// What the mixer holds, for the perf readout: every voice and spatial
@@ -1462,8 +1656,8 @@ impl AudioEngine {
     /// to say. `None` without a device.
     pub fn mix_counts(&self) -> Option<MixCounts> {
         let mut counts = MixCounts {
-            skipped_oneshots: self.skipped_oneshots,
-            stolen_oneshots: self.stolen_oneshots,
+            skipped_oneshots: self.account().refused,
+            stolen_oneshots: self.account().stolen,
             ..Default::default()
         };
         let held = Held {
@@ -1479,10 +1673,11 @@ impl AudioEngine {
     /// its own track stops with it; a panned one needs telling.
     pub fn clear_oneshots(&mut self) {
         for o in &mut self.oneshots {
-            o.handle.stop(FRAME_TWEEN);
+            o.stop(FRAME_TWEEN);
         }
         self.oneshots.clear();
         self.tails.clear();
+        self.account.forget_marks();
         self.mixer.clear_oneshots();
     }
 
@@ -1518,8 +1713,15 @@ impl AudioEngine {
 
     /// Set the low-pass filter cutoff frequency (Hz). 20000 = fully open, lower = more muffled.
     pub fn set_filter_cutoff(&mut self, hz: f32) {
+        self.fade_filter_cutoff(hz, bus_level::MIN_TWEEN);
+    }
+
+    /// Glide the master low-pass to `hz` over `secs` seconds (#2074),
+    /// evenly in pitch: 20 kHz to 500 Hz passes 3.2 kHz half-way. The
+    /// mixer runs the glide; `secs` under a frame is a frame.
+    pub fn fade_filter_cutoff(&mut self, hz: f32, secs: f64) {
         self.filter_cutoff = hz as f64;
-        self.mixer.set_filter_cutoff(hz, 0.016);
+        self.mixer.set_filter_cutoff(hz, bus_level::fade_secs(secs));
     }
 }
 

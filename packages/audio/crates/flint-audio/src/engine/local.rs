@@ -3,15 +3,15 @@
 
 use super::backend::{Held, MixerBackend, On, Unhosted, Voice};
 use super::{tween_ms, AudioBackend, MixCounts, MixLevels};
-use crate::bus::Bus;
+use crate::bus::{Bus, Echo, Reverb};
 use crate::bus_filter::{BusFilterBuilder, BusFilterHandle, OPEN};
+use crate::bus_space::{BusEchoBuilder, BusEchoHandle, BusReverbBuilder, BusReverbHandle, Room};
 use crate::clocked::ClockedMixer;
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::level::{Level, LevelCell, LevelMeterBuilder, Metered};
 use crate::pan::Falloff;
 use flint_core::{FlintError, Result};
 use kira::backend::Backend;
-use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
 use kira::sound::static_sound::StaticSoundData;
 use kira::track::{SpatialTrackBuilder, SpatialTrackDistances, TrackBuilder, TrackHandle};
 use kira::{AudioManager, Decibels, Easing};
@@ -36,28 +36,16 @@ impl Hosts for AudioBackend {
     }
 }
 
-/// A bus as kira holds it here (#2068): the track that measures it, where
-/// it hangs off its parent, and under that its own track (its volume and
-/// low-pass), where its sounds and child buses play. As the worklet's.
-struct LocalBus {
-    /// Kept for as long as the bus: dropping it would take the bus away.
-    _meter_track: TrackHandle,
-    track: TrackHandle,
-    filter: BusFilterHandle,
-    level: Arc<LevelCell>,
-}
-
 /// kira, here: its manager, the master filter and the buses, by number.
 pub(crate) struct Local<B: Hosts = AudioBackend> {
     manager: AudioManager<B>,
-    filter: FilterHandle,
+    filter: BusFilterHandle,
     /// The main track's level, after the master low-pass (#2068).
     main_level: Arc<LevelCell>,
-    /// Every bus, by number, with its own low-pass (#1218; `None`: kira
-    /// refused to make it, and what would play on it says so). The
-    /// built-in two hang off the main track, and so does every other bus
-    /// without a parent.
-    buses: Vec<Option<LocalBus>>,
+    /// Every bus, by number (`None`: kira refused to make it, and what
+    /// would play on it says so). The built-in two hang off the main track,
+    /// and so does every other bus without a parent.
+    buses: Vec<Option<BusTrack>>,
     /// How many buses hang off another bus: kira counts those among the
     /// parent's sub-tracks, beside the spatial tracks.
     child_buses: usize,
@@ -71,11 +59,12 @@ impl<B: Hosts> Local<B> {
     where
         B::Error: std::fmt::Display,
     {
-        let filter = settings.main_track_builder.add_effect(
-            FilterBuilder::new()
-                .mode(FilterMode::LowPass)
-                .cutoff(cutoff),
-        );
+        // A bus filter, as the worklet's master is (#2074): it glides in
+        // pitch, and open it isn't run. The main track's meter comes after
+        // it (#2068).
+        let filter = settings
+            .main_track_builder
+            .add_effect(BusFilterBuilder { cutoff });
         let main_level = settings.main_track_builder.add_effect(LevelMeterBuilder);
         let mut manager = AudioManager::<B>::new(settings)
             .map_err(|e| tracing::warn!("No audio device available ({e}), running silent"))
@@ -83,11 +72,9 @@ impl<B: Hosts> Local<B> {
         let buses = Bus::BUILT_IN
             .iter()
             .map(|name| {
-                add_bus(
-                    |b| manager.add_sub_track(b),
-                    Decibels::IDENTITY,
-                    OPEN as f32,
-                )
+                BusTrack::new(Decibels::IDENTITY, OPEN as f32, |t| {
+                    manager.add_sub_track(t)
+                })
                 .map_err(|e| tracing::warn!("Failed to create the {name} bus: {e}"))
                 .ok()
             })
@@ -103,10 +90,10 @@ impl<B: Hosts> Local<B> {
     }
 
     fn bus(&mut self, bus: Bus) -> Result<&mut TrackHandle> {
-        self.bus_and_filter(bus).map(|b| &mut b.track)
+        self.bus_track(bus).map(|b| &mut b.track)
     }
 
-    fn bus_and_filter(&mut self, bus: Bus) -> Result<&mut LocalBus> {
+    fn bus_track(&mut self, bus: Bus) -> Result<&mut BusTrack> {
         self.buses
             .get_mut(bus.index())
             .and_then(Option::as_mut)
@@ -128,35 +115,49 @@ impl<B: Hosts> Local<B> {
     }
 }
 
-/// A bus's track: at `db`, through its own low-pass at `lowpass` Hz
-/// (#1218), as the worklet's mixer makes one.
-fn bus_track(db: Decibels, lowpass: f32) -> (TrackBuilder, BusFilterHandle) {
-    let mut builder = TrackBuilder::new().volume(db);
-    let filter = builder.add_effect(BusFilterBuilder {
-        cutoff: lowpass as f64,
-    });
-    (builder, filter)
+/// A bus as kira holds it here: the track that measures it (#2068), where
+/// it hangs off its parent, and under that its own track (its volume), with
+/// its own low-pass (#1218), echo and reverb (#2077), which its sounds and
+/// child buses go through in that order. As the worklet's.
+struct BusTrack {
+    /// Kept for as long as the bus: dropping it would take the bus away.
+    _meter_track: TrackHandle,
+    track: TrackHandle,
+    filter: BusFilterHandle,
+    echo: BusEchoHandle,
+    reverb: BusReverbHandle,
+    level: Arc<LevelCell>,
 }
 
-/// Make a bus under `parent` (the manager's main track, or another bus's
-/// track): its meter track there, its own track under that (#2068).
-fn add_bus<E: std::fmt::Display>(
-    parent: impl FnOnce(TrackBuilder) -> std::result::Result<TrackHandle, E>,
-    db: Decibels,
-    lowpass: f32,
-) -> Result<LocalBus> {
-    let (meter, level) = crate::level::meter_track();
-    let mut meter_track = parent(meter).map_err(|e| FlintError::AudioError(e.to_string()))?;
-    let (builder, filter) = bus_track(db, lowpass);
-    let track = meter_track
-        .add_sub_track(builder)
-        .map_err(|e| FlintError::AudioError(e.to_string()))?;
-    Ok(LocalBus {
-        _meter_track: meter_track,
-        track,
-        filter,
-        level,
-    })
+impl BusTrack {
+    /// A bus at `db`, its low-pass at `lowpass` Hz and no echo or reverb,
+    /// as the worklet's mixer makes one: its meter track on the track `add`
+    /// makes, its own track under that.
+    fn new<E: std::fmt::Display>(
+        db: Decibels,
+        lowpass: f32,
+        add: impl FnOnce(TrackBuilder) -> std::result::Result<TrackHandle, E>,
+    ) -> Result<Self> {
+        let (meter, level) = crate::level::meter_track();
+        let mut meter_track = add(meter).map_err(|e| FlintError::AudioError(e.to_string()))?;
+        let mut builder = TrackBuilder::new().volume(db);
+        let filter = builder.add_effect(BusFilterBuilder {
+            cutoff: lowpass as f64,
+        });
+        let echo = builder.add_effect(BusEchoBuilder);
+        let reverb = builder.add_effect(BusReverbBuilder);
+        let track = meter_track
+            .add_sub_track(builder)
+            .map_err(|e| FlintError::AudioError(e.to_string()))?;
+        Ok(Self {
+            _meter_track: meter_track,
+            track,
+            filter,
+            echo,
+            reverb,
+            level,
+        })
+    }
 }
 
 fn play_error(name: &str, e: impl std::fmt::Display) -> FlintError {
@@ -198,22 +199,43 @@ impl<B: Hosts> MixerBackend for Local<B> {
                 bus.index()
             )));
         }
+        let failed = |e| FlintError::AudioError(format!("bus {}: {e}", bus.index()));
         let made = match parent {
-            None => add_bus(|b| self.manager.add_sub_track(b), db, lowpass),
+            None => BusTrack::new(db, lowpass, |t| self.manager.add_sub_track(t)),
             Some(p) => {
-                self.child_buses += 1;
                 let parent = self.bus(p)?;
-                add_bus(|b| parent.add_sub_track(b), db, lowpass)
+                let made = BusTrack::new(db, lowpass, |t| parent.add_sub_track(t));
+                self.child_buses += 1;
+                made
             }
         }
-        .map_err(|e| FlintError::AudioError(format!("bus {}: {e}", bus.index())))?;
+        .map_err(failed)?;
         self.buses.push(Some(made));
         Ok(())
     }
 
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64) {
-        if let Ok(LocalBus { filter, .. }) = self.bus_and_filter(bus) {
-            filter.set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));
+        if let Ok(b) = self.bus_track(bus) {
+            b.filter
+                .set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));
+        }
+    }
+
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64) {
+        if let Ok(b) = self.bus_track(bus) {
+            let room = Room {
+                feedback: reverb.feedback as f32,
+                damping: reverb.damping as f32,
+            };
+            let tween = tween_ms((tween_secs * 1000.0) as u64);
+            b.reverb.set(room, reverb.mix, tween);
+        }
+    }
+
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64) {
+        if let Ok(b) = self.bus_track(bus) {
+            let tween = tween_ms((tween_secs * 1000.0) as u64);
+            b.echo.set(echo.time, echo.feedback as f32, echo.mix, tween);
         }
     }
 
@@ -221,6 +243,12 @@ impl<B: Hosts> MixerBackend for Local<B> {
         if let Ok(handle) = self.bus(bus) {
             handle.set_volume(db, tween_ms((tween_secs * 1000.0) as u64));
         }
+    }
+
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.manager
+            .main_track()
+            .set_volume(db, tween_ms((tween_secs * 1000.0) as u64));
     }
 
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64) {
