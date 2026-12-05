@@ -63,6 +63,20 @@ pub(super) fn in_scene(
     sounds: &[(&str, f32)],
     run: impl FnOnce(&mut PlayerApp, &Link),
 ) {
+    with_scene(scene, script, sounds, |app, link| {
+        sent(link);
+        run(app, link)
+    })
+}
+
+/// [`in_scene`] with what the start sent (the sounds, the buses) still on
+/// the link, for a test that feeds a mixer of its own.
+fn with_scene(
+    scene: &str,
+    script: &str,
+    sounds: &[(&str, f32)],
+    run: impl FnOnce(&mut PlayerApp, &Link),
+) {
     let mut files = MemorySource::new();
     files.insert("game/flint.toml", "");
     files.insert("game/scenes/sounds.scene.toml", scene);
@@ -98,7 +112,6 @@ pub(super) fn in_scene(
         app.test_audio().engine = engine;
         app.enter_scene(SceneEntry::Start)
             .expect("the scene starts");
-        sent(&link);
         run(&mut app, &link);
     });
 }
@@ -232,6 +245,171 @@ fn a_script_hears_its_sound_play_until_it_ends_or_is_stopped() {
             [false; 5],
             "the ding has played out, and nothing else came back"
         );
+    });
+}
+
+/// #2075: a car crosses in front of the listener (at the origin, facing
+/// -Z) from left to right at 15 m/s, 5 m out; the speaker's script starts a
+/// one-shot on it with `play_sound_on`, Doppler on, and moves the car each
+/// frame. On frame 30 a second sound starts at the car with `play_sound_on`
+/// and is put back where it began with `set_sound_position`, which stops it
+/// following.
+const CROSSING_SCENE: &str = r#"[scene]
+name = "Crossing"
+
+[entities.speaker.script]
+source = "speaker.rhai"
+
+[entities.car.transform]
+position = [-12.0, 1.0, -5.0]
+"#;
+
+const CROSSING: &str = r#"
+let frame = 0;
+let whoosh = 0;
+let held = 0;
+fn on_update() {
+    let car = get_entity("car");
+    if frame == 0 {
+        whoosh = play_sound_on(car, "whoosh", #{ doppler: 1.0, max_distance: 60 });
+    }
+    set_position(car, -12.0 + 15.0 * frame / 30.0, 1.0, -5.0);
+    if frame == 30 {
+        held = play_sound_on(car, "whoosh", #{ looping: true, volume: 0.0 });
+        set_sound_position(held, -12.0, 1.0, -5.0);
+    }
+    test_log("handles", [whoosh, held]);
+    frame += 1;
+}
+"#;
+
+#[test]
+fn a_one_shot_played_on_an_entity_pans_with_it_as_it_crosses() {
+    use flint_audio::remote::protocol::Command as C;
+    with_scene(CROSSING_SCENE, CROSSING, &[("whoosh", 3.0)], |app, link| {
+        let mut mixer = flint_audio_worklet::Mixer::new(48_000).unwrap();
+        let (mut rendered, mut frames) = (0usize, Vec::new());
+        // Per frame: the car's x, the left and right loudness heard, and
+        // what was sent
+        let mut heard: Vec<(f32, f32, f32)> = Vec::new();
+        for f in 0..48 {
+            app.tick();
+            let out = link.take();
+            for l in &out.loads {
+                mixer.load_sound(l.id, l.sample_rate, l.channels, &l.samples);
+            }
+            mixer.apply(&out.batch);
+            let mut reader = Reader::new(&out.batch);
+            frames.push(reader.by_ref().collect::<Vec<_>>());
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            while rendered < (f + 1) * 1600 {
+                let block = mixer.render(128);
+                l += block[..128].iter().map(|s| s * s).sum::<f32>();
+                r += block[128..256].iter().map(|s| s * s).sum::<f32>();
+                rendered += 128;
+            }
+            let car = app.core.world.get_id("car").unwrap();
+            let x = app.core.world.get_world_position(car).unwrap().x;
+            heard.push((x, l.sqrt(), r.sqrt()));
+        }
+        assert_eq!(mixer.errors, 0);
+        let voice = frames
+            .iter()
+            .flatten()
+            .find_map(|c| match c {
+                C::Play {
+                    voice,
+                    looping: false,
+                    ..
+                } => Some(*voice),
+                _ => None,
+            })
+            .expect("play_sound_on started the one-shot");
+        // Heard on the left while the car is left, on the right once it's right
+        let side = |(_, l, r): &(f32, f32, f32)| (r - l) / (r + l).max(1e-6);
+        let left: Vec<f32> = heard
+            .iter()
+            .filter(|h| h.0 < -6.0)
+            .skip(1)
+            .map(side)
+            .collect();
+        let right: Vec<f32> = heard.iter().filter(|h| h.0 > 6.0).map(side).collect();
+        assert!(!left.is_empty() && !right.is_empty(), "{heard:?}");
+        assert!(left.iter().all(|s| *s < -0.3), "left of the ear: {left:?}");
+        assert!(
+            right.iter().all(|s| *s > 0.3),
+            "right of the ear: {right:?}"
+        );
+        // The engine's pan for that voice crosses once, left to right
+        let pans: Vec<f32> = frames
+            .iter()
+            .flatten()
+            .filter_map(|c| match c {
+                C::VoicePanning { voice: v, pan, .. } if *v == voice => Some(*pan),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            pans.first().unwrap() < &-0.3 && pans.last().unwrap() > &0.3,
+            "{pans:?}"
+        );
+        assert!(
+            pans.windows(2).all(|w| w[1] >= w[0] - 1e-4),
+            "one way: {pans:?}"
+        );
+        // And Doppler: above its pitch coming, below it going
+        let rates: Vec<f32> = frames
+            .iter()
+            .flatten()
+            .filter_map(|c| match c {
+                C::VoiceRate { voice: v, rate, .. } if *v == voice => Some(*rate),
+                _ => None,
+            })
+            .collect();
+        let (most, least) = rates
+            .iter()
+            .fold((0.0f32, 9.0f32), |(a, b), r| (a.max(*r), b.min(*r)));
+        assert!(most > 1.02 && least < 0.98, "coming and going: {rates:?}");
+
+        // The second sound was put back where it began, and stayed there
+        let handles = &app.core.script.test_record().logged["handles"];
+        let held = handles.as_array().unwrap()[1].as_u64().unwrap();
+        let audio = app.test_audio();
+        assert_eq!(
+            audio.followed(held),
+            None,
+            "set_sound_position stopped the follow"
+        );
+        assert_eq!(
+            audio.engine.keyed_position(held),
+            Some(flint_core::Vec3::new(-12.0, 1.0, -5.0))
+        );
+    });
+}
+
+/// #2075: a loop played on an entity stops when the entity is despawned.
+const GONE: &str = r#"
+let frame = 0;
+let hum = 0;
+fn on_update() {
+    let car = get_entity("car");
+    if frame == 0 { hum = play_sound_on(car, "whoosh", #{ looping: true }); }
+    if frame == 2 { despawn_entity(car); }
+    test_log(`f${frame}`, is_sound_playing(hum));
+    frame += 1;
+}
+"#;
+
+#[test]
+fn a_loop_on_an_entity_stops_when_the_entity_is_gone() {
+    with_scene(CROSSING_SCENE, GONE, &[("whoosh", 1.0)], |app, _link| {
+        for _ in 0..6 {
+            app.tick();
+        }
+        let logged = app.core.script.test_record().logged;
+        let at = |n: usize| logged[&format!("f{n}")].as_bool().unwrap();
+        assert!(at(1) && at(2), "playing on the car");
+        assert!(!at(5), "stopped once the car is gone");
     });
 }
 

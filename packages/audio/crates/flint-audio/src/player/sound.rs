@@ -59,6 +59,11 @@ impl Sound for AudioSystem {
             Ok(buses) => self.engine.set_buses(&buses),
             Err(e) => tracing::error!(target: "load", "audio buses: {e}"),
         }
+        // The project's Doppler factor, beside its buses (#2075)
+        match crate::doppler::for_project(project) {
+            Ok(factor) => self.engine.set_default_doppler(factor),
+            Err(e) => tracing::error!(target: "load", "audio doppler: {e}"),
+        }
     }
 
     fn hold(&mut self, held: bool) {

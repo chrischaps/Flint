@@ -51,6 +51,7 @@ const PLACE_KEYS: &[&str] = &[
     "min_distance",
     "max_distance",
     "rolloff",
+    "doppler",
     "max_same",
 ];
 
@@ -61,6 +62,9 @@ const STOP_KEYS: &[&str] = &["bus", "name", "group", "looping", "placed", "fade"
 
 const HANDLE_NOTE: &str =
     "its handle, for stop_sound, set_sound_volume, set_sound_pitch and is_sound_playing";
+
+const PLACED_NOTE: &str =
+    "its handle, for stop_sound, set_sound_volume, set_sound_pitch, set_sound_position and is_sound_playing";
 
 /// The module's name.
 pub const MODULE: &str = "audio";
@@ -274,10 +278,34 @@ pub enum SoundCommand {
         distances: Option<(f32, f32)>,
         /// The falloff curve between them; `None` is the engine's default.
         rolloff: Option<f32>,
+        /// Its Doppler factor (#2075): 0 none, 1 physical; `None` is the
+        /// project's (`flint.toml`'s `[audio] doppler`, 0 unless it says).
+        doppler: Option<f64>,
         /// How many of this sound may play placed at once, this one
         /// included, before the oldest fades out (#2073); `None` is the
         /// project's `[audio] oneshots_per_sound`, else 4.
         max_same: Option<usize>,
+    },
+    /// `play_sound_on` (#2075): a placed sound that follows `entity`, moved
+    /// to its world position every frame until it ends; a loop stops when
+    /// the entity is gone. Its handle and options are `PlaySoundAt`'s.
+    PlaySoundOn {
+        handle: u64,
+        entity: EntityId,
+        name: String,
+        /// The entity whose script asked (#2080).
+        owner: EntityId,
+        play: SoundPlay,
+        distances: Option<(f32, f32)>,
+        rolloff: Option<f32>,
+        doppler: Option<f64>,
+        max_same: Option<usize>,
+    },
+    /// `set_sound_position` (#2075): move a placed sound a script started
+    /// to a point; one following an entity stops following it.
+    SetSoundPosition {
+        handle: u64,
+        position: (f64, f64, f64),
     },
     /// `stop_sound`: one sound by its handle, or every sound a script
     /// started by that name, fading over `fade` seconds.
@@ -405,14 +433,14 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "play_sound_at",
-            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, max_same. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
+            "Play a sound at a point: a volume, or a map of any of volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, doppler, max_same. doppler is 0 none, 1 physical; the project's [audio] doppler, 0, when unset. At most 4 placed one-shots of one sound play at once, at any pitch (flint.toml's [audio] oneshots_per_sound changes it): one more fades the oldest out over 50 ms. max_same: n makes room for n; play_sound and a loop have no cap.",
         )
         .arg("name", Str)
         .arg("x", Num)
         .arg("y", Num)
         .arg("z", Num)
         .arg("volume_or_opts", Any)
-        .returns(Int, HANDLE_NOTE)
+        .returns(Int, PLACED_NOTE)
         .run(|call, (name, x, y, z, last)| -> CallResult<i64> {
             // One arity, two shapes: before the builder these were two
             // overloads, a float volume and an options map
@@ -430,7 +458,7 @@ impl ScriptModule for AudioModule {
         .arg("z", Num)
         .arg("volume", Num)
         .arg("pitch", Num)
-        .returns(Int, HANDLE_NOTE)
+        .returns(Int, PLACED_NOTE)
         .run(|call, (name, x, y, z, volume, pitch)| {
             let opts = SoundOpts {
                 play: SoundPlay {
@@ -441,6 +469,44 @@ impl ScriptModule for AudioModule {
                 ..SoundOpts::default()
             };
             play_at(call, &name, (x, y, z), opts)
+        });
+
+        m.func(
+            "play_sound_on",
+            "Play a sound on an entity, at full volume: placed where the entity is and following it every frame until the sound ends; a loop stops when the entity is gone.",
+        )
+        .arg("id", Entity)
+        .arg("name", Str)
+        .returns(Int, PLACED_NOTE)
+        .run(|call, (id, name)| play_on(call, id, &name, SoundOpts::default()));
+
+        m.func(
+            "play_sound_on",
+            "Play a sound on an entity, following it: a volume, or a map of any of play_sound_at's (volume, pitch, looping, bus, group, send, send_volume, min_distance, max_distance, rolloff, doppler, max_same).",
+        )
+        .arg("id", Entity)
+        .arg("name", Str)
+        .arg("volume_or_opts", Any)
+        .returns(Int, PLACED_NOTE)
+        .run(|call, (id, name, last)| -> CallResult<i64> {
+            let opts = volume_or_opts(call, "play_sound_on", &last, PLACE_KEYS)?;
+            Ok(play_on(call, id, &name, opts))
+        });
+
+        m.func(
+            "set_sound_position",
+            "Move a placed sound a script started (play_sound_at, play_sound_on) to a point, by its handle: it pans and fades from there, and is heard moving with Doppler on; one following an entity stops following it.",
+        )
+        .arg("handle", Int)
+        .arg("x", Num)
+        .arg("y", Num)
+        .arg("z", Num)
+        .run(|call, (h, x, y, z)| {
+            let set = SoundCommand::SetSoundPosition {
+                handle: h.max(0) as u64,
+                position: (x, y, z),
+            };
+            queue(call, "set_sound_position", set);
         });
 
         m.func(
@@ -782,9 +848,29 @@ fn play_at(call: &mut Call<'_>, name: &str, position: (f64, f64, f64), o: SoundO
         play: o.play,
         distances: o.distances,
         rolloff: o.rolloff,
+        doppler: o.doppler,
         max_same: o.max_same,
     };
     queue(call, "play_sound_at", play);
+    handle as i64
+}
+
+/// `play_sound_on` (#2075): the subsystem places it where `entity` is.
+fn play_on(call: &mut Call<'_>, entity: EntityId, name: &str, o: SoundOpts) -> i64 {
+    let handle = next_handle();
+    let owner = call.ctx().current_entity;
+    let play = SoundCommand::PlaySoundOn {
+        handle,
+        entity,
+        name: name.to_string(),
+        owner,
+        play: o.play,
+        distances: o.distances,
+        rolloff: o.rolloff,
+        doppler: o.doppler,
+        max_same: o.max_same,
+    };
+    queue(call, "play_sound_on", play);
     handle as i64
 }
 
@@ -914,6 +1000,8 @@ pub struct SoundOpts {
     pub play: SoundPlay,
     pub distances: Option<(f32, f32)>,
     pub rolloff: Option<f32>,
+    /// The Doppler factor (#2075); `None` is the project's.
+    pub doppler: Option<f64>,
     /// `max_same`: a whole number, 1 or more (#2073).
     pub max_same: Option<usize>,
 }
@@ -974,6 +1062,7 @@ impl SoundOpts {
                         "send_volume" => o.play.send_volume = v,
                         "min_distance" => min = Some(v as f32),
                         "max_distance" => max = Some(v as f32),
+                        "doppler" => o.doppler = Some(v),
                         _ => o.rolloff = Some(v as f32),
                     }
                 }
@@ -1025,6 +1114,8 @@ mod tests {
         match c {
             S::PlaySound { .. } => "play_sound",
             S::PlaySoundAt { .. } => "play_sound_at",
+            S::PlaySoundOn { .. } => "play_sound_on",
+            S::SetSoundPosition { .. } => "set_sound_position",
             S::StopSound { .. } => "stop_sound",
             S::StopSounds { .. } => "stop_sounds",
             S::StopSoundGroup { .. } => "stop_sound_group",
@@ -1504,6 +1595,44 @@ mod tests {
             }
             other => panic!("Expected PlaySoundAt, got {other:?}"),
         }
+    }
+
+    /// #2075: `play_sound_on` names its entity and takes `play_sound_at`'s
+    /// options, `doppler` among them; `set_sound_position` names a handle.
+    #[test]
+    fn play_sound_on_and_set_sound_position_queue_what_they_say() {
+        let mut s = system();
+        let mut world = flint_ecs::FlintWorld::new();
+        let car = world.spawn("car").unwrap();
+        let h: i64 = {
+            let src = format!(
+                "let h = play_sound_on({}, \"hum\", #{{ looping: true, doppler: 1 }}); \
+                 play_sound_on({}, \"tap\"); \
+                 play_sound_at(\"bell\", 0, 0, 0, #{{ doppler: 0.5 }}); \
+                 set_sound_position(h, 1, 2, 3); h",
+                car.raw(),
+                car.raw()
+            );
+            s.with_world(&mut world, |engine| engine.eval::<i64>(&src))
+                .expect("it runs")
+        };
+        let cmds = sounds(&mut s);
+        assert!(matches!(&cmds[0],
+            SoundCommand::PlaySoundOn { handle, entity, name, play, doppler, .. }
+                if *handle == h as u64 && *entity == car && name == "hum"
+                    && play.looping && *doppler == Some(1.0)));
+        assert!(matches!(&cmds[1],
+            SoundCommand::PlaySoundOn { doppler: None, play, .. } if *play == SoundPlay::default()));
+        assert!(
+            matches!(&cmds[2], SoundCommand::PlaySoundAt { doppler: Some(d), .. } if *d == 0.5)
+        );
+        assert_eq!(
+            cmds[3],
+            SoundCommand::SetSoundPosition {
+                handle: h as u64,
+                position: (1.0, 2.0, 3.0)
+            }
+        );
     }
 
     /// The module's functions are the package's: a scene of a run without

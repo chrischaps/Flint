@@ -309,6 +309,7 @@ Two component schemas define audio behavior:
 | `max_distance` | f32 | 25.0 | Distance at silence |
 | `autoplay` | bool | true | Start playing on scene load |
 | `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one the game declares in `flint.toml` ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
+| `doppler` | f32 | | Doppler factor, 0 to 10: 0 none, 1 physical. Unset, the project's `[audio] doppler`, 0 unless `flint.toml` says. See [Sounds that move](#sounds-that-move-and-doppler) |
 
 > **Looping component sources must keep `autoplay = true`.** Components have no
 > play/stop API — scripts can only fade their volume. If you need a sound that
@@ -428,7 +429,10 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
-| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `group`, `send`, `send_volume`, `min_distance`, `max_distance`, `rolloff`, `max_same`, each optional. At most four placed one-shots of one sound play at once, unless `max_same` or the project says otherwise: see [How many of one sound play at once](#how-many-of-one-sound-play-at-once) |
+| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `group`, `send`, `send_volume`, `min_distance`, `max_distance`, `rolloff`, `doppler`, `max_same`, each optional. At most four placed one-shots of one sound play at once, unless `max_same` or the project says otherwise: see [How many of one sound play at once](#how-many-of-one-sound-play-at-once) |
+| `play_sound_on(entity, name)` | Play a sound on an entity: placed where it is, and following it every frame until the sound ends; returns its handle. See [Sounds that move](#sounds-that-move-and-doppler) |
+| `play_sound_on(entity, name, volume_or_opts)` | As above, at a volume or with `play_sound_at`'s options |
+| `set_sound_position(handle, x, y, z)` | Move a placed sound a script started; one following an entity stops following it |
 | `stop_sound(handle)` | Stop the sound that handle names |
 | `stop_sound(name)` | Stop every sound a script started by that name |
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
@@ -579,6 +583,41 @@ fn on_update() {
 ```
 
 A hot reload of a script stops, over a quarter second, the loops whose handles its state held and no longer holds, and any loop its new top level started under a name the script already had. A loop the script never kept a handle to, such as an ambience it started and let go, plays on. The list is empty in a capture and with no sound device.
+
+### Sounds that move, and Doppler
+
+`play_sound_at` places a sound at a point. `set_sound_position(handle, x, y, z)` moves it later, and `play_sound_on(entity, name, opts)` hangs it on an entity, which carries it along every frame until it ends. Either way it pans and fades from where it is now. A thrown thing that whistles, a line spoken by someone walking, an engine loop a script starts: none of these has to be written into the scene first.
+
+```rust
+let engine_hum = 0;
+
+fn on_init() {
+    // Follows the kart wherever it drives, a third of a semitone flat as it passes
+    engine_hum = play_sound_on(get_entity("kart"), "engine_loop",
+        #{ looping: true, volume: 0.6, doppler: 1.0, max_distance: 80.0 });
+}
+
+fn on_event(name, data) {
+    if name == "whistle" {
+        let w = play_sound_at("whistle", data.x, data.y, data.z, #{ doppler: 1.0 });
+        // ...and set_sound_position(w, x, y, z) as the stone flies
+    }
+}
+```
+
+**Doppler** raises a sound's pitch while it and the listener close on each other, and lowers it while they part: the cue that says "that went past". It is the physical shift, `(c - v_listener) / (c - v_source)` with `c` the speed of sound (343 m/s) and each speed the part of a velocity along the line between them, times the sound's `doppler` factor: 0 is none, 1 is physical, 2 doubles the speeds heard. A source passing at 20 m/s is heard about 6% higher coming (a semitone) and 5.5% lower going.
+
+- Set it per sound (`doppler` in `play_sound_at` / `play_sound_on`'s options, or an `audio_source`'s field), or for the whole project in `flint.toml`; a sound that names none takes the project's, which is 0 unless it says:
+
+  ```toml
+  [audio]
+  doppler = 1.0
+  ```
+
+- Velocities come from where the listener and each sound are frame to frame, smoothed over about a quarter of a second, so a body stepped at 60 Hz under a 144 Hz frame doesn't warble. A move faster than half the speed of sound in one frame is a jump (a teleport, a respawn, a camera cut), not motion, and nothing is heard across it. `reset_style_history()`, the script's word for a cut, also forgets how everything moved.
+- The shift is held to an octave either way. `set_sound_pitch` sets the pitch the shift multiplies; `audio_source.pitch` is the same.
+- A loop played on an entity stops (fading over 0.1 s) when the entity is despawned; a one-shot plays out where the entity was last. `set_sound_position` on a sound that follows an entity stops it following. A sound on a bus (`play_sound`) has no place, so neither call moves it.
+- A placed one-shot out of earshot still isn't started, even on an entity heading for the listener.
 
 ### Sound names
 

@@ -47,6 +47,9 @@ mod listener_tests;
 mod local;
 #[cfg(test)]
 mod main_track_tests;
+mod motion;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod oneshot_cap_tests;
 mod remote_mix;
@@ -162,6 +165,12 @@ struct OneShot {
     ramp: Option<keyed::Ramp>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pace: keyed::Pace,
+    /// Its Doppler factor (#2075): 0 is none, 1 physical.
+    doppler: f64,
+    /// How it moves, for its Doppler shift.
+    motion: crate::doppler::Motion,
+    /// The Doppler shift its rate was last sent with: 1 is none.
+    shift: f64,
     /// What it sends to another bus (#2077).
     send: Option<send::Sent>,
 }
@@ -296,6 +305,11 @@ pub struct AudioEngine {
     /// Where the listener was last put and which way it faces
     listener_position: Option<Vec3>,
     listener_orientation: glam::Quat,
+    /// How the listener moves, for Doppler (#2075).
+    listener_motion: crate::doppler::Motion,
+    /// The Doppler factor a placed sound takes when its caller names none:
+    /// `flint.toml`'s `[audio] doppler`, 0 unless it says (#2075).
+    default_doppler: f64,
     /// How many placed one-shots of one sound play at once when the call
     /// names no `max_same`: [`MAX_ONESHOTS_PER_SOUND`], or the project's
     /// `[audio] oneshots_per_sound` (#2073).
@@ -389,6 +403,8 @@ impl AudioEngine {
             keyed: Vec::new(),
             listener_position: None,
             listener_orientation: glam::Quat::IDENTITY,
+            listener_motion: Default::default(),
+            default_doppler: 0.0,
             oneshots_per_sound: MAX_ONESHOTS_PER_SOUND,
             old_mix: false,
             epoch: Instant::now(),
@@ -1471,6 +1487,9 @@ impl AudioEngine {
             looping,
             ramp: None,
             pace: keyed::Pace::steady(pitch, now),
+            doppler: self.default_doppler,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
             send,
         });
         Ok(())
@@ -1524,6 +1543,9 @@ impl AudioEngine {
             looping: false,
             ramp: None,
             pace: keyed::Pace::steady(pitch, now),
+            doppler: 0.0,
+            motion: crate::doppler::Motion::default(),
+            shift: 1.0,
             send: None,
         });
         Ok(())

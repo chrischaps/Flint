@@ -32,6 +32,24 @@ use flint_core::{FlintError, Result};
 /// The key in `flint.toml` that holds the audio settings.
 pub const MANIFEST_TABLE: &str = "audio";
 
+/// A project's `flint.toml` as tables, with its name as errors show it;
+/// `None` when it has none. Read through the vfs, so a bundle's counts.
+pub(crate) fn read_manifest(
+    project: &flint_core::project::Project,
+) -> Result<Option<(toml::Table, String)>> {
+    let file = project.manifest_path();
+    if !flint_core::vfs::is_file(&file) {
+        return Ok(None);
+    }
+    let shown = flint_core::project::shown(&file);
+    let text = flint_core::vfs::read_to_string(&file)
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    let tables: toml::Table = text
+        .parse()
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    Ok(Some((tables, shown)))
+}
+
 /// What a parent may be called to mean the main track.
 pub const MAIN: &str = "master";
 
@@ -42,8 +60,9 @@ pub const LOWPASS_OPEN: f64 = 20_000.0;
 /// The lowest cutoff a bus low-pass takes, Hz.
 pub const LOWPASS_MIN: f64 = 10.0;
 
-/// The keys `[audio]` may hold.
-const AUDIO_KEYS: [&str; 2] = ["buses", ONESHOTS_KEY];
+/// The keys `[audio]` may hold: the buses, the one-shot cap, and the
+/// project's Doppler factor (#2075, [`crate::doppler::from_manifest`]).
+const AUDIO_KEYS: [&str; 3] = ["buses", ONESHOTS_KEY, "doppler"];
 
 /// The `[audio]` key for how many placed one-shots of one sound play at
 /// once (#2073; [`MAX_ONESHOTS_PER_SOUND`](crate::engine::MAX_ONESHOTS_PER_SOUND)
@@ -284,7 +303,7 @@ impl Buses {
         if let Some(key) = audio.keys().find(|k| !AUDIO_KEYS.contains(&k.as_str())) {
             return Err(bad(
                 key,
-                "unknown key (the keys are `buses` and `oneshots_per_sound`)",
+                "unknown key (the keys are `buses`, `oneshots_per_sound` and `doppler`)",
             ));
         }
         if let Some(n) = audio.get(ONESHOTS_KEY) {
@@ -387,17 +406,10 @@ impl Buses {
     /// The buses a project's `flint.toml` declares (read through the vfs, so
     /// a bundle's manifest counts), or the built-in two when it has none.
     pub fn for_project(project: &flint_core::project::Project) -> Result<Self> {
-        let file = project.manifest_path();
-        if !flint_core::vfs::is_file(&file) {
-            return Ok(Self::new());
+        match read_manifest(project)? {
+            Some((tables, shown)) => Self::from_manifest(&tables, &shown),
+            None => Ok(Self::new()),
         }
-        let shown = flint_core::project::shown(&file);
-        let text = flint_core::vfs::read_to_string(&file)
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        let tables: toml::Table = text
-            .parse()
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        Self::from_manifest(&tables, &shown)
     }
 
     /// Declare `wanted[i]`, after its parent, once.

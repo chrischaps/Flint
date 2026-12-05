@@ -102,7 +102,29 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
                 play: SoundPlay::default(),
                 distances: None,
                 rolloff: None,
+                doppler: None,
                 max_same: None,
+            },
+        ),
+        sound(
+            "play_sound_on",
+            S::PlaySoundOn {
+                handle: 3,
+                entity: flint_core::EntityId::from_raw(1),
+                name: s("ding"),
+                owner: entity,
+                play: SoundPlay::default(),
+                distances: None,
+                rolloff: None,
+                doppler: Some(1.0),
+                max_same: None,
+            },
+        ),
+        sound(
+            "set_sound_position",
+            S::SetSoundPosition {
+                handle: 3,
+                position: (1.0, 0.0, 0.0),
             },
         ),
         sound(
