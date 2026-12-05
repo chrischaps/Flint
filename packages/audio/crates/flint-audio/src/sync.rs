@@ -273,7 +273,7 @@ impl AudioSync {
             ends_at: (!looping)
                 .then(|| engine.sound_length(file))
                 .flatten()
-                .map(|secs| Instant::now() + Duration::from_secs_f64(secs / pitch.abs().max(1e-3))),
+                .map(|secs| engine.now() + Duration::from_secs_f64(secs / pitch.abs().max(1e-3))),
         };
         let clock = PlayClock::new(
             if looping {
@@ -722,9 +722,9 @@ impl AudioSync {
     /// The bus of every source sounding now (#1218): started, not paused
     /// for being out of earshot or at volume 0, not played out. A bus
     /// appears once a source. [`AudioEngine::update_ducks`] takes them
-    /// beside the sounds it holds itself.
-    pub fn sounding_buses(&self) -> Vec<Bus> {
-        let now = Instant::now();
+    /// beside the sounds it holds itself. `now` on the engine's clock
+    /// ([`AudioEngine::sound_now`]).
+    pub fn sounding_buses(&self, now: Instant) -> Vec<Bus> {
         self.spatial_map
             .values()
             .filter(|e| e.sounding.now(&e.handles, e.culled, now))
@@ -738,10 +738,24 @@ impl AudioSync {
             .collect()
     }
 
+    /// How many sources are sounding now, by the rule of
+    /// [`sounding_buses`](Self::sounding_buses) (#2070).
+    pub fn sounding_count(&self, now: Instant) -> usize {
+        self.spatial_map
+            .values()
+            .filter(|e| e.sounding.now(&e.handles, e.culled, now))
+            .count()
+            + self
+                .non_spatial_map
+                .values()
+                .filter(|e| e.sounding.now(&e.handles, e.culled, now))
+                .count()
+    }
+
     /// Every source playing now (#2076), by entity: started and not played
     /// out, the culled ones said so.
     pub fn playing(&self, engine: &AudioEngine) -> Vec<Playing> {
-        let now = Instant::now();
+        let now = engine.now();
         let heard = |s: &Sounding, handles: &[SoundHandle], culled: bool| {
             !handles.is_empty() && (culled || s.now(handles, culled, now))
         };

@@ -164,7 +164,7 @@ impl AudioEngine {
         };
         *slot = volume;
         let secs = fade_secs(secs);
-        let now = Instant::now();
+        let now = self.now();
         self.bus_levels[bus.index()].move_game(amplitude_to_db(volume).0 as f64, secs, now);
         self.push_bus_level(bus, now);
     }
@@ -201,7 +201,7 @@ impl AudioEngine {
     /// Move the rest of a bus's level (the player's volume, its duck, the
     /// hold) to where they are now asked to be, over `tween` seconds.
     pub(super) fn send_bus_volume(&mut self, bus: Bus, tween: f64) {
-        let now = Instant::now();
+        let now = self.now();
         // The Audio panel's duck line glides as the mixer does (#2076).
         let duck = match self.buses.decl(bus).and_then(|d| d.duck) {
             Some(d) if self.ducked[bus.index()] => d.gain(),

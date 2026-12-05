@@ -89,7 +89,7 @@ impl AudioEngine {
         from: Bus,
         to: SendTo,
     ) -> Option<Sent> {
-        let level = volume * to.volume * self.send_gain(from, to.bus, Instant::now());
+        let level = volume * to.volume * self.send_gain(from, to.bus, self.now());
         match self.start_panned(name, level, 0.0, pitch, looping, to.bus) {
             Ok(handle) => Some(Sent { to, handle, level }),
             Err(e) => {
@@ -103,7 +103,7 @@ impl AudioEngine {
     /// fade, under its sound's buses, from where the listener is. Call once
     /// a frame, after [`pan_oneshots`](Self::pan_oneshots).
     pub fn steer_sends(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         let master = self.master_volume;
         // Out of `self` while each one's gain is worked out.
         let mut keyed = std::mem::take(&mut self.keyed);

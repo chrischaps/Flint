@@ -68,6 +68,15 @@ pub struct SoundReport {
     pub unknown_buses: BTreeMap<String, u64>,
     /// What became of each sound, by name.
     pub sounds: BTreeMap<String, SoundCounts>,
+    /// The sounds started, by the bus each played on (#2070).
+    pub by_bus: BTreeMap<String, u64>,
+    /// How many times each bus ducked under the bus its `duck` names
+    /// (#2070).
+    pub ducks: BTreeMap<String, u64>,
+    /// How many sounds were sounding as of the last count (#2070): a
+    /// script's, a source's, a trigger's, the music's stems left out. At a
+    /// run's end, what was left playing.
+    pub playing: usize,
 }
 
 /// One sound's share of a [`SoundReport`].
@@ -115,8 +124,25 @@ impl SoundReport {
                 lines.push(format!("[sound] unknown {what}: {}", names.join(", ")));
             }
         }
+        // Where they played and what ducked (#2070)
+        if !self.by_bus.is_empty() {
+            let mut line = format!("[sound] by bus: {}", counted(&self.by_bus));
+            if !self.ducks.is_empty() {
+                line += &format!("; ducked: {}", counted(&self.ducks));
+            }
+            lines.push(line);
+        }
         lines
     }
+}
+
+/// `music 1, sfx 8`.
+fn counted(counts: &BTreeMap<String, u64>) -> String {
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect();
+    parts.join(", ")
 }
 
 #[cfg(test)]
@@ -147,5 +173,20 @@ mod tests {
         );
         assert_eq!(lines[1], "[sound] unknown sounds: \"bel\" x4");
         assert_eq!(lines[2], "[sound] unknown buses: \"muzic\" x1");
+    }
+
+    #[test]
+    fn the_buses_and_their_ducks_come_last() {
+        let mut report = SoundReport {
+            started: 9,
+            ..Default::default()
+        };
+        report.by_bus.insert("sfx".into(), 8);
+        report.by_bus.insert("music".into(), 1);
+        report.ducks.insert("music".into(), 2);
+        assert_eq!(
+            report.lines().last().unwrap(),
+            "[sound] by bus: music 1, sfx 8; ducked: music 2"
+        );
     }
 }

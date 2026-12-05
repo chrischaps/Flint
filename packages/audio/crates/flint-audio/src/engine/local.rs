@@ -24,6 +24,12 @@ pub(crate) trait Hosts: Backend + Sized {
     fn lend(
         manager: &mut AudioManager<Self>,
     ) -> std::result::Result<&mut dyn ClockedMixer, Unhosted>;
+
+    /// Render `secs` of game time, for a backend on the game clock
+    /// ([`Stepped`](super::stepped::Stepped), #2070); a device runs itself.
+    fn advance(manager: &mut AudioManager<Self>, secs: f64) {
+        let _ = (manager, secs);
+    }
 }
 
 impl Hosts for AudioBackend {
@@ -46,6 +52,9 @@ pub(crate) struct Local<B: Hosts = AudioBackend> {
     /// parent's sub-tracks, beside the spatial tracks.
     child_buses: usize,
     listener: Option<kira::listener::ListenerHandle>,
+    /// How far it has mixed, when it mixes on the game clock (#2070):
+    /// `None` on a device, which keeps the wall clock.
+    game_clock: Option<super::stepped::SteppedClock>,
 }
 
 impl<B: Hosts> Local<B> {
@@ -79,7 +88,14 @@ impl<B: Hosts> Local<B> {
             buses,
             child_buses: 0,
             listener: None,
+            game_clock: None,
         })
+    }
+
+    /// It mixes on the game clock that `clock` reads (#2070).
+    pub(crate) fn on_game_clock(mut self, clock: super::stepped::SteppedClock) -> Self {
+        self.game_clock = Some(clock);
+        self
     }
 
     fn bus(&mut self, bus: Bus) -> Result<&mut TrackHandle> {
@@ -146,7 +162,11 @@ fn play_error(name: &str, e: impl std::fmt::Display) -> FlintError {
 
 impl<B: Hosts> MixerBackend for Local<B> {
     fn name(&self) -> &'static str {
-        "main thread"
+        if self.game_clock.is_some() {
+            "game clock"
+        } else {
+            "main thread"
+        }
     }
     fn is_available(&self) -> bool {
         true
@@ -326,7 +346,20 @@ impl<B: Hosts> MixerBackend for Local<B> {
     }
 
     fn clock_now(&self, epoch: Instant) -> Option<f64> {
-        Some(epoch.elapsed().as_secs_f64())
+        Some(
+            self.game_clock()
+                .unwrap_or_else(|| epoch.elapsed().as_secs_f64()),
+        )
+    }
+
+    fn advance(&mut self, secs: f64) {
+        B::advance(&mut self.manager, secs);
+    }
+
+    fn game_clock(&self) -> Option<f64> {
+        self.game_clock
+            .as_ref()
+            .map(super::stepped::SteppedClock::secs)
     }
 
     // kira's desktop stream doesn't say what its device adds.

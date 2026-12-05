@@ -526,7 +526,9 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         false,
         None,
         scene_file.scene.input_config.clone(),
-        flint_package::sound::Output::Silent,
+        // A mixer with no device on the game clock (#2070): a script that
+        // waits on a sound does here what it does in the game
+        flint_package::sound::Output::Stepped,
     );
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
@@ -905,6 +907,26 @@ fn report(
             at: None,
         });
     }
+    // A sound a script, source or trigger named that is nowhere (#2070):
+    // in play a warning nobody hears, and the moment is silent. Reported
+    // always, a failure under `strict`
+    let sound = flint_package::sound::of(&app.core.resources)
+        .map(|s| s.report())
+        .filter(|s| !s.is_empty());
+    if let Some(sound) = sound.as_ref().filter(|_| options.strict) {
+        for (name, times) in &sound.unknown_sounds {
+            failures.push(Failure {
+                kind: "sound",
+                message: format!(
+                    "no sound '{name}' to play ({times} time{})",
+                    if *times == 1 { "" } else { "s" }
+                ),
+                file: None,
+                line: None,
+                at: None,
+            });
+        }
+    }
     if options.strict {
         for w in messages.iter().filter(|w| w.at_load > 0) {
             failures.push(Failure {
@@ -995,11 +1017,9 @@ fn report(
             wall_ms: options.timings.then_some(wall_ms),
             wall_ms_per_frame: options.timings.then(|| wall_ms / (frames.max(1) as f64)),
         },
-        sound: flint_package::sound::of(&app.core.resources)
-            .map(|s| s.report())
-            .filter(|s| !s.is_empty()),
         render: None,
         save: None,
+        sound,
         screenshots: app
             .capture
             .shots

@@ -194,9 +194,21 @@ impl Account {
         self.report.sounds.get_mut(sound).expect("just put in")
     }
 
-    pub(super) fn started(&mut self, sound: &str) {
+    /// A sound started, kept under `sound`, on the bus named `bus`.
+    pub(super) fn started(&mut self, sound: &str, bus: &str) {
         self.report.started += 1;
         self.of(sound).started += 1;
+        *self.report.by_bus.entry(bus.to_string()).or_default() += 1;
+    }
+
+    /// A bus dipped under the bus its `duck` names (#2070).
+    pub(super) fn ducked(&mut self, bus: &str) {
+        *self.report.ducks.entry(bus.to_string()).or_default() += 1;
+    }
+
+    /// `n` sounds sound now (#2070).
+    pub(super) fn playing(&mut self, n: usize) {
+        self.report.playing = n;
     }
 
     pub(super) fn undecoded(&mut self, sound: &str) {
@@ -284,7 +296,7 @@ impl AudioEngine {
     /// The placed one-shots played, refused and stolen in the last
     /// [`MARK_SECS`], oldest first.
     pub fn marks(&self) -> impl Iterator<Item = &Mark> {
-        let now = Instant::now();
+        let now = self.now();
         self.account.marks.iter().filter(move |m| m.left(now) > 0.0)
     }
 
@@ -365,7 +377,7 @@ impl AudioEngine {
     /// game plays and holds itself, and a music suite's stems, are in
     /// neither: only the mixer's count has them.
     pub fn playing(&self) -> Vec<Playing> {
-        let now = Instant::now();
+        let now = self.now();
         let on_a_bus = self
             .keyed
             .iter()
@@ -421,7 +433,7 @@ impl AudioEngine {
     /// Every bus as it stands, each above the buses that hang off it.
     pub fn bus_lines(&self) -> Vec<BusLine> {
         let mut lines = Vec::with_capacity(self.buses.len());
-        self.add_bus_lines(None, 0, 1.0, Instant::now(), &mut lines);
+        self.add_bus_lines(None, 0, 1.0, self.now(), &mut lines);
         lines
     }
 

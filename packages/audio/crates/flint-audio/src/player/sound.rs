@@ -19,6 +19,7 @@ pub(super) fn open(output: Output) -> Box<dyn Sound> {
             AudioSystem::new,
         ),
         Output::Silent => AudioSystem::silent(),
+        Output::Stepped => AudioSystem::stepped(),
     })
 }
 

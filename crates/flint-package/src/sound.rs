@@ -42,8 +42,14 @@ pub enum Output {
     /// gesture lets it start ([`Sound::start`]).
     Device,
     /// No device, nothing heard and nothing said of it: sounds still load,
-    /// so a missing file still warns (a headless playtest, #714).
+    /// so a missing file still warns, and none plays.
     Silent,
+    /// No device, mixed on the game clock (#2070): every sound plays and
+    /// nothing is heard, the mix moving a frame's game time a frame, so a
+    /// script that waits on a sound (`is_sound_playing`, `audio_position`)
+    /// does what it does in the game, the same every run. A headless
+    /// playtest's.
+    Stepped,
 }
 
 /// The sound's lines in the perf readout.

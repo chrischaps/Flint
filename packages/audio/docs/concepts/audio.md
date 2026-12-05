@@ -43,6 +43,7 @@ The mixer is one of three, and the engine above it is the same for each:
 - **On the desktop** it is kira, on this thread's sound device.
 - **In the browser** it is kira again, in a second small wasm that runs in an `AudioWorklet` on the browser's audio thread. The page sends it each sound once, as samples, and one batch of commands a frame. If the worklet can't start, the page mixes on its main thread.
 - **With no device** (a headless machine, a capture, a build without the `sound` option) it is silent: sounds still load, so a missing file still warns, and nothing is heard.
+- **In a playtest** (`flint playtest`) it is kira again with no device, mixed a frame's game time at a time: nothing is heard, but every sound plays for its length, so a script that waits on one is tested as it plays. See [Sound in a playtest](#sound-in-a-playtest).
 
 ## Spatial Audio
 
@@ -470,6 +471,8 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `stop_audio(entity, fade)` | As above, fading out over `fade` seconds |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |
 | `audio_output_latency()` | How long after it is mixed a sound is heard, seconds, where the platform says (the browser); `-1.0` where it doesn't (the desktop) |
+| `sounds_playing()` | How many sounds are sounding, as the frame began: a script's, a source's or a trigger's (a music suite's stems are left out) |
+| `sounds_started()` / `sounds_started(name)` | How many sounds have started since the run began, or how many of that one, found by its name as `play_sound` finds it. For a [playtest's checks](#sound-in-a-playtest) |
 
 ```rust
 // In a Rhai script:
@@ -519,7 +522,7 @@ fn on_update() {
 ```
 
 - `is_sound_playing` reads what the mixer said as the frame began. It is `true` from the frame after `play_sound`, until the sound plays out or the frame after `stop_sound`; the frame a sound is started or stopped it still gives the answer from before the call. A loop is playing until it is stopped, even while faded to 0.
-- It is `false` for a sound that never started: a name that finds no file, no sound device, a one-shot placed out of earshot, the web before Begin. It is `false` for a handle that was never given (`0`, `-1`, any other number) and always `false` in a headless capture (`flint render --scripts`), which has no sound. A playtest plays nothing either, but answers as a mixer would: a loop is playing until it is stopped, a one-shot for its sound's length at its pitch, on the game clock. On the web a one-shot's end is reckoned from its length, since the worklet reports only the voices it watches.
+- It is `false` for a sound that never started: a name that finds no file, no sound device, a one-shot placed out of earshot, the web before Begin. It is `false` for a handle that was never given (`0`, `-1`, any other number) and always `false` in a headless capture (`flint render --scripts`), which has no sound. A playtest has one, on the game clock: there it answers as in play. On the web a one-shot's end is reckoned from its length, since the worklet reports only the voices it watches.
 - `stop_sound(handle)` stops one sound. `stop_sound(name)` stops every sound a script started under that name, found the same way `play_sound` finds it (see [Sound names](#sound-names)). Neither touches `audio_source`s or trigger sounds.
 - A stop, volume change or pitch change with no fade still takes 10 ms, so a cut doesn't click.
 - `set_sound_pitch` changes the playback rate, so pitch and speed move together: a one-shot set to 2 plays out in half the time it had left, and `is_sound_playing` goes `false` when it does, on the web too. A glide moves the rate linearly. Speed heard as pitch is the use: a wind loop that rises with the player's speed.
@@ -649,6 +652,33 @@ A placed sound is at full volume within `min_distance` and silent past `max_dist
 
 Sound names match files in the `audio/` directory. All `.ogg`, `.wav`, `.mp3`, and `.flac` files there are loaded at startup; a path to a file elsewhere is loaded on its first play (see [Sound names](#sound-names)).
 
+## Sound in a playtest
+
+`flint playtest` runs the player's frames with no window and no sound card, but not with no sound. Its mixer is kira with nothing on the other end, rendered a frame's game time at a time: handles are real, a one-shot plays for its length over its pitch, a loop plays until it is stopped, a fade takes its time, a bus ducks under another, and an `audio_source`'s `audio_position` moves with game time. So sound logic can be tested as it plays: a script that queues voice lines on `is_sound_playing` starts each on the frame the last one ends, half a second apart for half-second lines, and two runs report the same bytes.
+
+The report counts what the sound did, under `sound` (the account [below](#seeing-the-sound), which a playtest now fills as play does): sounds `started`, `peak_voices`, each sound's own counts under `sounds` (by the name it is kept under, `audio/bell.ogg`), `by_bus`, `ducks` (how many times each bus went down), `playing` (what was still sounding at the end), and the `unknown_sounds` and `unknown_buses` it was asked for. The text says it in `[sound]` lines:
+
+```text
+PASS scenes/belfry.scene.toml: ended by test_pass at 2.817 s, 170 frames
+  checks 0 of 0 held; assertions 3 places, 0 failed; script errors 0; warnings 0 at load, 0 while running
+  [sound] 9 sounds started, 4 at once at most; 0 past their max distance, 0 stolen by the cap, 0 still decoding
+  [sound] by bus: music 1, sfx 8
+```
+
+A sound named that is nowhere is silent in play and a warning nobody hears; under `--strict` it fails the run. A test script reads the counts as the run goes:
+
+```rust
+// playtests/belfry.rhai
+fn on_update() {
+    if total_time() > 2.8 {
+        test_assert(sounds_started("bell") == 8, "the carillon rang eight bells a row");
+        test_pass();
+    }
+}
+```
+
+A sound ends at the game time its length runs out. kira's own word for it comes a frame later (it marks a sound stopped once its resampler has let go of the last frame, one to three samples on), so the playtest's mixer goes by the sound's length, as the browser's does. A capture (`flint render --scripts`) still has no sound.
+
 ## Keeping time with the music
 
 A picture that moves with its music needs the music's own clock. Adding up `delta_time()` is not it: the sum is clamped at 250 ms a frame and paced to the display while the sound runs on the device's clock, so a hitch separates them for good, and on the web an `audio_source` whose sound is in the late bundle starts at a moment no script can see. `audio_position(entity)` asks the mixer instead: seconds into the sound that entity's `audio_source` is playing, wrapped for a loop.
@@ -710,7 +740,7 @@ Each is in its bus's colour, the one the panel shows. `flint render <scene> --de
 [sound] unknown buses: "muzic" x1
 ```
 
-The same figures, with each sound's own, are `sound` in `flint play --perf-report`'s file and in the report of `flint playtest` (`--report`, `--json`). A playtest has no mixer, so nothing starts in one: its scripts' plays are counted as `unheard` and its misspelled names are named, which is enough for a test to fail on. Its `audio_source`s and triggers, which only play through a mixer, aren't in it.
+The same figures, with each sound's own, by bus, and the ducks, are `sound` in `flint play --perf-report`'s file and in the report of `flint playtest` (`--report`, `--json`). A playtest mixes on the game clock ([Sound in a playtest](#sound-in-a-playtest)), so its sounds start there as in play, its `audio_source`s and triggers included. A run with no mixer at all (a machine with no sound device) counts its scripts' plays as `unheard` and still names a misspelled sound or bus.
 
 ## From Rust: Player Extensions
 
