@@ -315,6 +315,30 @@ mod tests {
         assert_eq!(account.by_bus.get("voice"), Some(&1));
     }
 
+    /// #2068 on #2070's mixer: a playtest reads the mixer back as a run
+    /// with a device does, the meters filled by the game-clock mix.
+    #[test]
+    fn a_playtest_reads_the_mixer_back() {
+        let mut e = stepped_with(&[("song", 4.0)]);
+        let song = KeyedPlay {
+            bus: Bus::MUSIC,
+            looping: true,
+            ..Default::default()
+        };
+        e.play_keyed(1, "song", song).unwrap();
+        for _ in 0..frames(0.5) {
+            e.advance(STEP);
+        }
+        e.update_levels();
+        assert!(!e.main_level().is_silent(), "the main track hears it");
+        assert!(!e.bus_level(Bus::MUSIC).is_silent(), "and its bus");
+        assert!(e.bus_level(Bus::SFX).is_silent(), "and no other");
+        assert!(!e.keyed_level(1).unwrap().is_silent(), "and the sound");
+        let at = e.keyed_playhead(1).unwrap();
+        assert!((at - 0.5).abs() < 0.01, "half a second in: {at}");
+        assert_eq!(e.sounds_playing([]).0, 1);
+    }
+
     /// A name that finds no sound is counted, and so is a bus that is none.
     #[test]
     fn a_missing_sound_and_an_unknown_bus_are_counted() {

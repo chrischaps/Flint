@@ -23,7 +23,7 @@ use kira::sound::static_sound::StaticSoundData;
 use kira::Decibels;
 use web_time::Instant;
 
-use super::MixCounts;
+use super::{MixCounts, MixLevels};
 
 /// One sound to start: the engine's decoded copy of it when it keeps one,
 /// and how it plays. `db` already has the master volume in it.
@@ -145,6 +145,10 @@ pub(crate) trait MixerBackend {
     fn clock_now(&self, epoch: Instant) -> Option<f64>;
     /// How long after it is mixed a sound is heard, seconds, if known.
     fn output_latency(&self) -> Option<f64>;
+    /// How loud the main track and each bus have been lately (#2068): what
+    /// was mixed since the last read here, the last report remote. A meter
+    /// with nothing new keeps its level; with no mixer, all is silence.
+    fn read_levels(&mut self, levels: &mut MixLevels);
 
     /// Mix `secs` more of game time: a mixer on the game clock (a stepped
     /// run's, #2070) renders it now; one with a device runs itself.
@@ -235,6 +239,10 @@ impl MixerBackend for Silent {
     }
     fn output_latency(&self) -> Option<f64> {
         None
+    }
+    fn read_levels(&mut self, levels: &mut MixLevels) {
+        levels.main = Default::default();
+        levels.buses.fill(Default::default());
     }
     fn advance(&mut self, _: f64) {}
     fn game_clock(&self) -> Option<f64> {

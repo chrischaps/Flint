@@ -83,6 +83,24 @@ impl Ear {
         let half = &heard[quanta / 2 * QUANTUM..];
         (half.iter().map(|s| s * s).sum::<f32>() / half.len() as f32).sqrt()
     }
+
+    /// The worklet's report, landed on the link as the page lands it
+    /// (#2068); kira here is measured where it plays.
+    pub(super) fn report(&mut self) {
+        if let Ear::Worklet(link, mixer) = self {
+            let values = mixer.report().to_vec();
+            link.receive_report(0.0, &values);
+        }
+    }
+
+    /// Mix `quanta` renders and read the levels over them (#2068).
+    pub(super) fn levels(&mut self, e: &mut AudioEngine, quanta: usize) {
+        self.report();
+        e.update_levels();
+        self.loudness(quanta);
+        self.report();
+        e.update_levels();
+    }
 }
 
 /// An engine with `manifest`'s buses and these sounds (mono, 44.1 kHz),

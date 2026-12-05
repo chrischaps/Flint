@@ -127,6 +127,8 @@ pub mod script_commands;
 #[cfg(test)]
 mod script_duck_tests;
 #[cfg(test)]
+mod script_meter_tests;
+#[cfg(test)]
 mod script_sound_tests;
 mod state;
 mod stats_view;

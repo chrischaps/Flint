@@ -17,6 +17,7 @@
 //! own volume is the one request the host takes
 //! ([`flint_package::sound::UserVolume`]): it keeps it in its settings file.
 
+use crate::level::Level;
 use flint_core::EntityId;
 use flint_package::sound::{UserVolume, UserVolumes};
 use flint_script::api::builder::kind::{Any, Array, Bool, Entity, Int, Map, Num, Str};
@@ -388,6 +389,104 @@ impl SoundClock {
             .copied()
             .unwrap_or(0)
     }
+}
+
+/// The mixer as it was when the frame began (#2068), for the module's
+/// readers: how loud the mix, each bus and each script's sound is, what
+/// each bus is set to now and how many sounds play on it. The audio subsystem's
+/// module state, set at `Stage::PreScripts` paused or not. A host with no
+/// sound never sets it, and a silent engine measures nothing: every level
+/// reads silence.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MixReadout {
+    /// The main track's level: everything heard, after the master
+    /// low-pass.
+    pub main: Level,
+    /// Every bus by name.
+    pub buses: HashMap<String, BusReadout>,
+    /// Every sound a script started that is playing, by handle.
+    pub sounds: HashMap<u64, SoundReadout>,
+}
+
+/// One bus, as [`MixReadout`] has it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BusReadout {
+    /// After its volume, duck and low-pass, its child buses in it.
+    pub level: Level,
+    /// The game's volume (`set_bus_volume`'s), before the player's and a
+    /// duck.
+    pub volume: f64,
+    /// Its own low-pass cutoff, Hz.
+    pub lowpass: f64,
+    /// How far its duck has it down now, dB (0 or less).
+    pub duck_db: f64,
+    /// Sounds playing on it and on the buses under it.
+    pub playing: usize,
+}
+
+/// One script's sound, as [`MixReadout`] has it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundReadout {
+    pub level: Level,
+    pub volume: f64,
+    pub pitch: f64,
+    /// Seconds into its file; `None` until the mixer has said (the web).
+    pub position: Option<f64>,
+}
+
+/// A level as a script reads it: `#{peak, rms, peak_left, peak_right,
+/// rms_left, rms_right}`, each 0..1 (more is past full scale).
+fn level_map(l: &Level) -> rhai::Map {
+    let mut m = rhai::Map::new();
+    let mut put = |k: &str, v: f32| {
+        m.insert(k.into(), Dynamic::from_float(v as f64));
+    };
+    put("peak", l.peak());
+    put("rms", l.rms());
+    put("peak_left", l.peak[0]);
+    put("peak_right", l.peak[1]);
+    put("rms_left", l.rms[0]);
+    put("rms_right", l.rms[1]);
+    m
+}
+
+const LEVEL_NOTE: &str = "#{peak, rms, peak_left, peak_right, rms_left, rms_right}: linear, 0..1 (1 is full scale), over the last frame's mix; peak is the louder side's, rms both sides'";
+
+/// The mixer the frame began with.
+fn readout<'c>(call: &'c mut Call<'_>) -> &'c MixReadout {
+    call.ctx().module_state.get_mut::<MixReadout>()
+}
+
+/// A bus by name, or `None` and a warning (once a function and name) when
+/// the run has sound and it is no bus.
+fn bus<'c>(call: &'c mut Call<'_>, func: &'static str, name: &str) -> Option<&'c BusReadout> {
+    let ctx = call.ctx();
+    let known = {
+        let r = ctx.module_state.get_mut::<MixReadout>();
+        if r.buses.contains_key(name) {
+            true
+        } else {
+            let mut names: Vec<String> = r.buses.keys().cloned().collect();
+            names.sort();
+            if !names.is_empty() && ctx.opts_warned.insert((func, format!("bus {name}"))) {
+                tracing::warn!(
+                    "{func}: no bus '{name}' (the buses are {}). Warned once for this function and name",
+                    names.join(", ")
+                );
+            }
+            false
+        }
+    };
+    if !known {
+        return None;
+    }
+    readout(call).buses.get(name)
+}
+
+/// A script's sound by handle, if it is playing.
+fn sound<'c>(call: &'c mut Call<'_>, handle: i64) -> Option<&'c SoundReadout> {
+    let h = u64::try_from(handle).ok()?;
+    readout(call).sounds.get(&h)
 }
 
 /// Queue `command` as `function`'s, for the subsystem.
@@ -827,6 +926,8 @@ impl ScriptModule for AudioModule {
         .arg("cutoff_hz", Num)
         .arg("fade", Num)
         .run(|call, (cutoff_hz, fade)| set_audio_lowpass(call, cutoff_hz, fade));
+
+        declare_readers(m);
     }
 }
 
@@ -889,6 +990,99 @@ fn stop_group(call: &mut Call<'_>, group: &str, fade: f64) {
         fade: fade.max(0.0),
     };
     queue(call, "stop_sound_group", stop);
+}
+
+/// What a script reads back from the mixer (#2068), as the frame began.
+fn declare_readers(m: &mut Module<'_>) {
+    m.func(
+        "audio_level",
+        "How loud everything heard is: the main track, after the master low-pass, as the mixer measured it over the last frame.",
+    )
+    .returns(Map, LEVEL_NOTE)
+    .run(|call, ()| level_map(&readout(call).main));
+
+    m.func(
+        "bus_level",
+        "How loud a bus is, by name, as the mixer measured it over the last frame: after its volume (the player's, a duck and a hold included) and its low-pass, echo and reverb, with the buses under it.",
+    )
+    .arg("bus", Str)
+    .returns(Map, "as audio_level's; silence for no bus")
+    .run(|call, (name,)| {
+        let level = bus(call, "bus_level", &name).map(|b| b.level).unwrap_or_default();
+        level_map(&level)
+    });
+
+    m.func(
+        "sound_level",
+        "How loud a sound a script started is, by its handle, as the mixer measured it over the last frame: its own output after its volume, pitch and panning (a placed sound's distance included), before its bus.",
+    )
+    .arg("handle", Int)
+    .returns(Map, "as audio_level's; silence for a sound that isn't playing")
+    .run(|call, (h,)| {
+        let level = sound(call, h).map(|s| s.level).unwrap_or_default();
+        level_map(&level)
+    });
+
+    m.func(
+        "bus_volume",
+        "A bus's volume as the game set it (set_bus_volume's, before the player's own and a duck), by name.",
+    )
+    .arg("bus", Str)
+    .returns(Num, "0 mutes, 1 is unity; -1.0 for no bus")
+    .run(|call, (name,)| bus(call, "bus_volume", &name).map_or(-1.0, |b| b.volume));
+
+    m.func(
+        "bus_lowpass",
+        "A bus's own low-pass cutoff in Hz, by name (20000 is open).",
+    )
+    .arg("bus", Str)
+    .returns(Num, "Hz; -1.0 for no bus")
+    .run(|call, (name,)| bus(call, "bus_lowpass", &name).map_or(-1.0, |b| b.lowpass));
+
+    m.func(
+        "bus_duck_db",
+        "How far a bus's duck has it down now, in dB, along the duck's attack and release (flint.toml's duck = { under, by_db, attack, release }).",
+    )
+    .arg("bus", Str)
+    .returns(Num, "0 or less: 0 when it isn't ducked, has no duck or is no bus")
+    .run(|call, (name,)| bus(call, "bus_duck_db", &name).map_or(0.0, |b| b.duck_db));
+
+    m.func(
+        "sound_volume",
+        "A sound a script started's volume now (0..1), along a fade set_sound_volume started, by its handle: the one set, before distance.",
+    )
+    .arg("handle", Int)
+    .returns(Num, "0..1; -1.0 for a sound that isn't playing")
+    .run(|call, (h,)| sound(call, h).map_or(-1.0, |s| s.volume));
+
+    m.func(
+        "sound_pitch",
+        "A sound a script started's pitch now (a playback-rate multiplier), along a glide set_sound_pitch started, by its handle.",
+    )
+    .arg("handle", Int)
+    .returns(Num, "-1.0 for a sound that isn't playing")
+    .run(|call, (h,)| sound(call, h).map_or(-1.0, |s| s.pitch));
+
+    m.func(
+        "sound_position",
+        "Seconds into its file a sound a script started is, wrapped for a loop, by its handle: the mixer's own position (in the browser, its last report run on at the sound's pitch).",
+    )
+    .arg("handle", Int)
+    .returns(
+        Num,
+        "seconds; -1.0 for a sound that isn't playing, and in the browser until the mixer has said",
+    )
+    .run(|call, (h,)| sound(call, h).and_then(|s| s.position).unwrap_or(-1.0));
+
+    // sounds_playing() is #2070's, declared beside sounds_started: it
+    // counts on the game clock in a playtest too. This is its bus form.
+    m.func(
+        "sounds_playing",
+        "How many sounds play now on a bus, by name, the buses under it included.",
+    )
+    .arg("bus", Str)
+    .returns(Int, "0 for no bus")
+    .run(|call, (name,)| bus(call, "sounds_playing", &name).map_or(0, |b| b.playing as i64));
 }
 
 fn next_handle() -> u64 {

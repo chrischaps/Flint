@@ -73,21 +73,8 @@ impl AudioEngine {
     /// bus under it. `also` are the buses of sounds the engine doesn't
     /// hold, playing now (an `audio_source`'s).
     pub fn sounding_buses(&self, also: impl IntoIterator<Item = Bus>) -> Vec<bool> {
-        let now = self.now();
-        let held = self
-            .keyed
-            .iter()
-            .filter(|k| k.is_sounding(now))
-            .map(|k| k.bus)
-            .chain(
-                self.oneshots
-                    .iter()
-                    .filter(|o| o.is_sounding(now))
-                    .map(|o| o.bus),
-            )
-            .chain(self.tails.iter().filter(|t| now < t.ends_at).map(|t| t.bus));
         let mut sounding = vec![false; self.buses.len()];
-        for bus in also.into_iter().chain(held) {
+        for bus in self.sounding(self.now(), also) {
             for up in self.buses.with_parents(bus) {
                 sounding[up.index()] = true;
             }
@@ -346,6 +333,148 @@ pub(super) mod tests {
                 "{mixer}: back: {back} vs {full}"
             );
         }
+    }
+
+    /// #2068's done-when, on both mixers: a meter per bus from
+    /// `bus_level`, which falls when `set_bus_volume` turns the bus down
+    /// and when a duck takes it, and comes back with the release.
+    #[test]
+    fn a_bus_level_falls_with_its_volume_and_under_a_duck_on_both_mixers() {
+        for (mut e, mut ear, mixer) in both_mixers(DUCKING) {
+            let voice = e.bus("voice").unwrap();
+            let rms = |e: &AudioEngine, bus| e.bus_level(bus).rms();
+            e.play_keyed(1, "line", looping(Bus::MUSIC, 1.0)).unwrap();
+            e.update_ducks([]);
+            ear.loudness(8);
+            ear.levels(&mut e, 40);
+            // Music at 0.5, the tone 0.5: RMS 0.177, on music and in all.
+            let full = rms(&e, Bus::MUSIC);
+            assert!((full - 0.1768).abs() < 0.01, "{mixer}: {full}");
+            assert!((e.main_level().rms() - full).abs() < 0.005, "{mixer}");
+            assert!(e.bus_level(Bus::SFX).is_silent(), "{mixer}: sfx is quiet");
+            let own = e.keyed_level(1).unwrap().rms();
+            assert!(
+                (own - 0.3536).abs() < 0.01,
+                "{mixer}: the sound's own: {own}"
+            );
+            assert_eq!(e.sounds_playing([]).0, 1);
+
+            // Turned down to a quarter: half as loud as at 0.5.
+            e.set_bus_volume(Bus::MUSIC, 0.25);
+            ear.loudness(8);
+            ear.levels(&mut e, 40);
+            let down = rms(&e, Bus::MUSIC);
+            assert!(
+                (down / full - 0.5).abs() < 0.02,
+                "{mixer}: {down} vs {full}"
+            );
+            let own = e.keyed_level(1).unwrap().rms();
+            assert!(
+                (own - 0.3536).abs() < 0.01,
+                "{mixer}: the sound's own is as loud"
+            );
+
+            // A line on voice ducks music twelve decibels.
+            e.play_keyed(2, "line", looping(voice, 0.0)).unwrap();
+            e.update_ducks([]);
+            assert!(
+                e.bus_duck_db(Bus::MUSIC) > -1.0,
+                "{mixer}: the attack starts at 0"
+            );
+            ear.loudness(40); // the 80 ms attack, mixed
+            std::thread::sleep(Duration::from_millis(100)); // and on the clock
+            assert!((e.bus_duck_db(Bus::MUSIC) + 12.0).abs() < 1e-9, "{mixer}");
+            assert_eq!(e.bus_duck_db(voice), 0.0);
+            ear.levels(&mut e, 40);
+            let ducked = rms(&e, Bus::MUSIC);
+            assert!(
+                (ducked / down - 0.2512).abs() < 0.02,
+                "{mixer}: twelve decibels down: {ducked} vs {down}"
+            );
+            let (all, on) = e.sounds_playing([]);
+            assert_eq!((all, on[Bus::MUSIC.index()], on[voice.index()]), (2, 1, 1));
+
+            e.stop_keyed(2, Duration::ZERO);
+            e.update_ducks([]);
+            std::thread::sleep(Duration::from_millis(30));
+            let releasing = e.bus_duck_db(Bus::MUSIC);
+            assert!(
+                (-12.0..-0.5).contains(&releasing),
+                "{mixer}: along the 0.6 s release: {releasing}"
+            );
+            ear.loudness(240); // the release, mixed
+            ear.levels(&mut e, 40);
+            let back = rms(&e, Bus::MUSIC);
+            assert!(
+                (back - down).abs() < 0.005,
+                "{mixer}: back: {back} vs {down}"
+            );
+
+            e.stop_keyed(1, Duration::ZERO);
+            ear.loudness(8);
+            ear.levels(&mut e, 40);
+            assert!(e.bus_level(Bus::MUSIC).is_silent(), "{mixer}: stopped");
+            assert_eq!(e.keyed_level(1), None, "no sound under that key");
+        }
+    }
+
+    /// #2068: a keyed sound's volume and pitch along their fades, and its
+    /// place in its file, on both mixers.
+    #[test]
+    fn a_keyed_sounds_volume_pitch_and_place_read_back_on_both_mixers() {
+        for (mut e, mut ear, mixer) in both_mixers("") {
+            let play = KeyedPlay {
+                volume: 0.5,
+                pitch: 1.0,
+                looping: true,
+                bus: Bus::SFX,
+                ..Default::default()
+            };
+            e.play_keyed(7, "line", play).unwrap();
+            assert!((e.keyed_volume(7).unwrap() - 0.5).abs() < 1e-6);
+            assert_eq!(e.keyed_pitch(7), Some(1.0));
+            assert_eq!(e.keyed_volume(8), None, "{mixer}: no such key");
+
+            // 40 renders of 128 frames at 48 kHz: 0.107 s into the file.
+            ear.loudness(40);
+            ear.report();
+            let at = e.keyed_playhead(7).expect("reported");
+            assert!(
+                (at - 40.0 * 128.0 / 48_000.0).abs() < 0.003,
+                "{mixer}: {at}"
+            );
+
+            // Long fades: read where they are, not where they go.
+            e.set_keyed_volume(7, 0.25, Duration::from_secs(10));
+            e.set_keyed_pitch(7, 2.0, Duration::from_secs(10));
+            let v = e.keyed_volume(7).unwrap();
+            assert!((v - 0.5).abs() < 0.01, "{mixer}: {v}");
+            let p = e.keyed_pitch(7).unwrap();
+            assert!((p - 1.0).abs() < 0.01, "{mixer}: {p}");
+
+            // Short ones arrive.
+            e.set_keyed_volume(7, 0.25, Duration::ZERO);
+            e.set_keyed_pitch(7, 2.0, Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(20));
+            assert!((e.keyed_volume(7).unwrap() - 0.25).abs() < 1e-6, "{mixer}");
+            assert_eq!(e.keyed_pitch(7), Some(2.0));
+
+            // The loop is a second long; at double speed it wraps.
+            ear.loudness(200);
+            ear.report();
+            let at = e.keyed_playhead(7).unwrap();
+            assert!((0.0..1.0).contains(&at), "{mixer}: wrapped: {at}");
+        }
+    }
+
+    #[test]
+    fn a_silent_engine_measures_silence_and_still_counts_what_it_was_asked() {
+        let (mut e, link) = engine(DUCKING);
+        drop(link);
+        e.update_levels();
+        assert!(e.main_level().is_silent());
+        assert!(e.bus_level(Bus::MUSIC).is_silent());
+        assert_eq!(e.sounds_playing([Bus::SFX]), (1, vec![1, 0, 0, 0]));
     }
 
     #[test]

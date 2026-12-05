@@ -52,6 +52,7 @@ mod motion;
 mod motion_tests;
 #[cfg(test)]
 mod oneshot_cap_tests;
+mod readout;
 mod remote_mix;
 mod send;
 mod space;
@@ -62,6 +63,7 @@ pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb};
 pub use backend::Unhosted;
 pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
+pub use readout::MixLevels;
 pub use send::SendTo;
 pub use stepped::STEPPED_RATE;
 
@@ -165,6 +167,9 @@ struct OneShot {
     /// A fade to a new volume its owner asked for, which
     /// [`pan_oneshots`](AudioEngine::pan_oneshots) follows.
     ramp: Option<keyed::Ramp>,
+    /// How loud it was at the last `update_levels`, for a keyed one
+    /// (#2068).
+    level: crate::level::Level,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pace: keyed::Pace,
     /// Its Doppler factor (#2075): 0 is none, 1 physical.
@@ -271,6 +276,8 @@ pub struct AudioEngine {
     /// Which buses are ducked now, by number (#1218): their volume goes to
     /// the mixer times their duck's gain.
     ducked: Vec<bool>,
+    /// The levels the mixer measured last (#2068), taken once a frame.
+    levels: MixLevels,
     /// Each bus's level as it moves, by number (#2074): the game's fade
     /// and the rest (the player's volume, a duck, a hold), multiplied.
     bus_levels: Vec<bus_level::BusLevel>,
@@ -384,6 +391,7 @@ impl AudioEngine {
             bus_reverb: buses.iter().map(|(_, d)| d.reverb).collect(),
             bus_echo: buses.iter().map(|(_, d)| d.echo).collect(),
             ducked: vec![false; buses.len()],
+            levels: MixLevels::default(),
             bus_levels: buses
                 .iter()
                 .map(|(_, d)| {
@@ -1529,8 +1537,13 @@ impl AudioEngine {
             return Ok(());
         }
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
-        let handle =
+        let mut handle =
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
+        // A caller's sound can be read back (#2068): how loud, and where.
+        if key.is_some() {
+            handle.meter();
+            handle.watch();
+        }
         let send = send.and_then(|to| {
             let there = volume * self.send_falloff(position, &falloff);
             self.start_send(sound_name, there, pitch, looping, bus, to)
@@ -1556,6 +1569,7 @@ impl AudioEngine {
             key,
             looping,
             ramp: None,
+            level: Default::default(),
             pace: keyed::Pace::steady(pitch, now),
             doppler: self.default_doppler,
             motion: crate::doppler::Motion::default(),
@@ -1628,6 +1642,7 @@ impl AudioEngine {
             key: None,
             looping: false,
             ramp: None,
+            level: Default::default(),
             pace: keyed::Pace::steady(pitch, now),
             doppler: 0.0,
             motion: crate::doppler::Motion::default(),

@@ -266,7 +266,7 @@ impl Account {
         self.marks.clear();
     }
 
-    fn duck_db(&self, bus: Bus, now: Instant) -> f64 {
+    pub(super) fn duck_db(&self, bus: Bus, now: Instant) -> f64 {
         self.glides.get(&bus.index()).map_or(0.0, |g| g.at(now))
     }
 

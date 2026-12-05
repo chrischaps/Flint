@@ -25,6 +25,10 @@ pub mod decode;
 pub mod doppler;
 pub mod engine;
 pub mod handle;
+/// How loud a bus, a voice or the mix is (#2068), measured in the mixer:
+/// the worklet's file, so both mixers measure alike.
+#[path = "../../flint-audio-worklet/src/level.rs"]
+pub mod level;
 pub mod meter;
 pub mod page;
 pub mod pan;

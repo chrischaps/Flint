@@ -18,7 +18,45 @@ pub mod protocol;
 
 pub use protocol::{Command, Target, VoiceReport};
 
+use crate::level::Level;
 use std::collections::HashMap;
+
+/// The levels the mixer's last report gave (#2068): the main track's, each
+/// bus's by number, and each metered voice's. What a report leaves out is
+/// silent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReportedLevels {
+    pub main: Level,
+    pub buses: Vec<Level>,
+    pub voices: HashMap<u32, Level>,
+}
+
+impl ReportedLevels {
+    fn read(values: &[f64]) -> Self {
+        use protocol::level::{BUS, MAIN, PEAK_LEFT, PEAK_RIGHT, RMS_LEFT};
+        let mut out = Self::default();
+        for r in protocol::read_levels(values) {
+            let level = match r.whose {
+                MAIN => &mut out.main,
+                BUS => {
+                    let i = r.id as usize;
+                    if out.buses.len() <= i {
+                        out.buses.resize(i + 1, Level::SILENCE);
+                    }
+                    &mut out.buses[i]
+                }
+                _ => out.voices.entry(r.id).or_default(),
+            };
+            match r.which {
+                PEAK_LEFT => level.peak[0] = r.value,
+                PEAK_RIGHT => level.peak[1] = r.value,
+                RMS_LEFT => level.rms[0] = r.value,
+                _ => level.rms[1] = r.value,
+            }
+        }
+        out
+    }
+}
 
 /// A sound on its way to the mixer: one channel when both sides are equal
 /// (every Float sound is mono), else two interleaved.
@@ -78,6 +116,8 @@ struct Shared {
     /// What the mixer last said about each watched voice, and the audio
     /// time it said it for (#658).
     reports: HashMap<u32, (VoiceReport, f64)>,
+    /// The levels the last report gave (#2068).
+    levels: ReportedLevels,
     clock: Option<AudioClock>,
 }
 
@@ -100,6 +140,7 @@ impl Link {
             kick,
             next_id: 1,
             reports: HashMap::new(),
+            levels: ReportedLevels::default(),
             clock: None,
         })))
     }
@@ -119,12 +160,29 @@ impl Link {
 
     /// Take a report from the mixer: `values` as
     /// [`protocol::read_report`] reads them, describing the mixer at audio
-    /// time `at`. A later report replaces an earlier one per voice.
+    /// time `at`. A later report replaces an earlier one per voice, and
+    /// every level (#2068): a report gives all that aren't silent.
     pub fn receive_report(&self, at: f64, values: &[f64]) {
         let Ok(mut s) = self.0.lock() else { return };
         for r in protocol::read_report(values) {
             s.reports.insert(r.voice, (r, at));
         }
+        s.levels = ReportedLevels::read(values);
+    }
+
+    /// The levels the mixer's last report gave (#2068); silence before one.
+    pub fn levels(&self) -> ReportedLevels {
+        self.0.lock().map(|s| s.levels.clone()).unwrap_or_default()
+    }
+
+    /// A metered voice's level in the last report: silence when it left it
+    /// out, or before any.
+    pub fn voice_level(&self, voice: u32) -> Level {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|s| s.levels.voices.get(&voice).copied())
+            .unwrap_or_default()
     }
 
     /// What the mixer last said about `voice`, and when; `None` before it
@@ -136,6 +194,7 @@ impl Link {
     pub(crate) fn forget_voice(&self, voice: u32) {
         if let Ok(mut s) = self.0.lock() {
             s.reports.remove(&voice);
+            s.levels.voices.remove(&voice);
         }
     }
 

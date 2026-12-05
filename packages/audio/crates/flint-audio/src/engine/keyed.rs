@@ -7,9 +7,11 @@
 //! same calls reach kira here and the worklet's mixer (`VoiceStop`,
 //! `VoiceVolume`, `VoiceRate`) through [`SoundHandle`].
 
+use super::readout::{volume_db, Glide};
 use super::send::{SendTo, Sent};
 use super::{amplitude_to_db, AudioEngine, Bus};
 use crate::handle::SoundHandle;
+use crate::level::Level;
 use crate::pan::Falloff;
 use flint_core::{Result, Vec3};
 use kira::{Easing, PlaybackRate, Tween};
@@ -57,21 +59,27 @@ impl Default for KeyedPlay {
 
 /// A sound on a bus, kept by its key until it ends.
 pub(crate) struct Keyed {
-    key: u64,
+    pub(super) key: u64,
     pub(super) sound: String,
     /// Its volume over time, for who looks (#2076): the handle's own tween
     /// is what plays it.
     pub(super) volume: Ramp,
     /// Its bus, which it counts as sounding on (#1218).
     pub(crate) bus: Bus,
-    handle: SoundHandle,
+    pub(super) handle: SoundHandle,
     /// When a remote one has played out, or will have faded once stopped:
     /// the worklet reports no voice it isn't asked to watch.
     ends_at: Option<Instant>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
     pub(super) pace: Pace,
+    /// Its volume over time, dB, as kira's tween moves it (#2068): what a
+    /// script reads back, linear in dB where `volume` is linear in
+    /// amplitude.
+    pub(super) volume_db: Glide,
+    /// How loud it was at the last `update_levels` (#2068).
+    pub(super) level: Level,
     pub(super) looping: bool,
-    stopped: bool,
+    pub(super) stopped: bool,
     /// What it sends to another bus (#2077).
     pub(crate) send: Option<Sent>,
 }
@@ -252,7 +260,7 @@ impl AudioEngine {
     /// key is one sound.
     pub fn play_keyed(&mut self, key: u64, sound_name: &str, play: KeyedPlay) -> Result<()> {
         self.stop_keyed(key, Duration::ZERO);
-        let handle = self.start_panned(
+        let mut handle = self.start_panned(
             sound_name,
             play.volume,
             0.0,
@@ -260,6 +268,9 @@ impl AudioEngine {
             play.looping,
             play.bus,
         )?;
+        // A caller's sound can be read back (#2068): how loud, and where.
+        handle.meter();
+        handle.watch();
         let send = play.send.and_then(|to| {
             self.start_send(
                 sound_name,
@@ -281,6 +292,8 @@ impl AudioEngine {
             handle,
             ends_at,
             pace: Pace::steady(play.pitch, now),
+            volume_db: Glide::still(volume_db(play.volume), now),
+            level: Level::SILENCE,
             looping: play.looping,
             stopped: false,
             send,
@@ -368,6 +381,7 @@ impl AudioEngine {
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.handle
                 .set_volume(amplitude_to_db(volume * master), tween(fade));
+            k.volume_db.retarget(volume_db(volume), now, fade);
             k.volume = Ramp {
                 from: k.volume.at(now).0,
                 to: volume,
