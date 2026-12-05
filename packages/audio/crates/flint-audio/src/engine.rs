@@ -59,8 +59,8 @@ mod space;
 mod test_mixers;
 pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb};
 pub use backend::Unhosted;
-pub use keyed::KeyedPlay;
 pub(crate) use keyed::PITCH_RANGE;
+pub use keyed::{KeyedPlay, MIN_FADE};
 pub use send::SendTo;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from

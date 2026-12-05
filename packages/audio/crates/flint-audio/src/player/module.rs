@@ -340,6 +340,12 @@ pub enum SoundCommand {
     /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
     /// where the last of a frame's is set.
     SetAudioLowpass { cutoff_hz: f32, fade: f64 },
+    /// `play_audio`: start an entity's `audio_source` from its beginning,
+    /// `autoplay` or not (#2069).
+    PlayAudio { entity: EntityId },
+    /// `stop_audio`: stop an entity's `audio_source`, fading over `fade`
+    /// seconds, until `play_audio` starts it again (#2069).
+    StopAudio { entity: EntityId, fade: f64 },
 }
 
 /// The sound as it was when the frame began, for the module's reads: the
@@ -637,6 +643,28 @@ impl ScriptModule for AudioModule {
         .run(|call, (id,)| clock(call).positions.get(&id).copied().unwrap_or(-1.0));
 
         m.func(
+            "play_audio",
+            "Start the entity's audio_source from its beginning, a loop or a one-shot: one with autoplay = false, or one playing, which starts over. audio_position reads from 0 once it is mixed.",
+        )
+        .arg("id", Entity)
+        .run(|call, (id,)| play_source(call, id));
+
+        m.func(
+            "stop_audio",
+            "Stop the entity's audio_source until play_audio starts it again.",
+        )
+        .arg("id", Entity)
+        .run(|call, (id,)| stop_source(call, id, 0.0));
+
+        m.func(
+            "stop_audio",
+            "Stop the entity's audio_source, fading out over seconds, until play_audio starts it again.",
+        )
+        .arg("id", Entity)
+        .arg("fade", Num)
+        .run(|call, (id, fade)| stop_source(call, id, fade));
+
+        m.func(
             "audio_output_latency",
             "How long after it is mixed a sound is heard, where the platform says (the browser).",
         )
@@ -900,6 +928,17 @@ fn set_volume(call: &mut Call<'_>, handle: i64, volume: f64, fade: f64) {
     queue(call, "set_sound_volume", set);
 }
 
+/// `play_audio` (#2069).
+fn play_source(call: &mut Call<'_>, entity: EntityId) {
+    queue(call, "play_audio", SoundCommand::PlayAudio { entity });
+}
+
+/// `stop_audio` (#2069).
+fn stop_source(call: &mut Call<'_>, entity: EntityId, fade: f64) {
+    let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
+    queue(call, "stop_audio", SoundCommand::StopAudio { entity, fade });
+}
+
 /// `set_sound_pitch` (#1899): the engine holds the rate to its range.
 fn set_pitch(call: &mut Call<'_>, handle: i64, pitch: f64, fade: f64) {
     let set = SoundCommand::SetSoundPitch {
@@ -1126,6 +1165,8 @@ mod tests {
             S::SetBusReverb { .. } => "set_bus_reverb",
             S::SetBusEcho { .. } => "set_bus_echo",
             S::SetAudioLowpass { .. } => "set_audio_lowpass",
+            S::PlayAudio { .. } => "play_audio",
+            S::StopAudio { .. } => "stop_audio",
         }
     }
 
@@ -1595,6 +1636,42 @@ mod tests {
             }
             other => panic!("Expected PlaySoundAt, got {other:?}"),
         }
+    }
+
+    /// #2069: `play_audio` and `stop_audio` name an entity's source; a
+    /// fade is never negative, and an id that names no entity queues
+    /// nothing.
+    #[test]
+    fn play_audio_and_stop_audio_name_a_source() {
+        let mut s = system();
+        let mut world = flint_ecs::FlintWorld::new();
+        let horn = world.spawn("horn").unwrap();
+        let id = horn.raw() as i64;
+        let line = format!(
+            "play_audio({id}); stop_audio({id}); stop_audio({id}, 1.5); stop_audio({id}, -2); \
+             play_audio({});",
+            id + 99
+        );
+        s.with_world(&mut world, |engine| engine.run(&line))
+            .unwrap();
+        assert_eq!(
+            sounds(&mut s),
+            [
+                SoundCommand::PlayAudio { entity: horn },
+                SoundCommand::StopAudio {
+                    entity: horn,
+                    fade: 0.0
+                },
+                SoundCommand::StopAudio {
+                    entity: horn,
+                    fade: 1.5
+                },
+                SoundCommand::StopAudio {
+                    entity: horn,
+                    fade: 0.0
+                },
+            ]
+        );
     }
 
     /// #2075: `play_sound_on` names its entity and takes `play_sound_at`'s

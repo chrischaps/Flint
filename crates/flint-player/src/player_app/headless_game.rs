@@ -86,6 +86,8 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     quiet("set_bus_reverb"),
     quiet("set_bus_echo"),
     quiet("set_audio_lowpass"),
+    quiet("play_audio"),
+    quiet("stop_audio"),
     quiet("set_touch_controls"),
     quiet("set_cursor_captured"),
     quiet("rumble"),

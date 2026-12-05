@@ -50,7 +50,7 @@ Spatial sounds are attached to entities via the `audio_source` component. The so
 
 - **min_distance** --- full volume within this radius
 - **max_distance** --- silence beyond this radius
-- Volume falls off smoothly between the two
+- **rolloff** --- the curve between them, `-60·r^rolloff` dB at `r` of the way: the default 2 holds a sound up and drops it near `max_distance`, as in a room; below 1 it falls away soon and carries far, as across open ground or water (a foghorn at 0.6). The same curve as `play_sound_at`'s `rolloff`
 
 The listener position and orientation are updated each frame to match the first-person camera, so sounds pan and attenuate as you move through the scene.
 
@@ -307,13 +307,22 @@ Two component schemas define audio behavior:
 | `spatial` | bool | true | 3D positioned (uses entity transform) |
 | `min_distance` | f32 | 1.0 | Distance at full volume |
 | `max_distance` | f32 | 25.0 | Distance at silence |
-| `autoplay` | bool | true | Start playing on scene load |
+| `rolloff` | f32 | 2.0 | The curve between `min_distance` and `max_distance`, as `play_sound_at`'s ([Spatial Audio](#spatial-audio)): 2 holds up and drops near the end, below 1 falls away soon and carries far. Read every frame, as `volume` is |
+| `autoplay` | bool | true | Start playing on scene load; `false` waits for a script's `play_audio` |
 | `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one the game declares in `flint.toml` ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
 | `doppler` | f32 | | Doppler factor, 0 to 10: 0 none, 1 physical. Unset, the project's `[audio] doppler`, 0 unless `flint.toml` says. See [Sounds that move](#sounds-that-move-and-doppler) |
 
-> **Looping component sources must keep `autoplay = true`.** Components have no
-> play/stop API — scripts can only fade their volume. If you need a sound that
-> starts on cue, use a one-shot instead.
+**A script starts and stops a source.** `play_audio(entity)` starts its `audio_source` from the beginning, loop or one-shot, `autoplay` or not; one already playing starts over. `stop_audio(entity, fade)` stops it until the next `play_audio`. A click track or a line that should begin on cue is a source with `autoplay = false`, and `audio_position` reads from 0 from the first frame it is mixed:
+
+```rhai
+// [entities.click] audio_source = { file = "audio/click.ogg", loop = true, autoplay = false, spatial = false }
+fn on_update() {
+    if is_action_just_pressed("start") { play_audio(get_entity("click")); }
+    if is_action_just_pressed("stop")  { stop_audio(get_entity("click"), 0.5); }
+}
+```
+
+A source asked to play before it can (in the browser before Begin, while its sound is still loading, or spawned the same frame) starts as soon as it can.
 
 **The listener is the camera.** The player moves it to the camera's position and facing every frame, so there is no listener component. (An `audio_listener` component used to be declared and nothing read it; #792 removed it, and a scene that still writes one gets an `unknown-component` warning. Delete the table.)
 
@@ -348,7 +357,7 @@ max_distance = 12.0
 
 ## Dynamic Parameter Sync
 
-Audio source parameters (`volume` and `pitch`) can be changed at runtime via `set_field()` and the engine automatically syncs changes to the playing audio each frame. This enables dynamic audio effects like engine RPM simulation or distance-based volume curves:
+Audio source parameters (`volume`, `pitch` and `rolloff`) can be changed at runtime via `set_field()` and the engine automatically syncs changes to the playing audio each frame. This enables dynamic audio effects like engine RPM simulation or distance-based volume curves:
 
 ```rust
 // Adjust engine sound pitch based on speed
@@ -456,6 +465,9 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `set_bus_echo(bus, mix, fade)` | Fade it there over `fade` seconds |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
+| `play_audio(entity)` | Start the entity's `audio_source` from its beginning, a loop or a one-shot, `autoplay` or not; a playing one starts over. See [Audio Schemas](#audio-schemas) |
+| `stop_audio(entity)` | Stop it, until the next `play_audio` |
+| `stop_audio(entity, fade)` | As above, fading out over `fade` seconds |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |
 | `audio_output_latency()` | How long after it is mixed a sound is heard, seconds, where the platform says (the browser); `-1.0` where it doesn't (the desktop) |
 

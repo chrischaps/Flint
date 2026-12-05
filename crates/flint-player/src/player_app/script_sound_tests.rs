@@ -248,6 +248,82 @@ fn a_script_hears_its_sound_play_until_it_ends_or_is_stopped() {
     });
 }
 
+/// #2069: a scene's loop with `autoplay = false` waits for its script, which
+/// starts it on frame 3, starts it over on frame 5 and stops it with a
+/// fade on frame 8.
+const CUED: &str = r#"
+let frame = 0;
+fn on_update() {
+    let click = get_entity("click");
+    if frame == 3 || frame == 5 { play_audio(click); }
+    if frame == 8 { stop_audio(click, 0.25); }
+    frame += 1;
+}
+"#;
+
+const CUED_SCENE: &str = r#"[scene]
+name = "Cued"
+
+[entities.speaker.script]
+source = "speaker.rhai"
+
+[entities.click.audio_source]
+file = "click"
+loop = true
+spatial = false
+autoplay = false
+"#;
+
+#[test]
+fn a_script_starts_a_source_that_waits_for_it_and_stops_it() {
+    in_scene(CUED_SCENE, CUED, &[("click", 0.5)], |app, link| {
+        let frames: Vec<Vec<Command>> = (0..10)
+            .map(|_| {
+                app.tick();
+                sent(link)
+            })
+            .collect();
+        let plays: Vec<(usize, u32)> = frames
+            .iter()
+            .enumerate()
+            .flat_map(|(n, f)| {
+                f.iter().filter_map(move |c| match c {
+                    Command::Play {
+                        voice,
+                        looping: true,
+                        ..
+                    } => Some((n, *voice)),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            plays.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [3, 5],
+            "nothing until the script asks, then the frame it asks: {plays:?}"
+        );
+        let (first, second) = (plays[0].1, plays[1].1);
+        let stops = |voice: u32| -> Vec<(usize, f32)> {
+            frames
+                .iter()
+                .enumerate()
+                .flat_map(|(n, f)| {
+                    f.iter().filter_map(move |c| match c {
+                        Command::VoiceStop { voice: v, tween } if *v == voice => Some((n, *tween)),
+                        _ => None,
+                    })
+                })
+                .collect()
+        };
+        assert_eq!(
+            stops(first),
+            [(5, 0.01)],
+            "starting over fades the first out, briefly"
+        );
+        assert_eq!(stops(second), [(8, 0.25)], "stop_audio, with its fade");
+    });
+}
+
 /// #2075: a car crosses in front of the listener (at the origin, facing
 /// -Z) from left to right at 15 m/s, 5 m out; the speaker's script starts a
 /// one-shot on it with `play_sound_on`, Doppler on, and moves the car each
