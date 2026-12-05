@@ -43,6 +43,13 @@ struct SpatialEntry {
     clock: PlayClock,
     /// Its bus, and when a one-shot will have played out (#1218)
     sounding: Sounding,
+    /// Its Doppler factor (#2075): `audio_source.doppler`, else the
+    /// project's default
+    doppler: f64,
+    /// How it moves, for its Doppler shift
+    motion: crate::doppler::Motion,
+    /// The Doppler shift its rate was last sent with: 1 is none
+    shift: f64,
 }
 
 /// Non-spatial entry: sound handles + cached parameters
@@ -111,6 +118,10 @@ const CULL_TWEEN: Tween = Tween {
 
 /// A panned voice's amplitude or pan has to move this much to be sent again.
 const PAN_EPSILON: f32 = 1e-3;
+
+/// A Doppler shift has to move this much to be sent again: about a sixth
+/// of a cent (#2075).
+const SHIFT_STEP: f64 = 1e-4;
 
 /// Tracks which entities have been synced to Kira and holds their sound handles
 #[derive(Default)]
@@ -278,6 +289,10 @@ impl AudioSync {
         );
 
         if spatial {
+            let doppler = source
+                .opt_f64("doppler")
+                .map(crate::doppler::factor)
+                .unwrap_or(engine.default_doppler());
             let position = world
                 .get_world_position(entity_id)
                 .unwrap_or_else(|| world.get_transform(entity_id).unwrap_or_default().position);
@@ -304,6 +319,9 @@ impl AudioSync {
                 culled: false,
                 clock,
                 sounding,
+                doppler,
+                motion: Default::default(),
+                shift: 1.0,
             };
             if self.old_mix {
                 match engine.create_spatial_track_with(
@@ -450,6 +468,37 @@ impl AudioSync {
         }
     }
 
+    /// Step each placed source's motion by `dt` seconds of game time, from
+    /// where [`update_positions`](Self::update_positions) last put it, and
+    /// send each with a Doppler factor the pitch its motion and the
+    /// listener's (`ear`, moving at `ear_v`) make (#2075): `audio_source.pitch`
+    /// times the shift. A culled loop's shift waits until it is heard again.
+    pub fn move_sources(&mut self, dt: f64, ear: glam::Vec3, ear_v: glam::Vec3) {
+        for entry in self.spatial_map.values_mut() {
+            let at = to_glam_vec3(entry.position);
+            entry.motion.step(at, dt as f32);
+            if entry.handles.is_empty() || entry.culled {
+                continue;
+            }
+            let shift =
+                crate::doppler::ratio(entry.doppler, at, entry.motion.velocity(), ear, ear_v);
+            if (shift - entry.shift).abs() < SHIFT_STEP {
+                continue;
+            }
+            for handle in &mut entry.handles {
+                handle.set_playback_rate(kira::PlaybackRate(entry.last_pitch * shift), FRAME_TWEEN);
+            }
+            entry.shift = shift;
+        }
+    }
+
+    /// Forget how every source moved: across a camera cut (#2075).
+    pub fn reset_motion(&mut self) {
+        for entry in self.spatial_map.values_mut() {
+            entry.motion.reset();
+        }
+    }
+
     /// Steer placed sources' panned voices to the listener: each one's
     /// volume and pan from its distance and side, as kira's spatial track
     /// would work them out per sample (#138, [`crate::pan`]). Call after
@@ -568,6 +617,13 @@ impl AudioSync {
             // Read live as volume is (#2069); `pan_sources` sends it. A
             // kira spatial track (`?mix=old`) keeps the curve it was made with.
             entry.falloff.rolloff = rolloff;
+            // A Doppler factor a script sets takes from the next frame (#2075)
+            if let Some(d) = world
+                .view(*entity_id, comp::AUDIO_SOURCE)
+                .opt_f64("doppler")
+            {
+                entry.doppler = crate::doppler::factor(d);
+            }
 
             let vol_changed = entry.track.is_some() && (volume - entry.last_volume).abs() > 0.001;
             let pitch_changed = (pitch - entry.last_pitch).abs() > 0.001;
@@ -578,7 +634,9 @@ impl AudioSync {
                         handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
                     }
                     if pitch_changed {
-                        handle.set_playback_rate(kira::PlaybackRate(pitch), PARAM_TWEEN);
+                        // Heard times its Doppler shift (#2075)
+                        let rate = pitch * entry.shift;
+                        handle.set_playback_rate(kira::PlaybackRate(rate), PARAM_TWEEN);
                     }
                 }
             }
@@ -618,7 +676,8 @@ impl AudioSync {
         let entries = self
             .spatial_map
             .iter_mut()
-            .map(|(id, e)| (*id, &e.handles, &mut e.clock, e.last_pitch))
+            // Played at its pitch times its Doppler shift (#2075)
+            .map(|(id, e)| (*id, &e.handles, &mut e.clock, e.last_pitch * e.shift))
             .chain(
                 self.non_spatial_map
                     .iter_mut()

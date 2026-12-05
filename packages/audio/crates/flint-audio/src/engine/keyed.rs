@@ -169,6 +169,11 @@ impl Pace {
         t.saturating_duration_since(self.start).as_secs_f64()
     }
 
+    /// Whether it is still gliding at `t`.
+    pub(crate) fn gliding(&self, t: Instant) -> bool {
+        self.since_start(t) < self.secs
+    }
+
     /// The rate at `t`.
     pub(crate) fn at(&self, t: Instant) -> f64 {
         let x = self.since_start(t);
@@ -398,22 +403,30 @@ impl AudioEngine {
         };
         let fade = fade.max(MIN_FADE);
         let now = Instant::now();
-        let (handle, send, pace, ends_at) =
+        // A placed sound is heard at its pitch times its Doppler shift
+        // (#2075), its send too (#2077)
+        let (handle, send, pace, ends_at, shift) =
             if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
-                (&mut k.handle, &mut k.send, &mut k.pace, &mut k.ends_at)
+                (&mut k.handle, &mut k.send, &mut k.pace, &mut k.ends_at, 1.0)
             } else if let Some(o) = self
                 .oneshots
                 .iter_mut()
                 .find(|o| o.key == Some(key) && !o.stolen)
             {
-                (&mut o.handle, &mut o.send, &mut o.pace, &mut o.ends_at)
+                (
+                    &mut o.handle,
+                    &mut o.send,
+                    &mut o.pace,
+                    &mut o.ends_at,
+                    o.shift,
+                )
             } else {
                 return false;
             };
-        handle.set_playback_rate(PlaybackRate(pitch), tween(fade));
+        handle.set_playback_rate(PlaybackRate(pitch * shift), tween(fade));
         if let Some(send) = send {
             send.handle
-                .set_playback_rate(PlaybackRate(pitch), tween(fade));
+                .set_playback_rate(PlaybackRate(pitch * shift), tween(fade));
         }
         (*pace, *ends_at) = repace(*pace, *ends_at, pitch, fade, now);
         true

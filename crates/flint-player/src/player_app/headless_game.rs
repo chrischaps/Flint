@@ -73,6 +73,8 @@ const fn noted(command: &'static str, why: &'static str) -> Skipped {
 pub const PRESENTATION_ONLY: &[Skipped] = &[
     quiet("play_sound"),
     quiet("play_sound_at"),
+    quiet("play_sound_on"),
+    quiet("set_sound_position"),
     quiet("stop_sound"),
     quiet("stop_sounds"),
     quiet("stop_sound_group"),
