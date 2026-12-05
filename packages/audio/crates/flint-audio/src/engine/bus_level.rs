@@ -235,6 +235,18 @@ impl AudioEngine {
         amplitude_to_db(user * run).0 as f64 + amplitude_to_db(duck).0 as f64
     }
 
+    /// A bus's level at `now` as an amplitude, as the mixer has it: the
+    /// game's volume along its fade times the rest (the player's volume, a
+    /// duck, a hold). Silence is 0. What a send follows (#2077).
+    pub(super) fn bus_amplitude(&self, bus: Bus, now: Instant) -> f64 {
+        let db = self.bus_levels[bus.index()].level(now);
+        if db <= SILENT_DB {
+            0.0
+        } else {
+            10f64.powf(db / 20.0)
+        }
+    }
+
     /// Send the mixer the bus's next stretch.
     pub(super) fn push_bus_level(&mut self, bus: Bus, now: Instant) {
         let (db, tween) = self.bus_levels[bus.index()].stretch(now);

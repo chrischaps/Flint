@@ -3,9 +3,12 @@
 //! lends (moved from the player with the package, #1619; it was
 //! `ExtensionCtx::audio`).
 
+use crate::engine::{KeyedPlay, SendTo};
+use crate::pan::Falloff;
 use crate::{AudioSystem, Bus};
 use flint_core::Vec3;
 use flint_package::Resources;
+use std::time::Duration;
 
 /// The run's sound, as an extension plays on it: `None` in a run with no
 /// sound opened (a capture, a test core).
@@ -94,18 +97,31 @@ impl<'a> ExtensionAudio<'a> {
             return Ok(());
         }
         match options.at {
-            Some(at) => engine.play_oneshot_at(
-                name,
-                at,
-                options.volume,
-                options.pitch,
-                options.distances,
-                options.rolloff,
-                options.bus,
-            ),
-            None => engine
-                .play_non_spatial(name, options.volume, options.pitch, false, options.bus)
-                .map(drop),
+            Some(at) => {
+                let falloff = Falloff {
+                    min: options.distances.0,
+                    max: options.distances.1,
+                    rolloff: options.rolloff,
+                };
+                let play = KeyedPlay {
+                    volume: options.volume,
+                    pitch: options.pitch,
+                    looping: false,
+                    bus: options.bus,
+                    send: options.send,
+                    max_same: None,
+                };
+                engine.place(name, at, falloff, play, None)
+            }
+            None => {
+                let (volume, pitch, bus) = (options.volume, options.pitch, options.bus);
+                engine.play_non_spatial(name, volume, pitch, false, bus)?;
+                // Nobody stops or fades it: its send plays out beside it.
+                if let Some(to) = options.send {
+                    engine.start_send(name, volume, pitch, false, bus, to);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -120,6 +136,18 @@ impl<'a> ExtensionAudio<'a> {
     /// 10; #1218): it muffles the bus and the buses under it, nothing else.
     pub fn set_bus_lowpass(&mut self, bus: Bus, hz: f64) {
         self.system.set_bus_lowpass(bus, hz);
+    }
+
+    /// Turn a mixer bus's reverb to `mix` (0..1: how much of what is heard
+    /// is the room) over `fade` (#2077). The room is the bus's `reverb` in
+    /// `flint.toml`, or a hall.
+    pub fn set_bus_reverb(&mut self, bus: Bus, mix: f64, fade: Duration) {
+        self.system.set_bus_reverb(bus, mix, fade);
+    }
+
+    /// Turn a mixer bus's echo to `mix` (0..1) over `fade` (#2077).
+    pub fn set_bus_echo(&mut self, bus: Bus, mix: f64, fade: Duration) {
+        self.system.set_bus_echo(bus, mix, fade);
     }
 
     /// A bus by name: `sfx`, `music`, or one the game's `flint.toml`
@@ -145,6 +173,9 @@ pub struct SoundOptions {
     /// Playback rate: 2 is an octave up and twice as fast.
     pub pitch: f64,
     pub bus: Bus,
+    /// A second bus it is sent to, and how loud: a reverb's, for a room
+    /// several buses' sounds share (#2077).
+    pub send: Option<SendTo>,
     /// Where the sound is, world units, so it pans and fades with distance
     /// from the listener. `None` plays it flat, from nowhere.
     pub at: Option<Vec3>,
@@ -163,6 +194,7 @@ impl Default for SoundOptions {
             volume: 1.0,
             pitch: 1.0,
             bus: Bus::SFX,
+            send: None,
             at: None,
             distances: crate::engine::DEFAULT_DISTANCES,
             rolloff: crate::engine::DEFAULT_ROLLOFF,
@@ -183,6 +215,13 @@ impl SoundOptions {
     }
     pub fn bus(self, bus: Bus) -> Self {
         Self { bus, ..self }
+    }
+    /// Send the sound to `bus` as well, at `volume` of its own.
+    pub fn send(self, bus: Bus, volume: f64) -> Self {
+        Self {
+            send: Some(SendTo { bus, volume }),
+            ..self
+        }
     }
     /// Place the sound at `at`.
     pub fn at(self, at: Vec3) -> Self {
@@ -232,10 +271,20 @@ mod tests {
         assert_eq!(placed.rolloff, 0.7);
         assert_eq!(SoundOptions::new().rolloff, 2.0);
         audio.play("click", &placed).unwrap();
+        // Sent to another bus as well (#2077), flat and placed.
+        audio.set_bus_reverb(Bus::MUSIC, 0.5, Duration::ZERO);
+        audio.set_bus_echo(Bus::MUSIC, 0.2, Duration::from_secs(1));
+        let sent = SoundOptions::new().send(Bus::MUSIC, 0.4);
+        audio.play("click", &sent).unwrap();
+        audio
+            .play("click", &sent.at(Vec3::new(4.0, 0.0, 2.0)))
+            .unwrap();
         assert!(audio.play("missing", &SoundOptions::new()).is_err());
         audio.set_bus_volume(Bus::SFX, 0.25);
         audio.set_bus_lowpass(Bus::SFX, 800.0);
         assert_eq!(system.engine.bus_lowpass(Bus::SFX), Some(800.0));
+        assert_eq!(system.engine.bus_reverb(Bus::MUSIC).unwrap().mix, 0.5);
+        assert_eq!(system.engine.bus_echo(Bus::MUSIC).unwrap().mix, 0.2);
         // Scripts and audio_sources read the same cache.
         assert!(system.engine.has_sound("click"));
     }

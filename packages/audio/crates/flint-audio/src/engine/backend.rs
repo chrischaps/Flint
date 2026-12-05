@@ -14,7 +14,7 @@
 //! protocol (`Command::encode` and `Mixer::command` match every command,
 //! and `every_op_reads_back` checks the reader).
 
-use crate::bus::Bus;
+use crate::bus::{Bus, Echo, Reverb};
 use crate::clocked::ClockedMixer;
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
@@ -105,6 +105,11 @@ pub(crate) trait MixerBackend {
     fn set_main_volume(&mut self, db: Decibels, tween_secs: f64);
     /// A bus's own low-pass cutoff, Hz (#1218).
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64);
+    /// A bus's own reverb and echo (#2077): their mix moves over
+    /// `tween_secs`, the rest changes at once. Every bus has both, at a mix
+    /// of 0 until this.
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64);
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64);
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64);
 
     fn create_listener(&mut self, pos: glam::Vec3, orientation: glam::Quat) -> Result<()>;
@@ -186,6 +191,8 @@ impl MixerBackend for Silent {
     fn set_bus_volume(&mut self, _: Bus, _: Decibels, _: f64) {}
     fn set_main_volume(&mut self, _: Decibels, _: f64) {}
     fn set_bus_lowpass(&mut self, _: Bus, _: f32, _: f64) {}
+    fn set_bus_reverb(&mut self, _: Bus, _: Reverb, _: f64) {}
+    fn set_bus_echo(&mut self, _: Bus, _: Echo, _: f64) {}
     fn set_filter_cutoff(&mut self, _: f32, _: f64) {}
     fn create_listener(&mut self, _: glam::Vec3, _: glam::Quat) -> Result<()> {
         Ok(())

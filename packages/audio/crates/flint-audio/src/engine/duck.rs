@@ -130,12 +130,6 @@ pub(super) mod tests {
     use crate::remote::Link;
     use std::time::Duration;
 
-    fn tone() -> Vec<f32> {
-        (0..44_100)
-            .map(|i| (i as f32 * 0.0627).sin() * 0.5)
-            .collect()
-    }
-
     fn engine(manifest: &str) -> (AudioEngine, Link) {
         let mut engine = AudioEngine::silent();
         engine
@@ -270,120 +264,12 @@ pub(super) mod tests {
 
     // ── Both mixers, heard (#1218's "on both mixers") ──
 
-    use super::super::backend::Unhosted;
-    use super::super::local::{Hosts, Local};
-    use kira::backend::{Backend, Renderer};
-    use std::sync::{Arc, Mutex};
-
-    /// A kira backend with no device that hands the renderer back, so the
-    /// main thread's mixer ([`Local`]) can be rendered by hand.
-    struct Capture(Arc<Mutex<Option<Renderer>>>);
-
-    impl Backend for Capture {
-        type Settings = Arc<Mutex<Option<Renderer>>>;
-        type Error = &'static str;
-        fn setup(slot: Self::Settings, _: usize) -> std::result::Result<(Self, u32), Self::Error> {
-            Ok((Self(slot), 48_000))
-        }
-        fn start(&mut self, renderer: Renderer) -> std::result::Result<(), Self::Error> {
-            *self.0.lock().unwrap() = Some(renderer);
-            Ok(())
-        }
-    }
-
-    impl Hosts for Capture {
-        fn lend(
-            _: &mut kira::AudioManager<Self>,
-        ) -> std::result::Result<&mut dyn crate::clocked::ClockedMixer, Unhosted> {
-            Err(Unhosted::Silent)
-        }
-    }
-
-    /// Where an engine's mix is heard: kira here, or the browser's worklet
-    /// mixer fed what the engine wrote down its link.
-    pub(in crate::engine) enum Ear {
-        Here(Box<Renderer>),
-        Worklet(Link, Box<flint_audio_worklet::Mixer>),
-    }
-
-    impl Ear {
-        /// RMS of the left side over the last half of `quanta` 128-frame
-        /// renders, after handing the mixer what was sent.
-        pub(in crate::engine) fn loudness(&mut self, quanta: usize) -> f32 {
-            let mut buf = vec![0.0f32; 256];
-            let (mut sum, mut n) = (0.0f32, 0usize);
-            for q in 0..quanta {
-                let left: Vec<f32> = match self {
-                    Ear::Here(r) => {
-                        r.on_start_processing();
-                        r.process(&mut buf, 2);
-                        buf.chunks(2).map(|f| f[0]).collect()
-                    }
-                    Ear::Worklet(link, mixer) => {
-                        let out = link.take();
-                        for l in &out.loads {
-                            mixer.load_sound(l.id, l.sample_rate, l.channels, &l.samples);
-                        }
-                        mixer.apply(&out.batch);
-                        mixer.render(128)[..128].to_vec()
-                    }
-                };
-                if q >= quanta / 2 {
-                    sum += left.iter().map(|s| s * s).sum::<f32>();
-                    n += left.len();
-                }
-            }
-            (sum / n as f32).sqrt()
-        }
-    }
-
-    /// A 3 kHz tone: an 800 Hz low-pass takes most of it.
-    fn bright() -> Vec<f32> {
-        (0..44_100)
-            .map(|i| (i as f32 * 3000.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5)
-            .collect()
-    }
+    use super::super::test_mixers::{bright, looping, tone, Ear};
 
     /// An engine with `manifest`'s buses and the two tones, mixing on each
     /// mixer in turn.
     pub(in crate::engine) fn both_mixers(manifest: &str) -> [(AudioEngine, Ear, &'static str); 2] {
-        let make = || {
-            let mut e = AudioEngine::silent();
-            e.load_sound_from_samples("bright", 44_100, &[&bright()])
-                .unwrap();
-            e.load_sound_from_samples("line", 44_100, &[&tone()])
-                .unwrap();
-            e.set_buses(&Buses::from_manifest(&manifest.parse().unwrap(), "flint.toml").unwrap());
-            e
-        };
-        let mut here = make();
-        let slot = Arc::new(Mutex::new(None));
-        let settings = kira::AudioManagerSettings::<Capture> {
-            backend_settings: slot.clone(),
-            ..Default::default()
-        };
-        here.install(Box::new(
-            Local::<Capture>::open(settings, 20_000.0).unwrap(),
-        ));
-        let renderer = slot.lock().unwrap().take().unwrap();
-
-        let mut there = make();
-        let link = Link::default();
-        there.start_remote(link.clone());
-        let mixer = Box::new(flint_audio_worklet::Mixer::new(48_000).unwrap());
-        [
-            (here, Ear::Here(Box::new(renderer)), "main thread"),
-            (there, Ear::Worklet(link, mixer), "worklet"),
-        ]
-    }
-
-    pub(in crate::engine) fn looping(bus: Bus, volume: f64) -> KeyedPlay {
-        KeyedPlay {
-            volume,
-            looping: true,
-            bus,
-            ..Default::default()
-        }
+        super::super::test_mixers::both_mixers(manifest, &[("bright", bright()), ("line", tone())])
     }
 
     /// `bus` alone, a loop of `sound`: how loud it is.

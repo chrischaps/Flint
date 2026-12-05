@@ -5,7 +5,8 @@
 //! starts. Each is rendered: kira here by hand, and the browser's worklet
 //! mixer fed what the engine wrote down its link (the ducks' ear).
 
-use super::duck::tests::{both_mixers, looping, Ear};
+use super::duck::tests::both_mixers;
+use super::test_mixers::{looping, Ear};
 use super::AudioEngine;
 use crate::bus::Bus;
 use crate::remote::protocol::{Command, Reader, BUS_MAIN};
