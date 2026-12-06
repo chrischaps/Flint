@@ -225,3 +225,55 @@ fn a_player_capture_and_a_bare_description_open_without_broken_panels() {
         "the scene's draws are still listed"
     );
 }
+
+/// #1795: the frame tab's origin panel lists each render feature's section,
+/// a chip a feature under the capture's origin line, in `frame show`'s
+/// words. The same capture without one draws no chip there.
+#[test]
+fn the_origin_panel_lists_each_features_section() {
+    let dir = tmp("features");
+    let cap = dir.join("toy.flintframe");
+    std::fs::create_dir_all(cap.join("targets")).unwrap();
+    for f in std::fs::read_dir(two().join("targets")).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), cap.join("targets").join(f.file_name())).unwrap();
+    }
+    let mut m: Value =
+        serde_json::from_str(&std::fs::read_to_string(two().join("manifest.json")).unwrap())
+            .unwrap();
+    m["features"] = serde_json::json!({
+        "toy": {
+            "input": { "tint": [1.0, 0.2, 0.1, 1.0], "glow_from": "knob" },
+            "state": { "glow": 1.0 }
+        }
+    });
+    std::fs::write(
+        cap.join("manifest.json"),
+        serde_json::to_string(&m).unwrap(),
+    )
+    .unwrap();
+    let Some(with) = screenshot(&cap, &dir.join("with.png"), &[]) else {
+        return;
+    };
+    let without = screenshot(&two(), &dir.join("without.png"), &[]).unwrap();
+    // The chips' row, under the title, the facts and the origin line
+    let (x, y) = (0..1270, ORIGIN_CHIPS);
+    let row = |img: &image::RgbaImage| {
+        let mut px = Vec::new();
+        for yy in y.clone() {
+            for xx in x.clone() {
+                px.push(img.get_pixel(xx, yy).0);
+            }
+        }
+        px
+    };
+    assert_ne!(row(&with), row(&without), "the feature's chip is drawn");
+    assert!(
+        colours(&with, x.clone(), y.clone()) > colours(&without, x, y.clone()),
+        "with more lettering in the row than without"
+    );
+}
+
+/// Where the header's chip row (styles, quality, replay, features, notes)
+/// is drawn at 1280 x 800.
+const ORIGIN_CHIPS: std::ops::Range<u32> = 60..90;
