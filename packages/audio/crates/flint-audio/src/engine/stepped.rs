@@ -6,8 +6,9 @@
 //! sound answers as it does in play: a one-shot plays for its length over
 //! its pitch, a loop until it is stopped, a stop fades, a source's position
 //! moves with game time and a bus ducks under another. Nothing is heard: the
-//! samples are made and let go. A stepped run that wants them kept (a filmed
-//! take's sound, #2067) renders through the same [`Stepped`].
+//! samples are made and let go, unless the run asked for them kept
+//! ([`SteppedClock::keep`], a filmed take's sound, #2067): then every one is
+//! on the tape from the first, and the same every run.
 
 use super::backend::Unhosted;
 use super::local::Hosts;
@@ -15,7 +16,7 @@ use crate::clocked::ClockedMixer;
 use kira::backend::{Backend, Renderer};
 use kira::AudioManager;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The rate a stepped mix renders at: the device's, so a sound's length and
 /// a tween's land on the samples they would in play.
@@ -27,6 +28,9 @@ pub const STEPPED_RATE: u32 = 48_000;
 pub(crate) struct SteppedClock {
     frames: Arc<AtomicU64>,
     sample_rate: u32,
+    /// The samples rendered since [`keep`](Self::keep), interleaved stereo
+    /// (#2067); `None` lets them go.
+    tape: Arc<Mutex<Option<Vec<f32>>>>,
 }
 
 impl SteppedClock {
@@ -34,12 +38,31 @@ impl SteppedClock {
         Self {
             frames: Arc::default(),
             sample_rate: sample_rate.max(1),
+            tape: Arc::default(),
         }
     }
 
     /// Game seconds rendered so far.
     pub(crate) fn secs(&self) -> f64 {
         self.frames.load(Ordering::Relaxed) as f64 / self.sample_rate as f64
+    }
+
+    /// Keep every sample rendered from now on (#2067). Asked before the
+    /// first render, the tape is the whole run. Asked again, it keeps on.
+    pub(crate) fn keep(&self) {
+        let mut tape = self.tape.lock().unwrap_or_else(|e| e.into_inner());
+        tape.get_or_insert_with(Vec::new);
+    }
+
+    /// The mix kept since [`keep`](Self::keep), handed over; the tape
+    /// stops. `None` when nothing was kept.
+    pub(crate) fn take(&self) -> Option<flint_core::sound::Mix> {
+        let samples = self.tape.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        Some(flint_core::sound::Mix {
+            sample_rate: self.sample_rate,
+            channels: 2,
+            samples,
+        })
     }
 }
 
@@ -78,13 +101,20 @@ impl Stepped {
         let whole = (self.owed + 1e-6).floor();
         self.owed -= whole;
         let mut left = whole as u64;
+        // One lock a frame, held over the frame's renders: nothing else
+        // takes it while the game is stepping
+        let mut tape = self.clock.tape.lock().unwrap_or_else(|e| e.into_inner());
         renderer.on_start_processing();
         while left > 0 {
             let n = left.min((self.buf.len() / 2) as u64) as usize;
             renderer.process(&mut self.buf[..n * 2], 2);
+            if let Some(tape) = tape.as_mut() {
+                tape.extend_from_slice(&self.buf[..n * 2]);
+            }
             left -= n as u64;
             self.clock.frames.fetch_add(n as u64, Ordering::Relaxed);
         }
+        drop(tape);
         // kira stores each sound's position as a render begins, so a
         // device's reads one callback behind. Here nothing runs between
         // two advances: begin the next render now, and a handle reads
@@ -279,6 +309,62 @@ mod tests {
             assert!(off < 1e-3, "at {t:.4} s: {at:.4}, not {want:.4}");
         }
         assert_eq!(system.engine.account().playing, 1);
+    }
+
+    /// #2067: a kept mix is the run's samples, game time long, the sound
+    /// in it from the frame it started on, and the same every run.
+    #[test]
+    fn a_kept_mix_is_game_time_long_starts_on_its_frame_and_repeats() {
+        let run = || {
+            let mut e = stepped_with(&[("bell", 0.3)]);
+            assert!(e.keep_mix(), "a stepped mix keeps its samples");
+            for frame in 0..frames(1.0) {
+                // The bell is asked for on frame 30: at t = 0.5 s
+                if frame == 30 {
+                    e.play_keyed(1, "bell", KeyedPlay::default()).unwrap();
+                }
+                e.advance(STEP);
+            }
+            e.take_mix().expect("kept")
+        };
+        let mix = run();
+        assert_eq!(mix.sample_rate, super::STEPPED_RATE);
+        assert_eq!(mix.channels, 2);
+        assert_eq!(mix.samples.len(), 48_000 * 2, "one second, stereo");
+        assert!((mix.secs() - 1.0).abs() < 1e-12);
+        let frame_of = |i: usize| i / 2;
+        let first = mix
+            .samples
+            .iter()
+            .position(|s| s.abs() > 1e-6)
+            .map(frame_of)
+            .expect("the bell is heard");
+        assert!(
+            (24_000..24_000 + 128).contains(&first),
+            "the bell starts at 0.5 s, within a kira chunk: frame {first}"
+        );
+        let last = mix
+            .samples
+            .iter()
+            .rposition(|s| s.abs() > 1e-6)
+            .map(frame_of)
+            .unwrap();
+        assert!(
+            last < 24_000 + 14_400 + 256,
+            "and ends 0.3 s later: frame {last}"
+        );
+        let again = run();
+        assert!(
+            mix.samples
+                .iter()
+                .zip(&again.samples)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "two runs, the same samples"
+        );
+        let mut e = stepped_with(&[]);
+        assert!(e.take_mix().is_none(), "nothing kept, nothing handed over");
+        let mut silent = AudioEngine::silent();
+        assert!(!silent.keep_mix(), "a mix off the game clock keeps nothing");
     }
 
     /// A duck happens on the game clock, and the account counts it.
