@@ -84,7 +84,7 @@ packages-sound = []
 ai = ["procgen", "dep:flint-asset-gen", "flint-asset-gen?/cli"]
 animation = ["flint-player/animation"]
 ascii = ["flint-player/ascii"]
-audio = ["flint-player/audio"]
+audio = ["flint-player/audio", "dep:flint-audio", "flint-audio?/cli"]
 contour = ["flint-player/contour"]
 debug-hud = ["flint-player/debug-hud"]
 display-bloom = ["flint-player/display-bloom"]
@@ -170,6 +170,7 @@ tracing-subscriber = { workspace = true }
 # (#1560, #1568); `build.rs` lists each one's `cli::extensions()`
 # package-sync:dependencies
 flint-asset-gen = { workspace = true, optional = true }
+flint-audio = { workspace = true, optional = true }
 flint-living = { workspace = true, optional = true }
 flint-music = { workspace = true, optional = true }
 flint-particles = { workspace = true, optional = true }

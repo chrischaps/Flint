@@ -35,6 +35,12 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
+    /// Send to the bus `to` gives in place of the one it named, which a
+    /// scene took away (#2078).
+    pub(super) fn rebus(&mut self, to: impl Fn(Bus) -> Bus) {
+        self.to.bus = to(self.to.bus);
+    }
+
     #[cfg(test)]
     pub(crate) fn level(&self) -> f64 {
         self.level

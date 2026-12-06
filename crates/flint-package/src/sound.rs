@@ -14,7 +14,8 @@
 //! - **The page's sleep and hold** ([`SoundPoint::page`], [`Sound::hold`],
 //!   #162): a hidden page's sound sleeps, and the game holds with it.
 //! - **The game's buses** ([`Sound::declare_buses`], #730), from the
-//!   project's `flint.toml`, when the project is read.
+//!   project's `flint.toml`, when the project is read. A scene's own (#2078)
+//!   are the package's, as it builds the scene.
 //! - **The player's own volumes** ([`Sound::user_volumes`] and the rest,
 //!   #1217): the host keeps them in its settings file. A script's change
 //!   reaches the host as a [`UserVolume`], and the scripts read them as
@@ -126,10 +127,18 @@ pub struct SoundPoint {
     /// has been: a host that saw another count last frame slept in between
     /// (#162). `(false, 0)` off the web.
     pub page: fn() -> (bool, u64),
-    /// Read `project`'s `flint.toml` `[audio.buses]` (#730) as the player
-    /// would at start: `flint check`'s `bad-manifest` when it doesn't read.
-    pub check_buses: fn(&Project) -> Result<(), String>,
+    /// The name of every bus the player would mix (#730): `project`'s
+    /// `flint.toml` `[audio.buses]`, and over it the `[audio.buses]` of a
+    /// scene when one is asked of (#2078: its file and its tables). For
+    /// `flint check`: `bad-manifest` when the manifest's doesn't read, and
+    /// what a script's bus may be called.
+    pub buses: SceneBusNames,
 }
+
+/// [`SoundPoint::buses`]: a project, and a scene's file and tables if one
+/// is asked of, to the names.
+pub type SceneBusNames =
+    fn(&Project, Option<(&std::path::Path, &toml::Table)>) -> Result<Vec<String>, String>;
 
 /// A script's `set_user_bus_volume` (#1217): the player's own volume for a
 /// bus, which the host gives the sound ([`Sound::set_user_volume`]) and

@@ -22,6 +22,9 @@
 //! reverb = { mix = 1, feedback = 0.9, damping = 0.3 }
 //! ```
 //!
+//! A scene may declare its own (#2078): the same table in its file, laid
+//! over the project's while the scene is loaded ([`Buses::with_scene`]).
+//!
 //! A [`Bus`] is a bus's number in its [`Buses`] table, which is also the
 //! number the browser's worklet knows it by (`protocol::BUS_SFX`,
 //! `BUS_MUSIC`, then a `Command::BusNew` each). A bus volume multiplies its
@@ -102,6 +105,11 @@ impl Bus {
 
     /// The built-in names, which every [`Buses`] starts with.
     pub const BUILT_IN: [&'static str; 2] = ["sfx", "music"];
+
+    /// No bus: what a sound still playing is on once its bus is gone and
+    /// nothing above it is left (#2078). No table has a bus this number
+    /// ([`Buses::declare`] stops before it).
+    pub(crate) const GONE: Bus = Bus(u8::MAX);
 
     /// A built-in bus by name ("music"; anything else is sfx). A game's
     /// own buses are known only to its engine: [`Buses::get`].
@@ -225,17 +233,49 @@ pub struct BusDecl {
     pub echo: Echo,
 }
 
-/// A bus as a manifest asks for it, before the names are numbers.
+/// A bus as a manifest or a scene asks for it, before the names are
+/// numbers: only what it says.
+#[derive(Debug, Clone, PartialEq)]
 struct Wanted {
     name: String,
     parent: Option<String>,
-    volume: f64,
-    lowpass: f64,
+    volume: Option<f64>,
+    lowpass: Option<f64>,
     /// The bus it ducks under, by name, and the rest of the duck.
     duck: Option<(String, Duck)>,
-    reverb: Reverb,
-    echo: Echo,
+    reverb: Option<Reverb>,
+    echo: Option<Echo>,
 }
+
+/// What a scene's `[audio.buses.<name>]` says of one bus (#2078): for a bus
+/// of the scene's own, all of it; for one the project has, the keys it
+/// changes for as long as the scene is loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneBus {
+    pub name: String,
+    /// The bus above it, by name (`None`: the main track).
+    pub parent: Option<String>,
+    pub volume: Option<f64>,
+    pub lowpass: Option<f64>,
+    /// The bus it ducks under, by name, and the rest of the duck (whose
+    /// own `under` is not read).
+    pub duck: Option<(String, Duck)>,
+    pub reverb: Option<Reverb>,
+    pub echo: Option<Echo>,
+}
+
+/// A scene's buses over its project's (#2078): [`Buses::with_scene`]'s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneBuses {
+    /// The whole table while the scene is loaded: the project's, then the
+    /// scene's own.
+    pub all: Buses,
+    /// What the scene says, each bus after its parent.
+    pub says: Vec<SceneBus>,
+}
+
+/// An error about a key of `[audio]`, in the file that holds it.
+type Bad<'a> = &'a dyn Fn(&str, &str) -> FlintError;
 
 /// Every bus a mixer has, by number: `sfx`, `music`, then a game's. A
 /// manifest's are numbered by name (TOML keeps a table sorted), each
@@ -291,116 +331,102 @@ impl Buses {
     /// `[audio.buses]` is the built-in two.
     pub fn from_manifest(tables: &toml::Table, file: &str) -> Result<Self> {
         let mut buses = Self::new();
-        let Some(audio) = tables.get(MANIFEST_TABLE) else {
-            return Ok(buses);
-        };
-        let bad = |key: &str, what: &str| {
-            FlintError::AudioError(format!("{file}: [audio] {key}: {what}"))
-        };
-        let audio = audio
-            .as_table()
-            .ok_or_else(|| bad("", "should be a table"))?;
-        if let Some(key) = audio.keys().find(|k| !AUDIO_KEYS.contains(&k.as_str())) {
-            return Err(bad(
-                key,
-                "unknown key (the keys are `buses`, `oneshots_per_sound` and `doppler`)",
-            ));
-        }
-        if let Some(n) = audio.get(ONESHOTS_KEY) {
+        let bad = |key: &str, what: &str| bad_key(file, key, what);
+        buses.take(&read_wanted(tables, &bad, false)?, &bad)?;
+        if let Some(n) = tables
+            .get(MANIFEST_TABLE)
+            .and_then(|audio| audio.get(ONESHOTS_KEY))
+        {
             buses.oneshots_per_sound = n
                 .as_integer()
                 .filter(|&n| n >= 1)
                 .ok_or_else(|| bad(ONESHOTS_KEY, "should be a whole number, 1 or more"))?
                 as usize;
         }
-        let Some(list) = audio.get("buses") else {
-            return Ok(buses);
+        Ok(buses)
+    }
+
+    /// This project's buses with a scene's `[audio.buses]` laid over them
+    /// (#2078), from the scene file's `tables`; `None` when the scene
+    /// declares none. A bus the project hasn't is the scene's own. One it
+    /// has (the built-in two included) takes the `volume`, `lowpass`,
+    /// `duck`, `reverb` and `echo` the scene says and keeps the rest, its
+    /// parent always: a mixer's bus can't move. `file` names the scene in the errors.
+    pub fn with_scene(&self, tables: &toml::Table, file: &str) -> Result<Option<SceneBuses>> {
+        self.scene_over(tables)
+            .map_err(|(key, what)| bad_key(file, &key, &what))
+    }
+
+    /// [`with_scene`](Self::with_scene), a mistake as its key under
+    /// `[audio]` and what is wrong with it.
+    pub fn scene_over(
+        &self,
+        tables: &toml::Table,
+    ) -> std::result::Result<Option<SceneBuses>, (String, String)> {
+        // The first mistake, as it was said
+        let said = std::cell::RefCell::new(None);
+        let bad = |key: &str, what: &str| {
+            said.replace(Some((key.to_string(), what.to_string())));
+            bad_key("", key, what)
         };
-        let list = list
-            .as_table()
-            .ok_or_else(|| bad("buses", "should be a table of buses"))?;
-        // Read each, then make them parents first, so a bus may name one
-        // declared after it.
-        let mut wanted: Vec<Wanted> = Vec::new();
-        for (name, decl) in list {
-            let key = format!("buses.{name}");
-            let decl = decl
-                .as_table()
-                .ok_or_else(|| bad(&key, &format!("should be a table ({BUS_KEYS_SAID})")))?;
-            if let Some(k) = decl.keys().find(|k| !BUS_KEYS.contains(&k.as_str())) {
-                return Err(bad(
-                    &format!("{key}.{k}"),
-                    &format!("unknown key (the keys are {BUS_KEYS_SAID})"),
-                ));
-            }
-            let parent = match decl.get("parent") {
-                None => None,
-                Some(toml::Value::String(p)) => Some(p.clone()),
-                Some(_) => return Err(bad(&format!("{key}.parent"), "should be a bus name")),
-            };
-            let volume = match decl.get("volume") {
-                None => 1.0,
-                Some(v) => number(v, |v| v >= 0.0).ok_or_else(|| {
-                    bad(&format!("{key}.volume"), "should be a number, 0 or more")
-                })?,
-            };
-            let lowpass = match decl.get("lowpass") {
-                None => LOWPASS_OPEN,
-                Some(v) => number(v, |v| (LOWPASS_MIN..=LOWPASS_OPEN).contains(&v))
-                    .ok_or_else(|| {
-                        bad(
-                            &format!("{key}.lowpass"),
-                            &format!(
-                                "should be a cutoff in Hz, from {LOWPASS_MIN} to {LOWPASS_OPEN} (open)"
-                            ),
-                        )
-                    })?,
-            };
-            let duck = match decl.get("duck") {
-                None => None,
-                Some(d) => Some(read_duck(d, &format!("{key}.duck"), &bad)?),
-            };
-            let reverb = match decl.get("reverb") {
-                None => Reverb::default(),
-                Some(r) => read_reverb(r, &format!("{key}.reverb"), &bad)?,
-            };
-            let echo = match decl.get("echo") {
-                None => Echo::default(),
-                Some(e) => read_echo(e, &format!("{key}.echo"), &bad)?,
-            };
-            wanted.push(Wanted {
-                name: name.clone(),
-                parent,
-                volume,
-                lowpass,
-                duck,
-                reverb,
-                echo,
-            });
+        self.lay_over(tables, &bad).map_err(|e| {
+            said.take()
+                .unwrap_or_else(|| (String::new(), e.to_string()))
+        })
+    }
+
+    fn lay_over(&self, tables: &toml::Table, bad: Bad) -> Result<Option<SceneBuses>> {
+        let wanted = read_wanted(tables, bad, true)?;
+        if wanted.is_empty() {
+            return Ok(None);
         }
+        let mut all = self.clone();
+        all.take(&wanted, bad)?;
+        // By number, which puts each bus after its parent.
+        let says = all
+            .iter()
+            .filter_map(|(bus, decl)| {
+                let w = wanted.iter().find(|w| w.name == decl.name)?;
+                Some(SceneBus {
+                    name: decl.name.clone(),
+                    parent: all.parent_name(bus).map(str::to_string),
+                    volume: w.volume,
+                    lowpass: w.lowpass,
+                    duck: w.duck.clone(),
+                    reverb: w.reverb,
+                    echo: w.echo,
+                })
+            })
+            .collect();
+        Ok(Some(SceneBuses { all, says }))
+    }
+
+    /// Lay `wanted` over this table: new buses made, the keys it says of
+    /// one already here changed.
+    fn take(&mut self, wanted: &[Wanted], bad: Bad) -> Result<()> {
+        // Made parents first, so a bus may name one declared after it.
         let mut stack = Vec::new();
         for i in 0..wanted.len() {
-            buses.make(i, &wanted, &mut stack, &bad)?;
+            self.make(i, wanted, &mut stack, bad)?;
         }
         // Every bus is made: each duck's `under` is a number now.
-        for w in &wanted {
+        for w in wanted {
             let Some((under, duck)) = &w.duck else {
                 continue;
             };
             let key = format!("buses.{}.duck.under", w.name);
-            let bus = buses.get(&w.name).expect("made above");
-            let Some(under) = buses.get(under) else {
-                let known: Vec<&str> = buses.names().filter(|n| *n != w.name).collect();
+            let bus = self.get(&w.name).expect("made above");
+            let Some(under) = self.get(under) else {
+                let known: Vec<&str> = self.names().filter(|n| *n != w.name).collect();
                 return Err(bad(
                     &key,
                     &format!("no bus `{under}` (the buses are {})", known.join(", ")),
                 ));
             };
-            buses
-                .set_duck(bus, Some(Duck { under, ..*duck }))
+            self.set_duck(bus, Some(Duck { under, ..*duck }))
                 .map_err(|e| bad(&key, &e.to_string()))?;
         }
-        Ok(buses)
+        Ok(())
     }
 
     /// The buses a project's `flint.toml` declares (read through the vfs, so
@@ -418,27 +444,29 @@ impl Buses {
         i: usize,
         wanted: &[Wanted],
         stack: &mut Vec<usize>,
-        bad: &dyn Fn(&str, &str) -> FlintError,
+        bad: Bad,
     ) -> Result<Bus> {
         let w = &wanted[i];
         let name = &w.name;
         let key = format!("buses.{name}");
         if let Some(bus) = self.get(name) {
-            if Bus::BUILT_IN.contains(&name.as_str()) {
-                // A built-in takes a volume and its effects here, never a
-                // new parent.
-                if w.parent.as_deref().is_some_and(|p| p != MAIN) {
-                    return Err(bad(
-                        &format!("{key}.parent"),
-                        "a built-in bus hangs off the main track",
-                    ));
-                }
-                let decl = &mut self.decls[bus.index()];
-                decl.volume = w.volume;
-                decl.lowpass = w.lowpass;
-                decl.reverb = w.reverb;
-                decl.echo = w.echo;
+            // Already here: a built-in, or the project's under a scene's
+            // table (or made just now, as another's parent). It takes what
+            // is said of it, never a new parent.
+            let above = self.parent_name(bus).unwrap_or(MAIN);
+            if w.parent.as_deref().is_some_and(|p| p != above) {
+                let what = if Bus::BUILT_IN.contains(&name.as_str()) {
+                    "a built-in bus hangs off the main track".to_string()
+                } else {
+                    format!("the project's `{name}` hangs off `{above}`, and a scene can't move it")
+                };
+                return Err(bad(&format!("{key}.parent"), &what));
             }
+            let decl = &mut self.decls[bus.index()];
+            decl.volume = w.volume.unwrap_or(decl.volume);
+            decl.lowpass = w.lowpass.unwrap_or(decl.lowpass);
+            decl.reverb = w.reverb.unwrap_or(decl.reverb);
+            decl.echo = w.echo.unwrap_or(decl.echo);
             return Ok(bus);
         }
         if stack.contains(&i) {
@@ -475,12 +503,12 @@ impl Buses {
         };
         stack.pop();
         let bus = self
-            .declare(name, parent, w.volume)
+            .declare(name, parent, w.volume.unwrap_or(1.0))
             .map_err(|e| bad(&key, &e.to_string()))?;
         let decl = &mut self.decls[bus.index()];
-        decl.lowpass = w.lowpass;
-        decl.reverb = w.reverb;
-        decl.echo = w.echo;
+        decl.lowpass = w.lowpass.unwrap_or(LOWPASS_OPEN);
+        decl.reverb = w.reverb.unwrap_or_default();
+        decl.echo = w.echo.unwrap_or_default();
         Ok(bus)
     }
 
@@ -616,6 +644,12 @@ impl Buses {
         self.decls.get(bus.index())
     }
 
+    /// The name of the bus `bus` hangs off; `None` for one under the main
+    /// track (and for no bus).
+    pub fn parent_name(&self, bus: Bus) -> Option<&str> {
+        self.decl(self.decl(bus)?.parent?).map(|p| p.name.as_str())
+    }
+
     /// Every bus, by number.
     pub fn iter(&self) -> impl Iterator<Item = (Bus, &BusDecl)> {
         self.decls
@@ -633,6 +667,15 @@ impl Buses {
         self.decls.len()
     }
 
+    /// Keep the first `len` buses and forget the rest, with every duck
+    /// under one of them (#2078).
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.decls.truncate(len);
+        for d in &mut self.decls {
+            d.duck = d.duck.filter(|duck| duck.under.index() < len);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.decls.is_empty()
     }
@@ -647,6 +690,102 @@ pub fn clamp_lowpass(hz: f64) -> f64 {
     hz.clamp(LOWPASS_MIN, LOWPASS_OPEN)
 }
 
+/// `file: [audio] key: what`.
+fn bad_key(file: &str, key: &str, what: &str) -> FlintError {
+    FlintError::AudioError(format!("{file}: [audio] {key}: {what}"))
+}
+
+/// The buses an `[audio]` table (a manifest's, or a scene's #2078) asks
+/// for, each key checked; none when there is no table. A scene's takes
+/// `buses` alone: the one-shot cap and Doppler are the project's.
+fn read_wanted(tables: &toml::Table, bad: Bad, scene: bool) -> Result<Vec<Wanted>> {
+    let Some(audio) = tables.get(MANIFEST_TABLE) else {
+        return Ok(Vec::new());
+    };
+    let audio = audio
+        .as_table()
+        .ok_or_else(|| bad("", "should be a table"))?;
+    let takes: &[&str] = if scene { &["buses"] } else { &AUDIO_KEYS };
+    if let Some(key) = audio.keys().find(|k| !takes.contains(&k.as_str())) {
+        return Err(bad(
+            key,
+            if scene && AUDIO_KEYS.contains(&key.as_str()) {
+                "the project's alone: it goes in flint.toml (a scene's [audio] takes `buses`)"
+            } else if scene {
+                "unknown key (a scene's [audio] takes `buses`)"
+            } else {
+                "unknown key (the keys are `buses`, `oneshots_per_sound` and `doppler`)"
+            },
+        ));
+    }
+    let Some(list) = audio.get("buses") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_table()
+        .ok_or_else(|| bad("buses", "should be a table of buses"))?;
+    let mut wanted = Vec::new();
+    for (name, decl) in list {
+        let key = format!("buses.{name}");
+        let decl = decl
+            .as_table()
+            .ok_or_else(|| bad(&key, &format!("should be a table ({BUS_KEYS_SAID})")))?;
+        if let Some(k) = decl.keys().find(|k| !BUS_KEYS.contains(&k.as_str())) {
+            return Err(bad(
+                &format!("{key}.{k}"),
+                &format!("unknown key (the keys are {BUS_KEYS_SAID})"),
+            ));
+        }
+        let parent = match decl.get("parent") {
+            None => None,
+            Some(toml::Value::String(p)) => Some(p.clone()),
+            Some(_) => return Err(bad(&format!("{key}.parent"), "should be a bus name")),
+        };
+        let volume = decl
+            .get("volume")
+            .map(|v| {
+                number(v, |v| v >= 0.0)
+                    .ok_or_else(|| bad(&format!("{key}.volume"), "should be a number, 0 or more"))
+            })
+            .transpose()?;
+        let lowpass = decl
+            .get("lowpass")
+            .map(|v| {
+                number(v, |v| (LOWPASS_MIN..=LOWPASS_OPEN).contains(&v)).ok_or_else(|| {
+                    bad(
+                        &format!("{key}.lowpass"),
+                        &format!(
+                            "should be a cutoff in Hz, from {LOWPASS_MIN} to {LOWPASS_OPEN} (open)"
+                        ),
+                    )
+                })
+            })
+            .transpose()?;
+        let duck = decl
+            .get("duck")
+            .map(|d| read_duck(d, &format!("{key}.duck"), bad))
+            .transpose()?;
+        let reverb = decl
+            .get("reverb")
+            .map(|r| read_reverb(r, &format!("{key}.reverb"), bad))
+            .transpose()?;
+        let echo = decl
+            .get("echo")
+            .map(|e| read_echo(e, &format!("{key}.echo"), bad))
+            .transpose()?;
+        wanted.push(Wanted {
+            name: name.clone(),
+            parent,
+            volume,
+            lowpass,
+            duck,
+            reverb,
+            echo,
+        });
+    }
+    Ok(wanted)
+}
+
 /// A value in `range`, `default` for anything not a number.
 fn held(v: f64, range: std::ops::RangeInclusive<f64>, default: f64) -> f64 {
     if v.is_nan() {
@@ -659,9 +798,6 @@ fn held(v: f64, range: std::ops::RangeInclusive<f64>, default: f64) -> f64 {
 pub fn clamp_mix(mix: f64) -> f64 {
     held(mix, 0.0..=1.0, 0.0)
 }
-
-/// What an error names a wrong value by.
-type Bad<'a> = &'a dyn Fn(&str, &str) -> FlintError;
 
 /// A `reverb` or `echo` table, its keys all ones it takes.
 fn space_table<'v>(
@@ -743,11 +879,7 @@ fn read_echo(value: &toml::Value, key: &str, bad: Bad) -> Result<Echo> {
 
 /// A `duck` table: the bus it ducks under (by name, made a number once
 /// every bus is) and the rest, each checked.
-fn read_duck(
-    value: &toml::Value,
-    key: &str,
-    bad: &dyn Fn(&str, &str) -> FlintError,
-) -> Result<(String, Duck)> {
+fn read_duck(value: &toml::Value, key: &str, bad: Bad) -> Result<(String, Duck)> {
     let table = value
         .as_table()
         .ok_or_else(|| bad(key, "should be a table (under, by_db, attack, release)"))?;

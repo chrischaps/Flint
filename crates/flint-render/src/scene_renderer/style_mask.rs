@@ -269,7 +269,12 @@ impl SceneRenderer {
         }
         let (features, lights) = (&self.features, &self.lights.bind_group);
         let draw_own = |pass: &mut wgpu::RenderPass<'_>| {
-            features.draw_runs(pass, crate::feature::PassKind::StyleVeil, &own, lights)
+            features.draw_runs(
+                pass,
+                crate::feature::PassKind::StyleVeil,
+                own.iter().copied(),
+                lights,
+            )
         };
         if !own.is_empty() {
             veil.own = Some(&draw_own);

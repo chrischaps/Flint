@@ -752,7 +752,16 @@ impl App {
             })
             .collect();
         let replay = d.replay.as_ref();
-        if !styles.is_empty() || !quality.is_empty() || replay.is_some() || !d.notes.is_empty() {
+        // Each render feature's section (#1795): the words `frame show`
+        // prints, a chip a feature
+        let features = super::super::feature_sections(d);
+        let features = features.as_array().map_or(&[][..], Vec::as_slice);
+        if !styles.is_empty()
+            || !quality.is_empty()
+            || replay.is_some()
+            || !d.notes.is_empty()
+            || !features.is_empty()
+        {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let chip = |ui: &mut egui::Ui, label: &str, body: String| {
@@ -775,6 +784,9 @@ impl App {
                         format!("draws fresh: {}", r.fresh_only.join("; "))
                     };
                     chip(ui, "replay", words);
+                }
+                for f in features {
+                    chip(ui, "feature", super::super::feature_words(f));
                 }
                 for note in &d.notes {
                     chip(ui, "note", note.clone());

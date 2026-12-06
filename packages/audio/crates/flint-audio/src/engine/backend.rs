@@ -99,6 +99,9 @@ pub(crate) trait MixerBackend {
     /// exist from the start, open; this comes for each other bus, in
     /// number order.
     fn add_bus(&mut self, bus: Bus, parent: Option<Bus>, db: Decibels, lowpass: f32) -> Result<()>;
+    /// Let go of the bus made last (#2078: a scene's, as it goes): what
+    /// still plays on it plays to its end, and its number is free.
+    fn drop_bus(&mut self, bus: Bus);
     fn set_bus_volume(&mut self, bus: Bus, db: Decibels, tween_secs: f64);
     /// The main track's volume, over every bus and stem bus (#2071: a
     /// script's `set_bus_volume("master", ..)`, and a run's mute).
@@ -199,6 +202,7 @@ impl MixerBackend for Silent {
     fn add_bus(&mut self, _: Bus, _: Option<Bus>, _: Decibels, _: f32) -> Result<()> {
         Ok(())
     }
+    fn drop_bus(&mut self, _: Bus) {}
     fn set_bus_volume(&mut self, _: Bus, _: Decibels, _: f64) {}
     fn set_main_volume(&mut self, _: Decibels, _: f64) {}
     fn set_bus_lowpass(&mut self, _: Bus, _: f32, _: f64) {}

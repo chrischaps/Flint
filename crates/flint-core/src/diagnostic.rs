@@ -244,6 +244,13 @@ pub mod codes {
     pub const UNKNOWN_CALLBACK: &str = "unknown-callback";
     /// A callback defined with a parameter count the engine does not call.
     pub const CALLBACK_ARITY: &str = "callback-arity";
+    /// A mixer bus named where the scene has none (#2078): an
+    /// `audio_source.bus`, or a script's literal, that is no bus of the
+    /// project's or the scene's `[audio.buses]`. A warning: a sound plays on
+    /// sfx, a volume changes nothing, and a game's own code may declare it.
+    pub const UNKNOWN_BUS: &str = "unknown-bus";
+    /// A scene's `[audio.buses]` the mixer can't make (#2078).
+    pub const BAD_BUSES: &str = "bad-buses";
     /// `import "name"` names no module the project's search finds.
     pub const MISSING_MODULE: &str = "missing-module";
     /// A call of a function the API marks deprecated (ADR 0116 decision 3).
@@ -514,6 +521,16 @@ pub mod codes {
             CALLBACK_ARITY,
             Severity::Error,
             "a callback with a parameter count the engine does not call it with",
+        ),
+        (
+            UNKNOWN_BUS,
+            Severity::Warning,
+            "a mixer bus named by an `audio_source` or a script that the scene has not",
+        ),
+        (
+            BAD_BUSES,
+            Severity::Error,
+            "a scene's `[audio.buses]` the mixer can't make",
         ),
         (
             MISSING_MODULE,

@@ -12,14 +12,14 @@
 //!
 //! | when | what |
 //! |---|---|
-//! | the scene's build | the scene's sounds (each `audio_source`'s, then `audio/`), the listener, the trigger rules, the sources |
+//! | the scene's build | the scene's own buses (#2078), the scene's sounds (each `audio_source`'s, then `audio/`), the listener, the trigger rules, the sources |
 //! | `Stage::PreScripts` | where each source is in its sound, the latency, the playing handles and the account of script sounds (#2080, `account`), for the scripts |
 //! | `Stage::Physics` | the listener to the eye a controller placed (`PlayerView::listener`), while the `audio` policy runs |
 //! | `Stage::PostPhysics` | the listener to the script's camera, where no controller placed an eye |
 //! | `Stage::Sound` | a late bundle's sounds, the decode queue, then (while the policy runs) the triggers from the frame's events and the sources |
 //! | `Stage::Sync` | a script's master low-pass (`set_audio_lowpass`) |
 //! | `script_command` | the sounds scripts play, stop and fade, and the buses they set |
-//! | the scene's end | one-shots and script loops stop; the sources forget it |
+//! | the scene's end | one-shots and script loops stop; the sources forget it; its own buses go |
 //!
 //! - **The `audio` script module** ([`module::AUDIO_MODULE`]) is on in
 //!   every scene of a run with the package.
@@ -77,11 +77,18 @@ impl Package for AudioPackage {
                 open: sound::open,
                 unlock: sound::unlock,
                 page: sound::page,
-                check_buses: |project| {
-                    crate::Buses::for_project(project)
-                        .and(crate::doppler::for_project(project))
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                buses: |project, scene| {
+                    let names = |b: &crate::Buses| b.names().map(str::to_string).collect();
+                    let buses = crate::Buses::for_project(project).map_err(|e| e.to_string())?;
+                    crate::doppler::for_project(project).map_err(|e| e.to_string())?;
+                    let Some((file, tables)) = scene else {
+                        return Ok(names(&buses));
+                    };
+                    let file = flint_core::project::shown(file);
+                    match buses.with_scene(tables, &file) {
+                        Ok(own) => Ok(names(own.as_ref().map_or(&buses, |own| &own.all))),
+                        Err(e) => Err(e.to_string()),
+                    }
                 },
             });
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
@@ -132,9 +139,12 @@ pub fn system_of_mut(resources: &mut Resources) -> Option<&mut AudioSystem> {
 /// `audio` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::AUDIO_SOURCE, comp::AUDIO_TRIGGER]
+    let mut uses: Vec<&str> = [comp::AUDIO_SOURCE, comp::AUDIO_TRIGGER]
         .into_iter()
         .filter(|c| !ctx.world.entities_with_component(c).is_empty())
         .collect();
+    if ctx.tables.contains_key(crate::bus::MANIFEST_TABLE) {
+        uses.push("[audio]");
+    }
     flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "stay silent")
 }

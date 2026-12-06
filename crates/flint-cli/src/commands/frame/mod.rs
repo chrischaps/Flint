@@ -292,6 +292,80 @@ pub(crate) fn commit_words(
     s
 }
 
+/// Each render feature's section of a frame (#1737), as `flint frame show`
+/// and the window list them (#1795): by the feature's name, each part
+/// (`input`, `state`) as [`section_part`] says it, `null` when the capture
+/// has none. `show --json` carries this array; its text and the window's
+/// origin panel are [`feature_words`] of each entry, so the three agree.
+pub(crate) fn feature_sections(d: &FrameDescription) -> serde_json::Value {
+    d.features
+        .iter()
+        .map(|(name, f)| {
+            serde_json::json!({
+                "name": name,
+                "input": f.input.as_ref().map(section_part),
+                "state": f.state.as_ref().map(section_part),
+            })
+        })
+        .collect()
+}
+
+/// What one part of a section holds, without its values: a table's
+/// top-level keys, sorted (`{"kind": "table", "keys": [..]}`), a list's length
+/// (`{"kind": "list", "len": n}`), or the kind of a lone value (`number`,
+/// `string`, `bool`, `null`). The values are `manifest.json`'s to show.
+pub(crate) fn section_part(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{json, Value};
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            json!({ "kind": "table", "keys": keys })
+        }
+        Value::Array(a) => json!({ "kind": "list", "len": a.len() }),
+        Value::Number(_) => json!({ "kind": "number" }),
+        Value::String(_) => json!({ "kind": "string" }),
+        Value::Bool(_) => json!({ "kind": "bool" }),
+        Value::Null => json!({ "kind": "null" }),
+    }
+}
+
+/// One entry of [`feature_sections`] in words:
+/// `toy: input glow_from, tint; state glow`, a part the capture lacks as
+/// `no state`, a table with no keys as `state empty`.
+pub(crate) fn feature_words(section: &serde_json::Value) -> String {
+    let part = |label: &str| -> String {
+        let p = &section[label];
+        match p["kind"].as_str() {
+            None => format!("no {label}"),
+            Some("table") => {
+                let keys: Vec<&str> = p["keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| k.as_str())
+                    .collect();
+                if keys.is_empty() {
+                    format!("{label} empty")
+                } else {
+                    format!("{label} {}", keys.join(", "))
+                }
+            }
+            Some("list") => format!("{label} a list of {}", p["len"]),
+            Some("number") => format!("{label} a number"),
+            Some("string") => format!("{label} a string"),
+            Some("bool") => format!("{label} a switch"),
+            Some(other) => format!("{label} {other}"),
+        }
+    };
+    format!(
+        "{}: {}; {}",
+        section["name"].as_str().unwrap_or(""),
+        part("input"),
+        part("state")
+    )
+}
+
 #[cfg(test)]
 use flint_package::cli::rfc3339;
 /// Now, UTC, as RFC 3339 to the second: the Package API's clock (#1557),
@@ -307,6 +381,43 @@ mod tests {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(rfc3339(1_794_868_200), "2026-11-16T22:30:00Z");
+    }
+
+    #[test]
+    fn a_features_sections_are_listed_by_their_keys_never_their_values() {
+        use flint_render::frame_capture::FeatureDescription;
+        use serde_json::json;
+        let mut d = FrameDescription::default();
+        assert_eq!(feature_sections(&d), json!([]));
+        d.features.insert(
+            "toy".into(),
+            FeatureDescription {
+                input: Some(json!({ "tint": [1.0, 0.2, 0.1, 1.0], "glow_from": "knob" })),
+                state: Some(json!({})),
+            },
+        );
+        d.features.insert(
+            "particles".into(),
+            FeatureDescription {
+                input: Some(json!([1, 2, 3])),
+                state: None,
+            },
+        );
+        let s = feature_sections(&d);
+        // By name, as the manifest's table orders them
+        assert_eq!(s[0]["name"], "particles");
+        assert_eq!(s[0]["input"], json!({ "kind": "list", "len": 3 }));
+        assert_eq!(s[0]["state"], json!(null));
+        assert_eq!(s[1]["input"]["keys"], json!(["glow_from", "tint"]));
+        assert_eq!(
+            feature_words(&s[0]),
+            "particles: input a list of 3; no state"
+        );
+        assert_eq!(
+            feature_words(&s[1]),
+            "toy: input glow_from, tint; state empty"
+        );
+        assert!(!s.to_string().contains("knob"), "no values: {s}");
     }
 
     #[test]

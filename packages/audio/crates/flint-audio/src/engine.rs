@@ -54,12 +54,13 @@ mod motion_tests;
 mod oneshot_cap_tests;
 mod readout;
 mod remote_mix;
+mod scene_buses;
 mod send;
 mod space;
 mod stepped;
 #[cfg(test)]
 mod test_mixers;
-pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb};
+pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb, SceneBuses};
 pub use backend::Unhosted;
 pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
@@ -292,6 +293,8 @@ pub struct AudioEngine {
     asker: Asker,
     /// The table [`set_buses`](Self::set_buses) applied last.
     applied_buses: Option<Buses>,
+    /// What the scene loaded now laid over them (#2078).
+    scene_layer: Option<scene_buses::SceneLayer>,
     /// Every top-level bus quiet while the page holds the game
     /// (FlintKart#27), whatever `bus_volumes` asks for.
     held: bool,
@@ -404,6 +407,7 @@ impl AudioEngine {
             account: Account::default(),
             asker: Asker::default(),
             applied_buses: None,
+            scene_layer: None,
             held: false,
             restarted: false,
             mixer_epoch: 0,
@@ -656,7 +660,8 @@ impl AudioEngine {
     /// each as it says: a bus already here keeps its number and what the
     /// game has given it. A new bus is made in the mixer now, or when it
     /// starts. None is removed. Applying the table applied last changes
-    /// nothing, so a host can hand it over at every scene.
+    /// nothing, so a host can hand it over at every scene. A scene's own
+    /// buses come and go over these ([`set_scene_buses`](Self::set_scene_buses)).
     pub fn set_buses(&mut self, table: &Buses) {
         // The table's one setting that is no bus: the last table's holds
         self.oneshots_per_sound = table.oneshots_per_sound();
@@ -664,6 +669,12 @@ impl AudioEngine {
             return;
         }
         let first = self.applied_buses.replace(table.clone()).is_none();
+        self.lay_buses(table, first);
+    }
+
+    /// Add `table`'s buses that aren't here, and on the `first` table take
+    /// what it says of the ones that are.
+    fn lay_buses(&mut self, table: &Buses, first: bool) {
         let before = self.buses.len();
         let mut taken = Vec::new();
         for (_, decl) in table.iter() {
@@ -672,38 +683,32 @@ impl AudioEngine {
                 .parent
                 .and_then(|p| table.decl(p))
                 .and_then(|p| self.buses.get(&p.name));
-            if !first && self.buses.get(&decl.name).is_some() {
+            let Some(bus) = self.buses.get(&decl.name) else {
+                let new = scene_buses::NewBus {
+                    volume: decl.volume,
+                    lowpass: decl.lowpass,
+                    reverb: decl.reverb,
+                    echo: decl.echo,
+                };
+                match self.declare_bus(&decl.name, parent, new) {
+                    Ok(bus) => taken.push((bus, decl)),
+                    Err(e) => tracing::warn!("[flint-audio] {e}"),
+                }
+                continue;
+            };
+            if !first {
                 continue;
             }
-            match self.buses.declare(&decl.name, parent, decl.volume) {
-                Ok(bus) if bus.index() >= self.bus_volumes.len() => {
-                    self.bus_volumes.push(decl.volume);
-                    self.bus_lowpass.push(decl.lowpass);
-                    self.bus_reverb.push(decl.reverb);
-                    self.bus_echo.push(decl.echo);
-                    self.ducked.push(false);
-                    let db = amplitude_to_db(decl.volume).0 as f64;
-                    let rest = self.rest_db(bus);
-                    self.bus_levels
-                        .push(bus_level::BusLevel::new(db, rest, self.now()));
-                    self.buses.set_lowpass(bus, decl.lowpass);
-                    self.buses.set_reverb(bus, decl.reverb);
-                    self.buses.set_echo(bus, decl.echo);
-                    taken.push((bus, decl));
-                }
-                Ok(bus) => {
-                    if self.bus_volumes[bus.index()] != decl.volume {
-                        self.set_bus_volume(bus, decl.volume);
-                    }
-                    self.buses.set_lowpass(bus, decl.lowpass);
-                    self.set_bus_lowpass(bus, decl.lowpass);
-                    self.buses.set_reverb(bus, decl.reverb);
-                    self.buses.set_echo(bus, decl.echo);
-                    self.set_space(bus, decl.reverb, decl.echo);
-                    taken.push((bus, decl));
-                }
-                Err(e) => tracing::warn!("[flint-audio] {e}"),
+            let _ = self.buses.declare(&decl.name, None, decl.volume);
+            if self.bus_volumes[bus.index()] != decl.volume {
+                self.set_bus_volume(bus, decl.volume);
             }
+            self.buses.set_lowpass(bus, decl.lowpass);
+            self.set_bus_lowpass(bus, decl.lowpass);
+            self.buses.set_reverb(bus, decl.reverb);
+            self.buses.set_echo(bus, decl.echo);
+            self.set_space(bus, decl.reverb, decl.echo);
+            taken.push((bus, decl));
         }
         // Every bus is here now: each duck's `under`, numbered as this
         // engine numbers it.

@@ -210,6 +210,53 @@ impl PlayerApp {
         }
     }
 
+    /// Hand the renderer the render features and view composer of the
+    /// packages the scene's `[packages]` lets in (#1801), when they aren't
+    /// the ones it has: a transition into a project with another list. The
+    /// first scene's were made with the renderer. A feature kept across the
+    /// swap keeps its quality keys' values. A renderer the player didn't
+    /// make (a test's) is left as it is.
+    fn fit_render_features(&mut self, renderer: &mut SceneRenderer, device: &wgpu::Device) {
+        let run = crate::packages::registry().render_features();
+        let packages = self.core.packages.as_ref();
+        let made = run.made_for(packages);
+        if self.render_features.as_ref().is_none_or(|had| *had == made) {
+            return;
+        }
+        renderer.set_features(
+            device,
+            run.make("player", packages),
+            run.composer("player", packages),
+        );
+        self.render_features = Some(made);
+        tracing::info!(
+            target: "player",
+            "render features for this scene's packages: {}{}",
+            renderer.feature_names().collect::<Vec<_>>().join(", "),
+            if renderer.has_view_composer() {
+                " and the view composer"
+            } else {
+                ""
+            }
+        );
+        // The settings keep each key the new set still has
+        let mut features = renderer.quality().features.clone();
+        for (key, value) in std::mem::take(&mut self.quality.settings.features) {
+            if let Some(slot) = features.get_mut(&key) {
+                *slot = value;
+            }
+        }
+        let asked = flint_core::quality::QualitySettings {
+            render_scale: renderer.render_scale(),
+            features,
+            ..self.quality.settings.clone()
+        };
+        self.quality.settings.features = renderer.set_quality(device, &asked).features;
+        self.core
+            .script
+            .set_quality_state(self.quality.settings.clone());
+    }
+
     /// The renderer's share of a scene: procgen and models, splines, the
     /// lighting levers, the skybox, post-processing and terrain, each set
     /// from the scene's settings.
@@ -219,6 +266,9 @@ impl PlayerApp {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) {
+        // The render features of the packages this scene's project lets in,
+        // before the bind binds them (#1801)
+        self.fit_render_features(renderer, device);
         // The scene, bound (#739): its project and folder, which the
         // renderer's styles find palettes, glyph sets and papers from (ADR
         // 0114); no style history, bones or levers of the last scene; and

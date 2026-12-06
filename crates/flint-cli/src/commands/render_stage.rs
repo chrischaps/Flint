@@ -213,15 +213,18 @@ impl Stage {
                 // The grid is an editor's. A capture of a moment is the game's view.
                 show_grid: !args.camera.no_grid && !moment,
                 sample_count: args.shading.msaa,
-                // The run's packages' render features (ADR 0141, #1736)
+                // The run's packages' render features (ADR 0141, #1736),
+                // of those the project's `[packages]` lets in (#1801)
                 features: flint_package::render::RenderFeatures::from_points(
                     crate::points(),
                     "render",
+                    packages.as_ref(),
                 ),
                 // and its view composer (ADR 0141 section 13): comic panels
                 composer: flint_package::render::RenderFeatures::composer_from_points(
                     crate::points(),
                     "render",
+                    packages.as_ref(),
                 ),
                 // The scene's binding hands it its styles (`bind_scene`),
                 // the run's style packages' among them (#1915)

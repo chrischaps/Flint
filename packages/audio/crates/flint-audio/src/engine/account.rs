@@ -266,6 +266,12 @@ impl Account {
         self.marks.clear();
     }
 
+    /// Forget the duck lines of the buses numbered `from` on: a scene's
+    /// own, gone, whose numbers the next scene's take (#2078).
+    pub(super) fn forget_buses_from(&mut self, from: usize) {
+        self.glides.retain(|&bus, _| bus < from);
+    }
+
     pub(super) fn duck_db(&self, bus: Bus, now: Instant) -> f64 {
         self.glides.get(&bus.index()).map_or(0.0, |g| g.at(now))
     }

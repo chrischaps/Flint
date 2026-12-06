@@ -151,13 +151,23 @@ impl PlayerApp {
             gpu.height,
             RendererConfig {
                 sample_count: self.launch.msaa_sample_count,
-                // The packages' render features (ADR 0141, #1736)
-                features: crate::packages::registry().render_features().make("player"),
+                // The packages' render features (ADR 0141, #1736) and view
+                // composer, of those the first scene's `[packages]` lets in
+                // (#1801; a transition into another project swaps them,
+                // `fit_render_features`)
+                features: crate::packages::registry()
+                    .render_features()
+                    .make("player", self.schema_dirs.packages.as_ref()),
                 composer: crate::packages::registry()
                     .render_features()
-                    .composer("player"),
+                    .composer("player", self.schema_dirs.packages.as_ref()),
                 ..Default::default()
             },
+        );
+        self.render_features = Some(
+            crate::packages::registry()
+                .render_features()
+                .made_for(self.schema_dirs.packages.as_ref()),
         );
         if let Some(knobs) = &self.launch.pass_knobs {
             renderer.set_pass_knobs(Some(knobs.clone()));

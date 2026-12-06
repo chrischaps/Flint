@@ -6,7 +6,8 @@
 //! Each place outside a test that builds a renderer must make the features
 //! from the package list where it builds it: `RenderFeatures::from_points`
 //! or `with_own` (the CLI's points), or the registry's `render_features()`
-//! (the player's). The editors build theirs through
+//! (the player's), each given the project's `[packages]` (#1801). The
+//! editors build theirs through
 //! `flint_viewer::host::Gpu::scene_renderer`, which adds them for every
 //! editor, so a call to it needs nothing. A new construction without them
 //! fails here, naming its file and line.

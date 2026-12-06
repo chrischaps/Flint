@@ -402,8 +402,8 @@ fn project_of(path: &Path) -> (Project, Vec<Diagnostic>) {
         Ok(project) => {
             let point =
                 flint_player::packages::registry().point::<flint_package::sound::SoundPoint>();
-            let buses = match point.map_or(Ok(()), |p| (p.check_buses)(&project)) {
-                Ok(()) => Vec::new(),
+            let buses = match point.map_or(Ok(Vec::new()), |p| (p.buses)(&project, None)) {
+                Ok(_) => Vec::new(),
                 Err(e) => vec![Diagnostic::error(codes::BAD_MANIFEST, e)
                     .file(from_here(&project.manifest_path()))
                     .hint("the game plays with the built-in buses, sfx and music")],
@@ -604,6 +604,9 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     }
     let mut scripts_read = Vec::new();
     if checks.scripts {
+        // What each may call a mixer bus (#2078)
+        let (of_scenes, buses) = scripts::in_one(script_files);
+        script_files = of_scenes;
         // A project's every script, a scene's own
         if !subject.follow {
             script_files.extend(
@@ -627,6 +630,9 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         }
         if let Some(dirs) = &dirs {
             with_packages(&mut api, dirs);
+        }
+        if let Some(buses) = buses {
+            api.with_buses(buses);
         }
         let (diagnostics, read) = scripts::check(&api, script_files);
         found.extend(diagnostics);

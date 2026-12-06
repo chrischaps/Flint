@@ -10,7 +10,7 @@ use super::{
 use crate::billboard_pipeline::BillboardUniforms;
 use crate::camera::Camera;
 use crate::debug::DebugMode;
-use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Records, Redraw};
+use crate::feature::{PassCx, PassKind, Place, Records, Redraw};
 use crate::gpu_counts::CountedQueue;
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::pipeline::TransformUniforms;
@@ -1319,20 +1319,13 @@ impl SceneRenderer {
     /// bones), drawn or not, as the core's skinned edges were, through each
     /// feature's own line pipeline.
     fn draw_feature_wires<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        let items: Vec<&DrawItem> = self
-            .draws
-            .feature_items()
-            .filter(|i| {
-                matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
-            })
-            .collect();
-        if items.is_empty() {
-            return;
-        }
+        let items = self.draws.feature_items().filter(|i| {
+            matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
+        });
         self.features.draw_runs(
             render_pass,
             crate::feature::PassKind::Wireframe { depth_first: false },
-            &items,
+            items,
             &self.lights.bind_group,
         );
     }
@@ -1453,12 +1446,11 @@ impl SceneRenderer {
         if !self.draws.drawn().any(|i| lined(&i)) {
             return;
         }
-        let items: Vec<&DrawItem> = self.draws.drawn().filter(lined).collect();
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         self.features.draw_runs(
             render_pass,
             PassKind::Wireframe { depth_first },
-            &items,
+            self.draws.drawn().filter(lined),
             &self.lights.bind_group,
         );
     }
@@ -1559,44 +1551,38 @@ impl SceneRenderer {
         kind: u16,
         twins: Option<&'a Twins>,
     ) {
-        let run: Vec<&FeatureDraw> = self
+        // One run, walked where it lies: a kind's slot holds its items alone
+        let drawn = self
             .draws
             .slot(Slot::Kind(kind))
             .iter()
-            .filter(|i| i.drawn())
-            .filter_map(|i| match &i.draw {
-                Draw::Feature(d) => Some(d),
-                _ => None,
-            })
-            .collect();
-        let Some(first) = run.first() else {
+            .filter(|i| i.drawn());
+        let Some(Draw::Feature(first)) = drawn.clone().next().map(|i| &i.draw) else {
             return;
         };
         let timed = twins.is_none() && self.draw_times.on();
         let group = PassGroup::open(render_pass, first.answers.name);
-        let mut cx = PassCx {
-            pass: &mut *render_pass,
-            lights: &self.lights.bind_group,
-            view_proj: self.features.view_proj,
-            shadow_layer: None,
-            queue: None,
-            listed_limit: usize::MAX,
-            times: None,
-            twins: twins.map(|_| TwinPick {
+        let mut runs = self
+            .features
+            .runs(PassKind::Scene, &self.lights.bind_group)
+            .lend_twins(twins.map(|_| TwinPick {
                 twins: &self.overdraw.features,
                 depth_only: false,
-            }),
-        };
-        let feature = self.feature_of(first);
+            }));
         if timed {
-            for item in &run {
-                let slot = self.draw_times.before(cx.pass);
-                feature.draw_items(PassKind::Scene, &mut cx, std::slice::from_ref(item));
-                self.draw_times.after(cx.pass, slot);
+            for item in drawn {
+                runs.push(render_pass, item);
+                let slot = self.draw_times.before(render_pass);
+                runs.flush(render_pass);
+                self.draw_times.after(render_pass, slot);
             }
         } else {
-            feature.draw_items(PassKind::Scene, &mut cx, &run);
+            for item in drawn {
+                runs.push(render_pass, item);
+            }
+            runs.flush(render_pass);
         }
+        drop(runs);
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         group.close(render_pass);
     }
