@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::Buses;
-use crate::engine::duck::tests::{both_mixers, looping};
+use crate::engine::test_mixers::{self, looping, tone};
 use crate::engine::KeyedPlay;
 use crate::remote::protocol::{Command, Reader, BUS_MAIN};
 use crate::remote::Link;
@@ -140,18 +140,23 @@ fn a_run_of_many_scenes_never_runs_out_of_buses() {
     }
 }
 
-/// What a scene says of the starting volume is under `--music-volume` too,
-/// and under the player's own.
+/// What a scene says of a built-in's volume is under `--music-volume` too
+/// (the run's scale, #2071), and a scene's own bus under the player's own.
 #[test]
-fn a_muted_run_stays_muted_whatever_the_scene_says() {
+fn a_scenes_volume_is_under_the_runs_scale_and_the_players() {
     let table = project(PROJECT);
     let mut e = AudioEngine::silent();
     e.set_buses(&table);
-    e.scale_starting_volume(Bus::MUSIC, 0.0);
-    assert_eq!(e.bus_volume(Bus::MUSIC), Some(0.0));
+    e.set_run_scale(Bus::MUSIC, 0.0);
     e.set_scene_buses(Some(&scene(&table, SCENE)));
-    assert_eq!(e.bus_volume(Bus::MUSIC), Some(0.0));
-    e.scale_starting_volume(Bus::MUSIC, 1.0);
+    assert_eq!(
+        e.bus_volume(Bus::MUSIC),
+        Some(0.4),
+        "the game's, as the scene says"
+    );
+    assert_eq!(e.mixed_volume(Bus::MUSIC), 0.0, "under the run's scale");
+    e.set_run_scale(Bus::MUSIC, 0.5);
+    assert!((e.mixed_volume(Bus::MUSIC) - 0.2).abs() < 1e-9);
 
     e.load_user_bus_volumes([("bells".to_string(), 0.5)]);
     let link = Link::default();
@@ -164,6 +169,11 @@ fn a_muted_run_stays_muted_whatever_the_scene_says() {
         )),
         "{opened:?}"
     );
+    e.set_scene_buses(None);
+    assert!(
+        (e.mixed_volume(Bus::MUSIC) - 0.4).abs() < 1e-9,
+        "the project's 0.8, halved"
+    );
 }
 
 /// Music is down under the scene's `signal` when the scene goes: it comes
@@ -171,7 +181,9 @@ fn a_muted_run_stays_muted_whatever_the_scene_says() {
 /// one-shot plays on over the change and counts for no bus.
 #[test]
 fn a_duck_that_is_down_comes_up_with_its_scene_on_both_mixers() {
-    for (mut e, mut ear, mixer) in both_mixers("[audio.buses.music]\nvolume = 0.5\n") {
+    for (mut e, mut ear, mixer) in
+        test_mixers::both_mixers("[audio.buses.music]\nvolume = 0.5\n", &[("line", tone())])
+    {
         let table = project("[audio.buses.music]\nvolume = 0.5\n");
         let says = "[audio.buses.signal]\n[audio.buses.music]\n\
                     duck = { under = \"signal\", by_db = -12, attack = 0.08, release = 0.1 }\n";
@@ -220,7 +232,7 @@ fn a_duck_that_is_down_comes_up_with_its_scene_on_both_mixers() {
 /// it is stopped, on both mixers.
 #[test]
 fn a_sound_outlives_its_scenes_bus_on_both_mixers() {
-    for (mut e, mut ear, mixer) in both_mixers("") {
+    for (mut e, mut ear, mixer) in test_mixers::both_mixers("", &[("line", tone())]) {
         let table = project("");
         let says = "[audio.buses.world]\nvolume = 0.5\n[audio.buses.bells]\nparent = \"world\"\n";
         e.set_scene_buses(Some(&scene(&table, says)));
@@ -304,4 +316,80 @@ fn a_scenes_mistake_is_named_with_its_file_and_key() {
             None
         );
     }
+}
+
+/// A scene's room (#2077's reverb and echo, #2078): on a bus of its own the
+/// mixer opens it as the bus is made; on the project's `sfx` it holds while
+/// the scene does, and the dry `sfx` comes back with the next.
+#[test]
+fn a_scenes_reverb_and_echo_come_and_go_with_it() {
+    let table = project(PROJECT);
+    let mut e = AudioEngine::silent();
+    e.set_buses(&table);
+    let link = Link::default();
+    e.start_remote(link.clone());
+    sent(&link);
+    let hall = scene(
+        &table,
+        r#"
+        [audio.buses.hall]
+        reverb = { mix = 1, feedback = 0.9 }
+        [audio.buses.sfx]
+        echo = { time = 0.25, mix = 0.4 }
+    "#,
+    );
+    e.set_scene_buses(Some(&hall));
+    let hall_bus = e.bus("hall").unwrap();
+    assert_eq!(
+        e.bus_reverb(hall_bus).map(|r| (r.mix, r.feedback)),
+        Some((1.0, 0.9))
+    );
+    let echo = e.bus_echo(Bus::SFX).unwrap();
+    assert_eq!((echo.time, echo.mix), (0.25, 0.4));
+    let laid = sent(&link);
+    assert!(
+        laid.iter().any(|c| matches!(c,
+            Command::BusReverb { bus, mix, .. } if *bus == hall_bus.code() && *mix == 1.0)),
+        "the hall's room is opened as it is made: {laid:?}"
+    );
+    assert!(
+        laid.iter().any(|c| matches!(c,
+            Command::BusEcho { bus: 0, mix, time, .. } if *mix == 0.4 && *time == 0.25)),
+        "{laid:?}"
+    );
+
+    e.set_scene_buses(None);
+    assert_eq!(e.bus("hall"), None);
+    assert_eq!(e.bus_echo(Bus::SFX), Some(crate::bus::Echo::default()));
+    let gone = sent(&link);
+    assert!(
+        gone.iter()
+            .any(|c| matches!(c, Command::BusEcho { bus: 0, mix, .. } if *mix == 0.0)),
+        "sfx is dry again: {gone:?}"
+    );
+    // The next scene's bus at the hall's number starts dry
+    let next = scene(&table, "[audio.buses.yard]\n");
+    e.set_scene_buses(Some(&next));
+    let yard = e.bus("yard").unwrap();
+    assert_eq!(yard, hall_bus);
+    assert_eq!(e.bus_reverb(yard).map(|r| r.mix), Some(0.0));
+}
+
+/// The one-shot cap and Doppler (#2073, #2075) are the project's: a scene's
+/// `[audio]` saying either is told where it goes.
+#[test]
+fn a_scenes_audio_table_takes_buses_alone() {
+    let table = project(PROJECT);
+    for key in ["oneshots_per_sound = 2", "doppler = 1.0"] {
+        let tables: toml::Table = format!("[audio]\n{key}\n").parse().unwrap();
+        let (at, what) = table.scene_over(&tables).unwrap_err();
+        assert_eq!(at, key.split(' ').next().unwrap());
+        assert!(what.contains("flint.toml"), "{what}");
+    }
+    let tables: toml::Table = "[audio]\nbusses = {}\n".parse().unwrap();
+    let (at, what) = table.scene_over(&tables).unwrap_err();
+    assert_eq!(
+        (at.as_str(), what.as_str()),
+        ("busses", "unknown key (a scene's [audio] takes `buses`)")
+    );
 }

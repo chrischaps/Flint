@@ -7,8 +7,11 @@
 //! same calls reach kira here and the worklet's mixer (`VoiceStop`,
 //! `VoiceVolume`, `VoiceRate`) through [`SoundHandle`].
 
+use super::readout::{volume_db, Glide};
+use super::send::{SendTo, Sent};
 use super::{amplitude_to_db, AudioEngine, Bus};
 use crate::handle::SoundHandle;
+use crate::level::Level;
 use crate::pan::Falloff;
 use flint_core::{Result, Vec3};
 use kira::{Easing, PlaybackRate, Tween};
@@ -24,13 +27,21 @@ pub const MIN_FADE: Duration = Duration::from_millis(10);
 pub const PITCH_RANGE: std::ops::RangeInclusive<f64> = (1.0 / 16.0)..=16.0;
 
 /// How a keyed sound plays: its volume (0..1), pitch multiplier, whether it
-/// loops until stopped, and its bus.
+/// loops until stopped, its bus, the bus it is sent to as well (#2077),
+/// and for a placed one-shot how many of its sound may play at once.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeyedPlay {
     pub volume: f64,
     pub pitch: f64,
     pub looping: bool,
     pub bus: Bus,
+    pub send: Option<SendTo>,
+    /// A placed one-shot only (`play_keyed_at`, `play_sound_at`'s
+    /// `max_same`, #2073): how many of its sound may play at once, this one
+    /// included, before the oldest is faded out. `None` is the engine's
+    /// [`oneshots_per_sound`](AudioEngine::oneshots_per_sound). A sound on a
+    /// bus and a loop have no cap, so they ignore it.
+    pub max_same: Option<usize>,
 }
 
 impl Default for KeyedPlay {
@@ -40,32 +51,53 @@ impl Default for KeyedPlay {
             pitch: 1.0,
             looping: false,
             bus: Bus::SFX,
+            send: None,
+            max_same: None,
         }
     }
 }
 
 /// A sound on a bus, kept by its key until it ends.
 pub(crate) struct Keyed {
-    key: u64,
-    sound: String,
+    pub(super) key: u64,
+    pub(super) sound: String,
+    /// Its volume over time, for who looks (#2076): the handle's own tween
+    /// is what plays it.
+    pub(super) volume: Ramp,
     /// Its bus, which it counts as sounding on (#1218).
     pub(crate) bus: Bus,
-    handle: SoundHandle,
+    pub(super) handle: SoundHandle,
     /// When a remote one has played out, or will have faded once stopped:
     /// the worklet reports no voice it isn't asked to watch.
     ends_at: Option<Instant>,
     /// Its playback rate over time, which moves `ends_at` (#1899).
-    pace: Pace,
-    looping: bool,
-    stopped: bool,
+    pub(super) pace: Pace,
+    /// Its volume over time, dB, as kira's tween moves it (#2068): what a
+    /// script reads back, linear in dB where `volume` is linear in
+    /// amplitude.
+    pub(super) volume_db: Glide,
+    /// How loud it was at the last `update_levels` (#2068).
+    pub(super) level: Level,
+    pub(super) looping: bool,
+    pub(super) stopped: bool,
+    /// What it sends to another bus (#2077).
+    pub(crate) send: Option<Sent>,
 }
 
 impl Keyed {
+    /// Its volume now: along its fade, if it has one.
+    pub(crate) fn volume_now(&self, now: Instant) -> f64 {
+        self.volume.at(now).0
+    }
+
+    /// By kira's word or its known end, whichever comes first (a remote
+    /// one's, or one on the game clock: `AudioEngine::remote_end`).
     pub(crate) fn is_finished(&self, now: Instant) -> bool {
-        match self.handle.local_state() {
-            Some(state) => state == kira::sound::PlaybackState::Stopped,
-            None => self.ends_at.is_some_and(|t| now >= t),
-        }
+        self.ends_at.is_some_and(|t| now >= t)
+            || self
+                .handle
+                .local_state()
+                .is_some_and(|state| state == kira::sound::PlaybackState::Stopped)
     }
 
     /// Heard, or about to be: not stopped and not played out (#1218).
@@ -75,6 +107,9 @@ impl Keyed {
 
     fn stop(&mut self, fade: Duration, now: Instant) {
         self.handle.stop(tween(fade));
+        if let Some(send) = &mut self.send {
+            send.handle.stop(tween(fade));
+        }
         self.stopped = true;
         let faded = now + fade;
         self.ends_at = Some(self.ends_at.map_or(faded, |t| t.min(faded)));
@@ -91,6 +126,16 @@ pub(crate) struct Ramp {
 }
 
 impl Ramp {
+    /// `volume` from `now` on.
+    fn steady(volume: f64, now: Instant) -> Self {
+        Self {
+            from: volume,
+            to: volume,
+            start: now,
+            secs: 0.0,
+        }
+    }
+
     /// The volume at `now`, and whether the ramp is done.
     pub(crate) fn at(&self, now: Instant) -> (f64, bool) {
         let t = now.saturating_duration_since(self.start).as_secs_f64() / self.secs.max(1e-6);
@@ -133,6 +178,11 @@ impl Pace {
 
     fn since_start(&self, t: Instant) -> f64 {
         t.saturating_duration_since(self.start).as_secs_f64()
+    }
+
+    /// Whether it is still gliding at `t`.
+    pub(crate) fn gliding(&self, t: Instant) -> bool {
+        self.since_start(t) < self.secs
     }
 
     /// The rate at `t`.
@@ -210,7 +260,7 @@ impl AudioEngine {
     /// key is one sound.
     pub fn play_keyed(&mut self, key: u64, sound_name: &str, play: KeyedPlay) -> Result<()> {
         self.stop_keyed(key, Duration::ZERO);
-        let handle = self.start_panned(
+        let mut handle = self.start_panned(
             sound_name,
             play.volume,
             0.0,
@@ -218,18 +268,35 @@ impl AudioEngine {
             play.looping,
             play.bus,
         )?;
+        // A caller's sound can be read back (#2068): how loud, and where.
+        handle.meter();
+        handle.watch();
+        let send = play.send.and_then(|to| {
+            self.start_send(
+                sound_name,
+                play.volume,
+                play.pitch,
+                play.looping,
+                play.bus,
+                to,
+            )
+        });
         let sound = self.resolve_sound(sound_name).into_owned();
-        let now = Instant::now();
+        let now = self.now();
         let ends_at = self.remote_end(&sound, play.pitch, play.looping, now);
         self.keyed.push(Keyed {
             key,
             sound,
+            volume: Ramp::steady(play.volume, now),
             bus: play.bus,
             handle,
             ends_at,
             pace: Pace::steady(play.pitch, now),
+            volume_db: Glide::still(volume_db(play.volume), now),
+            level: Level::SILENCE,
             looping: play.looping,
             stopped: false,
+            send,
         });
         Ok(())
     }
@@ -262,7 +329,7 @@ impl AudioEngine {
     /// [`MIN_FADE`]). Whether one was playing: a key that ended, was never
     /// started or is unknown does nothing.
     pub fn stop_keyed(&mut self, key: u64, fade: Duration) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let fade = fade.max(MIN_FADE);
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.stop(fade, now);
@@ -273,7 +340,7 @@ impl AudioEngine {
             .iter_mut()
             .find(|o| o.key == Some(key) && !o.stolen)
         {
-            o.handle.stop(tween(fade));
+            o.stop(tween(fade));
             o.stolen = true;
             let faded = now + fade;
             o.ends_at = Some(o.ends_at.map_or(faded, |t| t.min(faded)));
@@ -310,12 +377,19 @@ impl AudioEngine {
     pub fn set_keyed_volume(&mut self, key: u64, volume: f64, fade: Duration) -> bool {
         let fade = fade.max(MIN_FADE);
         let master = self.master_volume;
+        let now = self.now();
         if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
             k.handle
                 .set_volume(amplitude_to_db(volume * master), tween(fade));
+            k.volume_db.retarget(volume_db(volume), now, fade);
+            k.volume = Ramp {
+                from: k.volume.at(now).0,
+                to: volume,
+                start: now,
+                secs: fade.as_secs_f64(),
+            };
             return true;
         }
-        let now = Instant::now();
         if let Some(o) = self
             .oneshots
             .iter_mut()
@@ -345,20 +419,32 @@ impl AudioEngine {
             1.0
         };
         let fade = fade.max(MIN_FADE);
-        let now = Instant::now();
-        let (handle, pace, ends_at) =
+        let now = self.now();
+        // A placed sound is heard at its pitch times its Doppler shift
+        // (#2075), its send too (#2077)
+        let (handle, send, pace, ends_at, shift) =
             if let Some(k) = self.keyed.iter_mut().find(|k| k.key == key && !k.stopped) {
-                (&mut k.handle, &mut k.pace, &mut k.ends_at)
+                (&mut k.handle, &mut k.send, &mut k.pace, &mut k.ends_at, 1.0)
             } else if let Some(o) = self
                 .oneshots
                 .iter_mut()
                 .find(|o| o.key == Some(key) && !o.stolen)
             {
-                (&mut o.handle, &mut o.pace, &mut o.ends_at)
+                (
+                    &mut o.handle,
+                    &mut o.send,
+                    &mut o.pace,
+                    &mut o.ends_at,
+                    o.shift,
+                )
             } else {
                 return false;
             };
-        handle.set_playback_rate(PlaybackRate(pitch), tween(fade));
+        handle.set_playback_rate(PlaybackRate(pitch * shift), tween(fade));
+        if let Some(send) = send {
+            send.handle
+                .set_playback_rate(PlaybackRate(pitch * shift), tween(fade));
+        }
         (*pace, *ends_at) = repace(*pace, *ends_at, pitch, fade, now);
         true
     }
@@ -374,7 +460,7 @@ impl AudioEngine {
     /// [`is_keyed_playing`](Self::is_keyed_playing) says each one, for a
     /// host to hand its scripts once a frame (`is_sound_playing`, #1000).
     pub fn playing_keys(&self) -> impl Iterator<Item = u64> + '_ {
-        let now = Instant::now();
+        let now = self.now();
         let on_a_bus = self
             .keyed
             .iter()
@@ -388,11 +474,21 @@ impl AudioEngine {
         on_a_bus.chain(placed)
     }
 
+    /// How long `sound_name` plays at `pitch`, seconds, found and decoded
+    /// as a play would find it, for a run with no mixer that keeps account
+    /// of what would be playing (#2080). `None` for a sound there is none
+    /// of, or one still decoding, which a play would skip.
+    pub(crate) fn length_at(&mut self, sound_name: &str, pitch: f64) -> Option<f64> {
+        let sound = self.resolve_sound(sound_name).into_owned();
+        self.ensure_decoded(&sound).ok()?;
+        Some(self.sound_length(&sound)? / pitch.abs().max(1e-3))
+    }
+
     /// Stop the keyed loops on a bus (for a scene transition): a placed
     /// one goes with [`clear_oneshots`](Self::clear_oneshots), and a keyed
     /// sound that ends by itself plays on, as a one-shot does.
     pub fn stop_keyed_loops(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         for k in self.keyed.iter_mut().filter(|k| k.looping && !k.stopped) {
             k.stop(MIN_FADE, now);
         }
@@ -480,6 +576,8 @@ mod tests {
         pitch: 1.0,
         looping: true,
         bus: Bus::SFX,
+        send: None,
+        max_same: None,
     };
 
     /// `tone()`'s pitch: 0.0627 radians a sample at 44.1 kHz.

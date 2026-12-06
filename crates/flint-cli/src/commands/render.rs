@@ -972,6 +972,7 @@ impl DebugViewRun {
         &mut self,
         world: &mut flint_ecs::FlintWorld,
         models: &ModelLoadConfig,
+        camera: &Camera,
     ) -> &[flint_core::world_line::WorldLine] {
         self.lines.clear();
         let mut cx = flint_package::debug_view::ViewCx {
@@ -979,6 +980,10 @@ impl DebugViewRun {
             resources: &mut self.resources,
             live: false,
             models: Some(models),
+            eye: flint_package::debug_view::ViewEye {
+                position: camera.position_array(),
+                forward: camera.forward_vector(),
+            },
             out: &mut self.lines,
         };
         if let Some(line) = (self.view.draw)(&mut cx) {

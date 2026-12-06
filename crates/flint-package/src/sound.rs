@@ -20,6 +20,8 @@
 //!   #1217): the host keeps them in its settings file. A script's change
 //!   reaches the host as a [`UserVolume`], and the scripts read them as
 //!   [`UserVolumes`].
+//! - **The run's account** ([`Sound::report`], #2076): what was started,
+//!   refused, stolen and never found.
 //! - **The perf readout** ([`Sound::meter`], #138) and the web's old mix
 //!   (`?mix=old`, [`Sound::set_old_mix`]).
 //!
@@ -29,7 +31,7 @@
 
 use crate::Resources;
 use flint_core::project::Project;
-use flint_core::sound::MixCounts;
+use flint_core::sound::{MixCounts, SoundReport};
 use flint_ecs::FlintWorld;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -41,8 +43,14 @@ pub enum Output {
     /// gesture lets it start ([`Sound::start`]).
     Device,
     /// No device, nothing heard and nothing said of it: sounds still load,
-    /// so a missing file still warns (a headless playtest, #714).
+    /// so a missing file still warns, and none plays.
     Silent,
+    /// No device, mixed on the game clock (#2070): every sound plays and
+    /// nothing is heard, the mix moving a frame's game time a frame, so a
+    /// script that waits on a sound (`is_sound_playing`, `audio_position`)
+    /// does what it does in the game, the same every run. A headless
+    /// playtest's.
+    Stepped,
 }
 
 /// The sound's lines in the perf readout.
@@ -80,6 +88,11 @@ pub trait Sound: Any {
 
     /// What the perf readout says of the sound.
     fn meter(&self) -> Meter;
+
+    /// What became of the sounds the run asked for (#2076): the exit
+    /// report's `[sound]` lines, and `sound` in `--perf-report`'s file and a
+    /// playtest's report.
+    fn report(&self) -> SoundReport;
 
     /// Mix as before #138, to compare against (the web's `?mix=old`). Set
     /// it before the scene's sounds start.

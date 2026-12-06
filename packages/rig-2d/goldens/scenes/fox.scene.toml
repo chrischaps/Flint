@@ -1,0 +1,443 @@
+# The Fox at Dusk, frozen for the rig-2d package's golden (#1625): the scene
+# and its clips (fox.cutout.toml, beside it) as packages/rig-2d/examples/fox
+# had them when the golden was blessed, so a change to the example's scene or
+# its animation moves no golden. Its textures are the example's own, read
+# from ../../../rig-2d/examples/fox/textures: no binary is tracked twice
+# (ADR 0122).
+# The case draws it a third of the way into the walk:
+#
+#   flint render packages/rig-2d/goldens/scenes/fox.scene.toml --anim-time 0.3 --no-grid -o fox.png
+#
+# The fox is a cutout rig: `fox` is its root (`cutout`, `animator`), and the
+# `bone` entities under it are its skeleton. Its sprite parts hang from the
+# bones, so the pose the clips write moves them. The tail is a mesh-deform
+# rig: one `sprite_mesh` skinned to three bones. The example's script (the
+# run layer's weight, the scrolling meadow, the dust) is left out: a still
+# runs none.
+
+[scene]
+name = "The Fox at Dusk"
+version = "1.0"
+description = "A cutout fox that blends a walk and a run, with a mesh-deform tail"
+
+[camera]
+projection = "orthographic"
+ortho_height = 3.0
+position = [0.0, 0.0, 50.0]
+target = [0.0, 0.0, 0.0]
+
+# ------------------------------------------------------------
+#  The meadow: sky, moon, two ranges of hills and the ground.
+#  The example's script scrolls the hills and the grass.
+# ------------------------------------------------------------
+
+[entities.sky]
+archetype = "sprite"
+[entities.sky.transform]
+position = [0.0, 0.0, 0.0]
+[entities.sky.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/sky.png"
+width = 12.0
+height = 6.2
+anchor_y = 0.5
+layer = 0
+
+[entities.moon]
+archetype = "sprite"
+[entities.moon.transform]
+position = [2.6, 1.55, 0.0]
+[entities.moon.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/moon.png"
+width = 1.9
+height = 1.9
+anchor_y = 0.5
+layer = 1
+
+[entities.hills_far_a]
+archetype = "sprite"
+[entities.hills_far_a.transform]
+position = [0.0, -1.2, 0.0]
+[entities.hills_far_a.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/hills_far.png"
+width = 12.0
+height = 3.0
+anchor_y = 0.0
+layer = 2
+
+[entities.hills_far_b]
+archetype = "sprite"
+[entities.hills_far_b.transform]
+position = [12.0, -1.2, 0.0]
+[entities.hills_far_b.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/hills_far.png"
+width = 12.0
+height = 3.0
+anchor_y = 0.0
+layer = 2
+
+[entities.hills_near_a]
+archetype = "sprite"
+[entities.hills_near_a.transform]
+position = [0.0, -1.7, 0.0]
+[entities.hills_near_a.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/hills_near.png"
+width = 12.0
+height = 2.4
+anchor_y = 0.0
+layer = 3
+
+[entities.hills_near_b]
+archetype = "sprite"
+[entities.hills_near_b.transform]
+position = [12.0, -1.7, 0.0]
+[entities.hills_near_b.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/hills_near.png"
+width = 12.0
+height = 2.4
+anchor_y = 0.0
+layer = 3
+
+[entities.ground]
+archetype = "sprite"
+[entities.ground.transform]
+position = [0.0, -1.62, 0.0]
+[entities.ground.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/ground.png"
+width = 12.0
+height = 1.6
+anchor_y = 1.0
+layer = 4
+
+# Grass in front of the fox, scrolled fastest
+[entities.tuft_a]
+archetype = "sprite"
+[entities.tuft_a.transform]
+position = [-4.2, -1.78, 0.0]
+[entities.tuft_a.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
+width = 0.9
+height = 0.68
+anchor_y = 0.0
+layer = 20
+
+[entities.tuft_b]
+archetype = "sprite"
+[entities.tuft_b.transform]
+position = [-0.9, -1.85, 0.0]
+[entities.tuft_b.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
+width = 0.7
+height = 0.5
+anchor_y = 0.0
+layer = 20
+
+[entities.tuft_c]
+archetype = "sprite"
+[entities.tuft_c.transform]
+position = [2.7, -1.8, 0.0]
+[entities.tuft_c.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/tuft.png"
+width = 1.0
+height = 0.74
+anchor_y = 0.0
+layer = 20
+
+# Dust, two puffs the example's script hands out in turn
+[entities.puff_a]
+archetype = "sprite"
+[entities.puff_a.transform]
+position = [0.0, -9.0, 0.0]
+[entities.puff_a.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/puff.png"
+width = 0.3
+height = 0.3
+anchor_y = 0.5
+layer = 19
+tint = [1.0, 1.0, 1.0, 0.0]
+
+[entities.puff_b]
+archetype = "sprite"
+[entities.puff_b.transform]
+position = [0.0, -9.0, 0.0]
+[entities.puff_b.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/puff.png"
+width = 0.3
+height = 0.3
+anchor_y = 0.5
+layer = 19
+tint = [1.0, 1.0, 1.0, 0.0]
+
+# ------------------------------------------------------------
+#  The fox: a cutout rig. Each bone's transform here is its
+#  setup pose; the clips turn it from there.
+# ------------------------------------------------------------
+
+[entities.fox]
+[entities.fox.transform]
+position = [-0.3, -1.62, 0.0]
+[entities.fox.cutout]
+clips = "fox.cutout.toml"
+[entities.fox.animator]
+clip = "walk"
+playing = true
+loop = true
+layers = [{ clip = "run", weight = 0.0, mode = "override" }]
+
+[entities.body]
+parent = "fox"
+[entities.body.transform]
+position = [0.0, 1.22, 0.0]
+[entities.body.bone]
+
+[entities.torso_art]
+archetype = "sprite"
+parent = "body"
+[entities.torso_art.transform]
+position = [0.0, 0.0, 0.0]
+[entities.torso_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/torso.png"
+width = 2.2
+height = 0.96
+anchor_y = 0.5
+layer = 12
+
+[entities.head]
+parent = "body"
+[entities.head.transform]
+position = [0.88, 0.22, 0.0]
+[entities.head.bone]
+
+[entities.head_art]
+archetype = "sprite"
+parent = "head"
+[entities.head_art.transform]
+position = [0.26, 0.16, 0.0]
+[entities.head_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/head.png"
+width = 1.1
+height = 1.1
+anchor_y = 0.5
+layer = 13
+
+# The tail: three bones along the mesh's +X, curled up from the setup
+# straight line by their own turns, and the mesh skinned to them
+[entities.tail_1]
+parent = "body"
+[entities.tail_1.transform]
+position = [-0.92, 0.18, 0.0]
+rotation = [0.0, 0.0, 168.0]
+[entities.tail_1.bone]
+
+[entities.tail_2]
+parent = "tail_1"
+[entities.tail_2.transform]
+position = [0.646, 0.0, 0.0]
+rotation = [0.0, 0.0, -16.0]
+[entities.tail_2.bone]
+
+[entities.tail_3]
+parent = "tail_2"
+[entities.tail_3.transform]
+position = [0.627, 0.0, 0.0]
+rotation = [0.0, 0.0, -14.0]
+[entities.tail_3.bone]
+
+[entities.tail]
+parent = "body"
+[entities.tail.transform]
+position = [-0.92, 0.18, 0.0]
+rotation = [0.0, 0.0, 168.0]
+[entities.tail.sprite_mesh]
+texture = "../../../rig-2d/examples/fox/textures/tail.png"
+width = 1.9
+height = 0.72
+anchor_x = 0.0
+anchor_y = 0.5
+columns = 24
+rows = 2
+bones = ["tail_1", "tail_2", "tail_3"]
+joints = [0.0, 0.34, 0.67]
+blend = 0.24
+layer = 9
+
+# The legs: a thigh and a shin each, the far pair behind the body and
+# darker. A shin's `paw` marks its foot for the dust.
+[entities.front_near_thigh]
+parent = "body"
+[entities.front_near_thigh.transform]
+position = [0.72, -0.12, 0.0]
+[entities.front_near_thigh.bone]
+
+[entities.front_near_thigh_art]
+archetype = "sprite"
+parent = "front_near_thigh"
+[entities.front_near_thigh_art.transform]
+position = [0.0, 0.1, 0.0]
+[entities.front_near_thigh_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
+width = 0.3
+height = 0.66
+anchor_y = 1.0
+layer = 11
+
+[entities.front_near_shin]
+parent = "front_near_thigh"
+[entities.front_near_shin.transform]
+position = [0.0, -0.48, 0.0]
+[entities.front_near_shin.bone]
+
+[entities.front_near_shin_art]
+archetype = "sprite"
+parent = "front_near_shin"
+[entities.front_near_shin_art.transform]
+position = [0.0, 0.06, 0.0]
+[entities.front_near_shin_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
+width = 0.24
+height = 0.7
+anchor_y = 1.0
+layer = 11
+
+[entities.front_near_paw]
+parent = "front_near_shin"
+[entities.front_near_paw.transform]
+position = [0.0, -0.6, 0.0]
+
+[entities.front_far_thigh]
+parent = "body"
+[entities.front_far_thigh.transform]
+position = [0.6, -0.12, 0.0]
+[entities.front_far_thigh.bone]
+
+[entities.front_far_thigh_art]
+archetype = "sprite"
+parent = "front_far_thigh"
+[entities.front_far_thigh_art.transform]
+position = [0.0, 0.1, 0.0]
+[entities.front_far_thigh_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
+width = 0.3
+height = 0.66
+anchor_y = 1.0
+layer = 7
+tint = [0.62, 0.56, 0.62, 1.0]
+
+[entities.front_far_shin]
+parent = "front_far_thigh"
+[entities.front_far_shin.transform]
+position = [0.0, -0.48, 0.0]
+[entities.front_far_shin.bone]
+
+[entities.front_far_shin_art]
+archetype = "sprite"
+parent = "front_far_shin"
+[entities.front_far_shin_art.transform]
+position = [0.0, 0.06, 0.0]
+[entities.front_far_shin_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
+width = 0.24
+height = 0.7
+anchor_y = 1.0
+layer = 7
+tint = [0.62, 0.56, 0.62, 1.0]
+
+[entities.front_far_paw]
+parent = "front_far_shin"
+[entities.front_far_paw.transform]
+position = [0.0, -0.6, 0.0]
+
+[entities.back_near_thigh]
+parent = "body"
+[entities.back_near_thigh.transform]
+position = [-0.7, -0.08, 0.0]
+[entities.back_near_thigh.bone]
+
+[entities.back_near_thigh_art]
+archetype = "sprite"
+parent = "back_near_thigh"
+[entities.back_near_thigh_art.transform]
+position = [0.0, 0.14, 0.0]
+[entities.back_near_thigh_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
+width = 0.4
+height = 0.72
+anchor_y = 1.0
+layer = 11
+
+[entities.back_near_shin]
+parent = "back_near_thigh"
+[entities.back_near_shin.transform]
+position = [0.0, -0.5, 0.0]
+[entities.back_near_shin.bone]
+
+[entities.back_near_shin_art]
+archetype = "sprite"
+parent = "back_near_shin"
+[entities.back_near_shin_art.transform]
+position = [0.0, 0.06, 0.0]
+[entities.back_near_shin_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
+width = 0.24
+height = 0.7
+anchor_y = 1.0
+layer = 11
+
+[entities.back_far_thigh]
+parent = "body"
+[entities.back_far_thigh.transform]
+position = [-0.82, -0.08, 0.0]
+[entities.back_far_thigh.bone]
+
+[entities.back_far_thigh_art]
+archetype = "sprite"
+parent = "back_far_thigh"
+[entities.back_far_thigh_art.transform]
+position = [0.0, 0.14, 0.0]
+[entities.back_far_thigh_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/thigh.png"
+width = 0.4
+height = 0.72
+anchor_y = 1.0
+layer = 7
+tint = [0.62, 0.56, 0.62, 1.0]
+
+[entities.back_far_shin]
+parent = "back_far_thigh"
+[entities.back_far_shin.transform]
+position = [0.0, -0.5, 0.0]
+[entities.back_far_shin.bone]
+
+[entities.back_far_shin_art]
+archetype = "sprite"
+parent = "back_far_shin"
+[entities.back_far_shin_art.transform]
+position = [0.0, 0.06, 0.0]
+[entities.back_far_shin_art.sprite]
+mode = "sprite2d"
+texture = "../../../rig-2d/examples/fox/textures/shin.png"
+width = 0.24
+height = 0.7
+anchor_y = 1.0
+layer = 7
+tint = [0.62, 0.56, 0.62, 1.0]

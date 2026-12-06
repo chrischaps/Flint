@@ -11,8 +11,8 @@
 //! plays to its end on a track nobody can name any more, and counts for the
 //! nearest bus above that is left, or for none.
 
-use super::AudioEngine;
-use crate::bus::{Bus, Duck, SceneBuses, LOWPASS_OPEN};
+use super::{amplitude_to_db, bus_level, AudioEngine};
+use crate::bus::{Bus, Duck, Echo, Reverb, SceneBuses, LOWPASS_OPEN};
 
 /// What a scene's table changed, to be put back.
 #[derive(Debug, Default)]
@@ -32,15 +32,26 @@ struct Was {
     bus: Bus,
     volume: Option<f64>,
     lowpass: Option<f64>,
+    /// Its reverb and echo, where the scene gave it either.
+    space: Option<(Reverb, Echo)>,
     /// Its duck before, where the scene gave it one.
     duck: Option<Option<Duck>>,
+}
+
+/// A new bus as it starts.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NewBus {
+    pub volume: f64,
+    pub lowpass: f64,
+    pub reverb: Reverb,
+    pub echo: Echo,
 }
 
 impl AudioEngine {
     /// Mix a scene's buses over the project's, or only the project's
     /// (`None`), until the next call. The last scene's come off first: its
-    /// own buses go, and each bus it changed gets back the volume, low-pass
-    /// and duck it had. A bus of the scene's that is already here (the
+    /// own buses go, and each bus it changed gets back the volume, low-pass,
+    /// reverb, echo and duck it had. A bus of the scene's that is already here (the
     /// project's, a built-in, one an extension declared) is changed where
     /// it is and keeps its parent.
     pub fn set_scene_buses(&mut self, scene: Option<&SceneBuses>) {
@@ -56,8 +67,13 @@ impl AudioEngine {
         for says in &scene.says {
             let Some(bus) = self.buses.get(&says.name) else {
                 let parent = says.parent.as_deref().and_then(|p| self.buses.get(p));
-                let volume = says.volume.unwrap_or(1.0);
-                match self.declare_bus(&says.name, parent, volume, says.lowpass) {
+                let new = NewBus {
+                    volume: says.volume.unwrap_or(1.0),
+                    lowpass: says.lowpass.unwrap_or(LOWPASS_OPEN),
+                    reverb: says.reverb.unwrap_or_default(),
+                    echo: says.echo.unwrap_or_default(),
+                };
+                match self.declare_bus(&says.name, parent, new) {
                     Ok(_) => layer.own += 1,
                     Err(e) => tracing::warn!("[flint-audio] {e}"),
                 }
@@ -67,16 +83,27 @@ impl AudioEngine {
                 bus,
                 volume: None,
                 lowpass: None,
+                space: None,
                 duck: None,
             };
+            // A built-in's stays under the run's own scale (`--music-volume`,
+            // `run_scales`), as anything a game gives it does.
             if let Some(volume) = says.volume {
                 was.volume = self.bus_volume(bus);
-                let scale = self.start_scales.get(bus.index()).copied().unwrap_or(1.0);
-                self.set_bus_volume(bus, volume * scale);
+                self.set_bus_volume(bus, volume);
             }
             if let Some(hz) = says.lowpass {
                 was.lowpass = self.bus_lowpass(bus);
                 self.set_bus_lowpass(bus, hz);
+            }
+            if says.reverb.is_some() || says.echo.is_some() {
+                let (reverb, echo) = (self.bus_reverb[bus.index()], self.bus_echo[bus.index()]);
+                was.space = Some((reverb, echo));
+                self.set_space(
+                    bus,
+                    says.reverb.unwrap_or(reverb),
+                    says.echo.unwrap_or(echo),
+                );
             }
             if says.duck.is_some() {
                 was.duck = self.buses.decl(bus).map(|d| d.duck);
@@ -97,21 +124,6 @@ impl AudioEngine {
         }
         self.make_buses(from);
         self.scene_layer = Some(layer);
-        // A name warned about under the last scene's buses is another
-        // question under these.
-        self.unknown_buses.clear();
-    }
-
-    /// Scale the volume a built-in bus starts at (`--music-volume`): now,
-    /// and whatever a scene starts it at later (#2078), so a muted run
-    /// stays muted.
-    pub fn scale_starting_volume(&mut self, bus: Bus, scale: f64) {
-        let Some(slot) = self.start_scales.get_mut(bus.index()) else {
-            return;
-        };
-        *slot = scale;
-        let declared = self.bus_volume(bus).unwrap_or(1.0);
-        self.set_bus_volume(bus, declared * scale);
     }
 
     /// Take the scene's buses off.
@@ -119,7 +131,6 @@ impl AudioEngine {
         let Some(layer) = self.scene_layer.take() else {
             return;
         };
-        self.unknown_buses.clear();
         for was in layer.was.iter().rev() {
             if let Some(duck) = was.duck {
                 self.give_duck(was.bus, duck);
@@ -129,6 +140,9 @@ impl AudioEngine {
             }
             if let Some(hz) = was.lowpass {
                 self.set_bus_lowpass(was.bus, hz);
+            }
+            if let Some((reverb, echo)) = was.space {
+                self.set_space(was.bus, reverb, echo);
             }
         }
         if self.buses.len() == layer.from {
@@ -156,8 +170,12 @@ impl AudioEngine {
                 (
                     decl.name.clone(),
                     self.buses.parent_name(bus).map(str::to_string),
-                    self.bus_volumes[bus.index()],
-                    self.bus_lowpass[bus.index()],
+                    NewBus {
+                        volume: self.bus_volumes[bus.index()],
+                        lowpass: self.bus_lowpass[bus.index()],
+                        reverb: self.bus_reverb[bus.index()],
+                        echo: self.bus_echo[bus.index()],
+                    },
                     decl.duck
                         .and_then(|d| Some((self.buses.decl(d.under)?.name.clone(), d))),
                 )
@@ -172,12 +190,18 @@ impl AudioEngine {
         };
         for k in &mut self.keyed {
             k.bus = left(k.bus);
+            if let Some(send) = &mut k.send {
+                send.rebus(&left);
+            }
         }
         for o in &mut self.oneshots {
             o.bus = left(o.bus);
+            if let Some(send) = &mut o.send {
+                send.rebus(&left);
+            }
         }
-        for (bus, _) in &mut self.tails {
-            *bus = left(*bus);
+        for tail in &mut self.tails {
+            tail.bus = left(tail.bus);
         }
         // Children before their parents.
         for i in (layer.from..self.buses.len()).rev() {
@@ -188,14 +212,18 @@ impl AudioEngine {
         self.buses.truncate(layer.from);
         self.bus_volumes.truncate(layer.from);
         self.bus_lowpass.truncate(layer.from);
+        self.bus_reverb.truncate(layer.from);
+        self.bus_echo.truncate(layer.from);
+        self.bus_levels.truncate(layer.from);
         self.ducked.truncate(layer.from);
-        for (name, parent, volume, lowpass, _) in &late {
+        self.account.forget_buses_from(layer.from);
+        for (name, parent, new, _) in &late {
             let parent = parent.as_deref().and_then(|p| self.buses.get(p));
-            if let Err(e) = self.declare_bus(name, parent, *volume, Some(*lowpass)) {
+            if let Err(e) = self.declare_bus(name, parent, *new) {
                 tracing::warn!("[flint-audio] {e}");
             }
         }
-        for (name, _, _, _, duck) in &late {
+        for (name, _, _, duck) in &late {
             let duck = duck.as_ref().and_then(|(under, d)| {
                 let under = self.buses.get(under)?;
                 Some(Duck { under, ..*d })
@@ -216,15 +244,21 @@ impl AudioEngine {
         &mut self,
         name: &str,
         parent: Option<Bus>,
-        volume: f64,
-        lowpass: Option<f64>,
+        new: NewBus,
     ) -> flint_core::Result<Bus> {
-        let bus = self.buses.declare(name, parent, volume)?;
-        let lowpass = lowpass.unwrap_or(LOWPASS_OPEN);
-        self.buses.set_lowpass(bus, lowpass);
-        self.bus_volumes.push(volume);
-        self.bus_lowpass.push(lowpass);
+        let bus = self.buses.declare(name, parent, new.volume)?;
+        self.buses.set_lowpass(bus, new.lowpass);
+        self.buses.set_reverb(bus, new.reverb);
+        self.buses.set_echo(bus, new.echo);
+        self.bus_volumes.push(new.volume);
+        self.bus_lowpass.push(new.lowpass);
+        self.bus_reverb.push(new.reverb);
+        self.bus_echo.push(new.echo);
         self.ducked.push(false);
+        let db = amplitude_to_db(new.volume).0 as f64;
+        let rest = self.rest_db(bus);
+        self.bus_levels
+            .push(bus_level::BusLevel::new(db, rest, self.now()));
         Ok(bus)
     }
 

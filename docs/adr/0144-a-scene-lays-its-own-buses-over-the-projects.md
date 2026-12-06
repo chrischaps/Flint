@@ -18,16 +18,17 @@ copy in its own `tour.toml`, which could drift from what the mixer made.
 ## Decision
 
 - **`[audio.buses.<name>]` in a scene file**, the keys of `flint.toml`'s
-  (`parent`, `volume`, `lowpass`, `duck`), is read as the scene is built
+  (`parent`, `volume`, `lowpass`, `duck`, and #2077's `reverb` and `echo`),
+  is read as the scene is built
   (`Buses::with_scene`) and laid over the project's for as long as the scene
   is loaded (`AudioEngine::set_scene_buses`). The next scene's build takes it
   off first. A bus the project has (a built-in included) takes the scene's
-  `volume`, `lowpass` and `duck` and keeps its parent: a scene can't move a
+  `volume`, `lowpass`, `duck`, `reverb` and `echo` and keeps its parent: a scene can't move a
   bus another scene's sounds are on. What it changed goes back to what the
   bus had when the scene came, whatever was set since.
 - **A scene's own buses are numbered after every other**, so taking them off
   is truncating the table, here and in the worklet (`Command::BusDrop`, op
-  33, children first). A number is used again by the next scene's buses,
+  36, children first). A number is used again by the next scene's buses,
   which keeps a long run inside the worklet's 255. A bus declared while the
   scene was loaded (an extension's) is made again after the drop.
 - **A sound outlives its bus.** A one-shot or an `audio_source` tail still
@@ -35,9 +36,13 @@ copy in its own `tour.toml`, which could drift from what the mixer made.
   `persist_until_sounds_finish`, the worklet's `persist`), and counts for the
   nearest bus left above it, or for none (`Bus::GONE`), so a duck does not
   stay down.
-- **`--music-volume` and `--sfx-volume` scale every starting volume** of the
-  two built-ins, a scene's included (`scale_starting_volume`): a muted
-  capture stays muted when a scene sets the music's volume.
+- **`--music-volume` and `--sfx-volume` hold under a scene's volume** for the
+  two built-ins, as under any the game sets (#2071's run scale, a factor of
+  the mixed volume and not of the game's): a muted capture stays muted when
+  a scene sets the music's volume.
+- **A scene's `[audio]` takes `buses` alone.** The one-shot cap
+  (`oneshots_per_sound`, #2073) and Doppler (`doppler`, #2075) are the
+  project's; a scene that says either is told they go in `flint.toml`.
 - **`audio_buses()`** lists each bus as `#{ name, parent }`, in the mixer's
   order (a parent before its children), `parent` being `"master"` for the
   main track. It is the audio module's state, set before the scene's

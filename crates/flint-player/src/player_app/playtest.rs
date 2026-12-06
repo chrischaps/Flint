@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use flint_core::sound::SoundReport;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -371,6 +372,11 @@ pub struct PlaytestReport {
     /// entity that isn't there is `null`.
     pub entities: BTreeMap<String, Value>,
     pub perf: PerfReport,
+    /// What became of the sounds asked for (#2076): a playtest has no
+    /// mixer, so it counts the plays asked of it and names each sound and
+    /// bus that isn't one. Left out when nothing was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundReport>,
     /// What was drawn, with `render`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderReport>,
@@ -433,6 +439,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms: None,
             wall_ms_per_frame: None,
         },
+        sound: None,
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -519,7 +526,9 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         false,
         None,
         scene_file.scene.input_config.clone(),
-        flint_package::sound::Output::Silent,
+        // A mixer with no device on the game clock (#2070): a script that
+        // waits on a sound does here what it does in the game
+        flint_package::sound::Output::Stepped,
     );
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
@@ -898,6 +907,26 @@ fn report(
             at: None,
         });
     }
+    // A sound a script, source or trigger named that is nowhere (#2070):
+    // in play a warning nobody hears, and the moment is silent. Reported
+    // always, a failure under `strict`
+    let sound = flint_package::sound::of(&app.core.resources)
+        .map(|s| s.report())
+        .filter(|s| !s.is_empty());
+    if let Some(sound) = sound.as_ref().filter(|_| options.strict) {
+        for (name, times) in &sound.unknown_sounds {
+            failures.push(Failure {
+                kind: "sound",
+                message: format!(
+                    "no sound '{name}' to play ({times} time{})",
+                    if *times == 1 { "" } else { "s" }
+                ),
+                file: None,
+                line: None,
+                at: None,
+            });
+        }
+    }
     if options.strict {
         for w in messages.iter().filter(|w| w.at_load > 0) {
             failures.push(Failure {
@@ -990,6 +1019,7 @@ fn report(
         },
         render: None,
         save: None,
+        sound,
         screenshots: app
             .capture
             .shots

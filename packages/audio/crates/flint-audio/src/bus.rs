@@ -17,6 +17,9 @@
 //! [audio.buses.music]          # a built-in bus takes no parent
 //! volume = 0.8
 //! duck = { under = "voice", by_db = -9, attack = 0.08, release = 0.6 }
+//!
+//! [audio.buses.hall]           # a room for sounds to be sent to (#2077)
+//! reverb = { mix = 1, feedback = 0.9, damping = 0.3 }
 //! ```
 //!
 //! A scene may declare its own (#2078): the same table in its file, laid
@@ -32,6 +35,24 @@ use flint_core::{FlintError, Result};
 /// The key in `flint.toml` that holds the audio settings.
 pub const MANIFEST_TABLE: &str = "audio";
 
+/// A project's `flint.toml` as tables, with its name as errors show it;
+/// `None` when it has none. Read through the vfs, so a bundle's counts.
+pub(crate) fn read_manifest(
+    project: &flint_core::project::Project,
+) -> Result<Option<(toml::Table, String)>> {
+    let file = project.manifest_path();
+    if !flint_core::vfs::is_file(&file) {
+        return Ok(None);
+    }
+    let shown = flint_core::project::shown(&file);
+    let text = flint_core::vfs::read_to_string(&file)
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    let tables: toml::Table = text
+        .parse()
+        .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
+    Ok(Some((tables, shown)))
+}
+
 /// What a parent may be called to mean the main track.
 pub const MAIN: &str = "master";
 
@@ -42,8 +63,24 @@ pub const LOWPASS_OPEN: f64 = 20_000.0;
 /// The lowest cutoff a bus low-pass takes, Hz.
 pub const LOWPASS_MIN: f64 = 10.0;
 
+/// The keys `[audio]` may hold: the buses, the one-shot cap, and the
+/// project's Doppler factor (#2075, [`crate::doppler::from_manifest`]).
+const AUDIO_KEYS: [&str; 3] = ["buses", ONESHOTS_KEY, "doppler"];
+
+/// The `[audio]` key for how many placed one-shots of one sound play at
+/// once (#2073; [`MAX_ONESHOTS_PER_SOUND`](crate::engine::MAX_ONESHOTS_PER_SOUND)
+/// unsaid).
+pub const ONESHOTS_KEY: &str = "oneshots_per_sound";
+
 /// The keys `[audio.buses.<name>]` may hold.
-const BUS_KEYS: [&str; 4] = ["parent", "volume", "lowpass", "duck"];
+const BUS_KEYS: [&str; 6] = ["parent", "volume", "lowpass", "duck", "reverb", "echo"];
+
+/// [`BUS_KEYS`], as an error says them.
+const BUS_KEYS_SAID: &str = "parent, volume, lowpass, duck, reverb, echo";
+
+/// The keys a `reverb` and an `echo` table may hold.
+const REVERB_KEYS: [&str; 3] = ["mix", "feedback", "damping"];
+const ECHO_KEYS: [&str; 3] = ["time", "feedback", "mix"];
 
 /// The keys a `duck` table may hold.
 const DUCK_KEYS: [&str; 4] = ["under", "by_db", "attack", "release"];
@@ -122,9 +159,69 @@ impl Duck {
     }
 }
 
+/// The mix a `reverb` or an `echo` table has when it doesn't say one.
+pub const SPACE_MIX: f64 = 0.3;
+
+/// A bus's reverb (#2077): the room its sounds are heard in. `mix` is how
+/// much of what is heard is the room, at equal power (0: none of it, 1:
+/// nothing else, for a bus sounds are sent to). `feedback` is how long the
+/// tail is (to fall 60 dB: 0.7 half a second, 0.85 a little over one, 0.95
+/// nearly four) and `damping`
+/// how fast it loses its highs, both 0..1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reverb {
+    pub mix: f64,
+    pub feedback: f64,
+    pub damping: f64,
+}
+
+impl Reverb {
+    /// The longest tail: above this it hardly dies.
+    pub const FEEDBACK_MAX: f64 = 0.98;
+}
+
+impl Default for Reverb {
+    /// A hall, turned down.
+    fn default() -> Self {
+        Self {
+            mix: 0.0,
+            feedback: 0.85,
+            damping: 0.3,
+        }
+    }
+}
+
+/// A bus's echo (#2077): what it plays, again, `time` seconds later, each
+/// repeat `feedback` (0..1) of the one before. `mix` as a [`Reverb`]'s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Echo {
+    pub time: f64,
+    pub feedback: f64,
+    pub mix: f64,
+}
+
+impl Echo {
+    /// The shortest and longest an echo takes, seconds.
+    pub const TIME: std::ops::RangeInclusive<f64> = 0.01..=4.0;
+    /// The most of each repeat that comes round again.
+    pub const FEEDBACK_MAX: f64 = 0.95;
+}
+
+impl Default for Echo {
+    /// Off a near wall, turned down.
+    fn default() -> Self {
+        Self {
+            time: 0.4,
+            feedback: 0.35,
+            mix: 0.0,
+        }
+    }
+}
+
 /// One bus: its name, the bus it hangs off (`None`: the main track), the
 /// volume it starts at (linear amplitude, 1 = unity), its low-pass's
-/// starting cutoff (Hz, [`LOWPASS_OPEN`] for none) and its duck, if any.
+/// starting cutoff (Hz, [`LOWPASS_OPEN`] for none), its duck, if any, and
+/// the reverb and echo it starts with (a mix of 0 for none).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BusDecl {
     pub name: String,
@@ -132,6 +229,8 @@ pub struct BusDecl {
     pub volume: f64,
     pub lowpass: f64,
     pub duck: Option<Duck>,
+    pub reverb: Reverb,
+    pub echo: Echo,
 }
 
 /// A bus as a manifest or a scene asks for it, before the names are
@@ -144,6 +243,8 @@ struct Wanted {
     lowpass: Option<f64>,
     /// The bus it ducks under, by name, and the rest of the duck.
     duck: Option<(String, Duck)>,
+    reverb: Option<Reverb>,
+    echo: Option<Echo>,
 }
 
 /// What a scene's `[audio.buses.<name>]` says of one bus (#2078): for a bus
@@ -159,6 +260,8 @@ pub struct SceneBus {
     /// The bus it ducks under, by name, and the rest of the duck (whose
     /// own `under` is not read).
     pub duck: Option<(String, Duck)>,
+    pub reverb: Option<Reverb>,
+    pub echo: Option<Echo>,
 }
 
 /// A scene's buses over its project's (#2078): [`Buses::with_scene`]'s.
@@ -177,9 +280,12 @@ type Bad<'a> = &'a dyn Fn(&str, &str) -> FlintError;
 /// Every bus a mixer has, by number: `sfx`, `music`, then a game's. A
 /// manifest's are numbered by name (TOML keeps a table sorted), each
 /// parent before its children; [`declare`](Self::declare) adds one next.
+/// It also carries the `[audio]` table's one setting that is no bus,
+/// `oneshots_per_sound`, so a host hands the engine the whole table at once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buses {
     decls: Vec<BusDecl>,
+    oneshots_per_sound: usize,
 }
 
 impl Default for Buses {
@@ -205,9 +311,19 @@ impl Buses {
                     volume: 1.0,
                     lowpass: LOWPASS_OPEN,
                     duck: None,
+                    reverb: Reverb::default(),
+                    echo: Echo::default(),
                 })
                 .collect(),
+            oneshots_per_sound: crate::engine::MAX_ONESHOTS_PER_SOUND,
         }
+    }
+
+    /// How many placed one-shots of one sound play at once when a call
+    /// names no `max_same`: the manifest's `[audio] oneshots_per_sound`, or
+    /// [`MAX_ONESHOTS_PER_SOUND`](crate::engine::MAX_ONESHOTS_PER_SOUND).
+    pub fn oneshots_per_sound(&self) -> usize {
+        self.oneshots_per_sound
     }
 
     /// The buses a manifest's `[audio]` table declares, over the built-in
@@ -216,16 +332,26 @@ impl Buses {
     pub fn from_manifest(tables: &toml::Table, file: &str) -> Result<Self> {
         let mut buses = Self::new();
         let bad = |key: &str, what: &str| bad_key(file, key, what);
-        buses.take(&read_wanted(tables, &bad)?, &bad)?;
+        buses.take(&read_wanted(tables, &bad, false)?, &bad)?;
+        if let Some(n) = tables
+            .get(MANIFEST_TABLE)
+            .and_then(|audio| audio.get(ONESHOTS_KEY))
+        {
+            buses.oneshots_per_sound = n
+                .as_integer()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| bad(ONESHOTS_KEY, "should be a whole number, 1 or more"))?
+                as usize;
+        }
         Ok(buses)
     }
 
     /// This project's buses with a scene's `[audio.buses]` laid over them
     /// (#2078), from the scene file's `tables`; `None` when the scene
     /// declares none. A bus the project hasn't is the scene's own. One it
-    /// has (the built-in two included) takes the `volume`, `lowpass` and
-    /// `duck` the scene says and keeps the rest, its parent always: a
-    /// mixer's bus can't move. `file` names the scene in the errors.
+    /// has (the built-in two included) takes the `volume`, `lowpass`,
+    /// `duck`, `reverb` and `echo` the scene says and keeps the rest, its
+    /// parent always: a mixer's bus can't move. `file` names the scene in the errors.
     pub fn with_scene(&self, tables: &toml::Table, file: &str) -> Result<Option<SceneBuses>> {
         self.scene_over(tables)
             .map_err(|(key, what)| bad_key(file, &key, &what))
@@ -250,7 +376,7 @@ impl Buses {
     }
 
     fn lay_over(&self, tables: &toml::Table, bad: Bad) -> Result<Option<SceneBuses>> {
-        let wanted = read_wanted(tables, bad)?;
+        let wanted = read_wanted(tables, bad, true)?;
         if wanted.is_empty() {
             return Ok(None);
         }
@@ -267,6 +393,8 @@ impl Buses {
                     volume: w.volume,
                     lowpass: w.lowpass,
                     duck: w.duck.clone(),
+                    reverb: w.reverb,
+                    echo: w.echo,
                 })
             })
             .collect();
@@ -304,17 +432,10 @@ impl Buses {
     /// The buses a project's `flint.toml` declares (read through the vfs, so
     /// a bundle's manifest counts), or the built-in two when it has none.
     pub fn for_project(project: &flint_core::project::Project) -> Result<Self> {
-        let file = project.manifest_path();
-        if !flint_core::vfs::is_file(&file) {
-            return Ok(Self::new());
+        match read_manifest(project)? {
+            Some((tables, shown)) => Self::from_manifest(&tables, &shown),
+            None => Ok(Self::new()),
         }
-        let shown = flint_core::project::shown(&file);
-        let text = flint_core::vfs::read_to_string(&file)
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        let tables: toml::Table = text
-            .parse()
-            .map_err(|e| FlintError::AudioError(format!("{shown}: {e}")))?;
-        Self::from_manifest(&tables, &shown)
     }
 
     /// Declare `wanted[i]`, after its parent, once.
@@ -344,6 +465,8 @@ impl Buses {
             let decl = &mut self.decls[bus.index()];
             decl.volume = w.volume.unwrap_or(decl.volume);
             decl.lowpass = w.lowpass.unwrap_or(decl.lowpass);
+            decl.reverb = w.reverb.unwrap_or(decl.reverb);
+            decl.echo = w.echo.unwrap_or(decl.echo);
             return Ok(bus);
         }
         if stack.contains(&i) {
@@ -382,12 +505,15 @@ impl Buses {
         let bus = self
             .declare(name, parent, w.volume.unwrap_or(1.0))
             .map_err(|e| bad(&key, &e.to_string()))?;
-        self.decls[bus.index()].lowpass = w.lowpass.unwrap_or(LOWPASS_OPEN);
+        let decl = &mut self.decls[bus.index()];
+        decl.lowpass = w.lowpass.unwrap_or(LOWPASS_OPEN);
+        decl.reverb = w.reverb.unwrap_or_default();
+        decl.echo = w.echo.unwrap_or_default();
         Ok(bus)
     }
 
-    /// Add a bus under `parent` (`None`: the main track), open and with no
-    /// duck, or give one that exists a new starting volume. Its number is
+    /// Add a bus under `parent` (`None`: the main track), open, dry and
+    /// with no duck, or give one that exists a new starting volume. Its number is
     /// the next one.
     pub fn declare(&mut self, name: &str, parent: Option<Bus>, volume: f64) -> Result<Bus> {
         if let Some(bus) = self.get(name) {
@@ -416,6 +542,8 @@ impl Buses {
             volume,
             lowpass: LOWPASS_OPEN,
             duck: None,
+            reverb: Reverb::default(),
+            echo: Echo::default(),
         });
         Ok(bus)
     }
@@ -425,6 +553,34 @@ impl Buses {
     pub fn set_lowpass(&mut self, bus: Bus, hz: f64) {
         if let Some(d) = self.decls.get_mut(bus.index()) {
             d.lowpass = clamp_lowpass(hz);
+        }
+    }
+
+    /// Give `bus` a starting reverb, held to the ranges a manifest's is.
+    pub fn set_reverb(&mut self, bus: Bus, reverb: Reverb) {
+        if let Some(d) = self.decls.get_mut(bus.index()) {
+            let default = Reverb::default();
+            d.reverb = Reverb {
+                mix: clamp_mix(reverb.mix),
+                feedback: held(
+                    reverb.feedback,
+                    0.0..=Reverb::FEEDBACK_MAX,
+                    default.feedback,
+                ),
+                damping: held(reverb.damping, 0.0..=1.0, default.damping),
+            };
+        }
+    }
+
+    /// Give `bus` a starting echo, held to the ranges a manifest's is.
+    pub fn set_echo(&mut self, bus: Bus, echo: Echo) {
+        if let Some(d) = self.decls.get_mut(bus.index()) {
+            let default = Echo::default();
+            d.echo = Echo {
+                time: held(echo.time, Echo::TIME, default.time),
+                feedback: held(echo.feedback, 0.0..=Echo::FEEDBACK_MAX, default.feedback),
+                mix: clamp_mix(echo.mix),
+            };
         }
     }
 
@@ -540,16 +696,27 @@ fn bad_key(file: &str, key: &str, what: &str) -> FlintError {
 }
 
 /// The buses an `[audio]` table (a manifest's, or a scene's #2078) asks
-/// for, each key checked; none when there is no table.
-fn read_wanted(tables: &toml::Table, bad: Bad) -> Result<Vec<Wanted>> {
+/// for, each key checked; none when there is no table. A scene's takes
+/// `buses` alone: the one-shot cap and Doppler are the project's.
+fn read_wanted(tables: &toml::Table, bad: Bad, scene: bool) -> Result<Vec<Wanted>> {
     let Some(audio) = tables.get(MANIFEST_TABLE) else {
         return Ok(Vec::new());
     };
     let audio = audio
         .as_table()
         .ok_or_else(|| bad("", "should be a table"))?;
-    if let Some(key) = audio.keys().find(|k| k.as_str() != "buses") {
-        return Err(bad(key, "unknown key (the one key is `buses`)"));
+    let takes: &[&str] = if scene { &["buses"] } else { &AUDIO_KEYS };
+    if let Some(key) = audio.keys().find(|k| !takes.contains(&k.as_str())) {
+        return Err(bad(
+            key,
+            if scene && AUDIO_KEYS.contains(&key.as_str()) {
+                "the project's alone: it goes in flint.toml (a scene's [audio] takes `buses`)"
+            } else if scene {
+                "unknown key (a scene's [audio] takes `buses`)"
+            } else {
+                "unknown key (the keys are `buses`, `oneshots_per_sound` and `doppler`)"
+            },
+        ));
     }
     let Some(list) = audio.get("buses") else {
         return Ok(Vec::new());
@@ -562,11 +729,11 @@ fn read_wanted(tables: &toml::Table, bad: Bad) -> Result<Vec<Wanted>> {
         let key = format!("buses.{name}");
         let decl = decl
             .as_table()
-            .ok_or_else(|| bad(&key, "should be a table (parent, volume, lowpass, duck)"))?;
+            .ok_or_else(|| bad(&key, &format!("should be a table ({BUS_KEYS_SAID})")))?;
         if let Some(k) = decl.keys().find(|k| !BUS_KEYS.contains(&k.as_str())) {
             return Err(bad(
                 &format!("{key}.{k}"),
-                "unknown key (the keys are parent, volume, lowpass, duck)",
+                &format!("unknown key (the keys are {BUS_KEYS_SAID})"),
             ));
         }
         let parent = match decl.get("parent") {
@@ -598,15 +765,116 @@ fn read_wanted(tables: &toml::Table, bad: Bad) -> Result<Vec<Wanted>> {
             .get("duck")
             .map(|d| read_duck(d, &format!("{key}.duck"), bad))
             .transpose()?;
+        let reverb = decl
+            .get("reverb")
+            .map(|r| read_reverb(r, &format!("{key}.reverb"), bad))
+            .transpose()?;
+        let echo = decl
+            .get("echo")
+            .map(|e| read_echo(e, &format!("{key}.echo"), bad))
+            .transpose()?;
         wanted.push(Wanted {
             name: name.clone(),
             parent,
             volume,
             lowpass,
             duck,
+            reverb,
+            echo,
         });
     }
     Ok(wanted)
+}
+
+/// A value in `range`, `default` for anything not a number.
+fn held(v: f64, range: std::ops::RangeInclusive<f64>, default: f64) -> f64 {
+    if v.is_nan() {
+        return default;
+    }
+    v.clamp(*range.start(), *range.end())
+}
+
+/// A reverb's or an echo's mix: 0..=1, none for anything not a number.
+pub fn clamp_mix(mix: f64) -> f64 {
+    held(mix, 0.0..=1.0, 0.0)
+}
+
+/// A `reverb` or `echo` table, its keys all ones it takes.
+fn space_table<'v>(
+    value: &'v toml::Value,
+    key: &str,
+    keys: &[&str],
+    bad: Bad,
+) -> Result<&'v toml::Table> {
+    let said = keys.join(", ");
+    let table = value
+        .as_table()
+        .ok_or_else(|| bad(key, &format!("should be a table ({said})")))?;
+    match table.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(k) => Err(bad(
+            &format!("{key}.{k}"),
+            &format!("unknown key (the keys are {said})"),
+        )),
+        None => Ok(table),
+    }
+}
+
+/// One number of such a table, in `range`.
+fn space_number(
+    table: &toml::Table,
+    key: &str,
+    name: &str,
+    default: f64,
+    range: std::ops::RangeInclusive<f64>,
+    bad: Bad,
+) -> Result<f64> {
+    let Some(v) = table.get(name) else {
+        return Ok(default);
+    };
+    number(v, |v| range.contains(&v)).ok_or_else(|| {
+        bad(
+            &format!("{key}.{name}"),
+            &format!(
+                "should be a number from {} to {}",
+                range.start(),
+                range.end()
+            ),
+        )
+    })
+}
+
+fn read_reverb(value: &toml::Value, key: &str, bad: Bad) -> Result<Reverb> {
+    let table = space_table(value, key, &REVERB_KEYS, bad)?;
+    let default = Reverb::default();
+    Ok(Reverb {
+        mix: space_number(table, key, "mix", SPACE_MIX, 0.0..=1.0, bad)?,
+        feedback: space_number(
+            table,
+            key,
+            "feedback",
+            default.feedback,
+            0.0..=Reverb::FEEDBACK_MAX,
+            bad,
+        )?,
+        damping: space_number(table, key, "damping", default.damping, 0.0..=1.0, bad)?,
+    })
+}
+
+fn read_echo(value: &toml::Value, key: &str, bad: Bad) -> Result<Echo> {
+    let table = space_table(value, key, &ECHO_KEYS, bad)?;
+    let default = Echo::default();
+    Ok(Echo {
+        time: space_number(table, key, "time", default.time, Echo::TIME, bad)?,
+        feedback: space_number(
+            table,
+            key,
+            "feedback",
+            default.feedback,
+            0.0..=Echo::FEEDBACK_MAX,
+            bad,
+        )?,
+        mix: space_number(table, key, "mix", SPACE_MIX, 0.0..=1.0, bad)?,
+    })
 }
 
 /// A `duck` table: the bus it ducks under (by name, made a number once
@@ -747,6 +1015,63 @@ mod tests {
             [radio, Bus::SFX]
         );
         assert!(buses.is_under(radio, Bus::SFX) && !buses.is_under(Bus::SFX, radio));
+    }
+
+    /// #2077: a bus's room and its echo, each with what the table leaves
+    /// out, a built-in's too; a bus that says nothing is dry.
+    #[test]
+    fn a_bus_takes_a_reverb_and_an_echo() {
+        let buses = read(
+            r#"
+            [audio.buses.hall]
+            reverb = { mix = 1, feedback = 0.9, damping = 0.2 }
+            [audio.buses.shore]
+            echo = { time = 1.3 }
+            [audio.buses.sfx]
+            reverb = { mix = 0 }
+            [audio.buses.voice]
+            "#,
+        )
+        .unwrap();
+        let decl = |name: &str| buses.decl(buses.get(name).unwrap()).unwrap();
+        let hall = Reverb {
+            mix: 1.0,
+            feedback: 0.9,
+            damping: 0.2,
+        };
+        assert_eq!(decl("hall").reverb, hall);
+        assert_eq!(decl("hall").echo, Echo::default());
+        let shore = Echo {
+            time: 1.3,
+            mix: SPACE_MIX,
+            ..Echo::default()
+        };
+        assert_eq!(decl("shore").echo, shore);
+        assert_eq!(decl("sfx").reverb, Reverb::default(), "a mix of 0");
+        assert_eq!(decl("voice").reverb.mix, 0.0);
+        assert_eq!(decl("voice").echo.mix, 0.0);
+
+        let mut buses = Buses::new();
+        let wild = Echo {
+            time: 90.0,
+            feedback: 2.0,
+            mix: f64::NAN,
+        };
+        buses.set_echo(Bus::SFX, wild);
+        let kept = buses.decl(Bus::SFX).unwrap().echo;
+        assert_eq!((kept.time, kept.feedback, kept.mix), (4.0, 0.95, 0.0));
+
+        let err = |t: &str| read(t).unwrap_err().to_string();
+        assert!(err("[audio.buses.sfx]\nreverb = 0.3\n")
+            .contains("buses.sfx.reverb: should be a table"));
+        assert!(err("[audio.buses.sfx]\nreverb = { wet = 1 }\n")
+            .contains("reverb.wet: unknown key (the keys are mix, feedback, damping)"));
+        assert!(err("[audio.buses.sfx]\nreverb = { feedback = 1 }\n")
+            .contains("reverb.feedback: should be a number from 0 to 0.98"));
+        assert!(err("[audio.buses.sfx]\necho = { time = 0 }\n")
+            .contains("echo.time: should be a number from 0.01 to 4"));
+        assert!(err("[audio.buses.sfx]\necho = { mix = \"wet\" }\n")
+            .contains("echo.mix: should be a number"));
     }
 
     #[test]

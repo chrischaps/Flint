@@ -1,9 +1,9 @@
 //! The rig's two clip kinds on the animation package's clock (ADR 0139
 //! section 5, #1621): [`SkeletalKind`] poses a skeleton's joints into bone
-//! matrices, and [`NodeKind`] moves a model's child nodes found by name. Each
-//! is what `SkeletalSync` and `NodeSync` were inside `AnimationSystem`,
-//! behind [`ClipKind`], at the slots they ran at (skeletal, then node, then
-//! the flipbook's), so a frame steps exactly as before the split.
+//! matrices, and [`NodeKind`] moves a model's child nodes found by name, at
+//! the slots they ran at inside `AnimationSystem` (skeletal, then node, then
+//! the flipbook's), so a frame steps exactly as before the split. The
+//! playbacks they step are the core's (#1671): neither kind holds a clock.
 //!
 //! The skeletal kind also holds what reads its pose: bone probes, then
 //! two-bone IK (ADR 0070), in [`ClipKind::pose`], and the skinned entities
@@ -16,13 +16,13 @@
 
 use crate::ik_pass::IkPass;
 use crate::node_clip::NodeClip;
-use crate::node_sync::{NodePlaybackState, NodeSync};
+use crate::node_sync::NodeSync;
 use crate::skeletal_clip::SkeletalClip;
-use crate::skeletal_sync::{LayerContribution, SkeletalPlaybackState, SkeletalSync};
+use crate::skeletal_sync::{LayerContribution, SkeletalSync};
 use crate::skeleton::Skeleton;
 use flint_animation::{
-    AnimLayer, AnimationSystem, ClipKind, ClipNews, ClipPlaybackState, EachSkin, SLOT_NODE,
-    SLOT_SKELETAL,
+    AnimLayer, AnimationSystem, ClipKind, ClipNews, ClipPlaybackState, EachSkin, Playing,
+    SLOT_NODE, SLOT_SKELETAL,
 };
 use flint_core::components as comp;
 use flint_core::EntityId;
@@ -51,7 +51,7 @@ impl SkeletalKind {
         Self::default()
     }
 
-    /// The playback and poses.
+    /// The clips, skeletons and poses.
     pub fn sync(&self) -> &SkeletalSync {
         &self.sync
     }
@@ -86,24 +86,58 @@ impl ClipKind for SkeletalKind {
         self.sync.clip_count()
     }
 
-    fn active_count(&self) -> usize {
-        self.sync.active_count()
-    }
-
     fn has_clip(&self, clip: &str) -> bool {
         self.sync.get_clip_duration(clip).is_some()
     }
 
-    fn sync_from_world(&mut self, world: &FlintWorld) {
-        self.sync.sync_from_world(world);
+    /// On a skinned entity: one with a skeleton built for it, and a
+    /// `skeleton` and an `animator`.
+    fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
+        if !self.sync.has_skeleton(&entity) {
+            return None;
+        }
+        let components = world.get_components(entity)?;
+        if !components.has(comp::ANIMATOR) || !components.has(comp::SKELETON) {
+            return None;
+        }
+        self.sync.get_clip_duration(clip)
+    }
+
+    fn composes(&self) -> bool {
+        true
+    }
+
+    fn follow(
+        &mut self,
+        world: &FlintWorld,
+        entity: EntityId,
+        state: &mut ClipPlaybackState,
+        started: bool,
+    ) {
+        self.sync.follow(world, entity, state, started);
     }
 
     /// The clips on, the bone matrices computed, then the finished
     /// crossfades retired in the ECS (or they re-arm forever).
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews) {
+    fn advance(
+        &mut self,
+        world: &mut FlintWorld,
+        mut playing: Playing<'_>,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
         flint_core::scope!("animation::skeletal");
-        self.sync.advance_and_compute(dt, news);
-        self.sync.write_back(world);
+        {
+            // Sampling, crossfades, layers and the bone matrices, for every
+            // skinned entity: one scope, the count its detail (#1096)
+            flint_core::scope!("animation::sample_and_skin", playing.count());
+            for (entity, state) in playing.iter_mut() {
+                self.sync.advance_and_compute(entity, state, dt, news);
+            }
+        }
+        for (entity, state) in playing.iter_mut() {
+            self.sync.write_back(world, entity, state);
+        }
     }
 
     /// Bone probes, then two-bone IK (ADR 0070): the last writer of
@@ -123,12 +157,8 @@ impl ClipKind for SkeletalKind {
         }
     }
 
-    fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState> {
-        self.sync.get_playback_state(&entity)
-    }
-
-    fn reset(&mut self, entity: EntityId) {
-        self.sync.reset_state(&entity);
+    fn forget(&mut self, entity: EntityId) {
+        self.sync.forget(&entity);
     }
 
     fn clear(&mut self) {
@@ -157,7 +187,7 @@ impl NodeKind {
         Self::default()
     }
 
-    /// The playback.
+    /// The clips and node maps.
     pub fn sync(&self) -> &NodeSync {
         &self.sync
     }
@@ -181,32 +211,27 @@ impl ClipKind for NodeKind {
         self.sync.clip_count()
     }
 
-    fn active_count(&self) -> usize {
-        self.sync.active_count()
-    }
-
     fn has_clip(&self, clip: &str) -> bool {
         self.sync.get_clip_duration(clip).is_some()
     }
 
-    fn sync_from_world(&mut self, world: &FlintWorld) {
-        self.sync.sync_from_world(world);
+    fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
+        self.sync.duration_on(world, entity, clip)
     }
 
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, news: &mut ClipNews) {
+    fn advance(
+        &mut self,
+        world: &mut FlintWorld,
+        playing: Playing<'_>,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
         flint_core::scope!("animation::node");
-        self.sync.advance_and_apply(world, dt, news);
+        self.sync.advance(world, playing, dt, news);
     }
 
-    fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState> {
-        self.sync.get_playback_state(&entity)
-    }
-
-    /// A seek replays it from the start with the sequence, as the skeletal
-    /// kind's (before #1621 a seek stepped skeletal clips alone).
-    fn reset(&mut self, entity: EntityId) {
-        self.sync.reset_state(&entity);
-    }
+    /// It keeps nothing beside the playback.
+    fn forget(&mut self, _entity: EntityId) {}
 
     fn clear(&mut self) {
         self.sync.clear();
@@ -323,14 +348,10 @@ pub trait Rig {
     }
 
     /// Get skeletal playback state for an entity
-    fn skeletal_playback_state(&self, entity_id: &EntityId) -> Option<&SkeletalPlaybackState> {
-        self.skeletal()?.sync.get_playback_state(entity_id)
-    }
+    fn skeletal_playback_state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState>;
 
     /// Get node playback state for an entity
-    fn node_playback_state(&self, entity_id: &EntityId) -> Option<&NodePlaybackState> {
-        self.nodes()?.sync.get_playback_state(entity_id)
-    }
+    fn node_playback_state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState>;
 
     /// Get the duration of a skeletal clip by name
     fn skeletal_clip_duration(&self, clip_name: &str) -> Option<f64> {
@@ -354,7 +375,8 @@ pub trait Rig {
 
     /// The resolved layer list driving an entity
     fn skeletal_layers(&self, entity_id: &EntityId) -> Option<&[AnimLayer]> {
-        self.skeletal()?.sync.layers(entity_id)
+        self.skeletal_playback_state(entity_id)
+            .map(|s| s.layers.as_slice())
     }
 
     /// Per-joint composition bookkeeping from the last skeletal advance
@@ -369,53 +391,12 @@ pub trait Rig {
 
     // ── Stepping by hand (the model previewer) ──
 
-    /// Sync skeletal animation state from ECS world
-    fn sync_skeletal_from_world(&mut self, world: &FlintWorld) {
-        self.skeletal_mut().sync.sync_from_world(world);
-    }
+    /// Advance skeletal clips, compute bone matrices, and retire finished
+    /// crossfades and layer fades in the ECS
+    fn advance_skeletal(&mut self, world: &mut FlintWorld, dt: f64);
 
-    /// Advance skeletal animations and compute bone matrices. What it would
-    /// say goes nowhere: stepping by hand has no scripts to hear it.
-    fn advance_skeletal(&mut self, dt: f64) {
-        self.skeletal_mut()
-            .sync
-            .advance_and_compute(dt, &mut ClipNews::default());
-    }
-
-    /// Retire finished crossfades / layer fades in the ECS. Must follow
-    /// `advance_skeletal` every frame, or the next sync re-arms them (a
-    /// `blend_target` left set restarts the same blend forever).
-    fn write_back_skeletal(&mut self, world: &mut FlintWorld) {
-        self.skeletal_mut().sync.write_back(world);
-    }
-
-    /// Sync node animation state from ECS world
-    fn sync_node_from_world(&mut self, world: &FlintWorld) {
-        self.nodes_mut().sync.sync_from_world(world);
-    }
-
-    /// Advance node animations and apply transforms to ECS (nothing said,
-    /// as [`Self::advance_skeletal`])
-    fn advance_node_and_apply(&mut self, world: &mut FlintWorld, dt: f64) {
-        self.nodes_mut()
-            .sync
-            .advance_and_apply(world, dt, &mut ClipNews::default());
-    }
-
-    /// Reset skeletal playback state for an entity
-    fn reset_skeletal_state(&mut self, entity_id: &EntityId) {
-        self.skeletal_mut().sync.reset_state(entity_id);
-    }
-
-    /// Set skeletal playback time for an entity (scrubbing)
-    fn set_skeletal_playback_time(&mut self, entity_id: &EntityId, time: f64) {
-        self.skeletal_mut().sync.set_playback_time(entity_id, time);
-    }
-
-    /// Set node playback time for an entity (scrubbing)
-    fn set_node_playback_time(&mut self, entity_id: &EntityId, time: f64) {
-        self.nodes_mut().sync.set_playback_time(entity_id, time);
-    }
+    /// Advance node clips and write the child transforms
+    fn advance_nodes(&mut self, world: &mut FlintWorld, dt: f64);
 
     /// Runtime-only mute for a layer (previewer solo/mute); not persisted
     fn set_skeletal_layer_mute(&mut self, entity_id: EntityId, index: usize, muted: bool) {
@@ -460,5 +441,21 @@ impl Rig for AnimationSystem {
         }
         self.kind_of_mut::<NodeKind>()
             .expect("the node kind was just added")
+    }
+
+    fn skeletal_playback_state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState> {
+        self.state_of(SKELETAL, entity_id)
+    }
+
+    fn node_playback_state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState> {
+        self.state_of(NODE, entity_id)
+    }
+
+    fn advance_skeletal(&mut self, world: &mut FlintWorld, dt: f64) {
+        self.advance_kind(SKELETAL, world, dt);
+    }
+
+    fn advance_nodes(&mut self, world: &mut FlintWorld, dt: f64) {
+        self.advance_kind(NODE, world, dt);
     }
 }
