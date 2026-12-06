@@ -378,6 +378,80 @@ fn render_of_a_project_that_leaves_procgen_out_makes_no_spec_asset() {
     assert_eq!(still.len(), 38, "every prop stands still: {doc:#}");
 }
 
+/// #1801's done-when: the stock `flint` makes render features and the view
+/// composer only for the packages a project lets in. A `flint init --template
+/// 2d` project leaves `panels` out, so its scene with a `[panels]` page draws
+/// as one view, byte for byte the scene without the table, in a still and in
+/// a moment of a run; the same project with panels listed draws the page.
+#[test]
+fn a_project_that_leaves_panels_out_draws_its_page_as_one_view() {
+    let dir = scratch("panels_out");
+    let o = flint(&dir, &["init", "flat", "--template", "2d"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("flat");
+    let manifest = std::fs::read_to_string(game.join("flint.toml")).unwrap();
+    assert!(manifest.contains("panels = false"), "{manifest}");
+    let main = std::fs::read_to_string(game.join("scenes/main.scene.toml")).unwrap();
+    std::fs::write(
+        game.join("scenes/paged.scene.toml"),
+        format!(
+            "{main}\n[panels]\ngutter = 12\n\n\
+             [panels.panel.left]\nrect = [0.0, 0.0, 0.5, 1.0]\n\n\
+             [panels.panel.right]\nrect = [0.5, 0.0, 0.5, 1.0]\n"
+        ),
+    )
+    .unwrap();
+
+    // `flint check` and the picture agree: the table is the left-out package's
+    let doc = json(&flint(
+        &game,
+        &["check", "scenes/paged.scene.toml", "--json"],
+    ));
+    assert!(
+        with_code(&doc, "unlisted-package")
+            .iter()
+            .any(|d| d["table"] == "panels"),
+        "{doc:#}"
+    );
+
+    let draw = |scene: &str, out: &str, extra: &[&str]| -> Option<Vec<u8>> {
+        let mut args = vec![
+            "render", scene, "-o", out, "--width", "160", "--height", "90",
+        ];
+        args.extend(extra);
+        let o = flint(&game, &args);
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        if !o.status.success() && stderr.contains("headless render context") {
+            flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+            return None;
+        }
+        assert!(o.status.success(), "{}", said(&o));
+        Some(std::fs::read(game.join(out)).unwrap())
+    };
+    for (name, extra) in [("still", &[][..]), ("moment", &["--time", "0.5"][..])] {
+        let Some(plain) = draw("scenes/main.scene.toml", &format!("{name}-main.png"), extra) else {
+            return;
+        };
+        let paged = draw(
+            "scenes/paged.scene.toml",
+            &format!("{name}-paged.png"),
+            extra,
+        )
+        .unwrap();
+        assert!(
+            plain == paged,
+            "{name}: a left-out panels package draws no page"
+        );
+    }
+
+    // Listed, the same table lays the frame out as a page
+    let listed = manifest.replace("panels = false", "panels = \"*\"");
+    std::fs::write(game.join("flint.toml"), listed).unwrap();
+    let plain = draw("scenes/main.scene.toml", "listed-main.png", &[]).unwrap();
+    let paged = draw("scenes/paged.scene.toml", "listed-paged.png", &[]).unwrap();
+    assert!(plain != paged, "with panels listed the page is drawn");
+}
+
 /// #1536's done-when: on a project whose files name no procgen spec, `flint
 /// package used` names `procgen = false` as a line to add, never
 /// `debug-hud`, and `--write` writes no `= false` line.

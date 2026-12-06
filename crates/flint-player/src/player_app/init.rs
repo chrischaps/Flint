@@ -165,6 +165,7 @@ impl PlayerApp {
             window: None,
             render_context: None,
             scene_renderer: None,
+            render_features: Default::default(),
             camera: Camera::new(),
             style: Default::default(),
             quality: Default::default(),
@@ -827,15 +828,25 @@ impl PlayerApp {
                 &render_context,
                 flint_render::RendererConfig {
                     sample_count: self.launch.msaa_sample_count,
-                    // The packages' render features (ADR 0141, #1736)
-                    features: crate::packages::registry().render_features().make("player"),
+                    // The packages' render features (ADR 0141, #1736) and view
+                    // composer, of those the first scene's `[packages]` lets in
+                    // (#1801; a transition into another project swaps them,
+                    // `fit_render_features`)
+                    features: crate::packages::registry()
+                        .render_features()
+                        .make("player", self.schema_dirs.packages.as_ref()),
                     composer: crate::packages::registry()
                         .render_features()
-                        .composer("player"),
+                        .composer("player", self.schema_dirs.packages.as_ref()),
                     ..Default::default()
                 },
             )
         });
+        self.render_features = Some(
+            crate::packages::registry()
+                .render_features()
+                .made_for(self.schema_dirs.packages.as_ref()),
+        );
         // Parts skipped or repeated by label (#1317)
         if let Some(knobs) = &self.launch.pass_knobs {
             tracing::info!(target: "player", "pass knobs: {}", knobs.describe());

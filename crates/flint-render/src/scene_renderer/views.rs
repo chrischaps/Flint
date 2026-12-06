@@ -84,6 +84,17 @@ impl ViewState {
             ..Default::default()
         }
     }
+
+    /// Another composer (#1801), the views kept for the last one gone: each
+    /// holds the last features' share of its frame too.
+    pub(crate) fn set_composer(&mut self, composer: Option<Box<dyn ViewComposer>>) {
+        self.composer = composer;
+        self.targets.clear();
+    }
+
+    pub(crate) fn has_composer(&self) -> bool {
+        self.composer.is_some()
+    }
 }
 
 impl SceneRenderer {
