@@ -106,4 +106,12 @@ impl Sound for AudioSystem {
         self.engine.set_user_bus_volume(bus, volume).is_ok()
             && self.engine.user_bus_volume(bus) != before
     }
+
+    fn keep_mix(&mut self) -> bool {
+        self.engine.keep_mix()
+    }
+
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        self.engine.take_mix()
+    }
 }

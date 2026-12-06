@@ -1,5 +1,5 @@
-//! #2071: a capture is silent. `flint capture` runs each take with
-//! `--mute`; a game with its own bus under the main track plays a loop on
+//! #2071: `--mute` is silent (`flint capture` passed it until #2067 gave
+//! a stepped run no device and a kept mix the flag would quiet); a game with its own bus under the main track plays a loop on
 //! it and, as Soundings' director does, fades its music in with
 //! `set_bus_volume("music", 1.0)` and its master with
 //! `set_bus_volume("master", 1.0)`. The flags are parsed as `flint-player`
@@ -123,7 +123,7 @@ fn a_muted_run_of_a_game_with_its_own_buses_sends_no_sound_whatever_its_scripts_
         let open = heard_with(&[]);
         // What `flint capture` passed before #2071: the built-in two
         let old_capture = heard_with(&["--music-volume", "0", "--sfx-volume", "0"]);
-        // What it passes now
+        // What #2071 passed
         let muted = heard_with(&["--mute"]);
         eprintln!(
             "[2071] RMS: no flags {open:.4}, old capture flags {old_capture:.4}, --mute {muted:.4}"

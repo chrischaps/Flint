@@ -667,6 +667,9 @@ impl ApplicationHandler for PlayerApp {
         // A recording's last frames and its ffconcat, a capture line's reply (#583)
         #[cfg(not(target_arch = "wasm32"))]
         self.finish_frame_grabs();
+        // A stepped run's mix, kept for `--sound-out` (#2067)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.write_sound_out();
         // `--trace FILE`, and any trace still on its way (#1097)
         self.finish_traces();
         // A load that never reached a frame says how far it got (#1092)
