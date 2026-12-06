@@ -8,7 +8,7 @@ use super::{Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, Slot, Stage, 
 use crate::billboard_pipeline::BillboardUniforms;
 use crate::camera::Camera;
 use crate::debug::DebugMode;
-use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Records, Redraw};
+use crate::feature::{PassCx, PassKind, Place, Records, Redraw};
 use crate::gpu_counts::CountedQueue;
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::pipeline::TransformUniforms;
@@ -1316,20 +1316,13 @@ impl SceneRenderer {
     /// bones), drawn or not, as the core's skinned edges were, through each
     /// feature's own line pipeline.
     fn draw_feature_wires<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        let items: Vec<&DrawItem> = self
-            .draws
-            .feature_items()
-            .filter(|i| {
-                matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
-            })
-            .collect();
-        if items.is_empty() {
-            return;
-        }
+        let items = self.draws.feature_items().filter(|i| {
+            matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
+        });
         self.features.draw_runs(
             render_pass,
             crate::feature::PassKind::Wireframe { depth_first: false },
-            &items,
+            items,
             &self.lights.bind_group,
         );
     }
@@ -1449,12 +1442,11 @@ impl SceneRenderer {
         if !self.draws.drawn().any(|i| lined(&i)) {
             return;
         }
-        let items: Vec<&DrawItem> = self.draws.drawn().filter(lined).collect();
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         self.features.draw_runs(
             render_pass,
             PassKind::Wireframe { depth_first },
-            &items,
+            self.draws.drawn().filter(lined),
             &self.lights.bind_group,
         );
     }
@@ -1556,32 +1548,19 @@ impl SceneRenderer {
         if twins.is_some() {
             return;
         }
-        let run: Vec<&FeatureDraw> = self
+        // One run, walked where it lies: a kind's slot holds its items alone
+        let drawn = self
             .draws
             .slot(Slot::Kind(kind))
             .iter()
-            .filter(|i| i.drawn())
-            .filter_map(|i| match &i.draw {
-                Draw::Feature(d) => Some(d),
-                _ => None,
-            })
-            .collect();
-        let Some(first) = run.first() else {
+            .filter(|i| i.drawn());
+        let Some(Draw::Feature(first)) = drawn.clone().next().map(|i| &i.draw) else {
             return;
         };
-        self.draw_times.skip(run.len());
+        self.draw_times.skip(drawn.clone().count());
         let group = PassGroup::open(render_pass, first.answers.name);
-        let mut cx = PassCx {
-            pass: &mut *render_pass,
-            lights: &self.lights.bind_group,
-            view_proj: self.features.view_proj,
-            shadow_layer: None,
-            queue: None,
-            listed_limit: usize::MAX,
-            times: None,
-        };
-        self.feature_of(first)
-            .draw_items(PassKind::Scene, &mut cx, &run);
+        self.features
+            .draw_runs(render_pass, PassKind::Scene, drawn, &self.lights.bind_group);
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         group.close(render_pass);
     }
