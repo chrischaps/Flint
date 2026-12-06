@@ -175,6 +175,8 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "default_lights": d.lights.default_lights,
         },
         "panels": d.panels.iter().map(|p| &p.name).collect::<Vec<_>>(),
+        // Each render feature's section (#1737, #1795): its parts' keys
+        "features": super::feature_sections(d),
     })
 }
 
@@ -428,6 +430,12 @@ fn summary_text(shown: &str, s: &Value) -> String {
         lights.push_str(" (the built-in pair: the scene has no usable light)");
     }
     line(&mut out, "Lights", lights);
+    // Each render feature's section (#1795), a line each: what it drew
+    // with, by its keys (the values are `manifest.json`'s)
+    for (i, f) in s["features"].as_array().into_iter().flatten().enumerate() {
+        let label = if i == 0 { "Features" } else { "" };
+        line(&mut out, label, super::feature_words(f));
+    }
     for note in s["notes"].as_array().into_iter().flatten() {
         line(&mut out, "Note", note.as_str().unwrap_or("").to_string());
     }

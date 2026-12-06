@@ -1,0 +1,4 @@
+### `flint frame show` and the frame debugger list each render feature's section (#1795)
+**Package.** engine
+**What changed.** A capture whose manifest has a `features.<package>` section (#1737) now shows it without opening `manifest.json`: `flint frame show` adds a `Features` line a feature to its summary, each part by its top-level keys (`toy: input glow_from, tint; state glow`; `no state` when the capture lacks one), and `--json` adds `summary.features`, an array of `{name, input, state}`, each part `{kind, keys}` for a table (`{kind: "list", len}`, or the kind of a lone value, otherwise; `null` when absent). `flint frame open` draws the same words as a `feature` chip in the frame tab's origin panel. Values stay in the manifest. A capture with no feature section prints and draws as before, and its JSON's `features` is `[]`.
+**What to do.** Nothing.

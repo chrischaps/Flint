@@ -429,6 +429,66 @@ fn diff_names_the_feature_section_two_captures_differ_in() {
     assert!(!text.contains("Features"), "{text}");
 }
 
+/// #1795: `flint frame show` lists each render feature's section, in text
+/// and JSON with the same keys, and a capture with none says nothing of it.
+#[test]
+fn show_lists_each_features_section_by_its_keys_in_text_and_json() {
+    let cap = tmp("feature_show").join("a.flintframe");
+    copy_capture(&two(), &cap);
+    let mut m = manifest(&cap);
+    m["features"] = serde_json::json!({
+        "toy": {
+            "input": { "tint": [1.0, 0.2, 0.1, 1.0], "glow_from": "knob" },
+            "state": { "glow": 1.0 }
+        },
+        "particles": { "state": { "emitters": [], "live": 0 } }
+    });
+    std::fs::write(
+        cap.join("manifest.json"),
+        serde_json::to_string_pretty(&m).unwrap(),
+    )
+    .unwrap();
+
+    let doc = json(&flint(&[&"--json", &"frame", &"show", &cap]));
+    let f = &doc["summary"]["features"];
+    assert_eq!(f.as_array().unwrap().len(), 2, "{f:#}");
+    assert_eq!(f[0]["name"], "particles");
+    assert_eq!(f[0]["input"], serde_json::Value::Null);
+    assert_eq!(
+        f[0]["state"]["keys"],
+        serde_json::json!(["emitters", "live"])
+    );
+    assert_eq!(f[1]["name"], "toy");
+    assert_eq!(
+        f[1]["input"]["keys"],
+        serde_json::json!(["glow_from", "tint"])
+    );
+    assert_eq!(f[1]["state"]["keys"], serde_json::json!(["glow"]));
+
+    // The text names the same keys, a line a feature, and no value
+    let text = ok(&flint(&[&"frame", &"show", &cap]));
+    assert!(
+        text.contains(
+            "\nFeatures particles: no input; state emitters, live\n         toy: input glow_from, tint; state glow\n"
+        ),
+        "{text}"
+    );
+    for part in f.as_array().unwrap() {
+        for p in ["input", "state"] {
+            for k in part[p]["keys"].as_array().into_iter().flatten() {
+                assert!(text.contains(k.as_str().unwrap()), "{k} in {text}");
+            }
+        }
+    }
+    assert!(!text.contains("knob"), "keys, not values: {text}");
+
+    // A capture written before features had sections shows as ever
+    let text = ok(&flint(&[&"frame", &"show", &two()]));
+    assert!(!text.contains("Features"), "{text}");
+    let doc = json(&flint(&[&"--json", &"frame", &"show", &two()]));
+    assert_eq!(doc["summary"]["features"], serde_json::json!([]));
+}
+
 #[test]
 fn image_copies_a_pass_out_as_a_png_to_look_at() {
     let out = tmp("image");
