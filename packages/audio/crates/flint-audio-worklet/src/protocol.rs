@@ -50,6 +50,12 @@ pub enum Command {
         db: f32,
         lowpass: f32,
     },
+    /// Let go of the bus made last (#2078: a scene's, as it goes), never a
+    /// built-in: what still plays on it plays to its end, and its number
+    /// is the next [`Command::BusNew`]'s.
+    BusDrop {
+        bus: u8,
+    },
     /// A bus's own low-pass cutoff, Hz (#1218): every bus has one, the
     /// built-in two included.
     BusLowpass {
@@ -416,10 +422,11 @@ mod op {
     pub const BUS_REVERB: u8 = 33;
     pub const BUS_ECHO: u8 = 34;
     pub const VOICE_METER: u8 = 35;
+    pub const BUS_DROP: u8 = 36;
     /// The highest op: every one from 1 to this reads back
     /// (`every_op_reads_back`).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const LAST: u8 = VOICE_METER;
+    pub const LAST: u8 = BUS_DROP;
 }
 
 struct Writer<'a>(&'a mut Vec<u8>);
@@ -474,6 +481,9 @@ impl Command {
                 lowpass,
             } => {
                 w.u8(op::BUS_NEW).u8(bus).u8(parent).f32(db).f32(lowpass);
+            }
+            Command::BusDrop { bus } => {
+                w.u8(op::BUS_DROP).u8(bus);
             }
             Command::BusLowpass { bus, hz, tween } => {
                 w.u8(op::BUS_LOWPASS).u8(bus).f32(hz).f32(tween);
@@ -755,6 +765,7 @@ impl<'a> Reader<'a> {
                 db: self.f32()?,
                 lowpass: self.f32()?,
             },
+            op::BUS_DROP => Command::BusDrop { bus: self.u8()? },
             op::BUS_LOWPASS => Command::BusLowpass {
                 bus: self.u8()?,
                 hz: self.f32()?,
@@ -943,6 +954,7 @@ mod tests {
                 db: 0.0,
                 lowpass: 2_500.0,
             },
+            Command::BusDrop { bus: 3 },
             Command::BusLowpass {
                 bus: BUS_SFX,
                 hz: 800.0,

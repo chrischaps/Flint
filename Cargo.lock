@@ -1723,6 +1723,7 @@ dependencies = [
 name = "flint-audio"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
  "cpal",
  "flint-audio-worklet",

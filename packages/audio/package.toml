@@ -23,6 +23,7 @@ features = ["audio"]
 
 [rust]
 player = "flint-audio"
+cli = "flint-audio"
 
 # The sound card (#221, #1568): the launchers' `sound` turns on the crate's
 # `device` (kira's cpal backend: ALSA on Linux), so a build with the package
@@ -33,10 +34,11 @@ sound = ["flint-audio/device"]
 [provides]
 crates = ["flint-audio", "flint-audio-worklet"]
 components = ["audio_source", "audio_trigger"]
+scene_tables = ["audio"]
 script_modules = ["audio"]
 # Every function those modules declare (#1641)
 script_functions = [
-    "audio_level", "audio_output_latency", "audio_position", "bus_duck_db", "bus_level",
+    "audio_buses", "audio_level", "audio_output_latency", "audio_position", "bus_duck_db", "bus_level",
     "bus_lowpass", "bus_volume", "is_sound_playing", "play_audio", "play_sound",
     "play_sound_at", "play_sound_on", "playing_sounds", "set_audio_lowpass", "set_bus_echo",
     "set_bus_lowpass", "set_bus_reverb", "set_bus_volume", "set_sound_pitch", "set_sound_position",

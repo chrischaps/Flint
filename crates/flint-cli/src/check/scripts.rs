@@ -11,9 +11,10 @@
 use flint_core::diagnostic::{codes, Diagnostic};
 use flint_core::project::{shown, AssetKind, Project};
 use flint_core::vfs;
-use flint_script::check::{Api, Checker, ScriptFile};
+use flint_script::check::{Api, BusNames, Checker, ScriptFile};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The flags that name a game's own script functions.
 #[derive(clap::Args, Clone, Debug, Default)]
@@ -93,11 +94,16 @@ pub(super) fn of_scene(
     let mut sources = sources(scene, registry);
     sources.sort();
     sources.dedup();
+    let buses = buses(scene, &project);
     let (mut files, mut missing) = (Vec::new(), Vec::new());
     for (entity, source) in sources {
         let answer = project.explain(AssetKind::Scripts, &source, scene_dir);
         match answer.found {
-            Some(path) => files.push(ScriptFile::in_scene(path, project.clone(), scene_dir)),
+            Some(path) => {
+                let mut file = ScriptFile::in_scene(path, project.clone(), scene_dir);
+                file.buses = buses.clone();
+                files.push(file);
+            }
             None if report_missing => missing.push(
                 Diagnostic::error(
                     codes::MISSING_ASSET,
@@ -117,6 +123,47 @@ pub(super) fn of_scene(
         }
     }
     (files, missing)
+}
+
+/// The mixer's buses while `scene` is loaded (#2078): the project's and its
+/// own. `None` when they can't be said: a build without sound, or a table
+/// that doesn't read, which is another pass's line.
+pub(super) fn buses(scene: &Path, project: &Project) -> Option<BusNames> {
+    let point = flint_player::packages::registry().point::<flint_package::sound::SoundPoint>()?;
+    let text = vfs::read_to_string(scene).ok()?;
+    let tables: toml::Table = text.parse().ok()?;
+    let names = (point.buses)(project, Some((scene, &tables))).ok()?;
+    Some(Arc::new(names.into_iter().collect()))
+}
+
+/// `files` with each script once, held to the buses of every scene that
+/// runs it (#2078): one that any of them has passes, as a sound does. And
+/// the buses of every scene in hand, for the modules.
+pub(super) fn in_one(files: Vec<ScriptFile>) -> (Vec<ScriptFile>, Option<BusNames>) {
+    fn join(into: &mut Option<BusNames>, more: &Option<BusNames>) {
+        // Not known in one scene: not judged in any
+        *into = match (into.take(), more) {
+            (Some(a), Some(b)) => Some(Arc::new(a.union(b).cloned().collect())),
+            _ => None,
+        };
+    }
+    let mut out: Vec<ScriptFile> = Vec::new();
+    let mut at: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut all: Option<Option<BusNames>> = None;
+    for file in files {
+        match &mut all {
+            None => all = Some(file.buses.clone()),
+            Some(all) => join(all, &file.buses),
+        }
+        match at.get(&file.path) {
+            Some(&i) => join(&mut out[i].buses, &file.buses),
+            None => {
+                at.insert(file.path.clone(), out.len());
+                out.push(file);
+            }
+        }
+    }
+    (out, all.flatten())
 }
 
 /// Each `(entity, script.source)` of a scene: from the loaded world, so a
