@@ -16,9 +16,10 @@ pub mod clip;
 pub mod kind;
 pub mod loader;
 pub mod playback_state;
+pub mod playbacks;
 pub mod property;
+pub mod property_kind;
 pub mod sequence;
-pub mod sync;
 pub mod track;
 pub mod tween;
 
@@ -31,6 +32,8 @@ pub use kind::{
     SLOT_SKELETAL,
 };
 pub use playback_state::{AnimLayer, ClipPlaybackState, LayerMode};
+pub use playbacks::Playing;
+pub use property_kind::PROPERTY;
 pub use sequence::{
     load_sequence_from_file, AnimSequence, SequenceCueEvent, SequenceEvent, SequenceRuntime,
     SequenceStep,
@@ -41,9 +44,9 @@ use flint_ecs::FlintWorld;
 use flint_runtime::RuntimeSystem;
 
 use clip::AnimationClip;
-use property::AnimationPlayer;
+use playbacks::{Kinds, Playbacks, When};
+use property_kind::PropertyKind;
 use sequence::SequenceSync;
-use sync::AnimationSync;
 
 /// The game state's policy name for animation (ADR 0138 decision 7): a
 /// state that pauses it holds every clip, sequence and flipbook. Registered
@@ -55,11 +58,14 @@ pub const POLICY: &str = "animation";
 ///
 /// Plays property clips and sequences itself, and the clip kinds other
 /// packages register ([`AnimationSystem::add_kind`]) after them, each at its
-/// slot. Implements `RuntimeSystem`.
+/// slot. Holds one playback an animator entity, whichever kind plays it
+/// ([`playbacks`]). Implements `RuntimeSystem`.
 #[derive(Default)]
 pub struct AnimationSystem {
-    pub(crate) player: AnimationPlayer,
-    pub(crate) sync: AnimationSync,
+    /// Each animator entity's one playback
+    playbacks: Playbacks,
+    /// The core's own kind: property clips
+    property: PropertyKind,
     /// The registered kinds, in the order they run (by slot)
     pub(crate) kinds: Vec<Box<dyn ClipKind>>,
     /// What playback said since the last drain: one-shots that ended and
@@ -71,18 +77,15 @@ pub struct AnimationSystem {
 impl AnimationSystem {
     pub fn new() -> Self {
         Self {
-            player: AnimationPlayer::new(),
-            sync: AnimationSync::new(),
-            kinds: Vec::new(),
-            news: ClipNews::default(),
             sequence_sync: SequenceSync::new(),
+            ..Self::default()
         }
     }
 
     /// Clear all animation state for a scene transition.
     /// Preserves clip registries (clips are reloadable).
     pub fn clear(&mut self) {
-        self.sync.clear();
+        self.playbacks.clear();
         for kind in &mut self.kinds {
             kind.clear();
         }
@@ -180,8 +183,8 @@ impl AnimationSystem {
         self.sequence_sync.advance(world, dt);
     }
 
-    /// Seek an entity's sequence to `t` by deterministic replay: reset the
-    /// registered kinds' playback, restart the sequence, and step the
+    /// Seek an entity's sequence to `t` by deterministic replay: forget its
+    /// playback (a property clip's isn't replayed), restart the sequence, and step the
     /// sequence with every registered kind together in `step_dt` increments
     /// (ADR 0139 section 5). The caller must first restore the animator
     /// component to its pre-sequence state (the sequence only ever *adds*
@@ -195,8 +198,8 @@ impl AnimationSystem {
         step_dt: f64,
     ) -> usize {
         let step_dt = if step_dt > 0.0 { step_dt } else { 1.0 / 120.0 };
-        for kind in &mut self.kinds {
-            kind.reset(entity_id);
+        if self.playing_kind(&entity_id) != Some(PROPERTY) {
+            self.forget(&entity_id);
         }
         self.sequence_sync.restart(&entity_id);
         self.sequence_sync.set_playing(&entity_id, true);
@@ -206,10 +209,7 @@ impl AnimationSystem {
         loop {
             let dt = (target - elapsed).min(step_dt);
             self.sequence_sync.advance(world, dt.max(0.0));
-            for kind in &mut self.kinds {
-                kind.sync_from_world(world);
-                kind.advance(world, dt.max(0.0), &mut self.news);
-            }
+            self.advance_kinds(world, dt.max(0.0));
             elapsed += dt;
             if dt <= 0.0 || elapsed >= target {
                 break;
@@ -227,7 +227,7 @@ impl AnimationSystem {
 
     /// Register a property tween clip
     pub fn add_property_clip(&mut self, clip: AnimationClip) {
-        self.player.add_clip(clip);
+        self.property.clips.add_clip(clip);
     }
 
     /// Play a package's kind of clip (ADR 0139 section 5): the rig
@@ -235,6 +235,11 @@ impl AnimationSystem {
     /// sprite-sheet clips. It runs at its [`ClipKind::slot`], after the kinds
     /// already there of the same slot.
     pub fn add_kind(&mut self, kind: Box<dyn ClipKind>) {
+        debug_assert!(
+            self.kind(kind.name()).is_none() && kind.name() != PROPERTY,
+            "two clip kinds called {}",
+            kind.name()
+        );
         let slot = kind.slot();
         let at = self.kinds.partition_point(|k| k.slot() <= slot);
         self.kinds.insert(at, kind);
@@ -285,43 +290,100 @@ impl AnimationSystem {
         events
     }
 
+    /// An entity's playback, whichever kind plays it.
+    pub fn state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState> {
+        self.playbacks.state(*entity_id)
+    }
+
+    /// An entity's playback, if the kind called `kind` plays it.
+    pub fn state_of(&self, kind: &str, entity_id: &EntityId) -> Option<&ClipPlaybackState> {
+        self.state(entity_id)
+            .filter(|_| self.playing_kind(entity_id) == Some(kind))
+    }
+
+    /// The name of the kind playing an entity's clip ([`PROPERTY`], or a
+    /// registered kind's).
+    pub fn playing_kind(&self, entity_id: &EntityId) -> Option<&'static str> {
+        self.playbacks.kind(*entity_id)
+    }
+
+    /// How many entities the kind called `kind` plays.
+    pub fn playing_count(&self, kind: &str) -> usize {
+        self.playbacks.count(kind)
+    }
+
     /// The playback driving an entity's property clip
     pub fn property_state(&self, entity_id: &EntityId) -> Option<&ClipPlaybackState> {
-        self.sync.playback_state(entity_id)
+        self.state_of(PROPERTY, entity_id)
     }
 
-    // ── Sync & advance (player/preview update loops) ──
-
-    /// Sync property animation state from ECS world
-    pub fn sync_property_from_world(&mut self, world: &FlintWorld) {
-        self.sync.sync_from_world(world, &self.player);
+    /// Put an entity's clock at `time` (a timeline's scrub).
+    pub fn set_playback_time(&mut self, entity_id: &EntityId, time: f64) {
+        if let Some(state) = self.playbacks.state_mut(*entity_id) {
+            state.time = time;
+        }
     }
 
-    /// Advance property animations and write results back to ECS
-    pub fn advance_property_and_write(&mut self, world: &mut FlintWorld, dt: f64) {
-        self.sync
-            .advance_and_write(world, &self.player, dt, &mut self.news);
+    /// Forget an entity's playback: it starts again, as its animator says,
+    /// the next time that is followed.
+    pub fn forget(&mut self, entity_id: &EntityId) {
+        self.playbacks.forget(*entity_id);
+        for kind in &mut self.kinds {
+            kind.forget(*entity_id);
+        }
     }
 
-    /// Follow the world's animators and step every registered kind `dt`
-    /// seconds on, in slot order: the kinds' part of [`RuntimeSystem::update`],
-    /// for a host that steps property clips and sequences itself (the model
-    /// previewer).
-    pub fn advance_kinds(&mut self, world: &mut FlintWorld, dt: f64) {
+    // ── Follow & advance (player/preview update loops) ──
+
+    fn follow_at(&mut self, world: &FlintWorld, when: When) {
+        let mut kinds = Kinds {
+            property: &mut self.property,
+            registered: &mut self.kinds,
+        };
+        self.playbacks.follow(world, &mut kinds, when);
+    }
+
+    /// Follow the world's animators: start a playback for each entity whose
+    /// clip a kind plays, and run the rules on the ones playing
+    /// ([`playbacks`]). For a host that steps the kinds itself (the model
+    /// previewer); [`RuntimeSystem::update`] follows on its own.
+    pub fn follow(&mut self, world: &FlintWorld) {
+        self.follow_at(world, When::Property);
+        self.follow_at(world, When::Kinds);
+    }
+
+    /// Advance property clips and write what they say to the world.
+    pub fn advance_property(&mut self, world: &mut FlintWorld, dt: f64) {
+        self.playbacks
+            .advance(&mut self.property, world, dt, &mut self.news);
+    }
+
+    /// Advance the kind called `name` and write what its clips say, for a
+    /// host that steps by hand. What it would say goes nowhere: there are no
+    /// scripts to hear it.
+    pub fn advance_kind(&mut self, name: &str, world: &mut FlintWorld, dt: f64) {
+        if let Some(kind) = self.kinds.iter_mut().find(|k| k.name() == name) {
+            self.playbacks
+                .advance(kind.as_mut(), world, dt, &mut ClipNews::default());
+        }
+    }
+
+    /// Follow the animators the registered kinds play and step every kind
+    /// `dt` seconds on, in slot order: the kinds' part of
+    /// [`RuntimeSystem::update`].
+    fn advance_kinds(&mut self, world: &mut FlintWorld, dt: f64) {
+        self.follow_at(world, When::Kinds);
         for kind in &mut self.kinds {
             flint_core::scope!("animation::kind", kind.name());
-            kind.sync_from_world(world);
-            kind.advance(world, dt, &mut self.news);
+            self.playbacks
+                .advance(kind.as_mut(), world, dt, &mut self.news);
         }
     }
 }
 
 impl RuntimeSystem for AnimationSystem {
     fn initialize(&mut self, world: &mut FlintWorld) -> Result<()> {
-        self.sync.sync_from_world(world, &self.player);
-        for kind in &mut self.kinds {
-            kind.sync_from_world(world);
-        }
+        self.follow(world);
         self.sequence_sync.sync_from_world(world);
         let kinds: String = self
             .kinds
@@ -331,16 +393,16 @@ impl RuntimeSystem for AnimationSystem {
                     ", {} {} clips, {} {} entities",
                     k.clip_count(),
                     k.name(),
-                    k.active_count(),
+                    self.playing_count(k.name()),
                     k.name()
                 )
             })
             .collect();
         log::debug!(target: "load",
             "Animation system initialized ({} property clips, {} sequences, {} property entities, {} sequence entities{kinds})",
-            self.player.clip_count(),
+            self.property.clip_count(),
             self.sequence_sync.sequence_count(),
-            self.sync.active_count(),
+            self.playing_count(PROPERTY),
             self.sequence_sync.active_count()
         );
         Ok(())
@@ -351,9 +413,8 @@ impl RuntimeSystem for AnimationSystem {
         // Property animation
         {
             flint_core::scope!("animation::property");
-            self.sync.sync_from_world(world, &self.player);
-            self.sync
-                .advance_and_write(world, &self.player, dt, &mut self.news);
+            self.follow_at(world, When::Property);
+            self.advance_property(world, dt);
         }
 
         // Sequences write animator fields; run them first so the kinds see

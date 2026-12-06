@@ -3,6 +3,7 @@
 
 use crate::{AudioSystem, Buses};
 use flint_core::project::Project;
+use flint_core::sound::SoundReport;
 use flint_ecs::FlintWorld;
 use flint_package::sound::{Meter, Output, Sound};
 use std::any::Any;
@@ -59,6 +60,11 @@ impl Sound for AudioSystem {
             Ok(buses) => self.engine.set_buses(&buses),
             Err(e) => tracing::error!(target: "load", "audio buses: {e}"),
         }
+        // The project's Doppler factor, beside its buses (#2075)
+        match crate::doppler::for_project(project) {
+            Ok(factor) => self.engine.set_default_doppler(factor),
+            Err(e) => tracing::error!(target: "load", "audio doppler: {e}"),
+        }
     }
 
     fn hold(&mut self, held: bool) {
@@ -75,6 +81,10 @@ impl Sound for AudioSystem {
         }
     }
 
+    fn report(&self) -> SoundReport {
+        AudioSystem::report(self)
+    }
+
     fn set_old_mix(&mut self, old: bool) {
         AudioSystem::set_old_mix(self, old);
     }
@@ -89,10 +99,6 @@ impl Sound for AudioSystem {
 
     fn load_user_volumes(&mut self, volumes: BTreeMap<String, f64>) {
         self.engine.load_user_bus_volumes(volumes);
-    }
-
-    fn tally(&self) -> flint_core::sound::SoundTally {
-        AudioSystem::tally(self)
     }
 
     fn set_user_volume(&mut self, bus: &str, volume: f64) -> bool {

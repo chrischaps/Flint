@@ -8,7 +8,7 @@ Flint's audio system provides spatial 3D sound via the `flint-audio` crate, buil
 |---|---|
 | [How a sound reaches the speakers](#how-a-sound-reaches-the-speakers) | The path every sound takes |
 | [Spatial Audio](#spatial-audio), [Ambient Loops](#ambient-loops), [Preloading](#preloading) | Sounds in a scene, and when their files load |
-| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [the player's own volume](#the-players-own-volume) |
+| [Mixer Buses](#mixer-buses) | A game's own buses, [ducking](#ducking), [rooms and echoes](#rooms-and-echoes), [the player's own volume](#the-players-own-volume) |
 | [Audio Schemas](#audio-schemas) | `audio_source` and `audio_trigger`, field by field |
 | [Architecture](#architecture) | The types, and when in the frame each part runs |
 | [Scripting Integration](#scripting-integration) | Playing, stopping and fading from a script; [sound names](#sound-names) |
@@ -52,7 +52,7 @@ Spatial sounds are attached to entities via the `audio_source` component. The so
 
 - **min_distance** --- full volume within this radius
 - **max_distance** --- silence beyond this radius
-- Volume falls off smoothly between the two
+- **rolloff** --- the curve between them, `-60·r^rolloff` dB at `r` of the way: the default 2 holds a sound up and drops it near `max_distance`, as in a room; below 1 it falls away soon and carries far, as across open ground or water (a foghorn at 0.6). The same curve as `play_sound_at`'s `rolloff`
 
 The listener position and orientation are updated each frame to match the first-person camera, so sounds pan and attenuate as you move through the scene.
 
@@ -87,6 +87,9 @@ of Kira's main track, and a game adds its own in its `flint.toml`. (A running [m
 
 ```toml
 # flint.toml, beside [project]
+[audio]
+oneshots_per_sound = 4       # placed one-shots of one sound at once (the default)
+
 [audio.buses.voice]          # under the main track
 volume = 0.9
 
@@ -101,6 +104,12 @@ duck = { under = "voice", by_db = -9, attack = 0.08, release = 0.6 }
 [audio.buses.radio]
 parent = "sfx"
 lowpass = 3000               # starts muffled: its own low-pass, Hz
+
+[audio.buses.cave]
+reverb = { mix = 0.4, feedback = 0.9, damping = 0.3 }   # a room
+
+[audio.buses.hall]           # a room other buses' sounds are sent to
+reverb = { mix = 1, feedback = 0.85 }
 ```
 
 That table makes this tree. Each bus feeds its parent, and `sfx`, `music` and `voice` feed the main track:
@@ -109,18 +118,20 @@ That table makes this tree. Each bus feeds its parent, and `sfx`, `music` and `v
 flowchart TB
     ui["ui<br/>starts at volume 0.7"] --> sfx
     radio["radio<br/>low-pass 3000 Hz"] --> sfx
+    cave["cave<br/>reverb 0.4"] --> main
+    hall["hall<br/>reverb only"] --> main
     sfx["sfx<br/>the default: one-shots and sources<br/>that name no bus"] --> main
     music["music<br/>starts at volume 0.8"] --> main
     voice["voice<br/>starts at volume 0.9"] --> main
     main["the main track"]
     voice -. "while anything plays here,<br/>music dips 9 dB" .-> music
     class main,sfx,music pkg
-    class voice,ui,radio file
+    class voice,ui,radio,cave,hall file
 ```
 
 <p class="diagram-key"><span class="pkg">every game has it</span><span class="file">declared in this flint.toml</span></p>
 
-A bus's `parent` is another bus, or `master` (the default) for the main track; `volume` is where it starts, linear, 1 by default; `lowpass` is its own low-pass cutoff in Hz, from 10 to 20000 (open, the default). A bus's volume and low-pass act on everything under it, its children's buses included. A mistake in the table (a parent that isn't a bus, a loop, an unknown key, a negative volume, a cutoff out of range, a duck under no bus) is an error naming `flint.toml` and the key, and the game keeps the buses it had. The game's buses are numbered after the built-in two, by name with each parent first, and are made in the mixer whether it runs on this thread or in the browser's worklet.
+A bus's `parent` is another bus, or `master` (the default) for the main track; `volume` is where it starts, linear, 1 by default; `lowpass` is its own low-pass cutoff in Hz, from 10 to 20000 (open, the default); `reverb` and `echo` are [its room and its echo](#rooms-and-echoes). A bus's volume and its effects act on everything under it, its children's buses included. A mistake in the table (a parent that isn't a bus, a loop, an unknown key, a negative volume, a cutoff out of range, a duck under no bus, a reverb's feedback of 1) is an error naming `flint.toml` and the key, and the game keeps the buses it had. The game's buses are numbered after the built-in two, by name with each parent first, and are made in the mixer whether it runs on this thread or in the browser's worklet.
 
 Opt a source into a bus in the scene:
 
@@ -132,7 +143,26 @@ loop = true
 autoplay = true
 ```
 
-A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`). A name that is no bus is reported once: a sound plays on `sfx`, and `set_bus_volume` and `set_bus_lowpass` change nothing.
+A script names a bus in `play_sound`'s options (`#{ bus: "voice" }`), turns one up or down by name with `set_bus_volume("voice", 0.5)` (`"master"` is the main track: `set_bus_volume("master", 0.5)` halves everything, the music's stems included) and muffles one with `set_bus_lowpass("sfx", 800)` (back with `20000`), and turns a room up with `set_bus_reverb("sfx", 0.4, 2)`. A name that is no bus is reported once: a sound plays on `sfx`, a send isn't made, and the `set_bus_*` calls change nothing.
+
+### Fading a bus
+
+Each of the three takes a fade in seconds as its last argument, as `set_sound_volume` does: `set_bus_volume("music", 0.0, 2.0)` takes the score out over two seconds, `set_bus_lowpass("sfx", 500, 1.5)` lowers the world under water, and `set_audio_lowpass(800, 0.4)` muffles the whole mix for a pause menu. Without one, the change takes a frame.
+
+```rust
+// The player dives: the world muffles over a second and a half while the
+// score plays on clear, and comes back when they surface.
+fn on_event(name, data) {
+    if name == "dive" {
+        set_bus_lowpass("sfx", 500, 1.5);
+    }
+    if name == "surface" {
+        set_bus_lowpass("sfx", 20000, 0.8);
+    }
+}
+```
+
+The mixer runs the fade, here or in the browser's worklet, from one call: it never steps at the frame rate, and a slow frame doesn't stall it, as a script calling `set_bus_volume` every frame with its own ramp would. A volume fades evenly in decibels, so a fade to silence is half-way down (-30 of its -60 dB) half-way through. A low-pass glides evenly in pitch, not in hertz: from 20000 to 500 it passes 3200 half-way, where a glide in hertz would still be at 10250 and do all its muffling at the end. A fade multiplies with a duck and with the player's own volume, as a bus volume always has: a duck that turns in the middle of a fade takes its dip over its attack, and the fade still ends where and when it was going to.
 
 ### Ducking
 
@@ -140,13 +170,66 @@ A bus with a `duck` dips while anything plays on its `under` bus, or on a bus un
 
 The engine knows what it started on each bus, so a duck needs no metering: a script's sounds (until they end or are stopped), placed one-shots, an extension's or a trigger's one-shot (for its length), and `audio_source`s that are playing (not paused out of earshot or at volume 0). A line played at volume 0 still ducks; a loop an extension plays itself doesn't. The dip multiplies the volume the game asked for, so `set_bus_volume` while ducked keeps the dip, and it reaches the mixer as a bus volume, here or in the browser's worklet. A bus can't duck under itself, nor under a bus above or below it (its own sounds would duck it).
 
+### Rooms and echoes
 
-The CLI's flags scale the built-in two from where the game starts them:
+Every bus has a reverb and an echo, in both mixers, turned all the way down until the game turns them up. A bus's `reverb` in `flint.toml` says what room it is and how much of it is heard; its `echo`, what comes back off a wall:
+
+| Key | Range | Default | What it is |
+|---|---|---|---|
+| `reverb.mix` | 0..1 | 0.3 | How much of what is heard is the room, at equal power: 0 none, 0.5 as much room as sound, 1 nothing but the room |
+| `reverb.feedback` | 0..0.98 | 0.85 | How long the tail is (the table below) |
+| `reverb.damping` | 0..1 | 0.3 | How fast the tail loses its highs: 0 a tiled hall, 0.6 a room full of coats |
+| `echo.time` | 0.01..4 s | 0.4 | How long a sound takes to come back |
+| `echo.feedback` | 0..0.95 | 0.35 | How much of each repeat comes round again: the first repeat is as loud as the sound (at `mix` 0.5), the next this much of that |
+| `echo.mix` | 0..1 | 0.3 | As the reverb's |
+
+On a bus the order is low-pass, echo, reverb, then the bus's volume, so a muffled bus has a muffled room and its echoes ring in it. A bus that declares no `reverb` has a hall at `mix` 0: `set_bus_reverb("sfx", 0.5)` gives it one. How long a tail takes to fall 60 dB, measured (`cargo run --release -p flint-audio-worklet --example space_bench`):
+
+| `feedback` | 0.5 | 0.7 | 0.8 | 0.85 | 0.9 | 0.95 | 0.98 |
+|---|---|---|---|---|---|---|---|
+| damping 0 | 0.33 s | 0.63 s | 1.0 s | 1.4 s | 2.2 s | 4.4 s | 11 s |
+| damping 0.3 | 0.29 s | 0.53 s | 0.85 s | 1.2 s | 1.8 s | 3.8 s | 9.6 s |
+
+A longer tail isn't a louder room: a steady sound comes out of a room at `mix` 1 as loud as it went in, whatever its feedback, so `mix` alone says how wet a bus is.
+
+A script turns them up and down, over a fade if it gives one:
+
+```rust
+fn on_enter_cave() {
+    set_bus_reverb("sfx", 0.5, 1.5);   // the drips and footsteps ring
+    set_bus_echo("voice", 0.25, 1.5);  // and shouts come back
+}
+fn on_leave_cave() {
+    set_bus_reverb("sfx", 0, 2);
+    set_bus_echo("voice", 0, 2);
+}
+```
+
+**A send** shares one room among sounds on several buses, each as wet as it asks to be. `play_sound("drip", #{ send: "hall", send_volume: 0.4 })` plays the drip on `sfx` as always, dry, and the same drip on `hall` at 0.4 of its volume, where only the room is heard. A send is a second voice of the sound, started, stopped, faded and pitched with it. It plays at the sound's volume times `send_volume` (1 by default), times the volumes of the buses the sound goes through and the send doesn't, so muting `sfx` also silences what `sfx` sends. A placed sound's send loses half the decibels the sound does with distance: 15 dB off, the send is 7.5 down, so a far sound is more room than sound, and the send is silent where the sound is. The room is heard from everywhere; the send has no pan. An `audio_source` or an `audio_trigger` doesn't send yet: put it on a bus with a `reverb`.
+
+What a room costs, per bus, in one 128-frame quantum at 48 kHz (2,667 µs of sound), measured on an i7-13700KF:
+
+| | Native (release) | The browser's worklet (its wasm, in Node 25) |
+|---|---|---|
+| A voice, for scale | 0.8 µs | 1.9 µs |
+| Reverb, sound on its bus | 3.5 µs | 5.9 µs |
+| Reverb, its bus gone quiet | 0.06 µs | 0.5 µs |
+| Echo (1 s), sound on its bus | 0.12 µs | 0.7 µs |
+| Either at `mix` 0 | 0.02 µs | |
+| kira's own reverb / 1 s delay, always | 2.3 / 5.9 µs | |
+
+A room or an echo isn't run while its mix is 0, and sleeps once its tail has fallen under -120 dB with nothing playing into it. Its memory (about 100 KB for a reverb, 375 KB a second of echo) is made the first time its mix goes above 0.
+
+
+The CLI's flags scale the built-in two for the whole run, under every volume the game sets them to, and `--mute` silences the main track, over every bus a game declares, whatever a script sets:
 
 ```bash
 flint play scene.toml --music-volume 0.8 --sfx-volume 1.0
 flint play scene.toml --music-volume 0     # mute the score, keep the world
+flint play scene.toml --mute               # nothing to the speakers; sounds still play
 ```
+
+`flint capture` doesn't need it: a take's stepped run opens no sound device, so nothing plays on the wall clock, and the take keeps its sound instead (see [Sound on film](#sound-on-film)).
 
 **Bus gain multiplies underneath per-sound volume.** A script crossfading
 between two music beds keeps working at any bus gain.
@@ -175,6 +258,8 @@ fn on_init() {
 `set_user_bus_volume(bus, volume)` takes 0 to 1 (a value outside is
 clamped; a boost is the game's own volume) and is read back by
 `user_bus_volume(bus)` on the same frame; a bus the player never set reads 1.
+`"master"` is the main track, so one slider can set everything:
+`set_user_bus_volume("master", 0.5)`.
 The player keeps the setting between runs without the game saving it: it is
 written half a second after the last change, at a scene transition and on
 exit, and read at the next start before the first sound and before `on_init`.
@@ -224,12 +309,22 @@ Two component schemas define audio behavior:
 | `spatial` | bool | true | 3D positioned (uses entity transform) |
 | `min_distance` | f32 | 1.0 | Distance at full volume |
 | `max_distance` | f32 | 25.0 | Distance at silence |
-| `autoplay` | bool | true | Start playing on scene load |
+| `rolloff` | f32 | 2.0 | The curve between `min_distance` and `max_distance`, as `play_sound_at`'s ([Spatial Audio](#spatial-audio)): 2 holds up and drops near the end, below 1 falls away soon and carries far. Read every frame, as `volume` is |
+| `autoplay` | bool | true | Start playing on scene load; `false` waits for a script's `play_audio` |
 | `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one the game declares in `flint.toml` ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
+| `doppler` | f32 | | Doppler factor, 0 to 10: 0 none, 1 physical. Unset, the project's `[audio] doppler`, 0 unless `flint.toml` says. See [Sounds that move](#sounds-that-move-and-doppler) |
 
-> **Looping component sources must keep `autoplay = true`.** Components have no
-> play/stop API — scripts can only fade their volume. If you need a sound that
-> starts on cue, use a one-shot instead.
+**A script starts and stops a source.** `play_audio(entity)` starts its `audio_source` from the beginning, loop or one-shot, `autoplay` or not; one already playing starts over. `stop_audio(entity, fade)` stops it until the next `play_audio`. A click track or a line that should begin on cue is a source with `autoplay = false`, and `audio_position` reads from 0 from the first frame it is mixed:
+
+```rhai
+// [entities.click] audio_source = { file = "audio/click.ogg", loop = true, autoplay = false, spatial = false }
+fn on_update() {
+    if is_action_just_pressed("start") { play_audio(get_entity("click")); }
+    if is_action_just_pressed("stop")  { stop_audio(get_entity("click"), 0.5); }
+}
+```
+
+A source asked to play before it can (in the browser before Begin, while its sound is still loading, or spawned the same frame) starts as soon as it can.
 
 **The listener is the camera.** The player moves it to the camera's position and facing every frame, so there is no listener component. (An `audio_listener` component used to be declared and nothing read it; #792 removed it, and a scene that still writes one gets an `unknown-component` warning. Delete the table.)
 
@@ -238,13 +333,33 @@ Two component schemas define audio behavior:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `on_collision` | string | | Sound to play on collision start |
-| `on_interact` | string | | Sound to play on player interaction |
+| `on_interact` | string | | Sound when the player presses `interact` within the entity's reach: its `interactable`'s `range` (3 m without one), while `enabled`. The same rule a script's `on_interact` is called by, so a sound and a script agree |
 | `on_enter` | string | | Sound when entering a trigger volume |
 | `on_exit` | string | | Sound when exiting a trigger volume |
+| `volume` | float | 1.0 | Volume of each of the trigger's sounds |
+| `pitch` | float | 1.0 | Playback rate of each of its sounds |
+| `bus` | string | `"sfx"` | Mixer bus, as an `audio_source`'s |
+| `min_distance` / `max_distance` | float | 1.0 / 25.0 | Full volume within the first, silent past the second |
+| `rolloff` | float | 2.0 | How it fades between them: 2 holds up most of the way, under 1 falls fast and tails off |
+| `impulse_volume` | [low, high] | | A collision at or under `low` (N s) plays nothing, at or over `high` plays at `volume`, and between in proportion to its impulse. Unset, every collision plays at `volume` |
+| `pitch_spread` | float | 0.0 | Semitones either way each play may wander, seeded by the entity's name |
+| `min_gap` | float | 0.0 | Seconds after a play before the trigger plays again; a collision too soft to play doesn't count |
+
+**A knock as hard as the hit.** The impulse is about the mass times the speed the contact took away, so a 1 kg ball dropped 2 m lands at about 10 N s. With `impulse_volume`, a sound is as loud as the impact was hard: a ball that keeps 70% of its speed each bounce is heard at 70% each time, even steps down in decibels, as a real bounce dies away, and the resting contact's last nudges fall under `low` and play nothing.
+
+```toml
+[entities.plate.audio_trigger]
+on_collision = "knock"
+impulse_volume = [0.2, 12.0]   # quiet below 0.2 N s, full from 12
+pitch_spread = 0.5             # no two knocks quite alike
+min_gap = 0.04                 # one knock, however many contact points
+bus = "props"
+max_distance = 12.0
+```
 
 ## Dynamic Parameter Sync
 
-Audio source parameters (`volume` and `pitch`) can be changed at runtime via `set_field()` and the engine automatically syncs changes to the playing audio each frame. This enables dynamic audio effects like engine RPM simulation or distance-based volume curves:
+Audio source parameters (`volume`, `pitch` and `rolloff`) can be changed at runtime via `set_field()` and the engine automatically syncs changes to the playing audio each frame. This enables dynamic audio effects like engine RPM simulation or distance-based volume curves:
 
 ```rust
 // Adjust engine sound pitch based on speed
@@ -321,11 +436,14 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 |----------|-------------|
 | `play_sound(name)` | Play a non-spatial sound at default volume; returns its handle |
 | `play_sound(name, volume)` | Play a non-spatial sound at the given volume (0.0--1.0) |
-| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), each optional |
+| `play_sound(name, opts)` | Play a non-spatial sound with options: `volume`, `pitch`, `looping`, `bus` (`"sfx"`, `"music"` or a bus the game declares), `group` (a name to stop it by), `send` and `send_volume` (a [send](#rooms-and-echoes) to a room's bus), each optional |
 | `play_sound(name, volume, pitch)` | As above, with a pitch multiplier |
 | `play_sound_at(name, x, y, z, volume)` | Play a spatial sound at a 3D position; returns its handle |
 | `play_sound_at(name, x, y, z, volume, pitch)` | As above, with a pitch multiplier |
-| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `min_distance`, `max_distance`, `rolloff`, each optional |
+| `play_sound_at(name, x, y, z, opts)` | Play a spatial sound with options: `volume`, `pitch`, `looping`, `bus`, `group`, `send`, `send_volume`, `min_distance`, `max_distance`, `rolloff`, `doppler`, `max_same`, each optional. At most four placed one-shots of one sound play at once, unless `max_same` or the project says otherwise: see [How many of one sound play at once](#how-many-of-one-sound-play-at-once) |
+| `play_sound_on(entity, name)` | Play a sound on an entity: placed where it is, and following it every frame until the sound ends; returns its handle. See [Sounds that move](#sounds-that-move-and-doppler) |
+| `play_sound_on(entity, name, volume_or_opts)` | As above, at a volume or with `play_sound_at`'s options |
+| `set_sound_position(handle, x, y, z)` | Move a placed sound a script started; one following an entity stops following it |
 | `stop_sound(handle)` | Stop the sound that handle names |
 | `stop_sound(name)` | Stop every sound a script started by that name |
 | `stop_sound(handle_or_name, fade)` | As above, fading out over `fade` seconds |
@@ -334,10 +452,24 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `set_sound_pitch(handle, pitch)` | Set a playing sound's pitch, a playback-rate multiplier as `play_sound`'s is (2 is an octave up, 0.5 one down), held to 1/16..16 |
 | `set_sound_pitch(handle, pitch, fade)` | Glide it there over `fade` seconds |
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
-| `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it |
+| `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; see [Finding what plays](#finding-what-plays) |
+| `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
+| `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
+| `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it; `"master"` scales everything |
+| `set_bus_volume(bus, volume, fade)` | [Fade it there](#fading-a-bus) over `fade` seconds, evenly in decibels; `"master"` fades everything |
 | `set_bus_lowpass(bus, cutoff_hz)` | Set a [mixer bus](#mixer-buses)'s own low-pass by name: `set_bus_lowpass("sfx", 800)` muffles the bus and the buses under it, nothing else; `20000` opens it |
+| `set_bus_lowpass(bus, cutoff_hz, fade)` | Glide it there over `fade` seconds, evenly in pitch |
+| `set_audio_lowpass(cutoff_hz)` | Set the master low-pass, which muffles the whole mix; `20000` opens it |
+| `set_audio_lowpass(cutoff_hz, fade)` | Glide it there over `fade` seconds, evenly in pitch |
+| `set_bus_reverb(bus, mix)` | Set how much of a [mixer bus](#rooms-and-echoes) is its reverb by name, 0..1: `set_bus_reverb("sfx", 0.4)`; the room is the bus's `reverb` in `flint.toml`, or a hall |
+| `set_bus_reverb(bus, mix, fade)` | Fade it there over `fade` seconds |
+| `set_bus_echo(bus, mix)` | Set how much of a mixer bus is its echo by name, 0..1; its time and feedback are the bus's `echo` in `flint.toml` |
+| `set_bus_echo(bus, mix, fade)` | Fade it there over `fade` seconds |
 | `set_user_bus_volume(bus, volume)` | Set [the player's own volume](#the-players-own-volume) for a bus (0..1), heard times the game's and saved for the next run |
 | `user_bus_volume(bus)` | The player's own volume for a bus; 1 for one they never set |
+| `play_audio(entity)` | Start the entity's `audio_source` from its beginning, a loop or a one-shot, `autoplay` or not; a playing one starts over. See [Audio Schemas](#audio-schemas) |
+| `stop_audio(entity)` | Stop it, until the next `play_audio` |
+| `stop_audio(entity, fade)` | As above, fading out over `fade` seconds |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |
 | `audio_output_latency()` | How long after it is mixed a sound is heard, seconds, where the platform says (the browser); `-1.0` where it doesn't (the desktop) |
 | `sounds_playing()` | How many sounds are sounding, as the frame began: a script's, a source's or a trigger's (a music suite's stems are left out) |
@@ -409,6 +541,100 @@ fn on_update() {
 - A placed loop starts even when the listener is out of earshot, so it is heard when the listener comes back. A placed one-shot out of earshot isn't started at all.
 - The desktop and the browser behave the same: the handle reaches kira on the desktop, and the worklet's mixer on the web.
 
+### How many of one sound play at once
+
+At most **four** placed one-shots of one sound play at once. A fifth `play_sound_at` of that sound fades the oldest still playing out over 50 ms, so it doesn't click, and starts. A hail of identical impacts (drips, creaks, footsteps, bullet hits) comes in bursts, and by the fifth the first has mostly died away: four voices cost a quarter of forty, and sound the same.
+
+- The count is by sound, whatever the pitch: one sample played as eight notes is eight of one sound. An impact that varies its pitch a little is still counted, which is the cap's point.
+- `play_sound` (not placed) has no cap, nor has a placed loop. A sound the cap faded out reads `false` from `is_sound_playing` from the next frame.
+- `max_same: n` in `play_sound_at`'s options is room for `n` of that sound, this one included, a whole number from 1. A sound that is an instrument wants it: a bell rung as a row of notes 0.2 s apart, each ringing 2.6 s, is eight voices of one sound, and at four the fifth stroke cuts the first bell's tail.
+- `[audio] oneshots_per_sound = n` in `flint.toml` is the number for a call with no `max_same` (4 unsaid). `flint check` refuses 0, a fraction or a word there.
+- A call's own number is the one it plays under: a sound played with `max_same: 2` while six of it ring leaves this one and the newest before it.
+
+```rhai
+// A carillon from one sample, at the tower: each stroke is the next note
+// of the scale, and every bell rings to its end.
+let note = [1.0, 1.122, 1.26, 1.335, 1.498, 1.682, 1.888, 2.0][stroke % 8];
+play_sound_at("bell", 0.0, 30.0, 0.0,
+    #{ pitch: note, max_same: 8, min_distance: 20.0, max_distance: 600.0, rolloff: 0.7 });
+```
+
+```toml
+# flint.toml: a game whose sounds are mostly notes
+[audio]
+oneshots_per_sound = 8
+```
+
+An `audio_trigger`'s sounds and an extension's `AudioEngine::play_oneshot_at(..)` take the project's number. The cap shows in the perf readout as `stolen`.
+
+### Finding what plays
+
+A loop plays until something stops it, so a script that drops its handle (a variable set to `()`, a list rebuilt, a station left by another path) would leave it playing for good. The engine keeps account of every sound this run's scripts started, so nothing is lost with the handle:
+
+- `playing_sounds()` lists them, oldest first, each a map `#{ handle, name, bus, group, looping, placed, seconds, owner }`: the name and bus as played, `group` as the options gave it (`()` for none), `seconds` since it started, and `owner` the entity whose script started it. `playing_sounds(filter)` keeps the ones a map matches, by any of `bus`, `name` (by stem: `"rain"` matches `audio/rain.ogg`), `group`, `looping` and `placed`.
+- `stop_sounds(filter)` stops what the same filter matches, with an optional `fade` key; `stop_sounds()` stops every sound scripts started. Neither touches `audio_source`s or trigger sounds.
+- A `group` option names the sounds a place or a moment owns, and `stop_sound_group(group, fade)` stops them all without any handle:
+
+```rust
+fn enter_dock() {
+    play_sound("rain_loop", #{ looping: true, group: "dock" });
+    play_sound("wind_loop", #{ looping: true, group: "dock", volume: 0.5 });
+}
+
+fn leave_dock() {
+    stop_sound_group("dock", 1.0);   // whatever still holds the handles
+}
+```
+
+The list is read as the frame began, as `is_sound_playing` is. A playtest keeps the account too, so a test script can say that no loop outlives its scene (`flint playtest --test-script`):
+
+```rust
+fn on_update() {
+    if total_time() >= 10.0 {
+        let left = playing_sounds(#{ looping: true });
+        test_assert(left.is_empty(), `loops left playing: ${left.map(|s| s.name)}`);
+        test_pass();
+    }
+}
+```
+
+A hot reload of a script stops, over a quarter second, the loops whose handles its state held and no longer holds, and any loop its new top level started under a name the script already had. A loop the script never kept a handle to, such as an ambience it started and let go, plays on. The list is empty in a capture and with no sound device.
+
+### Sounds that move, and Doppler
+
+`play_sound_at` places a sound at a point. `set_sound_position(handle, x, y, z)` moves it later, and `play_sound_on(entity, name, opts)` hangs it on an entity, which carries it along every frame until it ends. Either way it pans and fades from where it is now. A thrown thing that whistles, a line spoken by someone walking, an engine loop a script starts: none of these has to be written into the scene first.
+
+```rust
+let engine_hum = 0;
+
+fn on_init() {
+    // Follows the kart wherever it drives, a third of a semitone flat as it passes
+    engine_hum = play_sound_on(get_entity("kart"), "engine_loop",
+        #{ looping: true, volume: 0.6, doppler: 1.0, max_distance: 80.0 });
+}
+
+fn on_event(name, data) {
+    if name == "whistle" {
+        let w = play_sound_at("whistle", data.x, data.y, data.z, #{ doppler: 1.0 });
+        // ...and set_sound_position(w, x, y, z) as the stone flies
+    }
+}
+```
+
+**Doppler** raises a sound's pitch while it and the listener close on each other, and lowers it while they part: the cue that says "that went past". It is the physical shift, `(c - v_listener) / (c - v_source)` with `c` the speed of sound (343 m/s) and each speed the part of a velocity along the line between them, times the sound's `doppler` factor: 0 is none, 1 is physical, 2 doubles the speeds heard. A source passing at 20 m/s is heard about 6% higher coming (a semitone) and 5.5% lower going.
+
+- Set it per sound (`doppler` in `play_sound_at` / `play_sound_on`'s options, or an `audio_source`'s field), or for the whole project in `flint.toml`; a sound that names none takes the project's, which is 0 unless it says:
+
+  ```toml
+  [audio]
+  doppler = 1.0
+  ```
+
+- Velocities come from where the listener and each sound are frame to frame, smoothed over about a quarter of a second, so a body stepped at 60 Hz under a 144 Hz frame doesn't warble. A move faster than half the speed of sound in one frame is a jump (a teleport, a respawn, a camera cut), not motion, and nothing is heard across it. `reset_style_history()`, the script's word for a cut, also forgets how everything moved.
+- The shift is held to an octave either way. `set_sound_pitch` sets the pitch the shift multiplies; `audio_source.pitch` is the same.
+- A loop played on an entity stops (fading over 0.1 s) when the entity is despawned; a one-shot plays out where the entity was last. `set_sound_position` on a sound that follows an entity stops it following. A sound on a bus (`play_sound`) has no place, so neither call moves it.
+- A placed one-shot out of earshot still isn't started, even on an entity heading for the listener.
+
 ### Sound names
 
 A sound is cached under its file's path from the folder that holds its `audio/`, extension included: `audio/door_open.ogg`. The preload reads every `audio/` the scene can see ([beside the scene, beside each directory above it up to the project root, then the engine's](assets.md#where-the-engine-looks-for-a-file)), and a nearer file hides a farther one of the same file name. That full name always works. A name that isn't cached as written tries `audio/<name>`, then `audio/<name>.ogg`, `.wav`, `.flac` and `.mp3`, in that order, so `"door_open"`, `"door_open.ogg"` and `"audio/door_open.ogg"` all play the same file. A sound cached under exactly the name given wins over the search (one an extension loaded as `"blip"` is `"blip"`), and two files that share a stem want the full path, since the search takes the first extension it finds.
@@ -431,12 +657,13 @@ Sound names match files in the `audio/` directory. All `.ogg`, `.wav`, `.mp3`, a
 
 `flint playtest` runs the player's frames with no window and no sound card, but not with no sound. Its mixer is kira with nothing on the other end, rendered a frame's game time at a time: handles are real, a one-shot plays for its length over its pitch, a loop plays until it is stopped, a fade takes its time, a bus ducks under another, and an `audio_source`'s `audio_position` moves with game time. So sound logic can be tested as it plays: a script that queues voice lines on `is_sound_playing` starts each on the frame the last one ends, half a second apart for half-second lines, and two runs report the same bytes.
 
-The report counts what the sound did, under `sound`: sounds `started`, `by_sound` (each by the name it is kept under, `audio/bell.ogg`), `by_bus`, `most_at_once`, `playing_at_end`, and, when there were any, `missing_sounds` (a name that found no file, and how many times), `unknown_buses` and `ducks` (how many times each bus went down). The text says it on one line:
+The report counts what the sound did, under `sound` (the account [below](#seeing-the-sound), which a playtest now fills as play does): sounds `started`, `peak_voices`, each sound's own counts under `sounds` (by the name it is kept under, `audio/bell.ogg`), `by_bus`, `ducks` (how many times each bus went down), `playing` (what was still sounding at the end), and the `unknown_sounds` and `unknown_buses` it was asked for. The text says it in `[sound]` lines:
 
 ```text
 PASS scenes/belfry.scene.toml: ended by test_pass at 2.817 s, 170 frames
   checks 0 of 0 held; assertions 3 places, 0 failed; script errors 0; warnings 0 at load, 0 while running
-  sound: 9 started (music 1, sfx 8), at most 4 at once
+  [sound] 9 sounds started, 4 at once at most; 0 past their max distance, 0 stolen by the cap, 0 still decoding
+  [sound] by bus: music 1, sfx 8
 ```
 
 A sound named that is nowhere is silent in play and a warning nobody hears; under `--strict` it fails the run. A test script reads the counts as the run goes:
@@ -497,6 +724,37 @@ Where the number comes from:
 `audio_output_latency()` is the time from mixing to hearing: the browser's `baseLatency + outputLatency`. Show `audio_position(e) - audio_output_latency()` to light what is heard rather than what is being mixed. kira's desktop stream doesn't say what its device adds, so there it is `-1.0` and a game keeps its own estimate.
 
 [`flint-examples/audio_clock.scene.toml`](https://github.com/chrischaps/flint-examples/blob/main/audio_clock.scene.toml) lights four pads from a looping click track: Space stalls the frame for 500 ms and E pauses, and the pads stay on the clicks while the summed `delta_time()` shown above them falls behind.
+
+## Seeing the sound
+
+A mix that is wrong is hard to hear as wrong: a loop that nobody stopped is masked by the one beside it, and a one-shot refused for distance is silence, which is also what success sounds like far away. Three things show it.
+
+**The Audio panel (F3).** In any scene with a source, a trigger or a script. From the top: the voices the mixer runs, how many are paused, and the most sounds there have been at once. The buses as the tree they are, each in its colour, with the game's volume, the player's, its duck, its low-pass, and a bar for its level (bright: what reaches the listener through the buses above it). While a duck is down, its cell counts the decibels as they dip (`-7.5 of -12 dB`). Then every sound playing: its file, the entity or the part of the game that asked for it (`script`, `trigger`, `game`), its volume and pitch, how far off it is and the gain distance leaves it, and `paused` in grey when it is out of earshot. Last, what was let go and every name asked for that is no sound or no bus.
+
+**The audio view.** `--debug-mode audio` on `flint play` and `flint-player`, and the panel's **Draw the audio view**, draw the sound in the world:
+
+| Drawn | Means |
+|-------|-------|
+| A solid sphere | `min_distance`: full volume inside it |
+| A dashed sphere | `max_distance`: silent past it |
+| A solid line from the listener | What is heard, brighter the louder |
+| A dashed line | What is too far to hear |
+| Grey | A source paused because nobody can hear it |
+| A cross, fading over two seconds | A one-shot that played |
+| A red X | One refused: the listener was past its `max` |
+| An amber X | One stolen by the cap on one sound's placed one-shots |
+
+Each is in its bus's colour, the one the panel shows. `flint render <scene> --debug-mode audio` draws the scene's sources as authored, heard from the still's camera, and says how many are within earshot. It runs no game, so a sound a script places isn't in it.
+
+**The report.** A run that asked for a sound says so at its end:
+
+```text
+[sound] 214 sounds started, 19 at once at most; 3 past their max distance, 1 stolen by the cap, 0 still decoding
+[sound] unknown sounds: "bel" x2
+[sound] unknown buses: "muzic" x1
+```
+
+The same figures, with each sound's own, by bus, and the ducks, are `sound` in `flint play --perf-report`'s file and in the report of `flint playtest` (`--report`, `--json`). A playtest mixes on the game clock ([Sound in a playtest](#sound-in-a-playtest)), so its sounds start there as in play, its `audio_source`s and triggers included. A run with no mixer at all (a machine with no sound device) counts its scripts' plays as `unheard` and still names a misspelled sound or bus.
 
 ## From Rust: Player Extensions
 

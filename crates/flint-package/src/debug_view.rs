@@ -41,9 +41,19 @@ pub struct ViewCx<'a> {
     /// The scene's model search, in a capture: what a view reads a file
     /// through (a mesh collider's triangles). `None` in the player.
     pub models: Option<&'a ModelLoadConfig>,
+    /// Where the frame is seen from: the player's camera, or the capture's.
+    pub eye: ViewEye,
     /// Where the lines go: the frame's world lines (ADR 0083), drawn with a
     /// depth test over the finished image.
     pub out: &'a mut Vec<WorldLine>,
+}
+
+/// A frame's camera, as a view is lent it (#2076: the audio view's marks
+/// keep their size on screen, and a capture's camera is its listener).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewEye {
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
 }
 
 /// Draws a view's lines into `cx.out`, and says in a line what it drew

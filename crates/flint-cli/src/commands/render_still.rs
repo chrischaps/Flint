@@ -279,7 +279,7 @@ pub(super) fn render_still(
 
     // The debug view's lines, made from the posed world (#1770)
     if let Some(debug_view) = debug_view.as_mut() {
-        debug_view.draw(&mut world, &config);
+        debug_view.draw(&mut world, &config, &camera);
     }
     let view_lines = debug_view
         .as_ref()

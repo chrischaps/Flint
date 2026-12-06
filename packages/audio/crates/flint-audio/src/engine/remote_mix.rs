@@ -4,7 +4,7 @@
 
 use super::backend::{Held, MixerBackend, On, Unhosted, Voice};
 use super::MixCounts;
-use crate::bus::Bus;
+use crate::bus::{Bus, Echo, Reverb};
 use crate::clocked::{ClockedMixer, RemoteMixer};
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
@@ -132,9 +132,38 @@ impl MixerBackend for Remote {
         });
     }
 
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64) {
+        self.link.send(Command::BusReverb {
+            bus: bus.code(),
+            mix: reverb.mix as f32,
+            feedback: reverb.feedback as f32,
+            damping: reverb.damping as f32,
+            tween: tween_secs as f32,
+        });
+    }
+
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64) {
+        self.link.send(Command::BusEcho {
+            bus: bus.code(),
+            mix: echo.mix as f32,
+            time: echo.time as f32,
+            feedback: echo.feedback as f32,
+            tween: tween_secs as f32,
+        });
+    }
+
     fn set_bus_volume(&mut self, bus: Bus, db: Decibels, tween_secs: f64) {
         self.link.send(Command::BusVolume {
             bus: bus.code(),
+            db: db.0,
+            tween: tween_secs as f32,
+        });
+    }
+
+    // The main track is the bus a parent names as `BUS_MAIN` (#2071).
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.link.send(Command::BusVolume {
+            bus: protocol::BUS_MAIN,
             db: db.0,
             tween: tween_secs as f32,
         });

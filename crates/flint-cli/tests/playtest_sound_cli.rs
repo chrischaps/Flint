@@ -142,9 +142,14 @@ fn three_calls_queued_on_is_sound_playing_start_as_each_one_ends() {
     assert_eq!(d["log"]["most"], 1, "one at a time");
     let sound = &d["sound"];
     assert_eq!(sound["started"], 3, "{sound:#}");
-    assert_eq!(sound["by_sound"]["audio/call.wav"], 3, "{sound:#}");
+    assert_eq!(sound["sounds"]["audio/call.wav"]["started"], 3, "{sound:#}");
     assert_eq!(sound["by_bus"]["sfx"], 3, "{sound:#}");
-    assert_eq!(sound["most_at_once"], 1, "{sound:#}");
+    // The account's peak is kira's own count of live voices (#2076), and
+    // kira lets go of a voice a frame after its length: on the frame one
+    // call hands over to the next it holds both. The script's count above
+    // goes by length, as `is_sound_playing` does.
+    assert_eq!(sound["peak_voices"], 2, "{sound:#}");
+    assert_eq!(sound["playing"], 0, "{sound:#}");
 
     // Two runs, the same bytes: the mix is on game time
     let (_, again) = playtest(&dir, &["--timeout", "4"]);
@@ -201,13 +206,13 @@ fn the_report_counts_the_carillons_eight_bells_and_its_hum() {
     assert_eq!(d["ended"], "test_pass", "{d:#}");
     assert_eq!(d["log"]["bells"], 8);
     let sound = &d["sound"];
-    assert_eq!(sound["by_sound"]["audio/bell.wav"], 8, "{sound:#}");
-    assert_eq!(sound["by_sound"]["audio/hum.wav"], 1, "{sound:#}");
+    assert_eq!(sound["sounds"]["audio/bell.wav"]["started"], 8, "{sound:#}");
+    assert_eq!(sound["sounds"]["audio/hum.wav"]["started"], 1, "{sound:#}");
     assert_eq!(sound["by_bus"]["music"], 1, "{sound:#}");
     assert_eq!(sound["by_bus"]["sfx"], 8, "{sound:#}");
     // Each 0.6 s bell outlasts the 0.25 s between them: three ring at once,
     // over the hum
-    assert_eq!(sound["most_at_once"], 4, "{sound:#}");
+    assert_eq!(sound["peak_voices"], 4, "{sound:#}");
 
     // The text says it on a line of its own
     let schemas = schemas();
@@ -227,7 +232,8 @@ fn the_report_counts_the_carillons_eight_bells_and_its_hum() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("sound: 9 started (music 1, sfx 8), at most 4 at once"),
+        text.contains("[sound] 9 sounds started, 4 at once at most")
+            && text.contains("[sound] by bus: music 1, sfx 8"),
         "{text}"
     );
 }
@@ -244,7 +250,7 @@ fn a_sound_named_that_is_nowhere_is_reported_and_strict_fails_it() {
     let dir = project("missing", DIRECTOR, game, checks, &[]);
     let (out, d) = playtest(&dir, &["--timeout", "2"]);
     assert!(out.status.success(), "{d:#}");
-    assert_eq!(d["sound"]["missing_sounds"]["no_such_bell"], 1, "{d:#}");
+    assert_eq!(d["sound"]["unknown_sounds"]["no_such_bell"], 1, "{d:#}");
     assert_eq!(d["sound"]["started"], 0);
 
     let (out, d) = playtest(&dir, &["--timeout", "2", "--strict"]);

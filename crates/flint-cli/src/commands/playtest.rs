@@ -221,15 +221,6 @@ fn summary(report: &PlaytestReport) -> String {
             }
         ));
     }
-    // What the sound did, on the game clock (#2070): only when it did
-    // anything, so a scene with no sound reads as before
-    if let Some(sound) = report
-        .sound
-        .as_ref()
-        .filter(|s| s.started > 0 || !s.missing_sounds.is_empty())
-    {
-        out.push_str(&format!("  {}\n", sound.line()));
-    }
     if let Some(save) = &report.save {
         let found = if save.loaded == "read" {
             format!(
@@ -248,6 +239,9 @@ fn summary(report: &PlaytestReport) -> String {
                 "changed"
             }
         ));
+    }
+    for line in report.sound.iter().flat_map(|s| s.lines()) {
+        out.push_str(&format!("  {line}\n"));
     }
     for line in report.failure_lines() {
         out.push_str(&format!("  {line}\n"));

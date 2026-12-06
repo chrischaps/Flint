@@ -396,7 +396,9 @@ impl TakePlan {
             // Unattended: a take never takes the keyboard from what you're
             // doing (a capture hears only its script anyway). A stepped run
             // opens no sound device either (#2067): nothing reaches the
-            // speakers, so no volume flag is needed to keep it quiet
+            // speakers, so no volume flag is needed to keep it quiet. Not
+            // `--mute` (#2071) either: it holds the main track at -60 dB,
+            // and the main track is what `sound.wav` keeps
             "--no-activate".into(),
         ];
         if sound {
