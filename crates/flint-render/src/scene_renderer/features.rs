@@ -328,6 +328,7 @@ impl FeatureSet {
                 queue: None,
                 listed_limit: usize::MAX,
                 times: None,
+                twins: None,
             };
             self.list[first.feature as usize].draw_items(kind, &mut cx, run);
             run.clear();
@@ -420,6 +421,8 @@ impl ItemSink<'_> {
             mesh,
             bounds,
             triangles,
+            pipeline,
+            instances,
             soft_edge,
             lod,
         } = item;
@@ -442,6 +445,8 @@ impl ItemSink<'_> {
                 mesh,
                 bounds,
                 triangles,
+                pipeline,
+                instances,
                 woozy: drift.is_some(),
                 soft_edge,
                 feature: self.feature,

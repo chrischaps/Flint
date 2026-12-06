@@ -117,6 +117,17 @@ impl ParticlesFeature {
         }
     }
 
+    /// The scene pipeline a blend draws through, as the frame's description
+    /// names it (#1817; the core's names before #1738).
+    fn pipeline_name(mode: ParticleBlendMode) -> &'static str {
+        match mode {
+            ParticleBlendMode::Alpha => "particles alpha",
+            ParticleBlendMode::Premultiplied => "particles premultiplied",
+            ParticleBlendMode::Additive => "particles additive",
+            ParticleBlendMode::Multiply => "particles multiply",
+        }
+    }
+
     /// The quad, the camera and the instances, bound once for a run.
     fn bind_shared<'p>(&self, pass: &mut wgpu::RenderPass<'p>) -> Option<()> {
         let pp = self.buffers.as_ref()?;
@@ -197,6 +208,9 @@ impl RenderFeature for ParticlesFeature {
                     bounds: None,
                     // Instanced quads, two triangles each
                     triangles: d.instance_count * 2,
+                    // As the core named its particle draws (#1817)
+                    pipeline: Self::pipeline_name(d.blend),
+                    instances: d.instance_count,
                     soft_edge: false,
                     lod: None,
                 },
@@ -292,7 +306,10 @@ impl RenderFeature for ParticlesFeature {
                 // It answered no lines
                 PassKind::Wireframe { .. } => return,
             };
-            cx.pass.set_pipeline(pipeline);
+            // Its twin in a replay's overdraw view (#1817)
+            if !cx.set_pipeline(pipeline) {
+                continue;
+            }
             cx.pass
                 .set_bind_group(2, d.texture_bind_group.as_ref(), &[]);
             let first = d.first_instance;

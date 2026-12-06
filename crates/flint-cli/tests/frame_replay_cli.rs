@@ -447,6 +447,108 @@ fn each_draws_gpu_time_and_the_overdraw_are_measured_without_moving_a_pixel() {
 }
 
 #[test]
+fn a_render_features_draws_are_timed_counted_in_the_overdraw_and_named_by_their_pipeline() {
+    // #1817: two emitters, the particles package's render feature, one
+    // alpha and one additive, before a ground box
+    let dir = tmp("feature_draws");
+    let emitter = |name: &str, x: f32, blend: &str| {
+        format!(
+            "[entities.{name}.transform]\nposition = [{x}, 0.4, 0]\n\n\
+             [entities.{name}.particle_emitter]\nemission_rate = 40.0\nmax_particles = 64\n\
+             lifetime_min = 2.0\nlifetime_max = 2.0\nspeed_min = 0.2\nspeed_max = 0.4\n\
+             direction = [0, 1, 0]\nspread = 20.0\nsize_start = 0.4\nsize_end = 0.4\n\
+             color_start = [1.0, 0.6, 0.2, 0.8]\ncolor_end = [1.0, 0.6, 0.2, 0.8]\n\
+             blend_mode = \"{blend}\"\n\n"
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Two emitters\"\n\n[camera]\nposition = [0, 1, 4]\ntarget = [0, 0.6, 0]\n\n\
+         [entities.sun.light]\ntype = \"directional\"\ndirection = [0.3, 1, 0.2]\n\n\
+         [entities.ground.transform]\nposition = [0, -0.05, 0]\n\n\
+         [entities.ground.bounds]\nmin = [-3, -0.05, -3]\nmax = [3, 0.05, 3]\n\n{}{}",
+        emitter("smoke", -0.5, "alpha"),
+        emitter("flame", 0.5, "additive"),
+    );
+    let path = dir.join("emitters.scene.toml");
+    std::fs::write(&path, scene).unwrap();
+    let cap = dir.join("emitters.flintframe");
+    let o = flint(&[
+        &"render",
+        &path,
+        &"--schemas",
+        &schemas(),
+        &"--width",
+        &"64",
+        &"--height",
+        &"36",
+        &"--no-grid",
+        &"--shadow-resolution",
+        &"128",
+        &"--particle-time",
+        &"1",
+        &"-o",
+        &cap.with_extension("png"),
+        &"--frame-capture",
+        &cap,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+
+    let out = dir.join("measured.flintframe");
+    let r = replay(&cap, &out, &["--draw-times", "--overdraw"]);
+    assert_eq!(r["identical"], true, "{r:#}");
+    let m = manifest(&out);
+    let draws = pass_named(&m, "Scene")["draws"].as_array().unwrap().clone();
+    let particles: Vec<&Value> = draws.iter().filter(|d| d["kind"] == "Particles").collect();
+    // Named by the pipeline each binds, with its particles as instances, as
+    // the core's particle draws were before #1738
+    let pipelines: Vec<&str> = particles
+        .iter()
+        .map(|d| d["pipeline"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        pipelines,
+        ["particles alpha", "particles additive"],
+        "{draws:#?}"
+    );
+    for d in &particles {
+        let n = d["instances"].as_u64().unwrap();
+        assert!(n > 1, "a particle an instance: {d:#}");
+        assert_eq!(d["triangles"].as_u64().unwrap(), n * 2, "{d:#}");
+    }
+    // Each one timed, as each of the core's draws is
+    if r["refused"]
+        .to_string()
+        .contains("TIMESTAMP_QUERY_INSIDE_PASSES")
+    {
+        eprintln!("no timestamps inside passes: draw times skipped");
+    } else {
+        assert_eq!(r["draw_times"]["timed"], draws.len(), "{r:#}");
+        for d in &particles {
+            assert!(d["gpu_ms"].as_f64().is_some(), "untimed: {d:#}");
+        }
+    }
+    // Counted in the overdraw: with the ground hidden, the particles alone
+    // shade pixels, and they overlap (until #1817 a feature drew nothing
+    // there, so this view was empty)
+    let alone = replay(
+        &cap,
+        &dir.join("alone.flintframe"),
+        &["--overdraw", "--hide", "ground"],
+    );
+    let o = &alone["overdraw"];
+    assert!(
+        o["empty"].as_u64().unwrap() < 64 * 36,
+        "the particles shade: {o:#}"
+    );
+    assert!(o["max"].as_u64().unwrap() >= 2, "they layer: {o:#}");
+}
+
+#[test]
 fn more_draws_than_one_query_set_holds_are_timed_a_batch_a_frame() {
     // 2,100 boxes in a row before the camera: past the 2,048 draws one
     // query set times, so the replay times them over two frames

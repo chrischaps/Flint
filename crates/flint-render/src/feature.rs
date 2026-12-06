@@ -555,6 +555,13 @@ pub struct FeatureItem {
     /// no [`mesh`](Self::mesh) says it here (particles: two an instance);
     /// one with a mesh counts the mesh's and leaves this 0.
     pub triangles: u32,
+    /// The pipeline the frame's description names its scene draw by
+    /// (#1817): what its feature binds for it (`particles additive`,
+    /// `terrain lit`). `""` names it by its kind.
+    pub pipeline: &'static str,
+    /// The instances its scene draw makes, for the description (#1817:
+    /// particles, one a particle). A plain mesh draw says 1.
+    pub instances: u32,
     /// A blended item that is translucent only at its soft edge (#582): its
     /// feature draws it writing depth unless it drifts, so the fog veil
     /// leaves it out then (the composite fogs it as opaque). Asked only of
@@ -703,6 +710,10 @@ pub struct FeatureDraw {
     pub bounds: Option<Aabb>,
     /// The triangles it draws with no mesh ([`FeatureItem::triangles`]).
     pub triangles: u32,
+    /// [`FeatureItem::pipeline`].
+    pub pipeline: &'static str,
+    /// [`FeatureItem::instances`].
+    pub instances: u32,
     /// It drifts this frame (its kind answered [`KindAnswers::wooze`] and
     /// its entity has a `shallow_wooze`): the core's passes redraw it
     /// through the woozy vertex stage, and its feature draws it so in the
@@ -1150,9 +1161,43 @@ pub struct PassCx<'p, 'e> {
     pub listed_limit: usize,
     /// A replay's draw timer, when it times the scene pass's draws.
     pub(crate) times: Option<&'p crate::scene_renderer::DrawTimes>,
+    /// A replay's overdraw view (#1203, #1817): each pipeline bound through
+    /// [`set_pipeline`](Self::set_pipeline) is bound as its twin.
+    pub(crate) twins: Option<crate::scene_renderer::TwinPick<'p>>,
 }
 
-impl<'e> PassCx<'_, 'e> {
+impl<'p, 'e> PassCx<'p, 'e> {
+    /// Bind `pipeline` for the draws after it. In the frame that is the
+    /// pipeline itself; in a replay's overdraw view (#1203, #1817) it is its
+    /// twin, which keeps the vertex stage and depth test and counts the
+    /// pixels it shades (at a place that lists no draws, writes only its
+    /// depth, so what lies behind is tested as in the frame). `false`: the
+    /// overdraw view has no twin for it, and the feature makes no draw
+    /// with it. **A feature's scene-pass draws bind through this, never
+    /// `pass.set_pipeline`**: the overdraw view's targets fit no scene
+    /// pipeline.
+    pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) -> bool {
+        self.pick().set(self.pass, pipeline)
+    }
+
+    /// What [`set_pipeline`](Self::set_pipeline) binds for `pipeline`, for
+    /// a draw recorded inside [`timed`](Self::timed): `pipeline` itself
+    /// (borrowed: nothing made or counted), or its twin in a replay's
+    /// overdraw view; `None` when it has none.
+    pub fn pipeline<'r>(
+        &self,
+        pipeline: &'r wgpu::RenderPipeline,
+    ) -> Option<std::borrow::Cow<'r, wgpu::RenderPipeline>> {
+        self.pick().pipeline(pipeline)
+    }
+
+    /// The choice [`set_pipeline`](Self::set_pipeline) makes, as a handle a
+    /// draw handed on can carry (#1817: the sprite package's layered 2D
+    /// draws, recorded inside [`timed`](Self::timed)).
+    pub fn pick(&self) -> PipelinePick<'p> {
+        PipelinePick { twins: self.twins }
+    }
+
     /// Record one listed draw with `draw`, between a replay's two
     /// timestamps when it times the scene pass's draws (#1203).
     pub fn timed(&mut self, draw: impl FnOnce(&mut wgpu::RenderPass<'e>)) {
@@ -1160,6 +1205,40 @@ impl<'e> PassCx<'_, 'e> {
         draw(self.pass);
         if let Some(t) = self.times {
             t.after(self.pass, slot);
+        }
+    }
+}
+
+/// How a feature's draw in the scene pass binds a pipeline (#1817):
+/// itself in the frame, its twin in a replay's overdraw view.
+/// [`PassCx::pick`] hands it out; `Copy`, so a closure or a draw handed on
+/// can take it.
+#[derive(Clone, Copy)]
+pub struct PipelinePick<'p> {
+    twins: Option<crate::scene_renderer::TwinPick<'p>>,
+}
+
+impl PipelinePick<'_> {
+    /// What to bind for `pipeline` ([`PassCx::pipeline`]).
+    pub fn pipeline<'r>(
+        &self,
+        pipeline: &'r wgpu::RenderPipeline,
+    ) -> Option<std::borrow::Cow<'r, wgpu::RenderPipeline>> {
+        match self.twins {
+            None => Some(std::borrow::Cow::Borrowed(pipeline)),
+            Some(pick) => pick.twin(pipeline).map(std::borrow::Cow::Owned),
+        }
+    }
+
+    /// Bind it on `pass` ([`PassCx::set_pipeline`]); `false`: no twin, so
+    /// make no draw with it.
+    pub fn set(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) -> bool {
+        match self.pipeline(pipeline) {
+            Some(p) => {
+                pass.set_pipeline(&p);
+                true
+            }
+            None => false,
         }
     }
 }

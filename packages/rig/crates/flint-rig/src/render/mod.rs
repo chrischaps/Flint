@@ -482,6 +482,8 @@ impl RigFeature {
                     }),
                     bounds: None,
                     triangles: 0,
+                    pipeline: pipeline_name(ECHOES, blend, false, false),
+                    instances: 1,
                     soft_edge: false,
                     lod: None,
                 };
@@ -579,6 +581,13 @@ impl RigFeature {
                     }),
                     bounds: Some(world_aabb),
                     triangles: 0,
+                    pipeline: pipeline_name(
+                        if opaque { OPAQUE } else { BLENDED },
+                        blend,
+                        gpu_mesh.material.double_sided,
+                        soft_edge_only,
+                    ),
+                    instances: 1,
                     soft_edge: soft_edge_only,
                     lod: None,
                 },
@@ -656,6 +665,29 @@ pub fn posed_aabb(bones: &[[[f32; 4]; 4]], min: [f32; 3], max: [f32; 3]) -> ([f3
         }
     }
     (lo, hi)
+}
+
+/// The pipeline a draw's description names (#1817): the core's names for
+/// its skinned draws before #1744. A draw that drifts is named `wooze ...`
+/// by the core.
+fn pipeline_name(
+    kind: KindId,
+    blend: Blend,
+    double_sided: bool,
+    soft_edge_only: bool,
+) -> &'static str {
+    match kind {
+        ECHOES if blend == Blend::Lighten => "echo lighten",
+        ECHOES => "skinned alpha (echo)",
+        OPAQUE if double_sided => "skinned double-sided",
+        OPAQUE => "skinned",
+        _ if soft_edge_only => "skinned soft edge",
+        _ => match blend.mesh_mode() {
+            BlendMode::Alpha => "skinned alpha (back, then front)",
+            BlendMode::Additive => "skinned additive",
+            BlendMode::Multiply => "skinned multiply",
+        },
+    }
 }
 
 impl RenderFeature for RigFeature {
@@ -813,12 +845,20 @@ impl RenderFeature for RigFeature {
         match pass {
             PassKind::Scene => {
                 let mut bound: Option<*const wgpu::RenderPipeline> = None;
-                let mut set = |pass: &mut wgpu::RenderPass<'_>, p: &wgpu::RenderPipeline| {
-                    if bound != Some(p as *const _) {
-                        pass.set_pipeline(p);
-                        bound = Some(p as *const _);
+                // Through the pass (a replay's overdraw view binds each
+                // one's twin, #1817): `false` makes no draw
+                fn set(
+                    cx: &mut PassCx<'_, '_>,
+                    bound: &mut Option<*const wgpu::RenderPipeline>,
+                    p: &wgpu::RenderPipeline,
+                ) -> bool {
+                    if *bound == Some(p as *const _) {
+                        return true;
                     }
-                };
+                    let set = cx.set_pipeline(p);
+                    *bound = set.then_some(p as *const _);
+                    set
+                }
                 // Echoes: a tree's echoes share a transform, and an echo's
                 // parts its bones, so a grove rebinds those far less often
                 // than it draws
@@ -835,7 +875,9 @@ impl RenderFeature for RigFeature {
                     if item.kind == ECHOES {
                         // Front faces only, and in a fixed order with no
                         // depth write, so they can't hide each other
-                        set(cx.pass, front);
+                        if !set(cx, &mut bound, front) {
+                            continue;
+                        }
                         if transform.is_none_or(|t| !Arc::ptr_eq(t, &d.transform)) {
                             cx.pass.set_bind_group(0, &*d.transform, &[]);
                             transform = Some(&d.transform);
@@ -861,11 +903,13 @@ impl RenderFeature for RigFeature {
                     cx.pass
                         .set_index_buffer(d.index.slice(..), wgpu::IndexFormat::Uint32);
                     if let Some(back) = back {
-                        set(cx.pass, back);
+                        if set(cx, &mut bound, back) {
+                            cx.pass.draw_indexed(0..d.index_count, 0, 0..1);
+                        }
+                    }
+                    if set(cx, &mut bound, front) {
                         cx.pass.draw_indexed(0..d.index_count, 0, 0..1);
                     }
-                    set(cx.pass, front);
-                    cx.pass.draw_indexed(0..d.index_count, 0, 0..1);
                 }
             }
             // The echoes' own coverage, front faces only: each by its alpha,

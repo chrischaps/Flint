@@ -42,6 +42,7 @@ pub(crate) use features::{CoreCx, EntitySink, ItemSink};
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
 pub(crate) use helpers::mat4_inv_transpose;
+pub(crate) use overdraw::TwinPick;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
 pub use splines::{
