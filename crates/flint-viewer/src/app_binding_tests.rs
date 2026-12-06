@@ -300,7 +300,7 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
             width: SIZE,
             height: SIZE,
         };
-        let mut renderer = host.scene_renderer_with(renderer_config(false), points);
+        let mut renderer = host.scene_renderer_with(renderer_config(false), points, None);
         let config = ModelLoadConfig::from_scene_path(&state.scene_path);
         let binding = scene_binding(&state.scene_path);
         stage_scene(

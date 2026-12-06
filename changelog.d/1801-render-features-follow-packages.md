@@ -1,0 +1,4 @@
+### A package `[packages]` leaves out draws nothing of its own, comic panels included (#1801)
+**Package.** engine
+**What changed.** The player, `flint render` (stills, sweeps and moments), `flint capture` and `flint edit` used to make every compiled package's render features and view composer, whatever the project's `[packages]` said. So a `[panels]` table in a project with `panels = false` still laid the frame out as a page, with a paper gutter round the views. Now each host makes only the features and composer of the packages the scene's project lets in. A scene in such a project draws as one view, byte for byte the same scene without the table. A transition in the player into a project whose list differs swaps the renderer's features before the new scene binds.
+**What to do.** Nothing, unless a project leaves a package out and its scenes relied on that package drawing anyway: list the package under `[packages]` again (`panels = "*"`).

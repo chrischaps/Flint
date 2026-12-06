@@ -18,6 +18,8 @@ mod made_collider_mesh_tests;
 // A spec's asset in a project whose `[packages]` leaves procgen out (#1578)
 #[cfg(test)]
 mod made_left_out_tests;
+#[cfg(test)]
+mod render_features_tests;
 // A sequence cue on a flipbook's frame reaches its script (#1620)
 #[cfg(test)]
 mod flipbook_cue_tests;
@@ -403,6 +405,12 @@ pub struct PlayerApp {
     window: Option<Arc<Window>>,
     render_context: Option<RenderContext>,
     scene_renderer: Option<SceneRenderer>,
+    /// Which of the run's render features and view composer the renderer
+    /// was made with (#1801): those the first scene's `[packages]` lets in,
+    /// swapped at a transition into a project whose list differs
+    /// (`fit_render_features`). `None`: a renderer the player didn't make
+    /// (a test's), whose features are left as they are.
+    render_features: Option<flint_package::render::Made>,
     camera: Camera,
     /// Camera cuts, style tweens, the style reader and F4's look
     style: state::StyleState,

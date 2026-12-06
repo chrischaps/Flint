@@ -262,7 +262,7 @@ pub(crate) fn left_out_maker_line(
 
 #[cfg(test)]
 #[path = "left_out_tests.rs"]
-mod left_out_tests;
+pub(super) mod left_out_tests;
 
 #[cfg(test)]
 mod tests {

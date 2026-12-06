@@ -82,20 +82,7 @@ impl ScenePipelines {
         // Each render feature's pipelines at this sample count (ADR 0141
         // section 5): the only place a feature is told it, so an MSAA change
         // can't skip one (#735)
-        let cx = crate::feature::PipelineCx {
-            device,
-            format,
-            samples,
-            layouts: crate::feature::FeatureLayouts {
-                transform: &layouts.transform_bind_group_layout,
-                material: &layouts.material_bind_group_layout,
-                lights: &layouts.light_bind_group_layout,
-                bones: &layouts.bone_bind_group_layout,
-            },
-        };
-        for feature in &mut features.list {
-            feature.build_pipelines(&cx);
-        }
+        build_feature_pipelines(device, format, samples, layouts, features);
         let main = shared(device, "scene: PBR", key, || {
             RenderPipeline::new(device, format, samples, layouts)
         });
@@ -137,6 +124,11 @@ impl ScenePipelines {
             wooze_standard,
             sky,
         }
+    }
+
+    /// The format every pipeline here draws into.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
     /// The same set at another sample count: what an MSAA change does.
@@ -228,4 +220,30 @@ fn wooze_standard(
     shared(device, "scene: wooze", (format, samples), || {
         WoozePipelineSet::standard(device, main, format, samples)
     })
+}
+
+/// Every pipeline of `features` for targets of `format` at `samples`: a
+/// set's build, and a new set handed to a built renderer
+/// (`SceneRenderer::set_features`, #1801).
+pub(super) fn build_feature_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    layouts: &SceneLayouts,
+    features: &mut super::features::FeatureSet,
+) {
+    let cx = crate::feature::PipelineCx {
+        device,
+        format,
+        samples,
+        layouts: crate::feature::FeatureLayouts {
+            transform: &layouts.transform_bind_group_layout,
+            material: &layouts.material_bind_group_layout,
+            lights: &layouts.light_bind_group_layout,
+            bones: &layouts.bone_bind_group_layout,
+        },
+    };
+    for feature in &mut features.list {
+        feature.build_pipelines(&cx);
+    }
 }

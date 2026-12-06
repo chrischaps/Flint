@@ -588,6 +588,38 @@ impl super::SceneRenderer {
             .find_map(|f| (&mut **f as &mut dyn std::any::Any).downcast_mut::<T>())
     }
 
+    /// Draw with `features` and `composer` from now on, in place of those
+    /// it was built with or last handed (#1801): what a host does when the
+    /// next scene's project lets in other packages than the last one's (the
+    /// player's transition into another project). Only the new features'
+    /// pipelines are built, at the renderer's sample count; the last
+    /// features and their views go, and the quality keys are theirs. Call
+    /// it before the scene's `bind_scene`, which binds the new set.
+    pub fn set_features(
+        &mut self,
+        device: &wgpu::Device,
+        features: Vec<Box<dyn RenderFeature>>,
+        composer: Option<Box<dyn crate::view_composer::ViewComposer>>,
+    ) {
+        let mut set = FeatureSet::new(features);
+        super::pipelines::build_feature_pipelines(
+            device,
+            self.pipelines.format(),
+            self.pipelines.samples(),
+            &self.layouts,
+            &mut set,
+        );
+        self.draws.set_kinds(set.order.clone(), set.sorts());
+        self.features = set;
+        self.views.set_composer(composer);
+        self.quality.features = self.feature_quality();
+    }
+
+    /// Whether it draws with a view composer.
+    pub fn has_view_composer(&self) -> bool {
+        self.views.has_composer()
+    }
+
     /// The names of the features it draws, in order.
     pub fn feature_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.features.list.iter().map(|f| f.name())
