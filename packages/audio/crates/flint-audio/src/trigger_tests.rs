@@ -92,14 +92,144 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
         bus,
         distances,
         rolloff,
+        entity,
+        send,
+        max_same,
+        group,
     }] = commands.as_slice()
     else {
         panic!("one play: {commands:?}")
     };
     assert_eq!(sound, "bump");
+    assert_eq!(*entity, door);
     assert!((position.unwrap().x - 5.0).abs() < 0.01);
     assert_eq!((*volume, *pitch, *bus), (1.0, 1.0, Bus::SFX));
     assert_eq!((*distances, *rolloff), (DEFAULT_DISTANCES, DEFAULT_ROLLOFF));
+    assert_eq!((*send, *max_same, group), (None, None, &None));
+}
+
+/// #2102: a trigger's `send`, `send_volume`, `max_same` and `group` go on
+/// each of its plays, as `play_sound_at`'s options do.
+#[test]
+fn a_triggers_send_cap_and_group_go_on_each_play() {
+    let mut world = FlintWorld::new();
+    let plate = put(
+        &mut world,
+        "plate",
+        0.0,
+        &[(
+            "audio_trigger",
+            "on_collision = \"plink\"\nsend = \"shore\"\nsend_volume = 0.5\nmax_same = 8\n\
+             group = \"glass\"",
+        )],
+    );
+    let ball = put(&mut world, "ball", 0.0, &[]);
+    let table = "[audio.buses.shore]\n".parse().unwrap();
+    let buses = Buses::from_manifest(&table, "flint.toml").unwrap();
+    let mut trigger = AudioTrigger::new();
+    trigger.load_rules(&world, &buses);
+    let commands = trigger.process_events(&[hit(ball, plate, None)], &world, at(0.0));
+    let [AudioCommand::Play {
+        send,
+        max_same,
+        group,
+        ..
+    }] = commands.as_slice()
+    else {
+        panic!("one play: {commands:?}")
+    };
+    let shore = buses.get("shore").unwrap();
+    assert_eq!(
+        *send,
+        Some(SendTo {
+            bus: shore,
+            volume: 0.5
+        })
+    );
+    assert_eq!((*max_same, group.as_deref()), (Some(8), Some("glass")));
+    assert!(world.read_reports().snapshot().is_empty(), "nothing wrong");
+}
+
+/// A `send` that is no bus is reported once and the sound plays unsent; a
+/// `max_same` under 1 is reported and the project's cap stands.
+#[test]
+fn a_send_to_no_bus_and_a_cap_under_one_are_reported() {
+    let mut world = FlintWorld::new();
+    let plate = put(
+        &mut world,
+        "plate",
+        0.0,
+        &[(
+            "audio_trigger",
+            "on_collision = \"plink\"\nsend = \"shroe\"\nmax_same = 0",
+        )],
+    );
+    let ball = put(&mut world, "ball", 0.0, &[]);
+    let mut trigger = rules_of(&world);
+    let commands = trigger.process_events(&[hit(ball, plate, None)], &world, at(0.0));
+    let [AudioCommand::Play { send, max_same, .. }] = commands.as_slice() else {
+        panic!("one play: {commands:?}")
+    };
+    assert_eq!((*send, *max_same), (None, None));
+    let said: Vec<String> = world
+        .read_reports()
+        .snapshot()
+        .iter()
+        .map(|d| d.one_line())
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said.iter().any(|s| s.contains("audio_trigger.send")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|s| s.contains("audio_trigger.max_same")),
+        "{said:?}"
+    );
+}
+
+/// #2102: `enabled = false` silences a trigger from the next event, read
+/// live as `set_field` writes it, and a hit while off doesn't start its
+/// `min_gap`: the first hit once it is on again plays.
+#[test]
+fn a_trigger_switched_off_plays_nothing_until_switched_on() {
+    let mut world = FlintWorld::new();
+    let plate = put(
+        &mut world,
+        "plate",
+        0.0,
+        &[(
+            "audio_trigger",
+            "on_collision = \"plink\"\nenabled = false\nmin_gap = 1.0",
+        )],
+    );
+    let ball = put(&mut world, "ball", 0.0, &[]);
+    let mut trigger = rules_of(&world);
+    let bounce = [hit(ball, plate, None)];
+    assert!(trigger.process_events(&bounce, &world, at(0.0)).is_empty());
+    assert!(trigger.process_events(&bounce, &world, at(0.5)).is_empty());
+    world
+        .set_field(
+            plate,
+            "audio_trigger",
+            "enabled",
+            toml::Value::Boolean(true),
+        )
+        .unwrap();
+    assert_eq!(
+        heard(&trigger.process_events(&bounce, &world, at(0.6))).len(),
+        1,
+        "on, and no gap left over from the hits while off"
+    );
+    world
+        .set_field(
+            plate,
+            "audio_trigger",
+            "enabled",
+            toml::Value::Boolean(false),
+        )
+        .unwrap();
+    assert!(trigger.process_events(&bounce, &world, at(5.0)).is_empty());
 }
 
 #[test]

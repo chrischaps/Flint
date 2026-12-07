@@ -66,6 +66,7 @@ pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
 pub use readout::MixLevels;
 pub use send::SendTo;
+pub(crate) use send::Sent;
 pub use stepped::STEPPED_RATE;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from

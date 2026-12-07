@@ -746,7 +746,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "stop_sounds",
-            "Stop every sound scripts started that a map matches (any of bus, name, group, looping, placed), fading out over its fade seconds.",
+            "Stop every sound scripts started that a map matches (any of bus, name, group, looping, placed), fading out over its fade seconds. A map naming a group stops the scene's sounds in it too: each audio_source of that group (until play_audio) and what an audio_trigger of that group is playing.",
         )
         .arg("filter", Map)
         .run(|call, (filter,)| {
@@ -756,7 +756,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "stop_sound_group",
-            "Stop every sound started in a group (play_sound's group option), without its handles.",
+            "Stop every sound started in a group (play_sound's group option), without its handles: a script's, an audio_source's of that group (until play_audio) and what an audio_trigger of that group is playing.",
         )
         .arg("group", Str)
         .run(|call, (group,)| stop_group(call, &group, 0.0));
