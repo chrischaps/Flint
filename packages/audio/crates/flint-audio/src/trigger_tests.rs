@@ -85,6 +85,7 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
 
     let commands = rules_of(&world).process_events(&[hit(player, door, None)], &world, at(0.0));
     let [AudioCommand::Play {
+        entity,
         sound,
         position,
         volume,
@@ -96,6 +97,10 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
     else {
         panic!("one play: {commands:?}")
     };
+    assert_eq!(
+        *entity, door,
+        "the trigger's entity, to read it back by (#2101)"
+    );
     assert_eq!(sound, "bump");
     assert!((position.unwrap().x - 5.0).abs() < 0.01);
     assert_eq!((*volume, *pitch, *bus), (1.0, 1.0, Bus::SFX));

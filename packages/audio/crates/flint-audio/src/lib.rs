@@ -28,6 +28,7 @@ pub mod clocked;
 pub mod decode;
 pub mod doppler;
 pub mod engine;
+pub mod envelope;
 pub mod handle;
 /// How loud a bus, a voice or the mix is (#2068), measured in the mixer:
 /// the worklet's file, so both mixers measure alike.
@@ -281,6 +282,15 @@ impl AudioSystem {
     /// Every sound playing now (#2076): the sources, then what scripts,
     /// triggers and a game's Rust play
     /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    /// Once a frame, before the scripts read them: take what the mixer
+    /// measured since the last call, of the mix, its buses and every sound
+    /// a caller reads back (#2068, #2101).
+    pub fn update_levels(&mut self) {
+        self.engine.update_levels();
+        let now = self.engine.now();
+        self.sync.update_levels(now);
+    }
+
     pub fn playing(&self) -> Vec<engine::account::Playing> {
         let mut playing = self.sync.playing(&self.engine);
         playing.extend(self.engine.playing());
@@ -330,6 +340,7 @@ impl AudioSystem {
         self.engine.set_asker(Asker::Trigger);
         for cmd in commands {
             let AudioCommand::Play {
+                entity,
                 sound,
                 position,
                 volume,
@@ -338,6 +349,7 @@ impl AudioSystem {
                 distances,
                 rolloff,
             } = cmd;
+            self.engine.set_asker_entity(Some(entity));
             let played = match position {
                 Some(pos) => self
                     .engine
@@ -353,6 +365,7 @@ impl AudioSystem {
             }
         }
         self.engine.set_asker(Asker::Game);
+        self.engine.set_asker_entity(None);
     }
 }
 
@@ -495,3 +508,7 @@ mod tests {
         assert!(commands.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "reading_tests.rs"]
+mod reading_tests;

@@ -263,3 +263,79 @@ fn a_sound_named_that_is_nowhere_is_reported_and_strict_fails_it() {
         "{d:#}"
     );
 }
+
+/// #2101: a buoy whose lamp follows its bell, read by entity, and a cutter
+/// driven past at 24 m/s with Doppler on; neither has a script's handle.
+const HARBOUR_SCENE: &str = "[scene]\nname = \"Harbour\"\n\n\
+    [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n\n\
+    [entities.buoy]\n[entities.buoy.transform]\nposition = [0.0, 1.0, -30.0]\n\
+    [entities.buoy.audio_source]\nfile = \"audio/bell.wav\"\nloop = true\n\
+    min_distance = 1.0\nmax_distance = 60.0\n\n\
+    [entities.cutter]\n[entities.cutter.transform]\nposition = [-120.0, 1.0, -3.0]\n\
+    [entities.cutter.audio_source]\nfile = \"audio/whistle.wav\"\nloop = true\n\
+    min_distance = 1.0\nmax_distance = 400.0\ndoppler = 1.0\n";
+
+/// The cutter's run: along x from -120 at 24 m/s.
+const HARBOUR: &str = "fn on_update() {\n\
+    \x20   let x = -120.0 + 24.0 * total_time();\n\
+    \x20   set_position(get_entity(\"cutter\"), x, 1.0, -3.0);\n\
+    }\n";
+
+/// The lamp's reading and the cutter's heard pitch, coming and going.
+const HARBOUR_CHECKS: &str = "let coming = 0.0;\n\
+    let going = 0.0;\n\
+    fn on_update() {\n\
+    \x20   let t = total_time();\n\
+    \x20   if t > 0.5 && t < 0.6 {\n\
+    \x20       let lamp = audio_level(get_entity(\"buoy\"));\n\
+    \x20       test_log(\"lamp_rms\", lamp.rms);\n\
+    \x20       test_log(\"lamp_source_rms\", lamp.source_rms);\n\
+    \x20       test_log(\"sources\", playing_sounds(#{ kind: \"source\" }).len());\n\
+    \x20       test_assert(lamp.rms > 0.0, \"the mixer hears the buoy\");\n\
+    \x20       test_assert(lamp.source_rms > 0.1, \"its bell at its source\");\n\
+    \x20       test_assert(lamp.rms < lamp.source_rms / 4.0, \"thirty metres off, quieter in the mix\");\n\
+    \x20   }\n\
+    \x20   let cutter = get_entity(\"cutter\");\n\
+    \x20   let x = -120.0 + 24.0 * t;\n\
+    \x20   if x > -90.0 && coming == 0.0 { coming = audio_heard_pitch(cutter); test_log(\"coming\", coming); }\n\
+    \x20   if x > 90.0 && going == 0.0 { going = audio_heard_pitch(cutter); test_log(\"going\", going); }\n\
+    \x20   if going > 0.0 {\n\
+    \x20       test_assert(audio_pitch(cutter) == 1.0, \"the pitch as set\");\n\
+    \x20       test_assert(coming > 1.05, \"higher coming\");\n\
+    \x20       test_assert(going < 0.95, \"lower going\");\n\
+    \x20       test_pass();\n\
+    \x20   }\n\
+    }\n";
+
+/// #2101's first two done-whens in a playtest: a test script reads an
+/// `audio_source`'s level by its entity, the mixer's falling with distance
+/// and the one at its source not, and the pitch Doppler makes of a source
+/// driven past, above its own pitch coming and below it going, within a
+/// percent of c / (c - closing speed).
+#[test]
+fn a_playtest_reads_a_sources_level_and_its_doppler_pitch_by_entity() {
+    let dir = project(
+        "harbour",
+        HARBOUR_SCENE,
+        HARBOUR,
+        HARBOUR_CHECKS,
+        &[("bell", 1.0), ("whistle", 1.0)],
+    );
+    let (out, d) = playtest(&dir, &["--timeout", "12"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    let log = &d["log"];
+    let source = log["lamp_source_rms"].as_f64().unwrap();
+    // The WAV's tone at 0.2 of full scale: RMS 0.1414
+    assert!((source - 0.2 / 2f64.sqrt()).abs() < 0.005, "{log:#}");
+    assert_eq!(log["sources"], 2, "{log:#}");
+    // Where the listener stands, the line to the cutter is within a few
+    // degrees of the road at x = -90 and 90: c / (c -+ 24)
+    let c = 343.0;
+    let (coming, going) = (
+        log["coming"].as_f64().unwrap(),
+        log["going"].as_f64().unwrap(),
+    );
+    assert!((coming / (c / (c - 24.0)) - 1.0).abs() < 0.01, "{log:#}");
+    assert!((going / (c / (c + 24.0)) - 1.0).abs() < 0.01, "{log:#}");
+}

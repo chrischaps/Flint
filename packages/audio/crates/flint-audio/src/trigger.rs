@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 pub enum AudioCommand {
     /// Play a sound, at its entity's place when it has one
     Play {
+        /// The `audio_trigger`'s entity, which reads its sound back
+        /// (#2101).
+        entity: EntityId,
         sound: String,
         position: Option<Vec3>,
         /// Linear amplitude: the trigger's `volume`, times the impact's
@@ -251,6 +254,7 @@ impl AudioTrigger {
             1.0
         };
         Some(AudioCommand::Play {
+            entity,
             sound: sound.clone(),
             position: sound_position(entity, world),
             volume: voice.volume * share,

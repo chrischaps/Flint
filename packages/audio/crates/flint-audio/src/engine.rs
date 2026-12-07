@@ -28,7 +28,7 @@ use crate::remote::Link;
 use account::{Account, Asker, MarkKind, Tail};
 use backend::{Held, MixerBackend, On, Silent, Voice};
 use flint_core::project::{AssetKind, AssetScope};
-use flint_core::{vfs, Result, Vec3};
+use flint_core::{vfs, EntityId, Result, Vec3};
 use kira::sound::static_sound::StaticSoundData;
 use kira::{Easing, Tween};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,7 +64,7 @@ pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb, SceneBuses};
 pub use backend::Unhosted;
 pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
-pub use readout::MixLevels;
+pub use readout::{combined, MixLevels, Reading};
 pub use send::SendTo;
 pub use stepped::STEPPED_RATE;
 
@@ -145,6 +145,8 @@ struct OneShot {
     bus: Bus,
     /// Who played it, when it has no key (#2076).
     asker: Asker,
+    /// The entity it was played for: an `audio_trigger`'s (#2101).
+    entity: Option<EntityId>,
     handle: SoundHandle,
     /// Its own kira spatial track (`?mix=old`, mixed here); without one
     /// it's a panned voice on its bus that [`AudioEngine::pan_oneshots`]
@@ -244,6 +246,9 @@ pub struct AudioEngine {
     /// Decoded sounds. A remote mix gets each one as it is cached, and this
     /// copy is let go once the mixer is known to be running.
     sound_cache: HashMap<String, StaticSoundData>,
+    /// How loud each decoded sound is along its length (#2101), for a
+    /// level at the source; kept when the cache lets go of the frames.
+    envelopes: HashMap<String, crate::envelope::Envelope>,
     /// Sounds waiting to be decoded a frame's budget at a time (#124).
     decodes: DecodeQueue,
     master_volume: f64,
@@ -291,6 +296,12 @@ pub struct AudioEngine {
     account: Account,
     /// Who plays the sounds that come with no key (#2076).
     asker: Asker,
+    /// The entity they are played for: a trigger's (#2101).
+    asker_entity: Option<EntityId>,
+    /// When the levels were last taken, and the game seconds between the
+    /// last two takes: the stretch a level at the source covers (#2101).
+    levels_at: Option<Instant>,
+    level_window: f64,
     /// The table [`set_buses`](Self::set_buses) applied last.
     applied_buses: Option<Buses>,
     /// What the scene loaded now laid over them (#2078).
@@ -382,6 +393,7 @@ impl AudioEngine {
         Self {
             mixer: Box::new(Silent),
             sound_cache: HashMap::new(),
+            envelopes: HashMap::new(),
             decodes: DecodeQueue::default(),
             master_volume: 1.0,
             filter_cutoff: 20000.0,
@@ -406,6 +418,9 @@ impl AudioEngine {
             buses,
             account: Account::default(),
             asker: Asker::default(),
+            asker_entity: None,
+            levels_at: None,
+            level_window: readout::DEFAULT_WINDOW,
             applied_buses: None,
             scene_layer: None,
             held: false,
@@ -1059,6 +1074,8 @@ impl AudioEngine {
     /// the cache while one is needed here.
     fn cache_sound(&mut self, name: &str, data: StaticSoundData) {
         self.mixer.sound_cached(name, &data);
+        self.envelopes
+            .insert(name.to_string(), crate::envelope::Envelope::of(&data));
         if self.mixer.needs_cache() {
             self.sound_cache.insert(name.to_string(), data);
         }
@@ -1544,8 +1561,14 @@ impl AudioEngine {
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
         let mut handle =
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
-        // A caller's sound can be read back (#2068): how loud, and where.
-        if key.is_some() {
+        // A caller's sound can be read back (#2068): how loud, and where;
+        // a trigger's by its entity (#2101).
+        let entity = if key.is_none() {
+            self.asker_entity
+        } else {
+            None
+        };
+        if key.is_some() || entity.is_some() {
             handle.meter();
             handle.watch();
         }
@@ -1564,6 +1587,7 @@ impl AudioEngine {
             sound: sound_name.to_string(),
             bus,
             asker: self.asker,
+            entity,
             handle,
             track: None,
             position,
@@ -1637,6 +1661,7 @@ impl AudioEngine {
             sound: sound_name.to_string(),
             bus,
             asker: self.asker,
+            entity: self.asker_entity,
             handle,
             track: Some(track),
             position,

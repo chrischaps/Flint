@@ -481,7 +481,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `set_sound_pitch(handle, pitch)` | Set a playing sound's pitch, a playback-rate multiplier as `play_sound`'s is (2 is an octave up, 0.5 one down), held to 1/16..16 |
 | `set_sound_pitch(handle, pitch, fade)` | Glide it there over `fade` seconds |
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
-| `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; see [Finding what plays](#finding-what-plays) |
+| `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; a filter's `kind` lists `audio_source`s' and `audio_trigger`s' too. See [Finding what plays](#finding-what-plays) |
 | `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
 | `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
 | `audio_buses()` | Every [mixer bus](#mixer-buses), the project's and the scene's: an array of `#{ name, parent }` in the mixer's order, `parent` `"master"` for the main track |
@@ -505,6 +505,9 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `audio_level()`, `bus_level(bus)`, `sound_level(handle)` | How loud everything heard, a bus or a script's sound was over the last frame, as the mixer measured it. See [Reading the mixer back](#reading-the-mixer-back) |
 | `bus_volume(bus)`, `bus_lowpass(bus)`, `bus_duck_db(bus)` | What a bus is set to now: the game's volume, its low-pass in Hz, how far its duck has it down (dB, along the attack and release) |
 | `sound_volume(handle)`, `sound_pitch(handle)`, `sound_position(handle)` | A script's sound's volume and pitch now, along their fades, and seconds into its file; `-1.0` for one that isn't playing |
+| `sound_heard_pitch(handle)` | The rate the mixer plays a script's sound at: its pitch times its [Doppler](#sounds-that-move-and-doppler) shift; `-1.0` for one that isn't playing |
+| `audio_level(entity)` | How loud the sound an entity's `audio_source` plays is (an `audio_trigger`'s sounds playing now, together), as the mixer measured it, and where it is made. See [A source's sound](#a-sources-sound-and-the-level-where-it-is-made) |
+| `audio_volume(entity)`, `audio_pitch(entity)`, `audio_heard_pitch(entity)` | An `audio_source`'s volume and pitch as set, and the rate it is heard at, Doppler in it (a trigger's newest sound's); `-1.0` for an entity playing nothing |
 | `sounds_playing()` | How many sounds are sounding, as the frame began: a script's, a source's or a trigger's (a music suite's stems are left out) |
 | `sounds_playing(bus)` | How many play on a bus and the buses under it |
 | `sounds_started()` / `sounds_started(name)` | How many sounds have started since the run began, or how many of that one, found by its name as `play_sound` finds it. For a [playtest's checks](#sound-in-a-playtest) |
@@ -606,6 +609,7 @@ An `audio_trigger`'s sounds and an extension's `AudioEngine::play_oneshot_at(..)
 A loop plays until something stops it, so a script that drops its handle (a variable set to `()`, a list rebuilt, a station left by another path) would leave it playing for good. The engine keeps account of every sound this run's scripts started, so nothing is lost with the handle:
 
 - `playing_sounds()` lists them, oldest first, each a map `#{ handle, name, bus, group, looping, placed, seconds, owner }`: the name and bus as played, `group` as the options gave it (`()` for none), `seconds` since it started, and `owner` the entity whose script started it. `playing_sounds(filter)` keeps the ones a map matches, by any of `bus`, `name` (by stem: `"rain"` matches `audio/rain.ogg`), `group`, `looping` and `placed`.
+- A filter's `kind` lists the sounds the scene plays too: `"source"` (each `audio_source` with a sound started), `"trigger"` (each `audio_trigger`'s sound still playing), `"all"`, or `"script"`, the default, so a filter without it means what it always did. A source's or a trigger's map has `kind`, `entity` (which [`audio_level(entity)`](#a-sources-sound-and-the-level-where-it-is-made) reads it by), `name` (its file), `bus`, `looping`, `placed` and `culled` (a loop paused out of earshot), and `()` for `handle`, `group`, `seconds` and `owner`; a script's has `kind: "script"` and `entity: ()`.
 - `stop_sounds(filter)` stops what the same filter matches, with an optional `fade` key; `stop_sounds()` stops every sound scripts started. Neither touches `audio_source`s or trigger sounds.
 - A `group` option names the sounds a place or a moment owns, and `stop_sound_group(group, fade)` stops them all without any handle:
 
@@ -665,7 +669,7 @@ fn on_event(name, data) {
   ```
 
 - Velocities come from where the listener and each sound are frame to frame, smoothed over about a quarter of a second, so a body stepped at 60 Hz under a 144 Hz frame doesn't warble. A move faster than half the speed of sound in one frame is a jump (a teleport, a respawn, a camera cut), not motion, and nothing is heard across it. `reset_style_history()`, the script's word for a cut, also forgets how everything moved.
-- The shift is held to an octave either way. `set_sound_pitch` sets the pitch the shift multiplies; `audio_source.pitch` is the same.
+- The shift is held to an octave either way. `set_sound_pitch` sets the pitch the shift multiplies; `audio_source.pitch` is the same. `sound_pitch(handle)` and `audio_pitch(entity)` read that pitch; `sound_heard_pitch(handle)` and `audio_heard_pitch(entity)` read the rate the mixer plays at, the shift in it, as sent this frame (the mixer is there within a frame), so a plot of a pass is the engine's smoothing, its octave limit and its jump rule as heard, not the formula again.
 - A loop played on an entity stops (fading over 0.1 s) when the entity is despawned; a one-shot plays out where the entity was last. `set_sound_position` on a sound that follows an entity stops it following. A sound on a bus (`play_sound`) has no place, so neither call moves it.
 - A placed one-shot out of earshot still isn't started, even on an entity heading for the listener.
 
@@ -691,6 +695,22 @@ fn on_draw_ui() {
 `set_bus_volume("music", 0.25)` drops music's meter by 12 dB the frame after, and so does a [duck](#ducking) as it takes the bus, which `bus_duck_db("music")` follows down its attack and back up its release. A lamp or a lip-flap reads `sound_level` of the sound that drives it. `bus_volume`, `bus_lowpass`, `sound_volume`, `sound_pitch` and `sound_position` read what the mixer holds now, a fade or a glide part way along; `sounds_playing()` counts what plays (scripts' sounds, `audio_source`s, triggers' and one-shots'), and `sounds_playing(bus)` what plays on a bus and the buses under it, counted the same way.
 
 Every reader answers as the frame began, like `is_sound_playing`. The desktop and the browser measure the same way: kira meters each bus, the main track and each sound it plays, and in the browser the worklet's mixer puts the levels in the report it already sends, so a level there is at most one report (about 21 ms) old. A [playtest](#sound-in-a-playtest) mixes on the game clock and measures as play does. A run with no sound (`flint render --scripts`, the web before Begin) measures nothing and reads silence; a bus that isn't one reads silence, -1.0 (`bus_volume`, `bus_lowpass`) or 0, with one warning. A [music session](music-sessions.md)'s stems play on buses of its own under the main track: `audio_level` hears them, `bus_level("music")` doesn't.
+
+### A source's sound, and the level where it is made
+
+An `audio_source` and an `audio_trigger` play without a handle, so they are read by their entity. `audio_level(entity)` is the source's sound as the mixer measured it, the same map as `sound_level` at the same point (after its volume, pitch and panning, before its bus); for a trigger, the sounds it plays now, together. `audio_volume`, `audio_pitch` and `audio_heard_pitch` read the rest. An entity playing nothing reads silence and -1.
+
+Both `sound_level(handle)` and `audio_level(entity)` carry two more keys, `source_peak` and `source_rms`: how loud the sound is **where it is made**, before distance, ears and bus. It is the sound's own file over the stretch the last frame mixed, up to where the mixer's playhead is, times the volume set, so it is the same at any distance (a placed sound past its `max_distance` reads silence in the mix and its level here). A lamp on a buoy, a mouth that opens with a voice and a VU needle on a radio want this one; none wants to fade as the camera backs away.
+
+```rust
+// The buoy's lamp burns with its bell, near or far
+fn on_update() {
+    let bell = audio_level(get_entity("buoy"));
+    set_material_emissive(get_entity("buoy"), "lamp", 1.0, 0.8, 0.4, 6.0 * bell.source_rms);
+}
+```
+
+A loop a source pauses out of earshot (past 1.1 times its `max_distance`) isn't playing, so it reads silence there too. A trigger whose entity has no place plays its sound unplaced, and that one isn't read back.
 
 ### Sound names
 
