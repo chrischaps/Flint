@@ -341,6 +341,11 @@ pub enum SoundCommand {
     /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
     /// where the last of a frame's is set.
     SetAudioLowpass { cutoff_hz: f32, fade: f64 },
+    /// `set_listener_to_camera`: whether the listener goes where the frame
+    /// is drawn from every frame, eye or no eye (#2098); off, it is a
+    /// controller's eye where one placed it and a script's camera where
+    /// none did. The scene's, until it ends.
+    ListenerToCamera { on: bool },
     /// `play_audio`: start an entity's `audio_source` from its beginning,
     /// `autoplay` or not (#2069).
     PlayAudio { entity: EntityId },
@@ -406,6 +411,9 @@ pub struct MixReadout {
     pub buses: HashMap<String, BusReadout>,
     /// Every sound a script started that is playing, by handle.
     pub sounds: HashMap<u64, SoundReadout>,
+    /// Where the listener stood as the frame began; `None` before there
+    /// is one (#2098).
+    pub listener: Option<flint_core::Vec3>,
 }
 
 /// One bus, as [`MixReadout`] has it.
@@ -964,6 +972,19 @@ impl ScriptModule for AudioModule {
         .arg("fade", Num)
         .run(|call, (cutoff_hz, fade)| set_audio_lowpass(call, cutoff_hz, fade));
 
+        m.func(
+            "set_listener_to_camera",
+            "Whether the listener goes where the frame is drawn from, every frame, for the rest of the scene: true puts the ears on the camera even while a first-person player's eye is placed (a cutscene, a tour, a fixed view); false, how a scene starts, keeps them on that eye while there is one (a third-person camera's ears stay on the character) and on a script's camera only where there is none.",
+        )
+        .arg("on", Bool)
+        .run(|call, (on,)| {
+            queue(
+                call,
+                "set_listener_to_camera",
+                SoundCommand::ListenerToCamera { on },
+            )
+        });
+
         declare_readers(m);
     }
 }
@@ -1031,6 +1052,27 @@ fn stop_group(call: &mut Call<'_>, group: &str, fade: f64) {
 
 /// What a script reads back from the mixer (#2068), as the frame began.
 fn declare_readers(m: &mut Module<'_>) {
+    m.func(
+        "listener_position",
+        "Where the listener stood as the frame began: the place placed sounds are heard from (set_listener_to_camera says which camera's that is).",
+    )
+    .returns(
+        Any,
+        "#{x, y, z}; () before there is a listener and with no sound",
+    )
+    .run(|call, ()| {
+        readout(call)
+            .listener
+            .map(|at| {
+                let mut m = rhai::Map::new();
+                m.insert("x".into(), Dynamic::from_float(at.x as f64));
+                m.insert("y".into(), Dynamic::from_float(at.y as f64));
+                m.insert("z".into(), Dynamic::from_float(at.z as f64));
+                Dynamic::from_map(m)
+            })
+            .unwrap_or(Dynamic::UNIT)
+    });
+
     m.func(
         "audio_level",
         "How loud everything heard is: the main track, after the master low-pass, as the mixer measured it over the last frame.",
@@ -1442,7 +1484,35 @@ mod tests {
             S::SetAudioLowpass { .. } => "set_audio_lowpass",
             S::PlayAudio { .. } => "play_audio",
             S::StopAudio { .. } => "stop_audio",
+            S::ListenerToCamera { .. } => "set_listener_to_camera",
         }
+    }
+
+    /// #2098: `set_listener_to_camera` queues the scene's word for the
+    /// subsystem, and `listener_position` reads where the ears stood as
+    /// the frame began: `()` until a sound placed them.
+    #[test]
+    fn a_script_says_where_the_listener_goes_and_reads_where_it_is() {
+        let mut s = system();
+        let _: () = eval(
+            &mut s,
+            "set_listener_to_camera(true); set_listener_to_camera(false)",
+        );
+        assert_eq!(
+            sounds(&mut s),
+            [
+                SoundCommand::ListenerToCamera { on: true },
+                SoundCommand::ListenerToCamera { on: false }
+            ]
+        );
+        assert!(eval::<Dynamic>(&mut s, "listener_position()").is_unit());
+        s.set_module_state(MixReadout {
+            listener: Some(flint_core::Vec3::new(30.0, 1.5, -2.0)),
+            ..MixReadout::default()
+        });
+        let at: rhai::Map = eval(&mut s, "listener_position()");
+        let get = |k: &str| at[k].as_float().unwrap();
+        assert_eq!((get("x"), get("y"), get("z")), (30.0, 1.5, -2.0));
     }
 
     #[test]

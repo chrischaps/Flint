@@ -14,7 +14,7 @@ use crate::{AudioSystem, Buses, Moment, SceneBuses};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
 use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
-use flint_runtime::{PlayerView, RuntimeSystem};
+use flint_runtime::{Eye, PlayerView, RuntimeSystem};
 use flint_script::context::ScriptCommand;
 use flint_script::ScriptSystem;
 use std::collections::HashSet;
@@ -54,6 +54,11 @@ pub struct AudioSubsystem {
     /// request it was until #1705.
     /// With its glide, seconds (#2074).
     lowpass: Option<(f32, f64)>,
+    /// A script's `set_listener_to_camera(true)` (#2098): the listener goes
+    /// where the frame is drawn from, every frame, a controller's eye or a
+    /// script's camera. The scene's: the next one starts with the rule
+    /// `follow_listener` keeps otherwise.
+    listener_to_camera: bool,
 }
 
 /// Every scene's: its sounds load as it is built, before its scripts'
@@ -115,6 +120,7 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         preload: ctx.preload_audio,
         generation,
         lowpass: None,
+        listener_to_camera: false,
     }))
 }
 
@@ -154,6 +160,7 @@ fn read_mix(system: &AudioSystem, r: &mut MixReadout) {
             },
         );
     }
+    r.listener = engine.listener_position();
     r.sounds.clear();
     for key in engine.playing_keys() {
         let read = SoundReadout {
@@ -300,8 +307,19 @@ fn place(
 }
 
 impl AudioSubsystem {
-    /// The listener to `PlayerView::listener`, when the kernel moved it.
+    /// The listener to `PlayerView::listener`, when the kernel moved it;
+    /// or, once a script said `set_listener_to_camera(true)`, to the
+    /// frame's camera at `PostPhysics`, where it is final (#2098).
     fn follow_listener(&self, stage: Stage, ctx: &mut StageCtx) {
+        if self.listener_to_camera {
+            if stage == Stage::PostPhysics {
+                let ears = Eye::looking(ctx.camera.position, ctx.camera.target);
+                if let Some(system) = system_of_mut(ctx.resources) {
+                    system.update_listener(ears.position, ears.yaw, ears.pitch);
+                }
+            }
+            return;
+        }
         let Some(view) = ctx.resources.get::<PlayerView>() else {
             return;
         };
@@ -471,6 +489,11 @@ impl Subsystem for AudioSubsystem {
         let Some(command) = module.payload::<SoundCommand>() else {
             return false;
         };
+        // The scene's rule for the listener, sound or none (#2098)
+        if let C::ListenerToCamera { on } = command {
+            self.listener_to_camera = *on;
+            return true;
+        }
         // Held for this frame's `Stage::Sync`, sound or none
         if let C::SetAudioLowpass { cutoff_hz, fade } = command {
             self.lowpass = Some((*cutoff_hz, *fade));
@@ -639,7 +662,9 @@ impl Subsystem for AudioSubsystem {
                     .sync
                     .stop(*entity, Duration::from_secs_f64(fade.max(0.0)));
             }
-            C::SetAudioLowpass { .. } => unreachable!("held above"),
+            C::SetAudioLowpass { .. } | C::ListenerToCamera { .. } => {
+                unreachable!("held above")
+            }
         }
         true
     }
