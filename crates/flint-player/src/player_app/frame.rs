@@ -12,6 +12,18 @@ use super::TransitionPhase;
 use flint_render::{FrameInputs, View2d};
 use std::collections::HashSet;
 
+/// Pixels a point of the HUD's points: egui's, once a window's egui has
+/// run. With no window the pinned scale (a playtest's `--pixels-per-point`,
+/// #2100) is egui's from its first pass on, so it holds before that pass
+/// too, and a playtest that draws nothing still divides by it.
+pub(crate) fn hud_scale(windowed: bool, pinned: Option<f32>, egui: f32) -> f32 {
+    match (windowed, pinned) {
+        (false, Some(ppp)) => ppp,
+        _ => egui,
+    }
+    .max(0.01)
+}
+
 impl PlayerApp {
     /// The screen in points as scripts see it (`screen_width()` and
     /// `screen_height()`, and the UI documents' layout): egui's screen, once
@@ -1020,12 +1032,14 @@ impl PlayerApp {
     /// window's scale factor, which changes when it moves to another
     /// monitor, unless `--pixels-per-point` (#435) pins it. Styles sized in
     /// points (ASCII cells, #265) follow it.
+    /// With no window (a rendered playtest) it is the pinned scale or 1,
+    /// as egui's offscreen input has it (#2100).
     fn renderer_pixels_per_point(&self) -> f32 {
-        self.window.as_ref().map_or(1.0, |window| {
-            self.launch
-                .pixels_per_point
-                .unwrap_or(window.scale_factor() as f32)
-        })
+        let native = self
+            .window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32);
+        self.launch.pixels_per_point.unwrap_or(native)
     }
 
     fn drain_post_overrides(&mut self) {
@@ -1607,7 +1621,11 @@ impl super::game_core::FrameHost for PlayerApp {
         // Cursor in the same logical-point space as screen_width()/draw_*:
         // InputState holds physical pixels, egui's ppp is the window scale.
         {
-            let ppp = self.hud.egui_ctx.pixels_per_point().max(0.01);
+            let ppp = hud_scale(
+                self.window.is_some(),
+                self.launch.pixels_per_point,
+                self.hud.egui_ctx.pixels_per_point(),
+            );
             let (mx, my) = self.input.mouse_position;
             script.set_mouse_position(mx as f32 / ppp, my as f32 / ppp);
         }
