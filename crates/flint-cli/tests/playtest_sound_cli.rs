@@ -263,3 +263,52 @@ fn a_sound_named_that_is_nowhere_is_reported_and_strict_fails_it() {
         "{d:#}"
     );
 }
+
+/// #2099's measurement, Soundings' hand bell: a child of its exhibit's root,
+/// the root 12.5 m out on Z and turned to face the middle, the bell at local
+/// (2.55, 1.16, 0.85) with a 2.6 m reach, a sound on `on_interact` and a
+/// script's own. Drawn at (-2.55, 1.16, 11.65); the player stands 1.6 m from
+/// it and presses `interact` twice. Before, its reach was measured from
+/// (2.55, 1.16, 0.85), 10.5 m off: no call, no bell.
+#[test]
+fn a_child_bell_is_rung_from_where_it_is_drawn() {
+    let scene = "[scene]\nname = \"Hand bell\"\n\n\
+        [entities.director]\n[entities.director.transform]\nposition = [-2.55, 1.16, 10.05]\n\
+        [entities.director.script]\nsource = \"game.rhai\"\n\n\
+        [entities.exhibit]\n[entities.exhibit.transform]\nposition = [0.0, 0.0, 12.5]\n\
+        rotation = [0.0, 180.0, 0.0]\n\n\
+        [entities.handbell]\nparent = \"exhibit\"\n\
+        [entities.handbell.transform]\nposition = [2.55, 1.16, 0.85]\n\
+        [entities.handbell.interactable]\nrange = 2.6\nprompt_text = \"Ring\"\n\
+        [entities.handbell.audio_trigger]\non_interact = \"bell\"\n\
+        [entities.handbell.script]\nsource = \"bell.rhai\"\n";
+    // The player is the director, who stands 1.6 m from the bell as drawn
+    let game = "fn on_init() { set_player(self_entity()); }\n\
+        fn on_update() {\n\
+        \x20   let near = find_nearest_interactable();\n\
+        \x20   test_log(\"near\", if near == () { -1.0 } else { near.distance });\n\
+        }\n";
+    let checks = "fn on_update() {\n\
+        \x20   if total_time() > 1.5 {\n\
+        \x20       test_log(\"bells\", sounds_started(\"bell\"));\n\
+        \x20       test_pass();\n\
+        \x20   }\n\
+        }\n";
+    let dir = project("handbell", scene, game, checks, &[("bell", 0.3)]);
+    std::fs::write(
+        dir.join("scripts/bell.rhai"),
+        "let rung = 0;\nfn on_interact() { rung += 1; test_log(\"rung\", rung); }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("game.input.txt"), "0.3 tap KeyE\n0.8 tap KeyE\n").unwrap();
+    let (out, d) = playtest(
+        &dir,
+        &["--timeout", "4", "--input-script", "game.input.txt"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    assert_eq!(d["log"]["rung"], 2, "on_interact twice: {:#}", d["log"]);
+    assert_eq!(d["log"]["bells"], 2, "two bells: {:#}", d["log"]);
+    let near = d["log"]["near"].as_f64().unwrap();
+    assert!((near - 1.6).abs() < 1e-3, "the bell 1.6 m away, not {near}");
+}
