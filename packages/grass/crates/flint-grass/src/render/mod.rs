@@ -406,6 +406,10 @@ impl RenderFeature for GrassFeature {
                 if cx.listed_limit == 0 {
                     return;
                 }
+                // Its twin in a replay's overdraw view (#1817)
+                let Some(pipeline) = cx.pipeline(&gp.render_pipeline) else {
+                    return;
+                };
                 let lights = cx.lights;
                 let transform_bg = self.state.transform_bind_group.as_ref();
                 cx.timed(|pass| {
@@ -413,7 +417,7 @@ impl RenderFeature for GrassFeature {
                     if let Some(transform_bg) = transform_bg {
                         pass.set_bind_group(0, transform_bg, &[]);
                     }
-                    pass.set_pipeline(&gp.render_pipeline);
+                    pass.set_pipeline(&pipeline);
                     pass.set_bind_group(1, render_bg, &[]);
                     pass.set_bind_group(2, lights, &[]);
                     pass.set_bind_group(3, instance_bg, &[]);

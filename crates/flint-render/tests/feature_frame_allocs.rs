@@ -295,6 +295,8 @@ impl RenderFeature for Dust {
                     triangles: 2,
                     soft_edge: false,
                     lod: None,
+                    pipeline: "",
+                    instances: 1,
                 },
             );
         }

@@ -97,9 +97,18 @@ pub(crate) struct Runs<'s, 'a> {
     kind: crate::feature::PassKind,
     lights: &'s wgpu::BindGroup,
     run: Vec<&'a FeatureDraw>,
+    /// The overdraw view's twins, lent to each run's `PassCx` (#1817).
+    twins: Option<crate::scene_renderer::TwinPick<'s>>,
 }
 
-impl<'a> Runs<'_, 'a> {
+impl<'s, 'a> Runs<'s, 'a> {
+    /// Lend each run the overdraw view's twins (#1817): the feature's
+    /// `PassCx::set_pipeline` then binds each pipeline's counting twin.
+    pub fn lend_twins(mut self, twins: Option<crate::scene_renderer::TwinPick<'s>>) -> Self {
+        self.twins = twins;
+        self
+    }
+
     /// Add `item` to the run; an item that is no feature's is passed over.
     pub fn push(&mut self, pass: &mut wgpu::RenderPass<'_>, item: &'a DrawItem) {
         let Draw::Feature(d) = &item.draw else {
@@ -124,6 +133,7 @@ impl<'a> Runs<'_, 'a> {
             queue: None,
             listed_limit: usize::MAX,
             times: None,
+            twins: self.twins,
         };
         self.set.list[first.feature as usize].draw_items(self.kind, &mut cx, &self.run);
         self.run.clear();
@@ -407,6 +417,7 @@ impl FeatureSet {
             kind,
             lights,
             run: recycle(self.run.0.take()),
+            twins: None,
         }
     }
 }
@@ -486,6 +497,8 @@ impl ItemSink<'_> {
             mesh,
             bounds,
             triangles,
+            pipeline,
+            instances,
             soft_edge,
             lod,
         } = item;
@@ -508,6 +521,8 @@ impl ItemSink<'_> {
                 mesh,
                 bounds,
                 triangles,
+                pipeline,
+                instances,
                 woozy: drift.is_some(),
                 soft_edge,
                 feature: self.feature,

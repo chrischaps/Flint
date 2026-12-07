@@ -317,12 +317,25 @@ impl SceneRenderer {
                     pass.culled.push(self.logged_draw(item, Some(why), ""));
                 } else if self.main_pass_draws(item) {
                     // The choice draw_main binds by (#1151); a feature's
-                    // kind draws through its own (ADR 0141)
+                    // kind draws through its own (ADR 0141), named as its
+                    // item says, else by its kind, and one that drifts
+                    // through the woozy stage as the core's are (#1817)
                     let pipeline = match &item.draw {
-                        Draw::Feature(d) => d.answers.name,
-                        _ => self.main_pipe(item).map_or("", |p| p.name()),
+                        Draw::Feature(d) => {
+                            let name = if d.pipeline.is_empty() {
+                                d.answers.name
+                            } else {
+                                d.pipeline
+                            };
+                            if d.woozy {
+                                std::borrow::Cow::Owned(format!("wooze {name}"))
+                            } else {
+                                name.into()
+                            }
+                        }
+                        _ => self.main_pipe(item).map_or("", |p| p.name()).into(),
                     };
-                    pass.draws.push(self.logged_draw(item, None, pipeline));
+                    pass.draws.push(self.logged_draw(item, None, &pipeline));
                 }
             }
             // What the main pass draws between the list's layers
@@ -439,16 +452,17 @@ impl SceneRenderer {
                     key(&m.vertex),
                     m.kept.as_ref().and_then(|k| material(&k.material)),
                     m.index_count / 3,
-                    1,
+                    d.instances,
                     m.double_sided,
                     None,
                 ),
-                // What it says it draws (#1738: particles' quads)
+                // What it says it draws (#1738: particles' quads; #1817:
+                // their count)
                 None => (
                     None,
                     None,
                     d.triangles,
-                    1,
+                    d.instances,
                     false,
                     Some(format!("{} draw {}", d.answers.name, d.index)),
                 ),
