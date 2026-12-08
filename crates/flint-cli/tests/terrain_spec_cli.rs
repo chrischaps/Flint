@@ -4,8 +4,9 @@
 //! with every setting copied into the scene by hand (how a scene did it
 //! before #1697), and from `spec = "land/meadow.terrain.toml"` alone. The
 //! two must be the same bytes, and so must the pair with a key written on
-//! the component, which wins over the recipe's. They skip themselves on a
-//! machine without a GPU.
+//! the component, which wins over the recipe's. The renders skip themselves
+//! on a machine without a GPU, unless `FLINT_REQUIRE_GPU=1`; `flint check`
+//! needs none. CI's WARP job runs them (#1840).
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -155,7 +156,8 @@ fn stderr(o: &Output) -> String {
 fn no_gpu(o: &Output) -> bool {
     let missing = !o.status.success() && stderr(o).contains("headless render context");
     if missing {
-        eprintln!("no GPU adapter: skipped");
+        // A failure instead under `FLINT_REQUIRE_GPU=1` (CI's WARP job)
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter for the meadow's render");
     }
     missing
 }
