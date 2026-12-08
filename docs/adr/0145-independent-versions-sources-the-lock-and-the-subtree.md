@@ -1,8 +1,8 @@
 # ADR 0145: Independent versions: a package's number is its manifest's, a source is a path or a tag, `flint.lock`, and the engine from a subtree or a tag
 
-Status: proposed, 2026-12-08 (#2115). Epic #2114 (Modularity, Phase 5a);
-Phase 5b's epic is drafted and not yet filed. Each decision under
-"Decisions" at the end has a recommendation, and Chris's answer goes beside it.
+Status: accepted, 2026-12-08 (proposed the same day, #2115). Chris accepted
+every recommendation under "Decisions" at the end. Epic #2114 (Modularity,
+Phase 5a); Phase 5b's epic is drafted and not yet filed.
 Builds on [ADR 0136](0136-the-package-model.md) (the package model, whose
 decisions 4, 5 and 6 it settles), [ADR 0137](0137-the-public-package-api.md)
 (the Package API and the generated launchers, which keeps `flint-package`
@@ -728,60 +728,64 @@ of two copies at one number before cargo gives its own message.
 
 ## Decisions
 
-Each one is Chris's. The recommendation is written first, then Chris's answer.
+Each one is Chris's. The recommendation is written first. Chris accepted all
+fourteen as written on 2026-12-08: decision 1 keeps a package's version in
+`package.toml` alone, decision 5 takes the carried engine and then the
+engine repository's tags, and decision 12 sends rhythm to a new
+repository, `chrischaps/flint-rhythm`.
 
 1. **Where a version lives** (section 1): `package.toml` alone, its crates
    at the kernel's version by `version.workspace`; a kernel release touches
    `Cargo.lock`, a package release doesn't. The alternative is crates at the
    package's version, with the gate restated. Recommended: `package.toml`
-   alone. *Chris: pending.*
+   alone. **Accepted.**
 2. **What the engine API version covers** (section 2): one number for the
    Rust surface packages build against and the data surface games use;
    Cargo's 0.x rule; Phase 5 ends below 1.0, and a later record decides
-   1.0. Recommended as written. *Chris: pending.*
+   1.0. Recommended as written. **Accepted.**
 3. **A package's public surface** (section 3): `[provides]` with field
    types and defaults, plus the Rust of crates another package depends on;
-   a changed default is breaking. Recommended as written. *Chris: pending.*
+   a changed default is breaking. Recommended as written. **Accepted.**
 4. **Sources** (section 4): `path` and `git` (tags `<name>-v<version>`), no
    registry until a package has an author outside this account, with
    `registry` reserved; the mirror in the user cache, the written-out copy in
    `.flint/packages/`; only `build` and `package add|update|outdated|info`
-   fetch. Recommended as written. *Chris: pending.*
+   fetch. Recommended as written. **Accepted.**
 5. **The default source** (section 5): the carried engine, then the engine
    repository's tags, overridable by `[sources] default` and
    `FLINT_PACKAGE_SOURCE`. The alternative is the carried engine only.
-   Recommended: both. *Chris: pending.*
+   Recommended: both. **Accepted.**
 6. **Stable** (section 6): a release is a tag; a pre-release only when the
-   requirement names one (semver's rule). Recommended as written. *Chris: pending.*
+   requirement names one (semver's rule). Recommended as written. **Accepted.**
 7. **The pick** (section 7): the newest release the kernel admits, a line
    naming a newer one that needs a newer kernel, data from annotated tags
-   read with one `--filter=tree:0` fetch. Recommended as written. *Chris: pending.*
+   read with one `--filter=tree:0` fetch. Recommended as written. **Accepted.**
 8. **Recommended packages** (section 8): a `[recommends]` table of reasons,
    printed by `add`, `update` and `info` and never added; reverse edges in
    `info`. The alternatives are reverse edges alone, or nothing. Recommended:
-   the table. *Chris: pending.*
+   the table. **Accepted.**
 9. **The launcher** (section 9): stays in the engine's workspace; a fetched
    crate written out with version `+g<commit>`; dependents re-pointed; a
    same-version clash and an inheriting crate refused before cargo; a build
-   lock. Recommended as written, from the spike. *Chris: pending.*
+   lock. Recommended as written, from the spike. **Accepted.**
 10. **`flint.lock`** (section 10): written by `build` and the package
     commands, held by `--locked`, present for any game with a `[packages]`
     table, carried packages as their version alone. Recommended as written.
-    *Chris: pending.*
+    **Accepted.**
 11. **The subtree** (section 11, ADR 0136 decision 6): either, the subtree
     the default until one game has shipped on a tag; the kernel from a tag
     only as a whole engine (`[engine] tag`), 5b-f, waiting for a game to
     ask; on a subtree, `update` names the pull. Recommended as written.
-    *Chris: pending.*
+    **Accepted.**
 12. **Rhythm** (section 12, ADR 0136 decision 4): to a new repository,
     `chrischaps/flint-rhythm`, since its game is gone; music's judge point,
     `conducted` and the eleven fields become music's public contract. The
     alternative is to keep it until a rhythm game exists. Recommended: its
-    own repository. *Chris: pending.*
+    own repository. **Accepted.**
 13. **Releases** (section 13): annotated `<name>-v<version>` and
     `engine-v<api>` tags made by a workflow after the merge; notes from
     `changelog.sh since --package` in the tag's message; a kernel minor
     re-releases the packages with widened ranges; the table at the book's
-    `reference/package-releases.md`. Recommended as written. *Chris: pending.*
+    `reference/package-releases.md`. Recommended as written. **Accepted.**
 14. **5a's and 5b's tickets** (section 15): as the two tables say, with 5b-f
-    new and waiting. Recommended as written. *Chris: pending.*
+    new and waiting. Recommended as written. **Accepted.**
