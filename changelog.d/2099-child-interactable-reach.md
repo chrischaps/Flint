@@ -1,4 +1,0 @@
-### An `interactable` under a parent is reached from where it is drawn: `on_interact`, `find_nearest_interactable` and `audio_trigger.on_interact` (#2099)
-**Package.** engine
-**What changed.** Whether the player is in an `interactable`'s `range` is measured between the world positions of the player and the entity, not their local transforms. A child interactable used to be in reach only from where its local position would be in the world (near the scene's origin for most children); now it is in reach from where it is drawn, for a script's `on_interact`, `find_nearest_interactable()` and the audio package's `audio_trigger.on_interact`. A root interactable is reached as before.
-**What to do.** Nothing. A scene that stood an interactable at the root to work around this can put it back under its parent.
