@@ -1985,6 +1985,7 @@ dependencies = [
  "flint-rhythm",
  "flint-runtime",
  "gilrs-core",
+ "rusty-xinput",
  "tracing",
  "web-time",
 ]
