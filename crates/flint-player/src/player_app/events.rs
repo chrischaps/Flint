@@ -182,24 +182,8 @@ impl PlayerApp {
                 }
                 EventType::AxisChanged(axis, value, _) => {
                     let name = format!("{axis:?}");
-                    if self.input_layers.pending_rebind.is_some() && value.abs() >= 0.45 {
-                        let direction = if value < 0.0 {
-                            Some(flint_runtime::AxisDirection::Negative)
-                        } else {
-                            Some(flint_runtime::AxisDirection::Positive)
-                        };
-                        if self.try_capture_rebind(Binding::GamepadAxis {
-                            axis: name.clone(),
-                            gamepad: flint_runtime::GamepadSelector::Any,
-                            deadzone: 0.15,
-                            scale: 1.0,
-                            invert: false,
-                            threshold: Some(0.35),
-                            direction,
-                            curve: flint_runtime::ResponseCurve::LINEAR,
-                        }) {
-                            continue;
-                        }
+                    if self.capture_axis_rebind(&name, value) {
+                        continue;
                     }
                     self.input.process_gamepad_axis(gamepad, name, value);
                 }
@@ -224,6 +208,28 @@ impl PlayerApp {
             // Right stick axes for future use
             self.input.process_gamepad_axis(slot, "RightStickX", rs_x);
             self.input.process_gamepad_axis(slot, "RightStickY", rs_y);
+        }
+    }
+
+    /// A pad axis moved during a rebind capture: past 0.45 it binds, the
+    /// whole stick for an `axis2d` action and the axis's side for another
+    /// (#1828). A trigger moved for an axis2d action binds nothing, and the
+    /// capture waits on for a stick.
+    pub(super) fn capture_axis_rebind(&mut self, axis: &str, value: f32) -> bool {
+        let Some(pending) = &self.input_layers.pending_rebind else {
+            return false;
+        };
+        if value.abs() < 0.45 {
+            return false;
+        }
+        let kind = self
+            .input
+            .action_config(&pending.action)
+            .map(|cfg| cfg.kind)
+            .unwrap_or_default();
+        match flint_runtime::captured_axis_binding(kind, axis, value) {
+            Some(binding) => self.try_capture_rebind(binding),
+            None => false,
         }
     }
 

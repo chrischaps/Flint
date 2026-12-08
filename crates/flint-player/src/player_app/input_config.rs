@@ -408,6 +408,7 @@ mod tests {
         Binding::Key {
             code: code.into(),
             scale: 1.0,
+            vector: None,
         }
     }
 
