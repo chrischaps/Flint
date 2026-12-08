@@ -418,6 +418,20 @@ fn project_of(path: &Path) -> (Project, Vec<Diagnostic>) {
     }
 }
 
+/// Every problem of the package manifests the schema directories `dirs`
+/// reach: the first engine's `packages/`, then the game's own (#1562), read
+/// as `flint build` reads them (#2116). None when `dirs` names no engine,
+/// as in a bundle, which packs no manifest.
+fn manifest_problems(dirs: &[PathBuf]) -> Vec<Diagnostic> {
+    let Some(engine) = flint_core::project::engine_packages_for(dirs) else {
+        return Vec::new();
+    };
+    let game = dirs
+        .iter()
+        .find_map(|d| flint_core::project::game_packages_beside(d));
+    flint_core::package::Packages::read_with_game(&engine, game.as_deref()).problems
+}
+
 /// The `bad-manifest`s of a `[packages]` list the schemas couldn't be
 /// resolved with (#1334), if that is what `e` is.
 pub(crate) fn package_problems(e: &flint_core::FlintError) -> Option<&[Diagnostic]> {
@@ -593,6 +607,27 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         found.extend(timing::timed(timing::Pass::Styles, || {
             looks::check(subject, &files, &mut memo)
         }));
+    }
+    if checks.files {
+        // The package manifests a build of the project reads (#2116): what
+        // `flint build` refuses, a range the versions on disk miss among
+        // it, `flint check` names
+        let listed = loaded
+            .values()
+            .map(|s| s.dirs.dirs.clone())
+            .find(|dirs| !dirs.is_empty())
+            .or_else(|| match &subject.schemas {
+                Schemas::Resolve(flags) => {
+                    let at = subject.root.join(flint_core::project::MANIFEST_FILE);
+                    flint_core::project::schema_dirs(Some(&at), flags)
+                        .ok()
+                        .map(|d| d.dirs)
+                }
+                Schemas::Listed(_) => None,
+            });
+        if let Some(listed) = listed {
+            found.extend(manifest_problems(&listed));
+        }
     }
     if checks.files {
         let _span = timing::span(timing::Pass::References);
