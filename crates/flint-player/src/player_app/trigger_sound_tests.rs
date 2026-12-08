@@ -4,6 +4,7 @@
 
 use super::script_sound_tests::{in_scene, sent};
 use crate::PlayerApp;
+use flint_audio::engine::account::Asker;
 use flint_audio::remote::protocol::Command;
 use flint_runtime::GameEvent;
 
@@ -212,7 +213,7 @@ fn a_trigger_caps_its_own_sound_waits_to_be_switched_on_and_stops_with_its_group
                 .test_audio()
                 .playing()
                 .into_iter()
-                .filter(|p| p.entity.is_some())
+                .filter(|p| p.asker == Asker::Source)
                 .map(|p| p.sound)
                 .collect();
             s.sort();

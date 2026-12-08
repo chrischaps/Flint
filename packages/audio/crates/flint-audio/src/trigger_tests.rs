@@ -85,6 +85,7 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
 
     let commands = rules_of(&world).process_events(&[hit(player, door, None)], &world, at(0.0));
     let [AudioCommand::Play {
+        entity,
         sound,
         position,
         volume,
@@ -92,7 +93,6 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
         bus,
         distances,
         rolloff,
-        entity,
         send,
         max_same,
         group,
@@ -100,8 +100,11 @@ fn a_collision_plays_at_the_triggers_place_with_the_defaults_it_always_had() {
     else {
         panic!("one play: {commands:?}")
     };
+    assert_eq!(
+        *entity, door,
+        "the trigger's entity, to read it back by (#2101)"
+    );
     assert_eq!(sound, "bump");
-    assert_eq!(*entity, door);
     assert!((position.unwrap().x - 5.0).abs() < 0.01);
     assert_eq!((*volume, *pitch, *bus), (1.0, 1.0, Bus::SFX));
     assert_eq!((*distances, *rolloff), (DEFAULT_DISTANCES, DEFAULT_ROLLOFF));
@@ -590,4 +593,49 @@ fn a_child_trigger_sounds_from_its_place_in_the_world() {
             "{sound} played at {pos:?}, not the plate's place in the world (21.5, 0, -2)"
         );
     }
+}
+
+/// #2099: a bell under a parent moved 20 m rings for a player beside where
+/// it is drawn (21.5, 0, -2), and not for one beside its local place.
+#[test]
+fn a_child_bell_is_in_reach_where_it_is_drawn() {
+    let mut world = FlintWorld::new();
+    let exhibit = put(&mut world, "exhibit", 20.0, &[]);
+    let bell = world.spawn("bell").unwrap();
+    let parts = [
+        ("transform", "position = [1.5, 0.0, -2.0]"),
+        ("audio_trigger", "on_interact = \"bell\""),
+        ("interactable", "range = 2.5"),
+    ];
+    for (component, text) in parts {
+        let data: toml::Value = toml::from_str(text).unwrap();
+        world.set_component(bell, component, data).unwrap();
+    }
+    world.set_parent(bell, exhibit).unwrap();
+    // 2 m along Z from (1.5, 0, -2), its local place, and from (21.5, 0, -2)
+    let by_local = put(&mut world, "by_local", 1.5, &[]);
+    let beside = put(&mut world, "beside", 21.5, &[]);
+    let mut trigger = rules_of(&world);
+    let mut press = |player: EntityId, now: f64| {
+        trigger.process_events(
+            &[GameEvent::ActionPressed("interact".into())],
+            &world,
+            Moment {
+                now,
+                player: Some(player),
+            },
+        )
+    };
+    assert!(
+        press(by_local, 0.0).is_empty(),
+        "beside the bell's local place, 20 m from where it is"
+    );
+    let rung = press(beside, 1.0);
+    assert_eq!(heard(&rung).len(), 1, "beside the bell as drawn");
+    let AudioCommand::Play { position, .. } = &rung[0];
+    let pos = position.expect("a placed bell");
+    assert!(
+        (pos.x - 21.5).abs() < 1e-4 && (pos.z + 2.0).abs() < 1e-4,
+        "{pos:?}"
+    );
 }

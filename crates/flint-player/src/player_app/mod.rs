@@ -132,6 +132,8 @@ mod script_duck_tests;
 mod script_meter_tests;
 #[cfg(test)]
 mod script_sound_tests;
+#[cfg(test)]
+mod script_source_meter_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod sound_out;
 mod state;

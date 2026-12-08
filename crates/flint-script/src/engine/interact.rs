@@ -2,8 +2,24 @@
 //! in range, for `on_interact` and the HUD's prompt.
 
 use flint_core::components as comp;
-use flint_core::EntityId;
+use flint_core::{EntityId, Vec3};
 use flint_ecs::FlintWorld;
+
+/// Where an entity is in the world, which reach is measured between: an
+/// interactable under a parent is reached from where it is drawn, not from
+/// its offset under the parent, near the scene's origin (#2099). Falls back
+/// to the transform, as `sync.rs` places an `audio_source` (#2079).
+fn world_position(world: &FlintWorld, id: EntityId) -> Option<Vec3> {
+    world
+        .get_world_position(id)
+        .or_else(|| world.get_transform(id).map(|t| t.position))
+}
+
+/// The distance between two points, in f64 as `range` is.
+fn distance(a: Vec3, b: Vec3) -> f64 {
+    let d = [a.x - b.x, a.y - b.y, a.z - b.z].map(f64::from);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
 
 /// Read interactable range and enabled state through the typed view (ADR
 /// 0115: a wrong type is the default, reported once). Returns (range,
@@ -31,7 +47,7 @@ pub fn find_nearest_interactable(
     world: &FlintWorld,
     player: Option<EntityId>,
 ) -> Option<NearestInteractable> {
-    let pt = world.get_transform(player?)?;
+    let pt = world_position(world, player?)?;
 
     let mut best: Option<NearestInteractable> = None;
 
@@ -43,13 +59,10 @@ pub fn find_nearest_interactable(
 
         let range = interactable.f64("range", 3.0);
 
-        let Some(et) = world.get_transform(entity.id) else {
+        let Some(et) = world_position(world, entity.id) else {
             continue;
         };
-        let dx = (pt.position.x - et.position.x) as f64;
-        let dy = (pt.position.y - et.position.y) as f64;
-        let dz = (pt.position.z - et.position.z) as f64;
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        let dist = distance(pt, et);
 
         if dist <= range {
             let is_closer = best.as_ref().is_none_or(|b| dist < b.distance);
@@ -70,7 +83,8 @@ pub fn find_nearest_interactable(
 }
 
 /// Check if an entity is within `range` distance of `player` (the host's
-/// `PlayerView::player`, #1614; `None` is never near)
+/// `PlayerView::player`, #1614; `None` is never near), both where they are
+/// in the world (#2099)
 pub(super) fn is_near_player(
     entity: EntityId,
     world: &FlintWorld,
@@ -80,17 +94,11 @@ pub(super) fn is_near_player(
     let Some(player) = player else {
         return false;
     };
-    let Some(pt) = world.get_transform(player) else {
+    let (Some(pt), Some(et)) = (world_position(world, player), world_position(world, entity))
+    else {
         return false;
     };
-    let Some(et) = world.get_transform(entity) else {
-        return false;
-    };
-
-    let dx = (pt.position.x - et.position.x) as f64;
-    let dy = (pt.position.y - et.position.y) as f64;
-    let dz = (pt.position.z - et.position.z) as f64;
-    (dx * dx + dy * dy + dz * dz).sqrt() <= range
+    distance(pt, et) <= range
 }
 
 #[cfg(test)]
@@ -149,6 +157,40 @@ mod tests {
         let nearest = find_nearest_interactable(&world, Some(rider)).expect("the door");
         assert_eq!(nearest.entity_id, door);
         assert_eq!(nearest.prompt_text, "Open");
+    }
+
+    /// #2099: a hatch under a parent moved 20 m is reached from where it is
+    /// drawn (21, 0, -2), not from its local place (1, 0, -2)
+    #[test]
+    fn a_child_interactable_is_reached_where_it_is_drawn() {
+        let (mut world, _, _, _) = world();
+        let exhibit = at(&mut world, "exhibit", 20.0);
+        let hatch = world.spawn("hatch").unwrap();
+        let local = toml::Value::Array(vec![1.0.into(), 0.0.into(), (-2.0).into()]);
+        world
+            .set_component(hatch, comp::TRANSFORM, table(&[("position", local)]))
+            .unwrap();
+        world
+            .set_component(hatch, comp::INTERACTABLE, table(&[("range", 2.5.into())]))
+            .unwrap();
+        world.set_parent(hatch, exhibit).unwrap();
+
+        // 2 m from the hatch's local place, 20 from where it is drawn (the
+        // door at 11 is 10 away, out of its 2)
+        let by_local = at(&mut world, "by_local", 1.0);
+        assert!(!is_near_player(hatch, &world, 2.5, Some(by_local)));
+        assert!(find_nearest_interactable(&world, Some(by_local)).is_none());
+
+        // 2 m from where it is drawn
+        let beside = at(&mut world, "beside", 21.0);
+        assert!(is_near_player(hatch, &world, 2.5, Some(beside)));
+        let nearest = find_nearest_interactable(&world, Some(beside)).expect("the hatch");
+        assert_eq!(nearest.entity_id, hatch);
+        assert!(
+            (nearest.distance - 2.0).abs() < 1e-5,
+            "{}",
+            nearest.distance
+        );
     }
 
     #[test]

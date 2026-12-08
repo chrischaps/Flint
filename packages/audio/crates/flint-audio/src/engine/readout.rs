@@ -11,10 +11,12 @@
 //! volume, linear in rate for a pitch), since neither mixer reports a
 //! parameter's value.
 
-use super::keyed::Keyed;
+use super::keyed::{Keyed, Pace};
 use super::{AudioEngine, Bus, OneShot};
+use crate::envelope::scaled;
 use crate::handle::SoundHandle;
 use crate::level::Level;
+use flint_core::EntityId;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -26,6 +28,51 @@ pub struct MixLevels {
     pub main: Level,
     /// Each bus's by number, after its volume, duck and low-pass.
     pub buses: Vec<Level>,
+}
+
+/// The stretch a level at the source covers before the levels have been
+/// taken twice: a frame at 60 Hz.
+pub(crate) const DEFAULT_WINDOW: f64 = 1.0 / 60.0;
+
+/// The stretch a level at the source covers is held to this much: a hitch
+/// doesn't read a second of the sound as one frame's.
+const MOST_WINDOW: f64 = 0.25;
+
+/// And to at least this much, so a run at hundreds of frames a second
+/// still reads whole cycles of a low note: a meter's least smoothing.
+const LEAST_WINDOW: f64 = 1.0 / 120.0;
+
+/// One sound as a caller reads it back (#2068, #2101): a script's by its
+/// key, an `audio_source`'s or an `audio_trigger`'s by its entity.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reading {
+    /// The mixer's measure of its output, after its volume, pitch and
+    /// panning (a placed one's distance and ears), before its bus.
+    pub level: Level,
+    /// How loud it is where it is made: its file over the stretch the last
+    /// frame mixed, up to its playhead, times its volume; before distance,
+    /// ears and bus ([`crate::envelope`]).
+    pub source: Level,
+    /// Its volume (0..1) as set, before distance.
+    pub volume: f64,
+    /// Its pitch as set: the rate a Doppler shift multiplies.
+    pub pitch: f64,
+    /// The rate the mixer plays it at: its pitch times its Doppler shift,
+    /// as last sent (the mixer is there within a frame).
+    pub heard_pitch: f64,
+    /// Seconds into its file, wrapped for a loop; `None` until the mixer
+    /// has said (the web).
+    pub position: Option<f64>,
+}
+
+/// Two sounds' levels together: each side's peak the louder, its RMS the
+/// two powers summed (sounds that aren't one another's copies).
+pub fn combined(a: Level, b: Level) -> Level {
+    let rms = |x: f32, y: f32| (x * x + y * y).sqrt();
+    Level {
+        peak: [a.peak[0].max(b.peak[0]), a.peak[1].max(b.peak[1])],
+        rms: [rms(a.rms[0], b.rms[0]), rms(a.rms[1], b.rms[1])],
+    }
 }
 
 /// A value moving from `from` to `to` over `secs` from `start`, in a
@@ -103,11 +150,23 @@ impl AudioEngine {
         self.levels.buses.resize(self.buses.len(), Level::SILENCE);
         self.mixer.read_levels(&mut self.levels);
         let now = self.now();
+        if let Some(last) = self.levels_at {
+            let secs = now.saturating_duration_since(last).as_secs_f64();
+            if secs > 0.0 {
+                self.level_window = secs.clamp(LEAST_WINDOW, MOST_WINDOW);
+            }
+        }
+        self.levels_at = Some(now);
         for k in &mut self.keyed {
             let ended = k.is_finished(now);
             follow(&mut k.level, &k.handle, ended);
         }
-        for o in self.oneshots.iter_mut().filter(|o| o.key.is_some()) {
+        // A script's and a trigger's (#2101)
+        for o in self
+            .oneshots
+            .iter_mut()
+            .filter(|o| o.key.is_some() || o.entity.is_some())
+        {
             let ended = o.is_finished(now);
             follow(&mut o.level, &o.handle, ended);
         }
@@ -184,16 +243,130 @@ impl AudioEngine {
         })
     }
 
+    /// The rate the mixer plays the sound under `key` at (#2101): its
+    /// pitch, times a placed one's Doppler shift as last sent.
+    pub fn keyed_heard_pitch(&self, key: u64) -> Option<f64> {
+        let now = self.now();
+        Some(match self.find_keyed(key)? {
+            KeyedRef::Bus(k) => k.pace.at(now),
+            KeyedRef::Placed(o) => o.pace.at(now) * o.shift,
+        })
+    }
+
     /// Seconds into its file the sound playing under `key` is now, wrapped
     /// for a loop: kira's own position here; in the browser, the worklet's
-    /// last report run on to now at the sound's pitch. `None` for a key
+    /// last report run on to now at the rate it plays at. `None` for a key
     /// that isn't playing, and remote until the worklet has reported it.
     pub fn keyed_playhead(&self, key: u64) -> Option<f64> {
-        let now = self.now();
-        let (handle, pace, sound, looping) = match self.find_keyed(key)? {
-            KeyedRef::Bus(k) => (&k.handle, k.pace, &k.sound, k.looping),
-            KeyedRef::Placed(o) => (&o.handle, o.pace, &o.sound, o.looping),
+        match self.find_keyed(key)? {
+            KeyedRef::Bus(k) => self.playhead(&k.handle, k.pace, 1.0, &k.sound, k.looping),
+            KeyedRef::Placed(o) => self.playhead(&o.handle, o.pace, o.shift, &o.sound, o.looping),
+        }
+    }
+
+    /// Everything a caller reads of the sound under `key`, as of the last
+    /// [`update_levels`](Self::update_levels); `None` for a key that isn't
+    /// playing.
+    pub fn keyed_reading(&self, key: u64) -> Option<Reading> {
+        let level = self.keyed_level(key)?;
+        let volume = self.keyed_volume(key).unwrap_or(0.0);
+        let heard_pitch = self.keyed_heard_pitch(key).unwrap_or(1.0);
+        let position = self.keyed_playhead(key);
+        let (sound, looping) = match self.find_keyed(key)? {
+            KeyedRef::Bus(k) => (&k.sound, k.looping),
+            KeyedRef::Placed(o) => (&o.sound, o.looping),
         };
+        Some(Reading {
+            level,
+            source: self.source_level(sound, position, heard_pitch, looping, volume),
+            volume,
+            pitch: self.keyed_pitch(key).unwrap_or(1.0),
+            heard_pitch,
+            position,
+        })
+    }
+
+    /// What an `audio_trigger` plays now, by its entity (#2101): its
+    /// placed one-shots still sounding, their levels together, the
+    /// newest's volume, pitch and place. `None` when none is.
+    pub fn trigger_reading(&self, entity: EntityId) -> Option<Reading> {
+        let now = self.now();
+        let mut read: Option<Reading> = None;
+        for o in self
+            .oneshots
+            .iter()
+            .filter(|o| o.entity == Some(entity) && o.is_sounding(now))
+        {
+            let heard_pitch = o.pace.at(now) * o.shift;
+            let position = self.playhead(&o.handle, o.pace, o.shift, &o.sound, o.looping);
+            let volume = o.ramp.map_or(o.volume, |r| r.at(now).0);
+            let source = self.source_level(&o.sound, position, heard_pitch, o.looping, volume);
+            let (level, source) = match &read {
+                Some(r) => (combined(r.level, o.level), combined(r.source, source)),
+                None => (o.level, source),
+            };
+            read = Some(Reading {
+                level,
+                source,
+                volume,
+                pitch: o.pace.at(now),
+                heard_pitch,
+                position,
+            });
+        }
+        read
+    }
+
+    /// The entities whose `audio_trigger` plays a sound now (#2101).
+    pub fn sounding_triggers(&self) -> Vec<EntityId> {
+        let now = self.now();
+        let mut ids: Vec<EntityId> = self
+            .oneshots
+            .iter()
+            .filter(|o| o.is_sounding(now))
+            .filter_map(|o| o.entity)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// How loud `sound` is where it is made (#2101), at `volume`: its own
+    /// frames over the stretch the last frame mixed (the time between the
+    /// last two [`update_levels`](Self::update_levels), at `rate`), up to
+    /// `playhead` seconds into it. Silence with no playhead or no sound of
+    /// that name.
+    pub fn source_level(
+        &self,
+        sound: &str,
+        playhead: Option<f64>,
+        rate: f64,
+        looping: bool,
+        volume: f64,
+    ) -> Level {
+        let Some(at) = playhead else {
+            return Level::SILENCE;
+        };
+        let Some(env) = self.envelopes.get(&*self.resolve_sound(sound)) else {
+            return Level::SILENCE;
+        };
+        let window = self.level_window * rate.abs();
+        env.level_before(at, window, looping)
+            .map_or(Level::SILENCE, |l| scaled(l, volume))
+    }
+
+    /// Seconds into its file a sound is now, wrapped for a loop: kira's
+    /// own position here; in the browser, the worklet's last report run on
+    /// to now at its pitch times its Doppler shift.
+    fn playhead(
+        &self,
+        handle: &SoundHandle,
+        pace: Pace,
+        shift: f64,
+        sound: &str,
+        looping: bool,
+    ) -> Option<f64> {
+        let now = self.now();
         let (position, state, at) = handle.observe()?;
         let Some(at) = at else {
             return Some(position);
@@ -203,7 +376,7 @@ impl AudioEngine {
             Some(audio_now) if moving => (audio_now - at).max(0.0),
             _ => 0.0,
         };
-        let position = position + since * pace.at(now);
+        let position = position + since * pace.at(now) * shift;
         Some(match self.sound_length(sound) {
             Some(len) if looping && len > 0.0 => position % len,
             Some(len) => position.min(len),

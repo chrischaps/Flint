@@ -264,6 +264,131 @@ fn a_sound_named_that_is_nowhere_is_reported_and_strict_fails_it() {
     );
 }
 
+/// #2099's measurement, Soundings' hand bell: a child of its exhibit's root,
+/// the root 12.5 m out on Z and turned to face the middle, the bell at local
+/// (2.55, 1.16, 0.85) with a 2.6 m reach, a sound on `on_interact` and a
+/// script's own. Drawn at (-2.55, 1.16, 11.65); the player stands 1.6 m from
+/// it and presses `interact` twice. Before, its reach was measured from
+/// (2.55, 1.16, 0.85), 10.5 m off: no call, no bell.
+#[test]
+fn a_child_bell_is_rung_from_where_it_is_drawn() {
+    let scene = "[scene]\nname = \"Hand bell\"\n\n\
+        [entities.director]\n[entities.director.transform]\nposition = [-2.55, 1.16, 10.05]\n\
+        [entities.director.script]\nsource = \"game.rhai\"\n\n\
+        [entities.exhibit]\n[entities.exhibit.transform]\nposition = [0.0, 0.0, 12.5]\n\
+        rotation = [0.0, 180.0, 0.0]\n\n\
+        [entities.handbell]\nparent = \"exhibit\"\n\
+        [entities.handbell.transform]\nposition = [2.55, 1.16, 0.85]\n\
+        [entities.handbell.interactable]\nrange = 2.6\nprompt_text = \"Ring\"\n\
+        [entities.handbell.audio_trigger]\non_interact = \"bell\"\n\
+        [entities.handbell.script]\nsource = \"bell.rhai\"\n";
+    // The player is the director, who stands 1.6 m from the bell as drawn
+    let game = "fn on_init() { set_player(self_entity()); }\n\
+        fn on_update() {\n\
+        \x20   let near = find_nearest_interactable();\n\
+        \x20   test_log(\"near\", if near == () { -1.0 } else { near.distance });\n\
+        }\n";
+    let checks = "fn on_update() {\n\
+        \x20   if total_time() > 1.5 {\n\
+        \x20       test_log(\"bells\", sounds_started(\"bell\"));\n\
+        \x20       test_pass();\n\
+        \x20   }\n\
+        }\n";
+    let dir = project("handbell", scene, game, checks, &[("bell", 0.3)]);
+    std::fs::write(
+        dir.join("scripts/bell.rhai"),
+        "let rung = 0;\nfn on_interact() { rung += 1; test_log(\"rung\", rung); }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("game.input.txt"), "0.3 tap KeyE\n0.8 tap KeyE\n").unwrap();
+    let (out, d) = playtest(
+        &dir,
+        &["--timeout", "4", "--input-script", "game.input.txt"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    assert_eq!(d["log"]["rung"], 2, "on_interact twice: {:#}", d["log"]);
+    assert_eq!(d["log"]["bells"], 2, "two bells: {:#}", d["log"]);
+    let near = d["log"]["near"].as_f64().unwrap();
+    assert!((near - 1.6).abs() < 1e-3, "the bell 1.6 m away, not {near}");
+}
+
+/// #2101: a buoy whose lamp follows its bell, read by entity, and a cutter
+/// driven past at 24 m/s with Doppler on; neither has a script's handle.
+const HARBOUR_SCENE: &str = "[scene]\nname = \"Harbour\"\n\n\
+    [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n\n\
+    [entities.buoy]\n[entities.buoy.transform]\nposition = [0.0, 1.0, -30.0]\n\
+    [entities.buoy.audio_source]\nfile = \"audio/bell.wav\"\nloop = true\n\
+    min_distance = 1.0\nmax_distance = 60.0\n\n\
+    [entities.cutter]\n[entities.cutter.transform]\nposition = [-120.0, 1.0, -3.0]\n\
+    [entities.cutter.audio_source]\nfile = \"audio/whistle.wav\"\nloop = true\n\
+    min_distance = 1.0\nmax_distance = 400.0\ndoppler = 1.0\n";
+
+/// The cutter's run: along x from -120 at 24 m/s.
+const HARBOUR: &str = "fn on_update() {\n\
+    \x20   let x = -120.0 + 24.0 * total_time();\n\
+    \x20   set_position(get_entity(\"cutter\"), x, 1.0, -3.0);\n\
+    }\n";
+
+/// The lamp's reading and the cutter's heard pitch, coming and going.
+const HARBOUR_CHECKS: &str = "let coming = 0.0;\n\
+    let going = 0.0;\n\
+    fn on_update() {\n\
+    \x20   let t = total_time();\n\
+    \x20   if t > 0.5 && t < 0.6 {\n\
+    \x20       let lamp = audio_level(get_entity(\"buoy\"));\n\
+    \x20       test_log(\"lamp_rms\", lamp.rms);\n\
+    \x20       test_log(\"lamp_source_rms\", lamp.source_rms);\n\
+    \x20       test_log(\"sources\", playing_sounds(#{ kind: \"source\" }).len());\n\
+    \x20       test_assert(lamp.rms > 0.0, \"the mixer hears the buoy\");\n\
+    \x20       test_assert(lamp.source_rms > 0.1, \"its bell at its source\");\n\
+    \x20       test_assert(lamp.rms < lamp.source_rms / 4.0, \"thirty metres off, quieter in the mix\");\n\
+    \x20   }\n\
+    \x20   let cutter = get_entity(\"cutter\");\n\
+    \x20   let x = -120.0 + 24.0 * t;\n\
+    \x20   if x > -90.0 && coming == 0.0 { coming = audio_heard_pitch(cutter); test_log(\"coming\", coming); }\n\
+    \x20   if x > 90.0 && going == 0.0 { going = audio_heard_pitch(cutter); test_log(\"going\", going); }\n\
+    \x20   if going > 0.0 {\n\
+    \x20       test_assert(audio_pitch(cutter) == 1.0, \"the pitch as set\");\n\
+    \x20       test_assert(coming > 1.05, \"higher coming\");\n\
+    \x20       test_assert(going < 0.95, \"lower going\");\n\
+    \x20       test_pass();\n\
+    \x20   }\n\
+    }\n";
+
+/// #2101's first two done-whens in a playtest: a test script reads an
+/// `audio_source`'s level by its entity, the mixer's falling with distance
+/// and the one at its source not, and the pitch Doppler makes of a source
+/// driven past, above its own pitch coming and below it going, within a
+/// percent of c / (c - closing speed).
+#[test]
+fn a_playtest_reads_a_sources_level_and_its_doppler_pitch_by_entity() {
+    let dir = project(
+        "harbour",
+        HARBOUR_SCENE,
+        HARBOUR,
+        HARBOUR_CHECKS,
+        &[("bell", 1.0), ("whistle", 1.0)],
+    );
+    let (out, d) = playtest(&dir, &["--timeout", "12"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    let log = &d["log"];
+    let source = log["lamp_source_rms"].as_f64().unwrap();
+    // The WAV's tone at 0.2 of full scale: RMS 0.1414
+    assert!((source - 0.2 / 2f64.sqrt()).abs() < 0.005, "{log:#}");
+    assert_eq!(log["sources"], 2, "{log:#}");
+    // Where the listener stands, the line to the cutter is within a few
+    // degrees of the road at x = -90 and 90: c / (c -+ 24)
+    let c = 343.0;
+    let (coming, going) = (
+        log["coming"].as_f64().unwrap(),
+        log["going"].as_f64().unwrap(),
+    );
+    assert!((coming / (c / (c - 24.0)) - 1.0).abs() < 0.01, "{log:#}");
+    assert!((going / (c / (c + 24.0)) - 1.0).abs() < 0.01, "{log:#}");
+}
+
 /// A walker stands at the origin; a script flies the camera 30 m away and
 /// looks along it every frame, as a tour or a cutscene does (#2098).
 const WALKER: &str = "[scene]\nname = \"Tour\"\n\n\

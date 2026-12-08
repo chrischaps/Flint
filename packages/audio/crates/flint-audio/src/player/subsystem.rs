@@ -5,8 +5,8 @@
 //! nothing to play them on. (A capture refuses them by name before.)
 
 use super::module::{
-    BusReadout, BusTree, MixReadout, PlayingSound, SoundClock, SoundCommand, SoundFilter,
-    SoundPlay, SoundReadout, SoundRef,
+    BusReadout, BusTree, HeardSound, MixReadout, PlayingSound, SoundClock, SoundCommand,
+    SoundFilter, SoundKind, SoundPlay, SoundReadout, SoundRef,
 };
 use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
@@ -163,14 +163,58 @@ fn read_mix(system: &AudioSystem, r: &mut MixReadout) {
     r.listener = engine.listener_position();
     r.sounds.clear();
     for key in engine.playing_keys() {
-        let read = SoundReadout {
-            level: engine.keyed_level(key).unwrap_or_default(),
-            volume: engine.keyed_volume(key).unwrap_or(-1.0),
-            pitch: engine.keyed_pitch(key).unwrap_or(-1.0),
-            position: engine.keyed_playhead(key),
-        };
-        r.sounds.insert(key, read);
+        if let Some(read) = engine.keyed_reading(key) {
+            r.sounds.insert(key, SoundReadout::from(read));
+        }
     }
+    // Sources and triggers by entity (#2101); a source's own sound wins
+    // over a trigger's on the same entity
+    r.entities.clear();
+    for id in engine.sounding_triggers() {
+        if let Some(read) = engine.trigger_reading(id) {
+            r.entities.insert(id, SoundReadout::from(read));
+        }
+    }
+    for id in system.sync.started() {
+        if let Some(read) = system.sync.reading(id, engine) {
+            r.entities.insert(id, SoundReadout::from(read));
+        }
+    }
+}
+
+/// The sounds sources and triggers play, as `playing_sounds(#{ kind })`
+/// lists them (#2101).
+fn heard_sounds(system: &AudioSystem, world: &flint_ecs::FlintWorld, heard: &mut Vec<HeardSound>) {
+    use crate::engine::account::Asker;
+    use flint_core::components::{AUDIO_SOURCE, AUDIO_TRIGGER};
+    let buses = system.engine.buses();
+    heard.clear();
+    heard.extend(system.playing().into_iter().filter_map(|p| {
+        let (kind, component) = match p.asker {
+            Asker::Source => (SoundKind::Source, AUDIO_SOURCE),
+            Asker::Trigger => (SoundKind::Trigger, AUDIO_TRIGGER),
+            _ => return None,
+        };
+        let entity = p.entity?;
+        // Its component's group (#2102), as a group stop reads it
+        let group = world
+            .view(entity, component)
+            .raw("group")
+            .and_then(|g| g.as_str())
+            .map(str::to_string);
+        Some(HeardSound {
+            kind,
+            entity,
+            group,
+            bus: buses
+                .decl(p.bus)
+                .map_or_else(|| "sfx".to_string(), |d| d.name.clone()),
+            name: p.sound,
+            looping: p.looping,
+            placed: p.placed.is_some(),
+            culled: p.culled,
+        })
+    }));
 }
 
 /// A script's sound as the engine plays it, on the bus it names: any the
@@ -497,6 +541,7 @@ impl Subsystem for AudioSubsystem {
                     system.sample_positions();
                     let now = ctx.clock.total_time;
                     settle_account(system, ctx.script, now);
+                    let world = &*ctx.world;
                     ctx.script.with_module_state(|clock: &mut SoundClock| {
                         clock.positions.clone_from(system.sync.positions());
                         clock.output_latency = system.output_latency();
@@ -507,6 +552,7 @@ impl Subsystem for AudioSubsystem {
                             clock.playing.extend(system.scripts.handles());
                         }
                         system.scripts.hand_over(now, &mut clock.sounds);
+                        heard_sounds(system, world, &mut clock.heard);
                         // What sounds and what has started, for
                         // `sounds_playing` / `sounds_started` (#2070)
                         let account = system.engine.account();
@@ -526,7 +572,7 @@ impl Subsystem for AudioSubsystem {
                             *tree = BusTree::of(buses);
                         }
                     });
-                    system.engine.update_levels();
+                    system.update_levels();
                     ctx.script
                         .with_module_state(|r: &mut MixReadout| read_mix(system, r));
                 }

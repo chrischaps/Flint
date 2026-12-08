@@ -25,7 +25,8 @@ use std::collections::BTreeMap;
 pub enum AudioCommand {
     /// Play a sound, at its entity's place when it has one
     Play {
-        /// The trigger that played it.
+        /// The trigger that played it, which reads its sound back by it
+        /// (#2101).
         entity: EntityId,
         sound: String,
         position: Option<Vec3>,
@@ -342,19 +343,19 @@ fn sound_position(entity: EntityId, world: &FlintWorld) -> Option<Vec3> {
 
 /// Whether `entity` is within its `interactable` reach (`range`, 3 m by
 /// default, while `enabled`) of `player`: flint-script's rule for calling
-/// `on_interact` (`interact.rs`), so a sound and a script agree.
+/// `on_interact` (`interact.rs`), so a sound and a script agree. Measured
+/// where both are in the world (#2099), as the sound is placed (#2079).
 fn in_reach(entity: EntityId, world: &FlintWorld, player: Option<EntityId>) -> bool {
     let reach = world.view(entity, comp::INTERACTABLE);
     if !reach.bool("enabled", true) {
         return false;
     }
     let (Some(p), Some(e)) = (
-        player.and_then(|p| world.get_transform(p)),
-        world.get_transform(entity),
+        player.and_then(|p| sound_position(p, world)),
+        sound_position(entity, world),
     ) else {
         return false;
     };
-    let (p, e) = (p.position, e.position);
     let d = [p.x - e.x, p.y - e.y, p.z - e.z].map(f64::from);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= reach.f64("range", 3.0)
 }
