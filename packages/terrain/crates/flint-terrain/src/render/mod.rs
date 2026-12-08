@@ -550,6 +550,59 @@ impl TerrainFeature {
         );
     }
 
+    /// Only the first terrain's material again (#1855): its layers'
+    /// colours and normal maps read from `spec_dir`, its uniforms and bind
+    /// group made anew, the splat map and the chunks kept. The terrain
+    /// editor's edit of a layer's file; nothing before a load.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reload_material(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        spec_dir: &Path,
+    ) {
+        let (Some(tp), Some(tc), Some(terrain)) = (
+            &self.pipeline,
+            self.textures.as_mut(),
+            self.terrains.first_mut(),
+        ) else {
+            return;
+        };
+        terrain.reload_material_from_data(
+            device,
+            queue,
+            tp,
+            tc,
+            [texture_tile, metallic, roughness],
+            layer_paths,
+            surfaces,
+            spec_dir,
+        );
+    }
+
+    /// The first terrain's `texture_tile`, `metallic`, `roughness` and
+    /// layer surfaces written into its material in place (#1855): two
+    /// buffer writes, no texture read, no new buffer or bind group, so the
+    /// terrain editor's sliders show at once. A layer's normal map draws
+    /// if it was loaded; a changed path is [`Self::reload_material`]'s.
+    pub fn set_surfaces(
+        &mut self,
+        queue: &wgpu::Queue,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        surfaces: &[LayerSurface; 4],
+    ) {
+        if let (Some(tc), Some(terrain)) = (&self.textures, self.terrains.first_mut()) {
+            terrain.write_surfaces(queue, tc, [texture_tile, metallic, roughness], surfaces);
+        }
+    }
+
     /// Only the first terrain's geometry again, the material kept: a brush
     /// stroke.
     pub fn reload_geometry(

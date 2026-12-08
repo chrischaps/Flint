@@ -10,6 +10,7 @@
 
 pub mod check;
 mod editor;
+mod save;
 
 pub use editor::TerrainEditApp;
 
