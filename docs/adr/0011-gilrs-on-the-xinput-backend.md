@@ -43,6 +43,10 @@ Not recorded in the surviving text.
   target (evdev, IOKit, the browser Gamepad API on wasm32). `xinput` is a
   no-op there but stays on, because gilrs-core 0.6.7's "needs xinput or wgi"
   `compile_error` is not gated to Windows.
+- Since then (#1847): gilrs's XInput thread reads every 10 ms (10.4 ms
+  measured), so on Windows the player reads XInput itself at the frame's pad
+  poll (`flint_runtime::pad_read`) and takes only connections and presses
+  from gilrs. A change reaches the frame about 5.2 ms sooner on average.
 
 ## Measured
 

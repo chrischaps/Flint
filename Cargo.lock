@@ -2559,6 +2559,7 @@ dependencies = [
  "flint-core",
  "flint-ecs",
  "gilrs",
+ "rusty-xinput",
  "serde",
  "toml",
  "web-time",

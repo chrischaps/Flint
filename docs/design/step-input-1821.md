@@ -87,7 +87,8 @@ prints every row).
    144 Hz: 20.5 to 16.1 ms). That's more than any sampling gives. On Windows,
    the 1 kHz capture doesn't get it either: it drains gilrs's 10 ms thread.
    Filed as #1847 (read XInput at the frame's poll) and #1848 (the rhythm
-   capture's stamps sit on the same 10 ms grid).
+   capture's stamps sit on the same 10 ms grid). #1847 measured the read at
+   10.4 ms here (a change waits 5.2 ms for it) and built the frame's own read.
 
 ## So
 
