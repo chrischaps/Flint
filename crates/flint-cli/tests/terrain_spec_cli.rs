@@ -4,8 +4,9 @@
 //! with every setting copied into the scene by hand (how a scene did it
 //! before #1697), and from `spec = "land/meadow.terrain.toml"` alone. The
 //! two must be the same bytes, and so must the pair with a key written on
-//! the component, which wins over the recipe's. They skip themselves on a
-//! machine without a GPU.
+//! the component, which wins over the recipe's. The renders skip themselves
+//! on a machine without a GPU, unless `FLINT_REQUIRE_GPU=1`; `flint check`
+//! needs none. CI's WARP job runs them (#1840).
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -155,7 +156,8 @@ fn stderr(o: &Output) -> String {
 fn no_gpu(o: &Output) -> bool {
     let missing = !o.status.success() && stderr(o).contains("headless render context");
     if missing {
-        eprintln!("no GPU adapter: skipped");
+        // A failure instead under `FLINT_REQUIRE_GPU=1` (CI's WARP job)
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter for the meadow's render");
     }
     missing
 }
@@ -302,6 +304,45 @@ fn flint_check_holds_a_terrain_to_its_recipe() {
     );
     assert!(!passed);
     assert_eq!(found, [triple("missing-asset", "spec", "error")]);
+
+    // The whole folder (#1840): the broken recipe a terrain names is said
+    // once, by the terrain that names it; one nobody names is the file
+    // pass's, once
+    std::fs::write(land.join("stray.terrain.toml"), "[meta\nname = 1").unwrap();
+    let run = std::process::Command::new(FLINT)
+        .arg("--json")
+        .arg("check")
+        .arg(&dir)
+        .arg("--schemas")
+        .arg(repo().join("schemas"))
+        .output()
+        .expect("run flint check");
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&run.stdout)));
+    let mut unparsed: Vec<(String, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| {
+            d["code"] == "toml-parse" || (d["code"] == "bad-terrain-spec" && d["field"] == "spec")
+        })
+        .map(|d| {
+            let file = d["file"].as_str().unwrap_or("").replace('\\', "/");
+            let name = file.rsplit('/').next().unwrap_or("").to_string();
+            (d["code"].as_str().unwrap().to_string(), name)
+        })
+        .collect();
+    unparsed.sort();
+    assert_eq!(
+        unparsed,
+        [
+            (
+                "bad-terrain-spec".to_string(),
+                "broken.scene.toml".to_string()
+            ),
+            ("toml-parse".to_string(), "stray.terrain.toml".to_string()),
+        ]
+    );
 }
 
 #[test]

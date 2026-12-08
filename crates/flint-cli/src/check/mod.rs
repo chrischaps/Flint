@@ -503,6 +503,8 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     let mut scenes = Vec::new();
     // What each scene's check asked the resolver about by schema (#1680)
     let mut asked = BTreeMap::new();
+    // The files a scene's check said don't parse, by key (#1840)
+    let mut unparsed: BTreeSet<String> = BTreeSet::new();
     // A scene's scripts first, so each is checked with its scene's search
     let mut script_files: Vec<flint_script::check::ScriptFile> = Vec::new();
     // The schemas of the first scene with a `[packages]` (#1334): the
@@ -571,6 +573,12 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         found.extend(scene.diagnostics);
         allowed += scene.allowed;
         asked.insert(key.clone(), scene.asked);
+        unparsed.extend(
+            scene
+                .unparsed
+                .iter()
+                .map(|path| relative_to(path, &subject.root).unwrap_or_else(|| normalize(path))),
+        );
         if subject.follow {
             files.extend(
                 scene
@@ -596,7 +604,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     }
     if checks.files {
         let _span = timing::span(timing::Pass::References);
-        found.extend(references::check(subject, &files, &asked));
+        found.extend(references::check(subject, &files, &asked, &unparsed));
         // Every UI document, as load_ui reads it (#731)
         for key in files.iter().filter(|key| key.ends_with(".ui.toml")) {
             found.extend(ui_document(&subject.path(key)));
@@ -712,6 +720,7 @@ pub fn scene(
         diagnostics: found,
         reached: Vec::new(),
         asked: Default::default(),
+        unparsed: Default::default(),
         allowed,
     }
 }

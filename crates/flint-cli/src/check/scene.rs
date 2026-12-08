@@ -15,6 +15,7 @@ use flint_core::vfs;
 use flint_ecs::FlintWorld;
 use flint_scene::{load_scene_diagnosed, EntityDef, SceneFile};
 use flint_schema::{ReferenceKind, SchemaRegistry};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -253,6 +254,9 @@ pub struct SceneFound {
     /// What the resolver was asked about by schema, which the bare-string
     /// pass then leaves alone.
     pub(super) asked: Asked,
+    /// The files a package's check said do not parse (#1840), which the
+    /// file pass then doesn't say again.
+    pub(super) unparsed: BTreeSet<PathBuf>,
     /// How many the project's `[project.diagnostics] allow` took out (#795).
     pub allowed: usize,
 }
@@ -410,12 +414,14 @@ fn check_all(
         // it in
         if let Some(found) = crate::points().get::<flint_package::cli::SceneChecks>() {
             let _span = timing::span(Pass::Packages);
+            let unparsed = RefCell::new(std::mem::take(&mut out.unparsed));
             let at = flint_package::cli::TableCheck {
                 scene,
                 file: &file,
                 registry: &schemas.registry,
                 world: world.as_ref(),
                 project,
+                unparsed: &unparsed,
             };
             for (package, check) in &found.0 {
                 let left_out = schemas
@@ -427,6 +433,7 @@ fn check_all(
                     out.diagnostics.extend(check(&at));
                 }
             }
+            out.unparsed = unparsed.into_inner();
         }
     }
     if checks.files {
@@ -445,13 +452,16 @@ fn check_all(
     // scene pass's schema half is what is said of them, as the player built
     // without it reads neither table
     if let (true, Some(tables)) = (checks.tables, tables) {
+        let unparsed = RefCell::new(std::mem::take(&mut out.unparsed));
         let found = (tables.check)(&flint_package::cli::TableCheck {
             scene,
             file: &file,
             registry: &schemas.registry,
             world: world.as_ref(),
             project,
+            unparsed: &unparsed,
         });
+        out.unparsed = unparsed.into_inner();
         for (table, said) in found {
             // The scene pass has checked `[wooze]` against its
             // `[table.wooze]` schema like any table (#686), and the
