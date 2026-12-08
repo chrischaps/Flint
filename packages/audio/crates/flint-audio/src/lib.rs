@@ -28,6 +28,7 @@ pub mod clocked;
 pub mod decode;
 pub mod doppler;
 pub mod engine;
+pub mod envelope;
 pub mod handle;
 /// How loud a bus, a voice or the mix is (#2068), measured in the mixer:
 /// the worklet's file, so both mixers measure alike.
@@ -331,6 +332,15 @@ impl AudioSystem {
     /// Every sound playing now (#2076): the sources, then what scripts,
     /// triggers and a game's Rust play
     /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    /// Once a frame, before the scripts read them: take what the mixer
+    /// measured since the last call, of the mix, its buses and every sound
+    /// a caller reads back (#2068, #2101).
+    pub fn update_levels(&mut self) {
+        self.engine.update_levels();
+        let now = self.engine.now();
+        self.sync.update_levels(now);
+    }
+
     pub fn playing(&self) -> Vec<engine::account::Playing> {
         let mut playing = self.sync.playing(&self.engine);
         playing.extend(self.engine.playing());
@@ -379,11 +389,15 @@ impl AudioSystem {
         let commands = self.triggers.process_events(events, world, moment);
         self.engine.set_asker(Asker::Trigger);
         for cmd in commands {
+            // Its sound is read back by the trigger's entity (#2101)
+            let AudioCommand::Play { entity, .. } = &cmd;
+            self.engine.set_asker_entity(Some(*entity));
             if let Err(e) = self.play_trigger_sound(cmd) {
                 tracing::warn!("{e:?}");
             }
         }
         self.engine.set_asker(Asker::Game);
+        self.engine.set_asker_entity(None);
     }
 
     /// Play one trigger's sound with its voice: placed where the trigger
@@ -609,3 +623,7 @@ mod tests {
         assert!(commands.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "reading_tests.rs"]
+mod reading_tests;

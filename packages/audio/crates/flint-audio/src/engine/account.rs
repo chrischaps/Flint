@@ -104,7 +104,8 @@ pub struct Playing {
     /// `None` for a sound from nowhere.
     pub placed: Option<Placed>,
     pub asker: Asker,
-    /// The `audio_source`'s entity.
+    /// The `audio_source`'s entity, or the `audio_trigger`'s that played
+    /// it (#2101).
     pub entity: Option<EntityId>,
     pub looping: bool,
     /// Paused because nobody can hear it.
@@ -324,6 +325,13 @@ impl AudioEngine {
         self.asker = asker;
     }
 
+    /// The entity the sounds that come next with no key are played for (a
+    /// trigger's, #2101), so its placed one-shots are metered and read
+    /// back by it. Put back to `None` after.
+    pub(crate) fn set_asker_entity(&mut self, entity: Option<EntityId>) {
+        self.asker_entity = entity;
+    }
+
     /// A play asked of an engine with no mixer (a playtest, a machine with
     /// no device): counted by name, and a name no sound or bus has is found
     /// out as it would be with one, saying nothing (#714).
@@ -409,12 +417,13 @@ impl AudioEngine {
                 volume: o.ramp.map_or(o.volume, |ramp| ramp.at(now).0),
                 pitch: o.pace.at(now),
                 placed: Some(self.placed(o.position, o.falloff)),
-                asker: if o.key.is_some() {
+                // A trigger's grouped sound is keyed too (#2102)
+                asker: if o.key.is_some() && o.entity.is_none() {
                     Asker::Script
                 } else {
                     o.asker
                 },
-                entity: None,
+                entity: o.entity,
                 looping: o.looping,
                 culled: false,
             });

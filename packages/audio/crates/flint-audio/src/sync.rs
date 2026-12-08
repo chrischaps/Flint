@@ -9,10 +9,12 @@
 
 use crate::clock::{Observation, PlayClock};
 use crate::engine::account::{Asker, Playing};
+use crate::engine::Reading;
 use crate::engine::{
     amplitude_to_db, AudioEngine, Bus, SendTo, Sent, SoundHandle, SpatialTrack, DEFAULT_ROLLOFF,
     FRAME_TWEEN, MIN_FADE,
 };
+use crate::level::Level;
 use crate::pan::{volume_and_pan, Ears, Falloff};
 use crate::remote::protocol::state;
 use flint_core::components as comp;
@@ -53,6 +55,8 @@ struct SpatialEntry {
     motion: crate::doppler::Motion,
     /// The Doppler shift its rate was last sent with: 1 is none
     shift: f64,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
     /// Its send's voice (#2102)
     send: Option<Sent>,
 }
@@ -71,6 +75,8 @@ struct NonSpatialEntry {
     clock: PlayClock,
     /// Its bus, and when a one-shot will have played out (#1218)
     sounding: Sounding,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
     /// Its send's voice (#2102)
     send: Option<Sent>,
 }
@@ -351,6 +357,7 @@ impl AudioSync {
                 doppler,
                 motion: Default::default(),
                 shift: 1.0,
+                level: Level::SILENCE,
                 send: None,
             };
             if self.old_mix {
@@ -367,6 +374,7 @@ impl AudioSync {
                             {
                                 Ok(mut handle) => {
                                     handle.watch();
+                                    handle.meter();
                                     entry.handles.push(handle);
                                 }
                                 Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
@@ -392,6 +400,7 @@ impl AudioSync {
                 match engine.start_panned(file, amplitude as f64, pan, pitch, looping, bus) {
                     Ok(mut handle) => {
                         handle.watch();
+                        handle.meter();
                         entry.handles.push(handle);
                         entry.sent = (amplitude, pan);
                         // Heard from everywhere, at half the falloff's dB
@@ -411,6 +420,7 @@ impl AudioSync {
                 match engine.start_panned(file, volume, 0.0, pitch, looping, bus) {
                     Ok(mut handle) => {
                         handle.watch();
+                        handle.meter();
                         handles.push(handle);
                         sent = send.and_then(|to| {
                             engine.start_send(file, volume, pitch, looping, bus, to)
@@ -432,6 +442,7 @@ impl AudioSync {
                     culled: false,
                     clock,
                     sounding,
+                    level: Level::SILENCE,
                     send: sent,
                 },
             );
@@ -785,6 +796,105 @@ impl AudioSync {
                 self.positions.insert(id, p);
             }
         }
+    }
+
+    /// Once a frame, after [`AudioEngine::update_levels`]: take what the
+    /// mixer measured of each source's sound since the last call (#2101);
+    /// a source that isn't sounding (culled, stopped, played out) is
+    /// silence.
+    pub fn update_levels(&mut self, now: Instant) {
+        let entries = self
+            .spatial_map
+            .values_mut()
+            .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled))
+            .chain(
+                self.non_spatial_map
+                    .values_mut()
+                    .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled)),
+            );
+        for (handles, level, sounding, culled) in entries {
+            let taken = handles.first().and_then(|h| h.take_level());
+            if !sounding.now(handles, culled, now) {
+                *level = Level::SILENCE;
+            } else if let Some(l) = taken {
+                *level = l;
+            }
+        }
+    }
+
+    /// The entities whose `audio_source` has a sound started (#2101), in id
+    /// order.
+    pub fn started(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .spatial_map
+            .iter()
+            .filter(|(_, e)| !e.handles.is_empty())
+            .map(|(id, _)| *id)
+            .chain(
+                self.non_spatial_map
+                    .iter()
+                    .filter(|(_, e)| !e.handles.is_empty())
+                    .map(|(id, _)| *id),
+            )
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// What a script reads back of `entity`'s `audio_source` (#2101), as of
+    /// the last [`update_levels`](Self::update_levels) and
+    /// [`sample_positions`](Self::sample_positions): the mixer's level of
+    /// its sound, its level at the source, its volume and pitch as set, the
+    /// rate it is heard at (its Doppler shift in it) and where it is. `None`
+    /// for an entity with no sound started.
+    pub fn reading(&self, entity: EntityId, engine: &AudioEngine) -> Option<Reading> {
+        let now = engine.now();
+        let (file, handles, level, volume, pitch, shift, looping, sounding, culled) = match (
+            self.spatial_map.get(&entity),
+            self.non_spatial_map.get(&entity),
+        ) {
+            (Some(e), _) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                e.shift,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, Some(e)) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                1.0,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, None) => return None,
+        };
+        if handles.is_empty() {
+            return None;
+        }
+        let heard_pitch = pitch * shift;
+        let position = self.position(entity);
+        let source = if sounding.now(handles, culled, now) {
+            engine.source_level(file, position, heard_pitch, looping, volume)
+        } else {
+            Level::SILENCE
+        };
+        Some(Reading {
+            level,
+            source,
+            volume,
+            pitch,
+            heard_pitch,
+            position,
+        })
     }
 
     /// Seconds into the sound `entity`'s `audio_source` is playing (wrapped,
