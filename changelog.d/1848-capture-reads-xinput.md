@@ -1,4 +1,0 @@
-### On Windows a rhythm session stamps pad input to the read, not to gilrs's 10 ms grid (#1848)
-**Package.** rhythm
-**What changed.** The 1 kHz capture thread now reads XInput itself on Windows instead of draining gilrs, whose own XInput thread reads every 10 ms. Every stick, trigger and button change used to be stamped up to 10 ms late, a random ±5 ms spread on each judged pulse. Now a change is stamped within the loop's 1.5 ms. The values match gilrs's: the same dead zones, jitter step and trigger press point. Other platforms still read gilrs. `flint music chart play --spike-input-secs` reports both cadences from one sweep: `source`, `driver_events`, and receipt and driver deltas counted per read rather than per event.
-**What to do.** Nothing. A recorded session replays exactly as before, since a replay carries stamps, not reads. On Windows, live timing gets tighter; a calibration offset tuned against the old spread may want a fresh tap calibration.
