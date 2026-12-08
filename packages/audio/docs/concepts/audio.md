@@ -256,7 +256,17 @@ fn on_leave_cave() {
 }
 ```
 
-**A send** shares one room among sounds on several buses, each as wet as it asks to be. `play_sound("drip", #{ send: "hall", send_volume: 0.4 })` plays the drip on `sfx` as always, dry, and the same drip on `hall` at 0.4 of its volume, where only the room is heard. A send is a second voice of the sound, started, stopped, faded and pitched with it. It plays at the sound's volume times `send_volume` (1 by default), times the volumes of the buses the sound goes through and the send doesn't, so muting `sfx` also silences what `sfx` sends. A placed sound's send loses half the decibels the sound does with distance: 15 dB off, the send is 7.5 down, so a far sound is more room than sound, and the send is silent where the sound is. The room is heard from everywhere; the send has no pan. An `audio_source` or an `audio_trigger` doesn't send yet: put it on a bus with a `reverb`.
+**A send** shares one room among sounds on several buses, each as wet as it asks to be. `play_sound("drip", #{ send: "hall", send_volume: 0.4 })` plays the drip on `sfx` as always, dry, and the same drip on `hall` at 0.4 of its volume, where only the room is heard. A send is a second voice of the sound, started, stopped, faded and pitched with it. It plays at the sound's volume times `send_volume` (1 by default), times the volumes of the buses the sound goes through and the send doesn't, so muting `sfx` also silences what `sfx` sends. A placed sound's send loses half the decibels the sound does with distance: 15 dB off, the send is 7.5 down, so a far sound is more room than sound, and the send is silent where the sound is. The room is heard from everywhere; the send has no pan. An `audio_source` and an `audio_trigger` send the same way, with `send` and `send_volume` in their tables ([Audio Schemas](#audio-schemas)): a horn far out on the water can be a source again and still come back off the far shore.
+
+```toml
+[entities.horn.audio_source]
+file = "audio/horn.ogg"
+loop = true
+max_distance = 400.0
+rolloff = 0.7
+send = "shore"        # a bus with an echo, as above
+send_volume = 0.8
+```
 
 What a room costs, per bus, in one 128-frame quantum at 48 kHz (2,667 µs of sound), measured on an i7-13700KF:
 
@@ -364,6 +374,9 @@ Two component schemas define audio behavior:
 | `autoplay` | bool | true | Start playing on scene load; `false` waits for a script's `play_audio` |
 | `bus` | string | `"sfx"` | Mixer bus: `"sfx"`, `"music"` or one declared in `flint.toml` or the scene ([Mixer Buses](#mixer-buses)). Any other name plays on `sfx` and is reported once ([Diagnostics while the game runs](schemas.md#diagnostics-while-the-game-runs)) |
 | `doppler` | f32 | | Doppler factor, 0 to 10: 0 none, 1 physical. Unset, the project's `[audio] doppler`, 0 unless `flint.toml` says. See [Sounds that move](#sounds-that-move-and-doppler) |
+| `send` | string | | A second bus the sound is sent to, a room's ([Rooms and echoes](#rooms-and-echoes)). A name that is no bus is reported once and the sound plays unsent |
+| `send_volume` | f32 | 1.0 | How loud the send is: 1 as loud as the sound |
+| `group` | string | | A group `stop_sound_group` stops it in, with the scripts' sounds of that group ([Finding what plays](#finding-what-plays)); `play_audio` starts it again |
 
 **A script starts and stops a source.** `play_audio(entity)` starts its `audio_source` from the beginning, loop or one-shot, `autoplay` or not; one already playing starts over. `stop_audio(entity, fade)` stops it until the next `play_audio`. A click track or a line that should begin on cue is a source with `autoplay = false`, and `audio_position` reads from 0 from the first frame it is mixed:
 
@@ -395,6 +408,10 @@ A source asked to play before it can (in the browser before Begin, while its sou
 | `impulse_volume` | [low, high] | | A collision at or under `low` (N s) plays nothing, at or over `high` plays at `volume`, and between in proportion to its impulse. Unset, every collision plays at `volume` |
 | `pitch_spread` | float | 0.0 | Semitones either way each play may wander, seeded by the entity's name |
 | `min_gap` | float | 0.0 | Seconds after a play before the trigger plays again; a collision too soft to play doesn't count |
+| `max_same` | int | | How many of its sound may play at once, placed, before the oldest fades out: `play_sound_at`'s `max_same` ([How many of one sound play at once](#how-many-of-one-sound-play-at-once)). Unset, the project's number |
+| `send` / `send_volume` | string / float | / 1.0 | A second bus each sound is sent to, as an `audio_source`'s |
+| `group` | string | | A group `stop_sound_group` stops what it is playing in |
+| `enabled` | bool | true | `false` plays nothing, read every frame: `set_field(id, "audio_trigger", "enabled", true)` switches it on from the next. A hit while it is off doesn't count for `min_gap` |
 
 **A knock as hard as the hit.** The impulse is about the mass times the speed the contact took away, so a 1 kg ball dropped 2 m lands at about 10 N s. With `impulse_volume`, a sound is as loud as the impact was hard: a ball that keeps 70% of its speed each bounce is heard at 70% each time, even steps down in decibels, as a real bounce dies away, and the resting contact's last nudges fall under `low` and play nothing.
 
@@ -406,6 +423,14 @@ pitch_spread = 0.5             # no two knocks quite alike
 min_gap = 0.04                 # one knock, however many contact points
 bus = "props"
 max_distance = 12.0
+```
+
+**A trigger that waits for its moment.** A plate that should stay quiet until the tour reaches it is written `enabled = false`, and the station's script switches it on when it arrives, so the ball can rest on it from the start:
+
+```rhai
+fn arrive() {
+    set_field(get_entity("glass_plate"), "audio_trigger", "enabled", true);
+}
 ```
 
 ## Dynamic Parameter Sync
@@ -505,7 +530,7 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `is_sound_playing(handle)` | Whether that sound is still playing, as the frame began: `true` from the frame after `play_sound` until it ends or is stopped |
 | `playing_sounds()` / `playing_sounds(filter)` | The sounds scripts started that still play, as maps; see [Finding what plays](#finding-what-plays) |
 | `stop_sounds()` / `stop_sounds(filter)` | Stop every sound scripts started, or every one a filter matches (with an optional `fade`) |
-| `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option |
+| `stop_sound_group(group)` / `stop_sound_group(group, fade)` | Stop every sound started with that `group` option, and the `audio_source`s and `audio_trigger` sounds whose `group` it is |
 | `audio_buses()` | Every [mixer bus](#mixer-buses), the project's and the scene's: an array of `#{ name, parent }` in the mixer's order, `parent` `"master"` for the main track |
 | `set_bus_volume(bus, volume)` | Set a [mixer bus](#mixer-buses)'s volume by name (`"music"`, `"voice"`...): it scales every sound on the bus and on the buses under it; `"master"` scales everything |
 | `set_bus_volume(bus, volume, fade)` | [Fade it there](#fading-a-bus) over `fade` seconds, evenly in decibels; `"master"` fades everything |
@@ -623,14 +648,14 @@ play_sound_at("bell", 0.0, 30.0, 0.0,
 oneshots_per_sound = 8
 ```
 
-An `audio_trigger`'s sounds and an extension's `AudioEngine::play_oneshot_at(..)` take the project's number. The cap shows in the perf readout as `stolen`.
+An `audio_trigger` takes its own `max_same`, else the project's number, as an extension's `AudioEngine::play_oneshot_at(..)` does. A glass plate whose last small bounces come faster than its plink rings wants `max_same = 8`. The cap shows in the perf readout as `stolen`.
 
 ### Finding what plays
 
 A loop plays until something stops it, so a script that drops its handle (a variable set to `()`, a list rebuilt, a station left by another path) would leave it playing for good. The engine keeps account of every sound this run's scripts started, so nothing is lost with the handle:
 
 - `playing_sounds()` lists them, oldest first, each a map `#{ handle, name, bus, group, looping, placed, seconds, owner }`: the name and bus as played, `group` as the options gave it (`()` for none), `seconds` since it started, and `owner` the entity whose script started it. `playing_sounds(filter)` keeps the ones a map matches, by any of `bus`, `name` (by stem: `"rain"` matches `audio/rain.ogg`), `group`, `looping` and `placed`.
-- `stop_sounds(filter)` stops what the same filter matches, with an optional `fade` key; `stop_sounds()` stops every sound scripts started. Neither touches `audio_source`s or trigger sounds.
+- `stop_sounds(filter)` stops what the same filter matches, with an optional `fade` key; `stop_sounds()` stops every sound scripts started. A filter without a `group` touches no `audio_source` or trigger sound; one with a `group` stops those of that group too, as `stop_sound_group` does.
 - A `group` option names the sounds a place or a moment owns, and `stop_sound_group(group, fade)` stops them all without any handle:
 
 ```rust
@@ -643,6 +668,8 @@ fn leave_dock() {
     stop_sound_group("dock", 1.0);   // whatever still holds the handles
 }
 ```
+
+A scene's sounds join a group with a `group` key in their table: an `audio_source` of the group stops with it (until `play_audio`), and so does whatever an `audio_trigger` of the group is playing. One call then leaves a station quiet, its scripted loops, its sea and its plinks together. `playing_sounds()` still lists only what scripts started.
 
 The list is read as the frame began, as `is_sound_playing` is. A playtest keeps the account too, so a test script can say that no loop outlives its scene (`flint playtest --test-script`):
 

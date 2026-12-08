@@ -76,9 +76,16 @@ impl AudioEngine {
             .product()
     }
 
+    /// Steer `send` for a sound playing at `volume` (its falloff in it, for
+    /// a placed one) on `from`: an `audio_source`'s (#2102).
+    pub(crate) fn steer_send(&self, send: &mut Sent, volume: f64, from: Bus, now: Instant) {
+        let level = volume * send.to.volume * self.send_gain(from, send.to.bus, now);
+        send.steer(level, self.master_volume);
+    }
+
     /// How much of a placed sound's send is heard from where the listener
     /// is.
-    pub(super) fn send_falloff(&self, position: Vec3, falloff: &Falloff) -> f64 {
+    pub(crate) fn send_falloff(&self, position: Vec3, falloff: &Falloff) -> f64 {
         let off = (self.ears().position - to_glam_vec3(position)).length();
         falloff.send_amplitude(off) as f64
     }

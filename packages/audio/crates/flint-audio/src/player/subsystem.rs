@@ -232,11 +232,91 @@ fn start_script_sound(
     }
 }
 
-/// Stop every script sound `filter` matches, fading over `fade`.
-fn stop_matching(system: &mut AudioSystem, filter: &SoundFilter, fade: Duration) {
+/// Stop every script sound `filter` matches, fading over `fade`. A filter
+/// that names a group reaches the scene's sounds in it too (#2102): each
+/// `audio_source` whose `group` it is (stopped until `play_audio`) and what
+/// a trigger of that `group` is playing. Without a group, a filter means
+/// the scripts' sounds alone, as it always did.
+fn stop_matching(
+    system: &mut AudioSystem,
+    world: &flint_ecs::FlintWorld,
+    filter: &SoundFilter,
+    fade: Duration,
+) {
     for handle in system.scripts.take_matching(filter) {
         system.engine.stop_keyed(handle, fade);
     }
+    if filter.group.is_none() {
+        return;
+    }
+    for id in grouped_sources(system, world, filter) {
+        system.sync.stop(id, fade);
+    }
+    let bus_name = |system: &AudioSystem, bus| {
+        let decl = system.engine.buses().decl(bus);
+        decl.map_or_else(|| "sfx".to_string(), |d| d.name.clone())
+    };
+    let names: Vec<String> = system
+        .trigger_sounds()
+        .iter()
+        .map(|t| bus_name(system, t.bus))
+        .collect();
+    let hit: HashSet<u64> = system
+        .trigger_sounds()
+        .iter()
+        .zip(&names)
+        .filter(|(t, bus)| {
+            filter.matches(&PlayingSound {
+                handle: t.key,
+                name: t.sound.clone(),
+                bus: (*bus).clone(),
+                group: Some(t.group.clone()),
+                looping: false,
+                placed: t.placed,
+                seconds: 0.0,
+                owner: t.entity,
+            })
+        })
+        .map(|(t, _)| t.key)
+        .collect();
+    system.stop_trigger_sounds(|t| hit.contains(&t.key), fade);
+}
+
+/// The `audio_source`s `filter` (one naming a group) matches: its `group`,
+/// its `file` as the name, its bus (`sfx` for one that is no bus), `loop`
+/// and `spatial` as placed.
+fn grouped_sources(
+    system: &AudioSystem,
+    world: &flint_ecs::FlintWorld,
+    filter: &SoundFilter,
+) -> Vec<flint_core::EntityId> {
+    let engine = &system.engine;
+    let source = flint_core::components::AUDIO_SOURCE;
+    world
+        .entities_with_component(source)
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let view = world.view(id, source);
+            let Some(group) = view.raw("group").and_then(|g| g.as_str()) else {
+                return false;
+            };
+            let bus = view.raw("bus").and_then(|b| b.as_str()).unwrap_or("sfx");
+            let file = view.raw("file").and_then(|f| f.as_str()).unwrap_or("");
+            let flag =
+                |key: &str, default| view.raw(key).and_then(|v| v.as_bool()).unwrap_or(default);
+            filter.matches(&PlayingSound {
+                handle: 0,
+                name: file.to_string(),
+                bus: engine.bus(bus).map_or("sfx", |_| bus).to_string(),
+                group: Some(group.to_string()),
+                looping: flag("loop", false),
+                placed: flag("spatial", true),
+                seconds: 0.0,
+                owner: id,
+            })
+        })
+        .collect()
 }
 
 /// Settle the account as the frame begins: what ended is gone, and a
@@ -608,11 +688,11 @@ impl Subsystem for AudioSubsystem {
                 }
             }
             C::StopSounds { filter, fade } => {
-                stop_matching(system, filter, Duration::from_secs_f64(*fade));
+                stop_matching(system, ctx.world, filter, Duration::from_secs_f64(*fade));
             }
             C::StopSoundGroup { group, fade } => {
                 let fade = Duration::from_secs_f64(*fade);
-                stop_matching(system, &SoundFilter::group(group), fade);
+                stop_matching(system, ctx.world, &SoundFilter::group(group), fade);
             }
             C::SetSoundVolume {
                 handle,
