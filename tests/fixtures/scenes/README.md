@@ -53,7 +53,8 @@ two frames on main too, and this copy draws one of them).
 | `stylize_props_scripted` (+ `scripts/story_beat.rhai`) | the scripted-render goldens, `script-beat*` (#371): written here, not copied from an example |
 | `pbr_test` | ASCII and look goldens; `render_goldens.rs`'s flag test |
 | `ascii_edges`, `ascii_entities`, `pencil_sketch`, `watercolor`, `user_styles` | their own goldens; `user_styles` also `list_styles_cli.rs` |
-| `selection_outline`, `style_mask_billboard`, `style_veil_billboard` (the sprite package's goldens since #1665, each with a billboard wisp; their models and textures stay here) | `selection-*`, `style-mask-billboard[-msaa4]`, `style-billboard-ascii`, `style-veil-billboard` (#602, #1011, #737) |
+| `selection_outline` | the kernel's `selection-static`, `-parent`, `-transparent`, `-nothing-drawn` (#602, #1853): the sprite package's bench of the same name without its YBot and wisp |
+| `selection_outline`, `style_mask_billboard`, `style_veil_billboard` in `packages/sprite/goldens/scenes/` (the sprite package's goldens since #1665, each with a billboard wisp; their models and textures stay here) | `selection-skinned`, `selection-billboard`, `style-mask-billboard[-msaa4]`, `style-billboard-ascii`, `style-veil-billboard` (#602, #1011, #737) |
 | `mesh_sequence` | `render_mesh_cli.rs` |
 | `ascii_motion` | the sequence goldens `ascii-motion-tone` and `ascii-motion-edges` (#478): flint-examples' `ascii_motion` on 2026-11-13 without its orbit script, which `orbit = 6.8755` replaces. A change here moves their counts: re-measure and say so beside the budgets |
 | `pencil_meadow` | `look-rotoscope-meadow*` (#883): flint-examples' `reveal_tear`'s clearing and meadow as a still, written here with real `light` tables |
