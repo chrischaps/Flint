@@ -67,9 +67,6 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
         let source = match SpecSource::read(&path) {
             Ok(source) => source,
             Err(e) => {
-                // Said here, by the entity that names it, and not again
-                // by the file pass (#1840)
-                at.said_unparsed(&path);
                 out.push(
                     on_terrain(Diagnostic::error(codes::BAD_TERRAIN_SPEC, e), "spec")
                         .hint("the terrain isn't drawn until its recipe parses"),

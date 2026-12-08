@@ -38,11 +38,14 @@ scene_tables = ["audio"]
 script_modules = ["audio"]
 # Every function those modules declare (#1641)
 script_functions = [
-    "audio_buses", "audio_level", "audio_output_latency", "audio_position", "bus_duck_db", "bus_level",
-    "bus_lowpass", "bus_volume", "is_sound_playing", "play_audio", "play_sound",
+    "audio_buses", "audio_heard_pitch", "audio_level", "audio_output_latency", "audio_pitch",
+    "audio_position", "audio_volume", "bus_duck_db", "bus_level",
+    "bus_lowpass", "bus_volume", "is_sound_playing", "listener_position", "play_audio", "play_sound",
     "play_sound_at", "play_sound_on", "playing_sounds", "set_audio_lowpass", "set_bus_echo",
-    "set_bus_lowpass", "set_bus_reverb", "set_bus_volume", "set_sound_pitch", "set_sound_position",
-    "set_sound_volume", "set_user_bus_volume", "sound_level", "sound_pitch", "sound_position",
+    "set_bus_lowpass", "set_bus_reverb", "set_bus_volume", "set_listener_to_camera",
+    "set_sound_pitch", "set_sound_position",
+    "set_sound_volume", "set_user_bus_volume", "sound_heard_pitch", "sound_level", "sound_pitch",
+    "sound_position",
     "sound_volume", "sounds_playing", "sounds_started", "stop_audio", "stop_sound",
     "stop_sound_group", "stop_sounds", "user_bus_volume"
 ]

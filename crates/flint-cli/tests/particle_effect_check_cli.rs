@@ -62,14 +62,15 @@ lifetime = [0.5, 1.0]
 size = { start = [0.06, 0.06], end = [0.0, 0.0] }
 "#;
 
-/// `size` a scalar: serde's untagged-enum error, the whole file refused.
+/// `size` a word: the whole file refused. Murmuration's own mistake was a
+/// scalar `size = 0.06`, which #1723 made a size, so it no longer breaks.
 const LANTERN_BROKEN: &str = r#"name = "lantern"
 
 [[emitters]]
 name = "flame"
 emission_rate = 20.0
 lifetime = [0.5, 1.0]
-size = 0.06
+size = "small"
 "#;
 
 const LANTERN: &str = r#"name = "lantern"
@@ -297,4 +298,28 @@ fn mended_the_project_passes() {
     assert_eq!(o.status.code(), Some(0), "{doc:#}");
     assert!(bad_effects(&doc).is_empty(), "{doc:#}");
     assert!(effect_misses(&doc).is_empty(), "{doc:#}");
+}
+
+/// #1845: an effect that isn't TOML is said once, by the effects pass,
+/// though the reference pass reads the file for the names in it too.
+#[test]
+fn an_effect_that_does_not_parse_is_one_bad_effect() {
+    let dir = project(
+        "unparsed",
+        &[
+            ("scenes/garden.scene.toml", GARDEN),
+            ("scenes/particles/ember.particles.toml", EMBER),
+            (
+                "scenes/particles/lantern.particles.toml",
+                "[emitters\nname = 1",
+            ),
+        ],
+    );
+    let doc = json(&flint(&dir, &["--json", "check"]));
+    let on_lantern: Vec<String> = diagnostics(&doc)
+        .iter()
+        .filter(|d| d["file"] == "scenes/particles/lantern.particles.toml")
+        .map(|d| d["code"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(on_lantern, ["bad-effect"], "{doc:#}");
 }

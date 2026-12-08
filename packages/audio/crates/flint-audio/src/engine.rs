@@ -28,7 +28,7 @@ use crate::remote::Link;
 use account::{Account, Asker, MarkKind, Tail};
 use backend::{Held, MixerBackend, On, Silent, Voice};
 use flint_core::project::{AssetKind, AssetScope};
-use flint_core::{vfs, Result, Vec3};
+use flint_core::{vfs, EntityId, Result, Vec3};
 use kira::sound::static_sound::StaticSoundData;
 use kira::{Easing, Tween};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,8 +64,9 @@ pub use crate::bus::{Bus, BusDecl, Buses, Echo, Reverb, SceneBuses};
 pub use backend::Unhosted;
 pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
-pub use readout::MixLevels;
+pub use readout::{combined, MixLevels, Reading};
 pub use send::SendTo;
+pub(crate) use send::Sent;
 pub use stepped::STEPPED_RATE;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
@@ -145,6 +146,8 @@ struct OneShot {
     bus: Bus,
     /// Who played it, when it has no key (#2076).
     asker: Asker,
+    /// The entity it was played for: an `audio_trigger`'s (#2101).
+    entity: Option<EntityId>,
     handle: SoundHandle,
     /// Its own kira spatial track (`?mix=old`, mixed here); without one
     /// it's a panned voice on its bus that [`AudioEngine::pan_oneshots`]
@@ -244,6 +247,9 @@ pub struct AudioEngine {
     /// Decoded sounds. A remote mix gets each one as it is cached, and this
     /// copy is let go once the mixer is known to be running.
     sound_cache: HashMap<String, StaticSoundData>,
+    /// How loud each decoded sound is along its length (#2101), for a
+    /// level at the source; kept when the cache lets go of the frames.
+    envelopes: HashMap<String, crate::envelope::Envelope>,
     /// Sounds waiting to be decoded a frame's budget at a time (#124).
     decodes: DecodeQueue,
     master_volume: f64,
@@ -263,7 +269,7 @@ pub struct AudioEngine {
     /// `set_bus_volume("master", v)`), over every bus and stem bus. The
     /// player's own is `user_volumes["master"]`.
     main_volume: f64,
-    /// The run is silent (#2071, `--mute`, which a capture passes): the
+    /// The run is silent (#2071, `--mute`): the
     /// main track stays at nothing, whatever the game or the player sets.
     muted: bool,
     /// The run's own factor for `sfx` and `music` (`--sfx-volume`,
@@ -291,6 +297,12 @@ pub struct AudioEngine {
     account: Account,
     /// Who plays the sounds that come with no key (#2076).
     asker: Asker,
+    /// The entity they are played for: a trigger's (#2101).
+    asker_entity: Option<EntityId>,
+    /// When the levels were last taken, and the game seconds between the
+    /// last two takes: the stretch a level at the source covers (#2101).
+    levels_at: Option<Instant>,
+    level_window: f64,
     /// The table [`set_buses`](Self::set_buses) applied last.
     applied_buses: Option<Buses>,
     /// What the scene loaded now laid over them (#2078).
@@ -382,6 +394,7 @@ impl AudioEngine {
         Self {
             mixer: Box::new(Silent),
             sound_cache: HashMap::new(),
+            envelopes: HashMap::new(),
             decodes: DecodeQueue::default(),
             master_volume: 1.0,
             filter_cutoff: 20000.0,
@@ -406,6 +419,9 @@ impl AudioEngine {
             buses,
             account: Account::default(),
             asker: Asker::default(),
+            asker_entity: None,
+            levels_at: None,
+            level_window: readout::DEFAULT_WINDOW,
             applied_buses: None,
             scene_layer: None,
             held: false,
@@ -550,6 +566,19 @@ impl AudioEngine {
     /// device's, the browser's, or none.
     pub fn game_clock(&self) -> Option<f64> {
         self.mixer.game_clock()
+    }
+
+    /// Keep every sample mixed from now on (#2067), on a mixer on the game
+    /// clock: a filmed take's sound, the same every run. Says whether the
+    /// mixer can; a device's or the browser's can't.
+    pub fn keep_mix(&mut self) -> bool {
+        self.mixer.keep_mix()
+    }
+
+    /// The mix kept since [`keep_mix`](Self::keep_mix), handed over: from
+    /// game time 0 when it was asked before the first frame.
+    pub fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        self.mixer.take_mix()
     }
 
     /// Now, on the clock the sound runs on: the wall clock, or for a mix on
@@ -934,7 +963,7 @@ impl AudioEngine {
         self.main_volume
     }
 
-    /// Silence the run (#2071; `--mute`, a capture's): the main track stays
+    /// Silence the run (#2071; `--mute`): the main track stays
     /// at nothing whatever a script or the player sets, until unmuted. The
     /// sounds still play, so a game that waits on one runs as it would.
     pub fn set_muted(&mut self, muted: bool) {
@@ -1059,6 +1088,8 @@ impl AudioEngine {
     /// the cache while one is needed here.
     fn cache_sound(&mut self, name: &str, data: StaticSoundData) {
         self.mixer.sound_cached(name, &data);
+        self.envelopes
+            .insert(name.to_string(), crate::envelope::Envelope::of(&data));
         if self.mixer.needs_cache() {
             self.sound_cache.insert(name.to_string(), data);
         }
@@ -1544,8 +1575,11 @@ impl AudioEngine {
         let (gain, pan) = volume_and_pan(self.ears().gains(to_glam_vec3(position), &falloff));
         let mut handle =
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
-        // A caller's sound can be read back (#2068): how loud, and where.
-        if key.is_some() {
+        // A caller's sound can be read back (#2068): how loud, and where;
+        // a trigger's by its entity (#2101).
+        // (keyed when it is in a group, #2102)
+        let entity = self.asker_entity;
+        if key.is_some() || entity.is_some() {
             handle.meter();
             handle.watch();
         }
@@ -1564,6 +1598,7 @@ impl AudioEngine {
             sound: sound_name.to_string(),
             bus,
             asker: self.asker,
+            entity,
             handle,
             track: None,
             position,
@@ -1637,6 +1672,7 @@ impl AudioEngine {
             sound: sound_name.to_string(),
             bus,
             asker: self.asker,
+            entity: self.asker_entity,
             handle,
             track: Some(track),
             position,

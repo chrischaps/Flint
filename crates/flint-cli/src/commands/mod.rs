@@ -14,6 +14,7 @@ pub mod bundle;
 pub mod capture;
 mod capture_compare;
 mod capture_disk;
+mod capture_sound;
 pub mod check;
 pub mod common_args;
 pub mod dxc;

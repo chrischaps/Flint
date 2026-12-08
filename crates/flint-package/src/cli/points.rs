@@ -150,19 +150,6 @@ pub struct TableCheck<'a> {
     pub world: Option<&'a flint_ecs::FlintWorld>,
     /// The scene's project, whose search finds the files it names.
     pub project: &'a flint_core::project::Project,
-    /// The files this scene's checks have read as their kind and said do
-    /// not parse (#1840: a terrain's recipe, said on the entity naming it),
-    /// which the kernel's pass over every file then doesn't say again as a
-    /// bare `toml-parse`. Add to it through [`TableCheck::said_unparsed`].
-    pub unparsed: &'a std::cell::RefCell<std::collections::BTreeSet<std::path::PathBuf>>,
-}
-
-impl TableCheck<'_> {
-    /// `path` doesn't parse, and a diagnostic of this check says so: the
-    /// file pass leaves it to that one.
-    pub fn said_unparsed(&self, path: &Path) {
-        self.unparsed.borrow_mut().insert(path.to_path_buf());
-    }
 }
 
 /// What `flint check` and `flint validate` ask of the components a package

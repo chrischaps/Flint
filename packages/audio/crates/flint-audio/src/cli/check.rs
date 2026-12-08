@@ -1,8 +1,9 @@
 //! A scene's buses, as the player will mix them (#2078): its
-//! `[audio.buses]` laid over the project's, and each `audio_source.bus` held
-//! to the buses that makes. A table the player refuses is a `bad-buses`
-//! error with the key; a source on no bus is an `unknown-bus` warning, since
-//! it still plays, on sfx. The scripts' bus names are the kernel's scripts
+//! `[audio.buses]` laid over the project's, and each `audio_source` and
+//! `audio_trigger`'s `bus` and `send` held to the buses that makes (#2102).
+//! A table the player refuses is a `bad-buses` error with the key; a bus or
+//! a send that is no bus is an `unknown-bus` warning, since the sound still
+//! plays, on sfx and unsent. The scripts' bus names are the kernel's scripts
 //! pass's, against the same buses (`flint_package::sound::SoundPoint::buses`).
 
 use crate::bus::MANIFEST_TABLE;
@@ -34,30 +35,39 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     };
     let names: Vec<&str> = buses.names().collect();
     let mut out = Vec::new();
-    for &id in world.entities_with_component(comp::AUDIO_SOURCE) {
-        // A bus of the wrong type is the schema pass's
-        let view = world.view(id, comp::AUDIO_SOURCE);
-        let Some(bus) = view.raw("bus").and_then(|b| b.as_str()) else {
-            continue;
-        };
-        if buses.get(bus).is_some() {
-            continue;
+    for component in [comp::AUDIO_SOURCE, comp::AUDIO_TRIGGER] {
+        for &id in world.entities_with_component(component) {
+            let view = world.view(id, component);
+            for field in ["bus", "send"] {
+                // A name of the wrong type is the schema pass's
+                let Some(bus) = view.raw(field).and_then(|b| b.as_str()) else {
+                    continue;
+                };
+                if buses.get(bus).is_some() {
+                    continue;
+                }
+                let then = if field == "bus" {
+                    "so it plays on sfx"
+                } else {
+                    "so it plays unsent"
+                };
+                let d = Diagnostic::warning(
+                    codes::UNKNOWN_BUS,
+                    format!(
+                        "no bus `{bus}` (the buses are {}), {then}",
+                        names.join(", ")
+                    ),
+                )
+                .file(at.scene)
+                .entity(world.get_name(id).unwrap_or_default())
+                .component(component)
+                .field(field)
+                .hint(did_you_mean(bus, names.iter().copied()).unwrap_or_else(|| {
+                    format!("declare it as [audio.buses.{bus}], in flint.toml or in this scene")
+                }));
+                out.push(d);
+            }
         }
-        let d = Diagnostic::warning(
-            codes::UNKNOWN_BUS,
-            format!(
-                "no bus `{bus}` (the buses are {}), so it plays on sfx",
-                names.join(", ")
-            ),
-        )
-        .file(at.scene)
-        .entity(world.get_name(id).unwrap_or_default())
-        .component(comp::AUDIO_SOURCE)
-        .field("bus")
-        .hint(did_you_mean(bus, names.iter().copied()).unwrap_or_else(|| {
-            format!("declare it as [audio.buses.{bus}], in flint.toml or in this scene")
-        }));
-        out.push(d);
     }
     out
 }

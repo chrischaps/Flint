@@ -11,11 +11,10 @@ use flint_asset::HeldAssets;
 use flint_constraint::{ConstraintEvaluator, BAD_CONSTRAINT};
 use flint_core::diagnostic::{self, codes, Diagnostic, Severity};
 use flint_core::project::{shown, AssetKind, Project};
-use flint_core::vfs;
+use flint_core::vfs::{self, normalize};
 use flint_ecs::FlintWorld;
 use flint_scene::{load_scene_diagnosed, EntityDef, SceneFile};
 use flint_schema::{ReferenceKind, SchemaRegistry};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -254,11 +253,40 @@ pub struct SceneFound {
     /// What the resolver was asked about by schema, which the bare-string
     /// pass then leaves alone.
     pub(super) asked: Asked,
-    /// The files a package's check said do not parse (#1840), which the
-    /// file pass then doesn't say again.
-    pub(super) unparsed: BTreeSet<PathBuf>,
+    /// Each file a field of the scene names, as the search found it, with
+    /// the place that names it (#1845).
+    pub(super) named: Vec<Named>,
     /// How many the project's `[project.diagnostics] allow` took out (#795).
     pub allowed: usize,
+}
+
+/// A file a scene's field names, and where: what reads the file there (a
+/// package's check, a terrain's recipe) says at that place when it doesn't
+/// load, so the file's own pass need not say it again (#1845).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Named {
+    pub file: PathBuf,
+    pub scene: PathBuf,
+    pub entity: String,
+    pub component: String,
+    pub field: String,
+}
+
+impl Named {
+    /// Whether `d` is an error said at this place.
+    pub(super) fn said_by(&self, d: &Diagnostic) -> bool {
+        d.severity == Severity::Error
+            && d.file.as_deref().is_some_and(|f| same_file(f, &self.scene))
+            && d.entity.as_deref() == Some(self.entity.as_str())
+            && d.component.as_deref() == Some(self.component.as_str())
+            && d.field.as_deref() == Some(self.field.as_str())
+    }
+}
+
+/// Whether two spellings of a path are one file.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    key(a) == key(b)
 }
 
 /// Everything `checks` asks of the scene at `scene`. Never stops at the
@@ -414,14 +442,12 @@ fn check_all(
         // it in
         if let Some(found) = crate::points().get::<flint_package::cli::SceneChecks>() {
             let _span = timing::span(Pass::Packages);
-            let unparsed = RefCell::new(std::mem::take(&mut out.unparsed));
             let at = flint_package::cli::TableCheck {
                 scene,
                 file: &file,
                 registry: &schemas.registry,
                 world: world.as_ref(),
                 project,
-                unparsed: &unparsed,
             };
             for (package, check) in &found.0 {
                 let left_out = schemas
@@ -433,7 +459,6 @@ fn check_all(
                     out.diagnostics.extend(check(&at));
                 }
             }
-            out.unparsed = unparsed.into_inner();
         }
     }
     if checks.files {
@@ -452,16 +477,13 @@ fn check_all(
     // scene pass's schema half is what is said of them, as the player built
     // without it reads neither table
     if let (true, Some(tables)) = (checks.tables, tables) {
-        let unparsed = RefCell::new(std::mem::take(&mut out.unparsed));
         let found = (tables.check)(&flint_package::cli::TableCheck {
             scene,
             file: &file,
             registry: &schemas.registry,
             world: world.as_ref(),
             project,
-            unparsed: &unparsed,
         });
-        out.unparsed = unparsed.into_inner();
         for (table, said) in found {
             // The scene pass has checked `[wooze]` against its
             // `[table.wooze]` schema like any table (#686), and the
@@ -695,6 +717,13 @@ fn assets(
                             out.diagnostics.push(d);
                         }
                     }
+                    out.named.push(Named {
+                        file: path.clone(),
+                        scene: scene.to_path_buf(),
+                        entity: entity.clone(),
+                        component: component.to_string(),
+                        field: field.to_string(),
+                    });
                     out.reached.push(path)
                 }
                 None => {

@@ -340,15 +340,12 @@ pub(super) fn parent_of(path: &str) -> String {
 /// Every reference in `files` (paths under the subject's root) that names
 /// nothing there: a `missing-file` naming the file it is in, where in that
 /// file, and every path tried. A file that should be TOML and isn't is a
-/// `toml-parse`, except a scene, whose own pass has said so, and a file a
-/// scene's check has said doesn't parse where it is named (`unparsed`, by
-/// key: a terrain's recipe, #1840). `asked` is what each scene's check
-/// asked the resolver about, by the scene's key.
+/// `toml-parse`, except a scene, whose own pass has said so. `asked` is what
+/// each scene's check asked the resolver about, by the scene's key.
 pub(super) fn check(
     subject: &Subject,
     files: &BTreeSet<String>,
     asked: &BTreeMap<String, Asked>,
-    unparsed: &BTreeSet<String>,
 ) -> Vec<Diagnostic> {
     let scenes: BTreeSet<&String> = files
         .iter()
@@ -411,7 +408,7 @@ pub(super) fn check(
                     let asked = is_scene.then(|| asked.get(path).unwrap_or(&nothing));
                     toml_refs(&value, asked)
                 }
-                Err(_) if is_scene || unparsed.contains(path) => continue,
+                Err(_) if is_scene => continue,
                 Err(e) => {
                     found.push(
                         Diagnostic::error(codes::TOML_PARSE, e.to_string().trim_end()).file(&shown),
@@ -572,7 +569,7 @@ mod tests {
             ..subject
         };
         vfs::scoped(Arc::new(source), || {
-            check(&subject, &keys, &BTreeMap::new(), &BTreeSet::new())
+            check(&subject, &keys, &BTreeMap::new())
                 .into_iter()
                 .map(|d| {
                     let name = d.message.split('`').nth(1).unwrap_or_default().to_string();
@@ -706,7 +703,7 @@ mod tests {
         let keys: BTreeSet<String> = ["levels/models/bar.glb".to_string()].into();
         let subject = Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
         let found = vfs::scoped(Arc::new(source), || {
-            check(&subject, &keys, &BTreeMap::new(), &BTreeSet::new())
+            check(&subject, &keys, &BTreeMap::new())
         });
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, codes::MISSING_FILE);
@@ -790,7 +787,7 @@ path = \"rock_color.png\"
         let keys: BTreeSet<String> = ["prefabs/kart.prefab.toml".to_string()].into();
         let subject = Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
         let found = vfs::scoped(Arc::new(source), || {
-            check(&subject, &keys, &BTreeMap::new(), &BTreeSet::new())
+            check(&subject, &keys, &BTreeMap::new())
         });
         assert_eq!(found.len(), 1);
         let d = &found[0];
@@ -879,7 +876,7 @@ path = \"rock_color.png\"
         };
 
         vfs::scoped(Arc::new(source), || {
-            let refused: Vec<String> = check(&subject, &keys, &BTreeMap::new(), &BTreeSet::new())
+            let refused: Vec<String> = check(&subject, &keys, &BTreeMap::new())
                 .into_iter()
                 .map(|d| d.message.split('`').nth(1).unwrap_or_default().to_string())
                 .collect();

@@ -503,8 +503,8 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     let mut scenes = Vec::new();
     // What each scene's check asked the resolver about by schema (#1680)
     let mut asked = BTreeMap::new();
-    // The files a scene's check said don't parse, by key (#1840)
-    let mut unparsed: BTreeSet<String> = BTreeSet::new();
+    // Each file a scene's field names, and where (#1845)
+    let mut named: Vec<scene::Named> = Vec::new();
     // A scene's scripts first, so each is checked with its scene's search
     let mut script_files: Vec<flint_script::check::ScriptFile> = Vec::new();
     // The schemas of the first scene with a `[packages]` (#1334): the
@@ -573,12 +573,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         found.extend(scene.diagnostics);
         allowed += scene.allowed;
         asked.insert(key.clone(), scene.asked);
-        unparsed.extend(
-            scene
-                .unparsed
-                .iter()
-                .map(|path| relative_to(path, &subject.root).unwrap_or_else(|| normalize(path))),
-        );
+        named.extend(scene.named);
         if subject.follow {
             files.extend(
                 scene
@@ -604,7 +599,26 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     }
     if checks.files {
         let _span = timing::span(timing::Pass::References);
-        found.extend(references::check(subject, &files, &asked, &unparsed));
+        let read = references::check(subject, &files, &asked);
+        // A file that doesn't parse is said once (#1845): by its own reader
+        // when one has (an effect's `bad-effect` on the file), or where a
+        // scene's field names it when what reads it there said so (a
+        // terrain's `bad-terrain-spec` on its `spec`), else here, on the file
+        let said_already = |d: &Diagnostic| {
+            d.code == codes::TOML_PARSE
+                && d.file.as_deref().is_some_and(|file| {
+                    let by_its_reader = found.iter().any(|f| {
+                        f.severity == diagnostic::Severity::Error
+                            && f.file.as_deref().is_some_and(|f| scene::same_file(f, file))
+                    });
+                    by_its_reader
+                        || named.iter().any(|n| {
+                            scene::same_file(file, &n.file) && found.iter().any(|f| n.said_by(f))
+                        })
+                })
+        };
+        let read: Vec<Diagnostic> = read.into_iter().filter(|d| !said_already(d)).collect();
+        found.extend(read);
         // Every UI document, as load_ui reads it (#731)
         for key in files.iter().filter(|key| key.ends_with(".ui.toml")) {
             found.extend(ui_document(&subject.path(key)));
@@ -720,7 +734,7 @@ pub fn scene(
         diagnostics: found,
         reached: Vec::new(),
         asked: Default::default(),
-        unparsed: Default::default(),
+        named: Vec::new(),
         allowed,
     }
 }

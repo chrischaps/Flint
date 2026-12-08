@@ -306,3 +306,103 @@ fn a_play_before_the_mixer_opens_starts_with_it() {
     assert_eq!(playing(&sync, cued), 1, "started with the mixer");
     assert_eq!(playing(&sync, taken_back), 0, "stopped before it began");
 }
+
+/// A bare bus to send to: no room, so a peak adds up plainly.
+fn with_shore(ear: &mut Ear) {
+    let table = "[audio.buses.shore]\n".parse().unwrap();
+    ear.engine
+        .set_buses(&crate::Buses::from_manifest(&table, "flint.toml").unwrap());
+}
+
+/// A looping source at [`HALFWAY`] with `extra` fields, as the worklet
+/// hears it: the ear, the world and the sync, settled.
+fn horn(extra: &str) -> (Ear, FlintWorld, AudioSync, EntityId) {
+    let hum = tone();
+    let mut ear = Ear::new(&[("hum", &hum, 44_100)]);
+    with_shore(&mut ear);
+    let mut world = FlintWorld::new();
+    let fields =
+        format!("file = \"hum\"\nloop = true\nmin_distance = 1.0\nmax_distance = 25.0\n{extra}");
+    let id = source(&mut world, "horn", HALFWAY, &fields);
+    let mut sync = AudioSync::new();
+    for _ in 0..6 {
+        step(&mut sync, &world, &mut ear.engine);
+        sync.steer_sends(&ear.engine);
+        ear.frame();
+    }
+    (ear, world, sync, id)
+}
+
+/// #2102: an `audio_source` sends as a script's sound does. The horn with
+/// `send = "shore"` is as loud through the mix as `play_sound_at`'s loop
+/// with the same send, and louder than the horn unsent by its send's
+/// share: halfway out at rolloff 2 the sound is -15 dB and its send -7.5.
+#[test]
+fn a_sources_send_is_heard_as_a_scripts_send_is() {
+    let (mut ear, _, sync, id) = horn("send = \"shore\"\nsend_volume = 0.8");
+    let sent = ear.settle();
+    assert!(sync.spatial_map[&id].send.is_some(), "a send voice");
+    let (mut dry_ear, ..) = horn("");
+    let dry = dry_ear.settle();
+
+    let hum = tone();
+    let mut script = Ear::new(&[("hum", &hum, 44_100)]);
+    with_shore(&mut script);
+    let shore = script.engine.bus("shore").unwrap();
+    let to = crate::engine::SendTo {
+        bus: shore,
+        volume: 0.8,
+    };
+    let play = KeyedPlay {
+        looping: true,
+        send: Some(to),
+        ..KeyedPlay::default()
+    };
+    let at = Vec3::new(HALFWAY[0], HALFWAY[1], HALFWAY[2]);
+    script
+        .engine
+        .play_keyed_at(1, "hum", at, (1.0, 25.0), 2.0, play)
+        .unwrap();
+    for _ in 0..6 {
+        script.engine.pan_oneshots();
+        script.engine.steer_sends();
+        script.frame();
+    }
+    let scripts = script.settle();
+    println!(
+        "dry {dry:.4} ({:.2} dB), sent {sent:.4} ({:.2} dB), play_sound_at sent {scripts:.4} ({:.2} dB)",
+        db(dry),
+        db(sent),
+        db(scripts)
+    );
+    assert!(
+        (db(sent) - db(scripts)).abs() < 0.2,
+        "source {:.2} dB, play_sound_at {:.2} dB",
+        db(sent),
+        db(scripts)
+    );
+    assert!(sent > 2.0 * dry, "the send adds its share: {sent} vs {dry}");
+    assert_eq!(ear.mixer.errors, 0);
+}
+
+/// A stopped source's send stops with it, and `play_audio` starts both
+/// again; a source whose `send` names no bus plays unsent.
+#[test]
+fn a_sources_send_stops_and_starts_with_it() {
+    let (mut ear, world, mut sync, id) = horn("send = \"shore\"");
+    assert!(ear.settle() > 0.1);
+    sync.stop(id, Duration::ZERO);
+    for _ in 0..4 {
+        step(&mut sync, &world, &mut ear.engine);
+        sync.steer_sends(&ear.engine);
+        ear.frame();
+    }
+    assert!(ear.frame() < 1e-4, "the sound and its send stopped");
+    assert!(sync.spatial_map[&id].send.is_none());
+    sync.play(id, &world, &mut ear.engine);
+    assert!(sync.spatial_map[&id].send.is_some(), "started again, sent");
+    assert!(ear.settle() > 0.1);
+
+    let (_, _, sync, id) = horn("send = \"nowhere\"");
+    assert!(sync.spatial_map[&id].send.is_none(), "no such bus: unsent");
+}
