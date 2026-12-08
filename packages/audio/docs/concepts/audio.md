@@ -47,13 +47,35 @@ The mixer is one of three, and the engine above it is the same for each:
 
 ## Spatial Audio
 
-Spatial sounds are attached to entities via the `audio_source` component. The sound's volume attenuates with distance from the listener (the player camera):
+Spatial sounds are attached to entities via the `audio_source` component. The sound's volume attenuates with distance from the listener (the camera, or a walker's eye: see [Where the listener is](#where-the-listener-is)):
 
 - **min_distance** --- full volume within this radius
 - **max_distance** --- silence beyond this radius
 - **rolloff** --- the curve between them, `-60·r^rolloff` dB at `r` of the way: the default 2 holds a sound up and drops it near `max_distance`, as in a room; below 1 it falls away soon and carries far, as across open ground or water (a foghorn at 0.6). The same curve as `play_sound_at`'s `rolloff`
 
 The listener position and orientation are updated each frame to match the first-person camera, so sounds pan and attenuate as you move through the scene.
+
+### Where the listener is
+
+There is one listener, and the player moves it every frame. Where it goes depends on who placed the camera:
+
+| The scene | The listener |
+|---|---|
+| A first-person player (a `character_controller`) | The walker's eye, facing the way the walker looks |
+| A vehicle's chase camera | The chase camera |
+| No controller, and a script places the camera (`set_camera_position`) | The script's camera |
+| No controller, and no script moves the camera | Where the scene's `[camera]` put it |
+| A first-person player **and** a script that places the camera | Still the walker's eye, unless the script has called `set_listener_to_camera(true)` |
+
+The last row is the one to know. A third-person camera is usually built this way, a script putting the camera behind a first-person walker, and there the ears belong on the character: the sound of what the character walks past, not of what the camera swings through. A cutscene, a tour, a fixed security-camera view or a photo mode wants the other: what the frame shows, heard from where it is drawn. One call says so:
+
+```rust
+fn on_init() {
+    set_listener_to_camera(true);   // the ears go where the frame is drawn from, eye or no eye
+}
+```
+
+It holds for the rest of the scene, and `set_listener_to_camera(false)` goes back to the rule above; the next scene starts with the rule. A shake or a lean (a script nudging the camera off the eye) is heard from the eye as before unless a script has said so. `listener_position()` reads where the ears stood as the frame began, `#{x, y, z}`. The [audio view](#seeing-the-sound) draws the listener as a small white sphere whenever it is not where the camera is, so a tour heard from the wrong place shows at a glance.
 
 ## Ambient Loops
 
@@ -355,7 +377,7 @@ fn on_update() {
 
 A source asked to play before it can (in the browser before Begin, while its sound is still loading, or spawned the same frame) starts as soon as it can.
 
-**The listener is the camera.** The player moves it to the camera's position and facing every frame, so there is no listener component. (An `audio_listener` component used to be declared and nothing read it; #792 removed it, and a scene that still writes one gets an `unknown-component` warning. Delete the table.)
+**The listener follows the camera.** The player moves it to the camera's position and facing every frame (a first-person walker's eye while there is one, unless a script says otherwise: [Where the listener is](#where-the-listener-is)), so there is no listener component. (An `audio_listener` component used to be declared and nothing read it; #792 removed it, and a scene that still writes one gets an `unknown-component` warning. Delete the table.)
 
 **audio_trigger** (`audio_trigger.toml`) --- event-driven sounds:
 
@@ -419,7 +441,7 @@ That update is one of several things the package does in a frame, each at a [sta
 |---|---|
 | `PreScripts` | Reads where each `audio_source` is in its sound and which script sounds still play, so `audio_position` and `is_sound_playing` answer for this frame. Runs paused or not |
 | (the script command drains) | A script's `play_sound`, `stop_sound` and volume calls reach the engine |
-| `Physics`, `PostPhysics` | Moves the listener to the camera: a first-person eye at the first, a script-driven camera at the second |
+| `Physics`, `PostPhysics` | Moves the listener to the camera: a first-person eye at the first, a script-driven camera at the second; after `set_listener_to_camera(true)`, the frame's final camera at the second, eye or no eye |
 | `Sound` | Queues and decodes late sounds, plays the frame's triggers from its events, starts new sources and syncs their volume, pitch and position, updates the ducks. A state that pauses `audio` skips all of it but the decoding |
 | `Sync` | Applies a script's master low-pass, once a frame |
 
@@ -502,6 +524,8 @@ Audio can be controlled from [Rhai scripts](scripting.md) using deferred command
 | `stop_audio(entity, fade)` | As above, fading out over `fade` seconds |
 | `audio_position(entity)` | Seconds into the sound the entity's `audio_source` is playing, wrapped for a loop, on the mixer's clock; `-1.0` before it has started and after it ends. See [Keeping time with the music](#keeping-time-with-the-music) |
 | `audio_output_latency()` | How long after it is mixed a sound is heard, seconds, where the platform says (the browser); `-1.0` where it doesn't (the desktop) |
+| `set_listener_to_camera(on)` | Whether the listener goes where the frame is drawn from even while a first-person player's eye is placed; for the rest of the scene. See [Where the listener is](#where-the-listener-is) |
+| `listener_position()` | Where the listener stood as the frame began, `#{x, y, z}`; `()` with no sound |
 | `audio_level()`, `bus_level(bus)`, `sound_level(handle)` | How loud everything heard, a bus or a script's sound was over the last frame, as the mixer measured it. See [Reading the mixer back](#reading-the-mixer-back) |
 | `bus_volume(bus)`, `bus_lowpass(bus)`, `bus_duck_db(bus)` | What a bus is set to now: the game's volume, its low-pass in Hz, how far its duck has it down (dB, along the attack and release) |
 | `sound_volume(handle)`, `sound_pitch(handle)`, `sound_position(handle)` | A script's sound's volume and pitch now, along their fades, and seconds into its file; `-1.0` for one that isn't playing |
@@ -787,6 +811,7 @@ A mix that is wrong is hard to hear as wrong: a loop that nobody stopped is mask
 | A cross, fading over two seconds | A one-shot that played |
 | A red X | One refused: the listener was past its `max` |
 | An amber X | One stolen by the cap on one sound's placed one-shots |
+| A small white sphere | The listener, where it is when that is not the camera: a walker's eye while a script flies the camera (see [Where the listener is](#where-the-listener-is)) |
 
 Each is in its bus's colour, the one the panel shows. `flint render <scene> --debug-mode audio` draws the scene's sources as authored, heard from the still's camera, and says how many are within earshot. It runs no game, so a sound a script places isn't in it.
 
