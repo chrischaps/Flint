@@ -98,8 +98,9 @@ pub enum StickMode {
     Floating,
 }
 
-/// A virtual stick. Its deflection drives a two-axis action pair (`x`,
-/// `y`), four direction actions, or both.
+/// A virtual stick. Its deflection drives one `axis2d` action (`action`,
+/// #1828), a two-axis action pair (`x`, `y`), four direction actions, or
+/// any of them together.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TouchStick {
     #[serde(default)]
@@ -119,6 +120,10 @@ pub struct TouchStick {
     /// Fraction of the radius that reads as centred.
     #[serde(default = "default_stick_deadzone")]
     pub deadzone: f32,
+    /// An `axis2d` action the stick pushes as one, both axes at once:
+    /// `action_vec2` reads its deflection, x right and y up (#1828).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
     /// Axis action for right (+) / left (-).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<String>,
@@ -236,10 +241,10 @@ impl TouchControlsConfig {
                     "touch_controls.sticks[{i}].deadzone must be in [0, 1)"
                 ));
             }
-            let drives = [&s.x, &s.y, &s.up, &s.down, &s.left, &s.right];
+            let drives = [&s.action, &s.x, &s.y, &s.up, &s.down, &s.left, &s.right];
             if drives.iter().all(|a| a.is_none()) {
                 return Err(format!(
-                    "touch_controls.sticks[{i}] drives no action: give x/y or up/down/left/right"
+                    "touch_controls.sticks[{i}] drives no action: give action, x/y or up/down/left/right"
                 ));
             }
         }
@@ -520,7 +525,7 @@ impl TouchControls {
 
     /// What the controls add to `action` now, if anything drives it: a held
     /// button reads 1, a stick direction its deflection that way, a stick
-    /// axis its signed deflection.
+    /// axis its signed deflection, a stick's `action` how far it's pushed.
     pub fn action_value(&self, action: &str) -> Option<f32> {
         let config = self.config.as_ref()?;
         let mut out: Option<f32> = None;
@@ -528,6 +533,9 @@ impl TouchControls {
         for (i, stick) in config.sticks.iter().enumerate() {
             let [x, y] = self.stick_value(i);
             let is = |a: &Option<String>| a.as_deref() == Some(action);
+            if is(&stick.action) {
+                add((x * x + y * y).sqrt());
+            }
             if is(&stick.x) {
                 add(x);
             }
@@ -554,6 +562,21 @@ impl TouchControls {
                 }
                 Grip::Menu if config.menu.as_ref().is_some_and(|m| m.action == action) => add(1.0),
                 _ => {}
+            }
+        }
+        out
+    }
+
+    /// What the sticks whose `action` is `action` push it now, x right and
+    /// y up, summed (#1828); `None` when no stick names it.
+    pub fn action_vec2(&self, action: &str) -> Option<[f32; 2]> {
+        let config = self.config.as_ref()?;
+        let mut out: Option<[f32; 2]> = None;
+        for (i, stick) in config.sticks.iter().enumerate() {
+            if stick.action.as_deref() == Some(action) {
+                let [x, y] = self.stick_value(i);
+                let sum = out.get_or_insert([0.0; 2]);
+                *sum = [sum[0] + x, sum[1] + y];
             }
         }
         out
@@ -810,6 +833,31 @@ mod tests {
         assert!(c.touch_end(1));
         assert_eq!(c.action_value("move_left"), Some(0.0));
         assert_eq!(c.action_value("not_driven"), None);
+    }
+
+    /// #1828's second box: a stick's `action` is one push, both axes at once.
+    #[test]
+    fn a_stick_drives_an_axis2d_action_as_one_push() {
+        let mut config = config();
+        config.sticks[0].action = Some("move".into());
+        let mut c = TouchControls::new();
+        c.set_config(Some(config));
+        c.set_metrics((1000.0, 500.0), 1.0, [0.0; 4]);
+        c.note_touch();
+        assert_eq!(c.action_vec2("move"), Some([0.0, 0.0]), "named, at rest");
+        assert_eq!(c.action_vec2("strafe"), None, "x drives strafe alone");
+        assert!(c.touch_start(1, (200.0, 400.0)));
+        // Up and to the right at 45 degrees, half way past the dead zone
+        // (0.1 of 50 px): 5 + 0.5 * 45 = 27.5 px along the diagonal.
+        let d = 27.5 / 2f64.sqrt();
+        c.touch_move(1, (200.0 + d, 400.0 - d));
+        let [x, y] = c.action_vec2("move").unwrap();
+        let h = 0.5 / 2f32.sqrt();
+        assert!((x - h).abs() < 1e-5 && (y - h).abs() < 1e-5, "{x}, {y}");
+        let length = c.action_value("move").unwrap();
+        assert!((length - 0.5).abs() < 1e-5, "its length: {length}");
+        assert!(c.touch_end(1));
+        assert_eq!(c.action_vec2("move"), Some([0.0, 0.0]));
     }
 
     #[test]

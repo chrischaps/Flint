@@ -101,7 +101,9 @@ pub enum ActionKind {
     Button,
     Axis1d,
     /// A direction and how far: a stick's push (#1820), read with
-    /// [`InputState::action_vec2`]. Its bindings are `gamepad_stick`s.
+    /// [`InputState::action_vec2`]. Its bindings are `gamepad_stick`s and
+    /// keys that each give a direction (`vector`, #1828); a touch stick's
+    /// `action` drives one too.
     Axis2d,
 }
 
@@ -160,6 +162,12 @@ pub enum Binding {
         code: String,
         #[serde(default = "default_scale")]
         scale: f32,
+        /// The direction the key pushes an `axis2d` action, `[x, y]`
+        /// (#1828): WASD is four keys with `[0, 1]`, `[-1, 0]`, `[0, -1]`
+        /// and `[1, 0]`. Only an axis2d action's keys have one, and they
+        /// must.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vector: Option<[f32; 2]>,
     },
     MouseButton {
         button: String,
@@ -276,6 +284,7 @@ fn ui_actions() -> Vec<(&'static str, Vec<Binding>)> {
     let key = |code: &str| Binding::Key {
         code: code.into(),
         scale: 1.0,
+        vector: None,
     };
     let pad = |button: &str| Binding::GamepadButton {
         button: button.into(),
@@ -371,6 +380,7 @@ impl InputConfig {
                     bindings: vec![Binding::Key {
                         code: key.into(),
                         scale: 1.0,
+                        vector: None,
                     }],
                 },
             );
@@ -712,6 +722,7 @@ impl InputState {
                     .map(|key| Binding::Key {
                         code: format!("{key:?}"),
                         scale: 1.0,
+                        vector: None,
                     })
                     .collect(),
             },
@@ -1188,6 +1199,9 @@ impl InputState {
 
         let mut value: f32 = 0.0;
         let mut vec = (0.0_f32, 0.0_f32);
+        // An axis2d action's keys, apart: their sum is held to length 1, so
+        // W and D together push no further than W alone (#1828).
+        let mut keys = (0.0_f32, 0.0_f32);
         let mut just_pressed = false;
         let mut just_released = false;
 
@@ -1201,7 +1215,12 @@ impl InputState {
                 }
                 ActionKind::Axis2d => {
                     let (x, y) = self.binding_vec2(binding);
-                    vec = (vec.0 + x, vec.1 + y);
+                    let sum = if matches!(binding, Binding::Key { .. }) {
+                        &mut keys
+                    } else {
+                        &mut vec
+                    };
+                    *sum = (sum.0 + x, sum.1 + y);
                 }
             }
 
@@ -1213,12 +1232,24 @@ impl InputState {
             }
         }
 
-        // On-screen sticks and buttons (#133) count as one more binding.
-        if let Some(touch) = self.touch_controls.action_value(action) {
-            match cfg.kind {
-                ActionKind::Button => value = value.max(touch.abs()),
-                ActionKind::Axis1d => value += touch,
-                ActionKind::Axis2d => {}
+        // On-screen sticks and buttons (#133) count as one more binding; a
+        // stick's `action` is an axis2d action's one push (#1828).
+        match cfg.kind {
+            ActionKind::Axis2d => {
+                let length = (keys.0 * keys.0 + keys.1 * keys.1).sqrt();
+                if length > 1.0 {
+                    keys = (keys.0 / length, keys.1 / length);
+                }
+                let [tx, ty] = self.touch_controls.action_vec2(action).unwrap_or([0.0; 2]);
+                vec = (vec.0 + keys.0 + tx, vec.1 + keys.1 + ty);
+            }
+            kind => {
+                if let Some(touch) = self.touch_controls.action_value(action) {
+                    match kind {
+                        ActionKind::Button => value = value.max(touch.abs()),
+                        _ => value += touch,
+                    }
+                }
             }
         }
 
@@ -1251,7 +1282,7 @@ impl InputState {
 
     fn binding_value(&self, binding: &Binding) -> f32 {
         match binding {
-            Binding::Key { code, scale } => {
+            Binding::Key { code, scale, .. } => {
                 parse_key_code(code)
                     .map(|key| self.keys_down.contains(&key))
                     .unwrap_or(false) as i32 as f32
@@ -1507,8 +1538,22 @@ impl InputState {
         }
     }
 
-    /// A binding's push for an `axis2d` action; only a stick has one.
+    /// A binding's push for an `axis2d` action: a stick's, or a held key's
+    /// `vector`.
     fn binding_vec2(&self, binding: &Binding) -> (f32, f32) {
+        if let Binding::Key {
+            vector: Some([x, y]),
+            scale,
+            ..
+        } = binding
+        {
+            let held = self.binding_value(binding) != 0.0;
+            return if held {
+                (x * scale, y * scale)
+            } else {
+                (0.0, 0.0)
+            };
+        }
         let Binding::GamepadStick {
             gamepad,
             deadzone,
@@ -1622,11 +1667,52 @@ fn point_in_zone(px: f64, py: f64, zone: &str) -> bool {
     }
 }
 
+/// What a rebind captures from a pad's `axis` moved to `value` (#1828): for
+/// an `axis2d` action the whole stick the axis is one of (`LeftStickY`
+/// gives `stick = "LeftStick"`), for any other the side of the axis it went,
+/// as a press. `None` when the axis can't drive the action: one that is no
+/// stick's, a trigger's, for an axis2d action.
+pub fn captured_axis_binding(kind: ActionKind, axis: &str, value: f32) -> Option<Binding> {
+    if kind == ActionKind::Axis2d {
+        let stick = axis.strip_suffix(['X', 'Y'])?;
+        return stick.ends_with("Stick").then(|| Binding::GamepadStick {
+            stick: Some(stick.into()),
+            x: None,
+            y: None,
+            gamepad: GamepadSelector::Any,
+            deadzone: default_deadzone(),
+            outer: default_outer_deadzone(),
+            scale: 1.0,
+            invert_x: false,
+            invert_y: false,
+            curve: ResponseCurve::LINEAR,
+        });
+    }
+    let direction = if value < 0.0 {
+        AxisDirection::Negative
+    } else {
+        AxisDirection::Positive
+    };
+    Some(Binding::GamepadAxis {
+        axis: axis.into(),
+        gamepad: GamepadSelector::Any,
+        deadzone: default_deadzone(),
+        scale: 1.0,
+        invert: false,
+        threshold: Some(0.35),
+        direction: Some(direction),
+        curve: ResponseCurve::LINEAR,
+    })
+}
+
 fn infer_action_kind_for_new_action(binding: &Binding) -> ActionKind {
     match binding {
         Binding::MouseDelta { .. } | Binding::MouseWheel { .. } => ActionKind::Axis1d,
         Binding::GamepadAxis { threshold, .. } if threshold.is_none() => ActionKind::Axis1d,
         Binding::GamepadStick { .. } => ActionKind::Axis2d,
+        Binding::Key {
+            vector: Some(_), ..
+        } => ActionKind::Axis2d,
         _ => ActionKind::Button,
     }
 }
@@ -1650,10 +1736,15 @@ fn selector_matches(selector: GamepadSelector, gamepad_id: u32) -> bool {
 
 fn validate_binding(binding: &Binding, action_name: &str) -> Result<()> {
     match binding {
-        Binding::Key { code, .. } => {
+        Binding::Key { code, vector, .. } => {
             if parse_key_code(code).is_none() {
                 return Err(FlintError::RuntimeError(format!(
                     "action '{action_name}' has invalid key code '{code}'"
+                )));
+            }
+            if vector.is_some_and(|v| !v.iter().all(|c| c.is_finite())) {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has a non-finite vector on key '{code}'"
                 )));
             }
         }
@@ -1772,21 +1863,34 @@ fn check_curve(curve: &ResponseCurve, action_name: &str) -> Result<()> {
         .map_err(|why| FlintError::RuntimeError(format!("action '{action_name}': {why}")))
 }
 
-/// A stick drives an `axis2d` action and nothing else does (#1820): an
-/// `axis2d` action's value is a direction, which a key or one axis hasn't.
+/// What gives a direction drives an `axis2d` action, and nothing else
+/// does (#1820, #1828): a stick, or a key with a `vector`. A key without
+/// one, or one axis, has no direction; a stick or a key's vector on a
+/// one-dimensional action would lose one.
 fn validate_binding_kind(kind: ActionKind, binding: &Binding, action_name: &str) -> Result<()> {
-    let stick = matches!(binding, Binding::GamepadStick { .. });
-    match (kind, stick) {
-        (ActionKind::Axis2d, false) => Err(FlintError::RuntimeError(format!(
-            "action '{action_name}' is axis2d, which only gamepad_stick bindings drive; got {}",
-            binding_label(binding)
-        ))),
-        (ActionKind::Button | ActionKind::Axis1d, true) => Err(FlintError::RuntimeError(format!(
-            "action '{action_name}' binds a stick ({}); give it kind = \"axis2d\" and read it with action_vec2",
-            binding_label(binding)
-        ))),
-        _ => Ok(()),
-    }
+    let directed = match binding {
+        Binding::GamepadStick { .. } => true,
+        Binding::Key { vector, .. } => vector.is_some(),
+        _ => false,
+    };
+    let key = matches!(binding, Binding::Key { .. });
+    let label = binding_label(binding);
+    let why = match (kind, directed, key) {
+        (ActionKind::Axis2d, false, true) => format!(
+            "action '{action_name}' is axis2d: key {label} needs the direction it pushes, vector = [x, y]"
+        ),
+        (ActionKind::Axis2d, false, false) => format!(
+            "action '{action_name}' is axis2d, which gamepad_stick bindings and keys with a vector drive; got {label}"
+        ),
+        (ActionKind::Button | ActionKind::Axis1d, true, true) => format!(
+            "action '{action_name}' gives key {label} a vector; give the action kind = \"axis2d\" and read it with action_vec2"
+        ),
+        (ActionKind::Button | ActionKind::Axis1d, true, false) => format!(
+            "action '{action_name}' binds a stick ({label}); give it kind = \"axis2d\" and read it with action_vec2"
+        ),
+        _ => return Ok(()),
+    };
+    Err(FlintError::RuntimeError(why))
 }
 
 /// How a binding reads to a player: `W`, `LShift`, `Mouse1`, `Pad:South`,
