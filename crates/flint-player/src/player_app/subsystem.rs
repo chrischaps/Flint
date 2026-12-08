@@ -410,7 +410,11 @@ macro_rules! with_stage_ctx {
             project: &$app.core.project,
             scene_path: &$app.core.scene_path,
             scene_file_writable: $app.launch.scene_file_writable,
-            pixels_per_point: $app.hud.egui_ctx.pixels_per_point(),
+            pixels_per_point: $crate::player_app::frame::hud_scale(
+                $app.window.is_some(),
+                $app.launch.pixels_per_point,
+                $app.hud.egui_ctx.pixels_per_point(),
+            ),
             cursor_captured: $app.focus.cursor_captured,
             note: &mut $app.hud.key_note,
             requests: &mut $app.core.script_requests,

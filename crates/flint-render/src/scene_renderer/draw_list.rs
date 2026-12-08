@@ -746,6 +746,8 @@ mod tests {
                 woozy: false,
                 soft_edge: false,
                 lod: None,
+                pipeline: "",
+                instances: 1,
             }),
         )
     }

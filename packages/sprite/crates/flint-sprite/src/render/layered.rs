@@ -39,7 +39,8 @@ pub trait Layered2d: Any + Send {
     /// A camera's uniforms, before the pass.
     fn camera(&mut self, cx: &CameraCx<'_>);
     /// Draw its draw `index` ([`LayerDraw::index`]), group 0 bound to the
-    /// 2D view. It sets its own pipeline and groups 1 to 3.
+    /// 2D view. It sets its own pipeline, through
+    /// [`Layered2dPass::set_pipeline`], and groups 1 to 3.
     fn draw(&self, index: u32, cx: &mut Layered2dPass<'_, '_>);
 }
 
@@ -88,6 +89,17 @@ pub struct Layered2dPass<'p, 'e> {
     pub pass: &'p mut wgpu::RenderPass<'e>,
     /// Group 0: the 2D view, bound already.
     pub view: &'p wgpu::BindGroup,
+    /// How it binds its pipeline: itself, or its twin in a replay's
+    /// overdraw view (#1817).
+    pub pick: flint_render::feature::PipelinePick<'p>,
+}
+
+impl Layered2dPass<'_, '_> {
+    /// Bind `pipeline` for its draw, as a feature's scene draw does
+    /// (`PassCx::set_pipeline`): `false`, make no draw.
+    pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) -> bool {
+        self.pick.set(self.pass, pipeline)
+    }
 }
 
 /// One step of the 2D sprites' draw: a batch, or a layered draw.

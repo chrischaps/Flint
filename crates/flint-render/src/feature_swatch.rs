@@ -207,6 +207,8 @@ impl RenderFeature for Swatch {
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
                 triangles: 0,
+                pipeline: "",
+                instances: 1,
                 soft_edge: false,
                 lod: None,
             },
@@ -266,7 +268,9 @@ impl RenderFeature for Swatch {
         let (PassKind::Scene, Some(pipeline)) = (pass, &self.pipeline) else {
             return;
         };
-        cx.pass.set_pipeline(pipeline);
+        if !cx.set_pipeline(pipeline) {
+            return;
+        }
         for item in items {
             let Some(m) = &item.mesh else { continue };
             cx.pass.set_bind_group(0, &*m.transform, &[]);

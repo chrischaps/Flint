@@ -127,9 +127,13 @@ pub struct PlaytestOptions {
     pub dump: Vec<String>,
     /// Put wall-clock times in the report (then no two runs are alike).
     pub timings: bool,
-    /// The screen scripts see, in points; with `render`, the frame's
-    /// pixels too.
+    /// The screen in pixels: a rendered run's frame. Scripts see it in
+    /// points, `screen / pixels_per_point`.
     pub screen: (f32, f32),
+    /// Pixels a point (#2100), as `flint-player --pixels-per-point` and a
+    /// shot list's `points_wide` set it: the HUD, egui and point-sized
+    /// styles (ASCII cells) draw at this scale. 1 is a point a pixel.
+    pub pixels_per_point: f32,
     /// Draw every frame offscreen (#1191): models load, the HUD is painted,
     /// and screenshots and `frame` checks see what was drawn.
     pub render: bool,
@@ -161,6 +165,7 @@ impl PlaytestOptions {
             dump: Vec::new(),
             timings: false,
             screen: (1280.0, 720.0),
+            pixels_per_point: 1.0,
             render: false,
             screenshot: None,
             screenshot_at: 0.0,
@@ -296,14 +301,23 @@ pub struct PerfReport {
 /// draws summed over its frames.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RenderReport {
+    /// The frame, in pixels.
     pub width: u32,
     pub height: u32,
+    /// Pixels a point (#2100), left out at 1 so a report of a run at one
+    /// pixel a point keeps its bytes.
+    #[serde(skip_serializing_if = "one_pixel_a_point")]
+    pub pixels_per_point: f32,
     /// Frames drawn: every frame the run stepped.
     pub frames: u64,
     /// The renderer's draw calls summed over the frames (the F2 overlay's
     /// `Draw calls`), and the draws the culls left out.
     pub draw_calls: u64,
     pub culled_draws: u64,
+}
+
+fn one_pixel_a_point(ppp: &f32) -> bool {
+    *ppp == 1.0
 }
 
 /// A screenshot the run wrote.
@@ -460,6 +474,10 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     if options.frame_step.is_nan() || options.frame_step <= 0.0 {
         anyhow::bail!("--frame-step must be over 0 (got {})", options.frame_step);
     }
+    let ppp = options.pixels_per_point;
+    if !ppp.is_finite() || ppp <= 0.0 {
+        anyhow::bail!("--pixels-per-point must be over 0 (got {ppp})");
+    }
     if options.screenshot.is_some() && !options.render {
         anyhow::bail!("--screenshot needs --render: a playtest without it draws no frame");
     }
@@ -533,8 +551,12 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
     launch.save_seed = save_seed;
-    launch.headless_screen = Some(options.screen);
+    // The screen scripts see is in points; the frame stays its pixels
+    launch.headless_screen = Some(screen_points(options));
     launch.window_size = (options.screen.0 as u32, options.screen.1 as u32);
+    if options.pixels_per_point != 1.0 {
+        launch.pixels_per_point = Some(options.pixels_per_point);
+    }
     // An unattended run writes nothing beside the game
     launch.procgen_disk_cache = false;
     launch.scene_file_writable = false;
@@ -671,8 +693,14 @@ impl PlayerApp {
     }
 }
 
-/// A rendered run's target in pixels: the screen scripts see, one pixel a
-/// point.
+/// The screen scripts see, in points: the frame's pixels over the run's
+/// pixels a point (#2100).
+fn screen_points(options: &PlaytestOptions) -> (f32, f32) {
+    let ppp = options.pixels_per_point;
+    (options.screen.0 / ppp, options.screen.1 / ppp)
+}
+
+/// A rendered run's target in pixels: `screen`, whatever the scale.
 fn target_size(options: &PlaytestOptions) -> (u32, u32) {
     (
         options.screen.0.round().max(1.0) as u32,
@@ -714,6 +742,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         RenderReport {
             width,
             height,
+            pixels_per_point: options.pixels_per_point,
             frames: 0,
             draw_calls: 0,
             culled_draws: 0,

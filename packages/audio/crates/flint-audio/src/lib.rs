@@ -28,6 +28,7 @@ pub mod clocked;
 pub mod decode;
 pub mod doppler;
 pub mod engine;
+pub mod envelope;
 pub mod handle;
 /// How loud a bus, a voice or the mix is (#2068), measured in the mixer:
 /// the worklet's file, so both mixers measure alike.
@@ -63,6 +64,23 @@ use trigger::{AudioCommand, AudioTrigger};
 /// a one-shot plays out where the entity last was (#2075).
 pub const FOLLOW_GONE_FADE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The first key a grouped trigger's sound plays under (#2102): far past
+/// any handle a script will be given, which count up from 1.
+const TRIGGER_KEYS: u64 = 1 << 62;
+
+/// A sound a trigger with a `group` played, still playing (#2102): keyed,
+/// so `stop_sound_group` can stop it as it does a script's.
+#[derive(Debug, Clone)]
+pub struct TriggerSound {
+    pub key: u64,
+    /// The trigger that played it.
+    pub entity: flint_core::EntityId,
+    pub sound: String,
+    pub bus: Bus,
+    pub group: String,
+    pub placed: bool,
+}
+
 /// Top-level audio system integrating engine, sync, and triggers
 pub struct AudioSystem {
     pub engine: AudioEngine,
@@ -71,6 +89,9 @@ pub struct AudioSystem {
     /// Script sounds that follow an entity (`play_sound_on`, #2075): each
     /// key moved to its entity's world position every frame.
     followers: Vec<(u64, flint_core::EntityId)>,
+    /// What grouped triggers play, until it ends (#2102).
+    trigger_sounds: Vec<TriggerSound>,
+    next_trigger_key: u64,
     /// Silent on purpose ([`AudioSystem::silent`]): a run with no sound to
     /// play doesn't warn that it has none.
     meant_silent: bool,
@@ -92,6 +113,8 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             followers: Vec::new(),
+            trigger_sounds: Vec::new(),
+            next_trigger_key: TRIGGER_KEYS,
             meant_silent: false,
             #[cfg(feature = "player")]
             scripts: Default::default(),
@@ -107,6 +130,8 @@ impl AudioSystem {
             sync: AudioSync::new(),
             triggers: AudioTrigger::new(),
             followers: Vec::new(),
+            trigger_sounds: Vec::new(),
+            next_trigger_key: TRIGGER_KEYS,
             meant_silent: true,
             #[cfg(feature = "player")]
             scripts: Default::default(),
@@ -159,8 +184,34 @@ impl AudioSystem {
         self.engine.clear_oneshots();
         self.engine.stop_keyed_loops();
         self.followers.clear();
+        self.trigger_sounds.clear();
         #[cfg(feature = "player")]
         self.scripts.forget_loops();
+    }
+
+    /// The sounds grouped triggers played that still play (#2102).
+    pub fn trigger_sounds(&self) -> &[TriggerSound] {
+        &self.trigger_sounds
+    }
+
+    /// Stop and forget every grouped trigger's sound `hit` picks, fading
+    /// over `fade`. How many it stopped.
+    pub fn stop_trigger_sounds(
+        &mut self,
+        hit: impl Fn(&TriggerSound) -> bool,
+        fade: std::time::Duration,
+    ) -> usize {
+        let mut stopped = 0;
+        let engine = &mut self.engine;
+        self.trigger_sounds.retain(|t| {
+            if !hit(t) {
+                return true;
+            }
+            engine.stop_keyed(t.key, fade);
+            stopped += 1;
+            false
+        });
+        stopped
     }
 
     /// Keep the placed sound under `key` on `entity`, moved to its world
@@ -281,6 +332,15 @@ impl AudioSystem {
     /// Every sound playing now (#2076): the sources, then what scripts,
     /// triggers and a game's Rust play
     /// ([`AudioEngine::playing`](engine::AudioEngine::playing)).
+    /// Once a frame, before the scripts read them: take what the mixer
+    /// measured since the last call, of the mix, its buses and every sound
+    /// a caller reads back (#2068, #2101).
+    pub fn update_levels(&mut self) {
+        self.engine.update_levels();
+        let now = self.engine.now();
+        self.sync.update_levels(now);
+    }
+
     pub fn playing(&self) -> Vec<engine::account::Playing> {
         let mut playing = self.sync.playing(&self.engine);
         playing.extend(self.engine.playing());
@@ -329,30 +389,96 @@ impl AudioSystem {
         let commands = self.triggers.process_events(events, world, moment);
         self.engine.set_asker(Asker::Trigger);
         for cmd in commands {
-            let AudioCommand::Play {
-                sound,
-                position,
-                volume,
-                pitch,
-                bus,
-                distances,
-                rolloff,
-            } = cmd;
-            let played = match position {
-                Some(pos) => self
-                    .engine
-                    .play_oneshot_at(&sound, pos, volume, pitch, distances, rolloff, bus),
-                // A one-shot: no handle needed
-                None => self
-                    .engine
-                    .play_non_spatial(&sound, volume, pitch, false, bus)
-                    .map(drop),
-            };
-            if let Err(e) = played {
+            // Its sound is read back by the trigger's entity (#2101)
+            let AudioCommand::Play { entity, .. } = &cmd;
+            self.engine.set_asker_entity(Some(*entity));
+            if let Err(e) = self.play_trigger_sound(cmd) {
                 tracing::warn!("{e:?}");
             }
         }
         self.engine.set_asker(Asker::Game);
+        self.engine.set_asker_entity(None);
+    }
+
+    /// Play one trigger's sound with its voice: placed where the trigger
+    /// is, else on its bus, sent and capped as it asks (#2102). A grouped
+    /// trigger's sound plays under a key of its own and is kept in
+    /// [`trigger_sounds`](Self::trigger_sounds) while it plays, so a group
+    /// stop reaches it.
+    fn play_trigger_sound(&mut self, cmd: AudioCommand) -> Result<()> {
+        let AudioCommand::Play {
+            entity,
+            sound,
+            position,
+            volume,
+            pitch,
+            bus,
+            distances,
+            rolloff,
+            send,
+            max_same,
+            group,
+        } = cmd;
+        let play = engine::KeyedPlay {
+            volume,
+            pitch,
+            looping: false,
+            bus,
+            send,
+            max_same,
+        };
+        let key = group.is_some().then(|| {
+            self.next_trigger_key += 1;
+            self.next_trigger_key
+        });
+        match (position, key) {
+            (Some(pos), Some(key)) => self
+                .engine
+                .play_keyed_at(key, &sound, pos, distances, rolloff, play)?,
+            (Some(pos), None) => {
+                let falloff = pan::Falloff {
+                    min: distances.0,
+                    max: distances.1,
+                    rolloff,
+                };
+                self.engine.place(&sound, pos, falloff, play, None)?
+            }
+            (None, Some(key)) => self.engine.play_keyed(key, &sound, play)?,
+            // A one-shot: no handle needed
+            (None, None) if send.is_none() => drop(
+                self.engine
+                    .play_non_spatial(&sound, volume, pitch, false, bus)?,
+            ),
+            // Keyed for its send, which a bus one-shot hasn't
+            (None, None) => {
+                self.next_trigger_key += 1;
+                self.engine
+                    .play_keyed(self.next_trigger_key, &sound, play)?
+            }
+        }
+        // A one-shot out of earshot never started: nothing to keep
+        if let (Some(key), Some(group)) = (key, group) {
+            if self.engine.is_keyed_playing(key) {
+                self.trigger_sounds.push(TriggerSound {
+                    key,
+                    entity,
+                    sound,
+                    bus,
+                    group,
+                    placed: position.is_some(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget the grouped triggers' sounds that have ended.
+    fn settle_trigger_sounds(&mut self) {
+        if self.trigger_sounds.is_empty() {
+            return;
+        }
+        let playing: std::collections::HashSet<u64> = self.engine.playing_keys().collect();
+        self.trigger_sounds.retain(|t| playing.contains(&t.key));
     }
 }
 
@@ -421,6 +547,7 @@ impl RuntimeSystem for AudioSystem {
             self.sync.pan_sources(&ears);
             self.engine.pan_oneshots();
             self.engine.steer_sends();
+            self.sync.steer_sends(&self.engine);
         }
 
         // Each placed sound's Doppler shift from how it and the listener
@@ -439,6 +566,7 @@ impl RuntimeSystem for AudioSystem {
 
         // Clean up finished one-shot spatial sounds
         self.engine.cleanup_finished_oneshots();
+        self.settle_trigger_sounds();
 
         // Duck each bus whose `under` bus has something sounding (#1218)
         let now = self.engine.sound_now();
@@ -495,3 +623,7 @@ mod tests {
         assert!(commands.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "reading_tests.rs"]
+mod reading_tests;

@@ -376,7 +376,10 @@ impl Layered2d for DeformDraw {
         let Some((_, texture)) = &gpu.texture else {
             return;
         };
-        cx.pass.set_pipeline(&pipeline.pipeline);
+        // Its twin in a replay's overdraw view (#1817)
+        if !cx.set_pipeline(&pipeline.pipeline) {
+            return;
+        }
         cx.pass.set_bind_group(0, cx.view, &[]);
         cx.pass.set_bind_group(1, &gpu.bone_group, &[]);
         cx.pass.set_bind_group(2, texture, &[]);

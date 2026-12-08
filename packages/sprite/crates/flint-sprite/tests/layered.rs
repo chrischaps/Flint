@@ -108,8 +108,7 @@ impl Layered2d for Square {
     fn camera(&mut self, _: &CameraCx<'_>) {}
 
     fn draw(&self, _: u32, cx: &mut Layered2dPass<'_, '_>) {
-        if let Some(p) = &self.pipeline {
-            cx.pass.set_pipeline(p);
+        if self.pipeline.as_ref().is_some_and(|p| cx.set_pipeline(p)) {
             cx.pass.set_bind_group(0, cx.view, &[]);
             cx.pass.draw(0..6, 0..1);
         }

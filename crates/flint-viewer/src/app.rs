@@ -989,8 +989,11 @@ impl ViewerApp {
 
         self.camera.update_orbit();
 
-        let mut scene_renderer =
-            render_context.scene_renderer(renderer_config(self.window_opts.grid));
+        // The run's features of the packages the scene's project lets in
+        // (#1801), as its binders follow them
+        let packages = self.state.lock().unwrap().registry.packages().cloned();
+        let mut scene_renderer = render_context
+            .scene_renderer_in(renderer_config(self.window_opts.grid), packages.as_ref());
 
         // Load models and update meshes from world
         {

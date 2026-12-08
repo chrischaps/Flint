@@ -470,6 +470,8 @@ impl StripStage {
                     flint_package::cli::points(),
                     "strip",
                     own_features(),
+                    // A spec, not a scene: no project's list to follow
+                    None,
                 ),
                 ..Default::default()
             },

@@ -802,6 +802,7 @@ impl OceanFeature {
         &self,
         render_pass: &mut wgpu::RenderPass<'_>,
         light_bind_group: &wgpu::BindGroup,
+        pick: PipelinePick<'_>,
     ) {
         let grab_bg = if self.grab_this_frame {
             self.grab.bind_group.as_ref()
@@ -817,8 +818,8 @@ impl OceanFeature {
             render_pass.set_bind_group(0, transform_bg, &[]);
             render_pass.set_bind_group(2, light_bind_group, &[]);
             render_pass.set_bind_group(3, grab_bg, &[]);
-            if self.ocean_active {
-                render_pass.set_pipeline(&op.pipeline);
+            // Each pipeline's twin in a replay's overdraw view (#1817)
+            if self.ocean_active && pick.set(render_pass, &op.pipeline) {
                 render_pass.set_bind_group(1, ocean_bg, &[]);
                 render_pass.set_vertex_buffer(0, op.grid_vertex_buffer.slice(..));
                 render_pass
@@ -828,8 +829,7 @@ impl OceanFeature {
             // Lakes and rivers (ADR 0094): after the sea, depth-tested,
             // so one above sea level hides the sea beneath it.
             let mut bodies = self.bodies_to_draw().peekable();
-            if bodies.peek().is_some() {
-                render_pass.set_pipeline(&op.body_pipeline);
+            if bodies.peek().is_some() && pick.set(render_pass, &op.body_pipeline) {
                 for b in bodies {
                     render_pass.set_bind_group(1, &b.bind_group, &[]);
                     render_pass.set_vertex_buffer(0, b.vertex_buffer.slice(..));
@@ -1072,7 +1072,8 @@ impl RenderFeature for OceanFeature {
 
     fn draw(&self, place: Place, cx: &mut PassCx<'_, '_>) {
         if place == PLACES[0].place {
-            self.draw_water(cx.pass, cx.lights);
+            let pick = cx.pick();
+            self.draw_water(cx.pass, cx.lights, pick);
         }
     }
 

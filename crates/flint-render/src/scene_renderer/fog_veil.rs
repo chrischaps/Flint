@@ -491,23 +491,17 @@ impl SceneRenderer {
         // #1738), each back to front, so the "over" weights stack as the
         // colours did.
         // A run of a feature's items, handed over when the next item isn't
-        // of its kind (ADR 0141)
-        let mut own: Vec<&super::DrawItem> = Vec::new();
+        // of its kind (ADR 0141), gathered in the features' own buffer
+        // (#1786)
+        let mut own = self
+            .features
+            .runs(crate::feature::PassKind::FogVeil, &self.lights.bind_group);
         for (item, _, drawn) in self.veil_draws(pipelines) {
-            let feature = drawn.is_none();
-            if !own.is_empty() && (!feature || own[0].slot() != item.slot()) {
-                self.features.draw_runs(
-                    &mut pass,
-                    crate::feature::PassKind::FogVeil,
-                    &own,
-                    &self.lights.bind_group,
-                );
-                own.clear();
-            }
             let Some((pipeline, m)) = drawn else {
-                own.push(item);
+                own.push(&mut pass, item);
                 continue;
             };
+            own.flush(&mut pass);
             pass.set_pipeline(pipeline);
             // Its mesh, posed by its bones when it has them
             let Some(material) = m.material else {
@@ -523,12 +517,7 @@ impl SceneRenderer {
             pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.index_count, 0, 0..1);
         }
-        self.features.draw_runs(
-            &mut pass,
-            crate::feature::PassKind::FogVeil,
-            &own,
-            &self.lights.bind_group,
-        );
+        own.flush(&mut pass);
         true
     }
 }

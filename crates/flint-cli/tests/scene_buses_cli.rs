@@ -149,3 +149,24 @@ fn a_table_the_mixer_cant_make_is_told_with_its_key() {
         "{a:?}"
     );
 }
+
+/// #2102: a `send` is held to the buses as a `bus` is, on a source and on a
+/// trigger, and so is a trigger's `bus`. A send that names one passes.
+#[test]
+fn a_send_or_a_triggers_bus_that_is_no_bus_is_told() {
+    let entities = "[entities.horn.audio_source]\nfile = \"a.ogg\"\nsend = \"shroe\"\n\n\
+         [entities.plate.audio_trigger]\non_collision = \"a\"\nbus = \"glas\"\nsend = \"shore\"\n\n\
+         [entities.bell.audio_trigger]\non_interact = \"a\"\nsend = \"shore\"\n";
+    let text = format!("[scene]\nname = \"S\"\n\n[audio.buses.shore]\n\n{entities}");
+    let dir = project("sends", &[("scenes/s.scene.toml", &text)]);
+    let s = bus_lines(&dir, "scenes/s.scene.toml");
+    assert_eq!(
+        s,
+        [
+            "scenes/s.scene.toml warning unknown-bus no bus `glas` (the buses are sfx, music, \
+          voice, shore), so it plays on sfx",
+            "scenes/s.scene.toml warning unknown-bus no bus `shroe` (the buses are sfx, music, \
+          voice, shore), so it plays unsent"
+        ]
+    );
+}

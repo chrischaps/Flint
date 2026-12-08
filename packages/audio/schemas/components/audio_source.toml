@@ -1,7 +1,7 @@
 # A sound on an entity (flint-audio `sync.rs`). Every default below is the
 # value the reader falls back to (#792).
 [component.audio_source]
-description = "A sound that plays from the entity, spatial or not; a script starts it from its beginning with play_audio and stops it with stop_audio (#2069)"
+description = "A sound that plays from the entity, spatial or not; a script starts it from its beginning with play_audio and stops it with stop_audio (#2069), or with its group (stop_sound_group, #2102)"
 
 [component.audio_source.fields]
 file = { type = "asset", kind = "audio", description = "The sound file: a path from the scene (`audio/hit.ogg`), else a file in an `audio/` folder the scene can see (`flint asset where audio <name>` shows the search)" }
@@ -15,3 +15,6 @@ rolloff = { type = "f32", default = 2.0, min = 0.01, description = "The falloff'
 autoplay = { type = "bool", default = true, description = "Start playing on load; false waits for a script's play_audio" }
 doppler = { type = "f32", min = 0.0, max = 10.0, description = "Doppler: the pitch rises as the entity and the listener close and falls as they part, by this factor of the physical shift (0 none, 1 physical, more exaggerates). No default on purpose: unset, it is flint.toml's [audio] doppler, 0 unless the project says (#2075)" }
 bus = { type = "string", default = "sfx", description = "Mixer bus: sfx, music, or one declared under [audio.buses] in flint.toml (#730) or in the scene (#2078); an unknown name is reported once and plays on sfx" }
+send = { type = "string", description = "A second bus it is sent to as well as its own, a reverb's or an echo's (#2077, #2102): one declared under [audio.buses]. Placed, the send is heard from everywhere at half the falloff's decibels, as play_sound_at's is. A name that is no bus is reported once and it plays unsent" }
+send_volume = { type = "f32", default = 1.0, min = 0.0, max = 2.0, description = "How loud its send is: 1 as loud as the sound itself" }
+group = { type = "string", description = "A group `stop_sound_group` (and `stop_sounds` with a group) stops it in, as a script's sounds in it; play_audio starts it again (#2102)" }

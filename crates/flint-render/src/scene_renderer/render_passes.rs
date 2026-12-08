@@ -4,11 +4,13 @@
 
 use super::features::FeaturePlace;
 use super::helpers::identity_matrix;
-use super::{Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, Slot, Stage, SteppedPass};
+use super::{
+    Blend, Draw, DrawItem, DrawList, Layer, SceneRenderer, Slot, Stage, SteppedPass, TwinPick,
+};
 use crate::billboard_pipeline::BillboardUniforms;
 use crate::camera::Camera;
 use crate::debug::DebugMode;
-use crate::feature::{FeatureDraw, PassCx, PassKind, Place, Records, Redraw};
+use crate::feature::{PassCx, PassKind, Place, Records, Redraw};
 use crate::gpu_counts::CountedQueue;
 use crate::gpu_labels::{DrawLabel, PassGroup};
 use crate::pipeline::TransformUniforms;
@@ -932,6 +934,7 @@ impl SceneRenderer {
                         queue: Some(queue),
                         listed_limit: usize::MAX,
                         times: None,
+                        twins: None,
                     };
                     self.features.list[p.feature as usize].draw(Place::InShadows, &mut cx);
                     feature_group.close(&mut pass);
@@ -1316,20 +1319,13 @@ impl SceneRenderer {
     /// bones), drawn or not, as the core's skinned edges were, through each
     /// feature's own line pipeline.
     fn draw_feature_wires<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        let items: Vec<&DrawItem> = self
-            .draws
-            .feature_items()
-            .filter(|i| {
-                matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
-            })
-            .collect();
-        if items.is_empty() {
-            return;
-        }
+        let items = self.draws.feature_items().filter(|i| {
+            matches!(&i.draw, Draw::Feature(d) if d.answers.wireframe == crate::feature::Lines::Meshes)
+        });
         self.features.draw_runs(
             render_pass,
             crate::feature::PassKind::Wireframe { depth_first: false },
-            &items,
+            items,
             &self.lights.bind_group,
         );
     }
@@ -1376,8 +1372,9 @@ impl SceneRenderer {
     /// order, with what isn't a draw item between them.
     ///
     /// `twins` draws it as the overdraw view (#1203): every draw of the
-    /// description's list through its pipeline's counting twin, and nothing
-    /// else (no grid, no overlay, no feature's place: #1817). Without them
+    /// description's list through its pipeline's counting twin, a render
+    /// feature's too (#1817), and nothing else (no grid, no overlay; a
+    /// feature's place that lists no draws, its depth alone). Without them
     /// the frame's draw times are taken here, if asked.
     pub(super) fn render_normal_pass<'a>(
         &'a self,
@@ -1449,12 +1446,11 @@ impl SceneRenderer {
         if !self.draws.drawn().any(|i| lined(&i)) {
             return;
         }
-        let items: Vec<&DrawItem> = self.draws.drawn().filter(lined).collect();
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         self.features.draw_runs(
             render_pass,
             PassKind::Wireframe { depth_first },
-            &items,
+            self.draws.drawn().filter(lined),
             &self.lights.bind_group,
         );
     }
@@ -1545,43 +1541,48 @@ impl SceneRenderer {
     /// camera draws, in the list's order, handed to their feature as one
     /// run, inside a debug group of the kind's name. The lights go back at
     /// group 2 after, for the band's next draw. The description lists each
-    /// item; the frame's draw times count them untimed. The overdraw view
-    /// counts the core's draws alone.
+    /// item, so when the frame's draw times are taken each is its own
+    /// one-item run between the timer's two timestamps (#1817), as a core
+    /// draw is. In the overdraw view (`twins`) the feature binds each
+    /// pipeline's counting twin through `PassCx::set_pipeline`.
     fn draw_kind<'a>(
         &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
         kind: u16,
         twins: Option<&'a Twins>,
     ) {
-        if twins.is_some() {
-            return;
-        }
-        let run: Vec<&FeatureDraw> = self
+        // One run, walked where it lies: a kind's slot holds its items alone
+        let drawn = self
             .draws
             .slot(Slot::Kind(kind))
             .iter()
-            .filter(|i| i.drawn())
-            .filter_map(|i| match &i.draw {
-                Draw::Feature(d) => Some(d),
-                _ => None,
-            })
-            .collect();
-        let Some(first) = run.first() else {
+            .filter(|i| i.drawn());
+        let Some(Draw::Feature(first)) = drawn.clone().next().map(|i| &i.draw) else {
             return;
         };
-        self.draw_times.skip(run.len());
+        let timed = twins.is_none() && self.draw_times.on();
         let group = PassGroup::open(render_pass, first.answers.name);
-        let mut cx = PassCx {
-            pass: &mut *render_pass,
-            lights: &self.lights.bind_group,
-            view_proj: self.features.view_proj,
-            shadow_layer: None,
-            queue: None,
-            listed_limit: usize::MAX,
-            times: None,
-        };
-        self.feature_of(first)
-            .draw_items(PassKind::Scene, &mut cx, &run);
+        let mut runs = self
+            .features
+            .runs(PassKind::Scene, &self.lights.bind_group)
+            .lend_twins(twins.map(|_| TwinPick {
+                twins: &self.overdraw.features,
+                depth_only: false,
+            }));
+        if timed {
+            for item in drawn {
+                runs.push(render_pass, item);
+                let slot = self.draw_times.before(render_pass);
+                runs.flush(render_pass);
+                self.draw_times.after(render_pass, slot);
+            }
+        } else {
+            for item in drawn {
+                runs.push(render_pass, item);
+            }
+            runs.flush(render_pass);
+        }
+        drop(runs);
         render_pass.set_bind_group(2, &self.lights.bind_group, &[]);
         group.close(render_pass);
     }
@@ -1591,7 +1592,10 @@ impl SceneRenderer {
     /// place that lists its draws (#1665: the sprite package's batches)
     /// and lists none this frame opens nothing; under a replay's draw limit
     /// it draws only the listed draws within it, each timed when the replay
-    /// times the pass's draws.
+    /// times the pass's draws. In the overdraw view (`twins`, #1817) a
+    /// place that lists its draws draws them through their counting twins;
+    /// one that lists none (the ocean's water) draws its depth alone, so
+    /// what lies under it is tested as in the frame.
     fn draw_placed<'a>(
         &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
@@ -1599,9 +1603,6 @@ impl SceneRenderer {
         band: crate::feature::Band,
         twins: Option<&'a Twins>,
     ) {
-        if twins.is_some() {
-            return;
-        }
         let place = Place::Scene(band);
         let this = &self.features.list[feature as usize];
         // Idle this frame, or nothing to draw: no group, nothing listed (#1742, #1741)
@@ -1609,7 +1610,8 @@ impl SceneRenderer {
             return;
         }
         let mut listed = 0usize;
-        if this.listed(place, &mut |_| listed += 1) && listed == 0 {
+        let lists = this.listed(place, &mut |_| listed += 1);
+        if lists && listed == 0 {
             return;
         }
         let slot = Slot::Placed { feature, band };
@@ -1627,7 +1629,11 @@ impl SceneRenderer {
                 shadow_layer: None,
                 queue: None,
                 listed_limit: self.draws.placed_drawn(slot),
-                times: Some(&self.draw_times),
+                times: twins.is_none().then_some(&self.draw_times),
+                twins: twins.map(|_| TwinPick {
+                    twins: &self.overdraw.features,
+                    depth_only: !lists,
+                }),
             };
             this.draw(place, &mut cx);
             render_pass.set_bind_group(2, &self.lights.bind_group, &[]);

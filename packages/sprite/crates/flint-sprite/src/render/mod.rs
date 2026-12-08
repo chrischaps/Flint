@@ -327,7 +327,10 @@ impl RenderFeature for SpriteFeature {
             match *step {
                 Step::Batch(b) => {
                     if !bound {
-                        cx.pass.set_pipeline(&sp.pipeline);
+                        // Its twin in a replay's overdraw view (#1817)
+                        if !cx.set_pipeline(&sp.pipeline) {
+                            continue;
+                        }
                         cx.pass.set_index_buffer(
                             sp.quad_index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
@@ -345,6 +348,7 @@ impl RenderFeature for SpriteFeature {
                 Step::Layered(n) => {
                     let (which, draw) = self.layer_draws[n];
                     let layered = &self.layered[which].0;
+                    let pick = cx.pick();
                     cx.timed(|pass| {
                         pass.set_bind_group(0, &sp.uniform_bind_group, &[]);
                         layered.draw(
@@ -352,6 +356,7 @@ impl RenderFeature for SpriteFeature {
                             &mut Layered2dPass {
                                 pass,
                                 view: &sp.uniform_bind_group,
+                                pick,
                             },
                         );
                     });

@@ -12,7 +12,7 @@ use flint_core::vfs::{self, MemorySource};
 use std::sync::{Arc, Mutex};
 
 /// Every package of this tree, by name, with its manifest.
-const MANIFESTS: &[(&str, &str)] = &[
+pub(in crate::player_app) const MANIFESTS: &[(&str, &str)] = &[
     ("ai", include_str!("../../../../packages/ai/package.toml")),
     (
         "audio",
