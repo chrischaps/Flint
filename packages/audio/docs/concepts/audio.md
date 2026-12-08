@@ -44,6 +44,7 @@ The mixer is one of three, and the engine above it is the same for each:
 - **In the browser** it is kira again, in a second small wasm that runs in an `AudioWorklet` on the browser's audio thread. The page sends it each sound once, as samples, and one batch of commands a frame. If the worklet can't start, the page mixes on its main thread.
 - **With no device** (a headless machine, a capture, a build without the `sound` option) it is silent: sounds still load, so a missing file still warns, and nothing is heard.
 - **In a playtest** (`flint playtest`) it is kira again with no device, mixed a frame's game time at a time: nothing is heard, but every sound plays for its length, so a script that waits on one is tested as it plays. See [Sound in a playtest](#sound-in-a-playtest).
+- **In a stepped run** (`--frame-step`, which every `flint capture` take is) it is the playtest's mixer too, and a filmed take keeps what it mixed: see [Sound on film](#sound-on-film).
 
 ## Spatial Audio
 
@@ -290,7 +291,7 @@ flint play scene.toml --music-volume 0     # mute the score, keep the world
 flint play scene.toml --mute               # nothing to the speakers; sounds still play
 ```
 
-`flint capture` passes `--mute`, so a take's stepped frames never play minutes of sound on the wall clock.
+`flint capture` doesn't need it: a take's stepped run opens no sound device, so nothing plays on the wall clock, and the take keeps its sound instead (see [Sound on film](#sound-on-film)).
 
 **Bus gain multiplies underneath per-sound volume.** A script crossfading
 between two music beds keeps working at any bus gain.
@@ -806,7 +807,20 @@ fn on_update() {
 }
 ```
 
-A sound ends at the game time its length runs out. kira's own word for it comes a frame later (it marks a sound stopped once its resampler has let go of the last frame, one to three samples on), so the playtest's mixer goes by the sound's length, as the browser's does. A capture (`flint render --scripts`) still has no sound.
+A sound ends at the game time its length runs out. kira's own word for it comes a frame later (it marks a sound stopped once its resampler has let go of the last frame, one to three samples on), so the playtest's mixer goes by the sound's length, as the browser's does. A still or a strip (`flint render --scripts`) has no sound.
+
+## Sound on film
+
+A run with `--frame-step` mixes on the game clock as a playtest does, with no sound device: nothing reaches the speakers, and every frame mixes exactly its step of sound. So a sound started on a frame is in the mix from that frame, whatever the machine's speed, and `audio_position`, `is_sound_playing` and a sound's end are game time. A script needs no "filmed" mode to keep its lamps with its bells: the clocks it reads are already the film's.
+
+`--sound-out FILE` writes that mix as a WAV when the run ends (32-bit float, stereo, 48 kHz), heard from the camera. `flint capture` passes it for every take, so a take is its frames and `sound.wav`:
+
+```
+captures/soundings/05_carillon/main/frame_0001.png ...
+captures/soundings/05_carillon/main/sound.wav
+```
+
+`--encode mp4` muxes the sound in as AAC, frame 1 and the first sample both at time 0; `--verify` captures twice and compares the two WAVs sample for sample, as it compares the frames; `--no-sound` leaves the sound out of both.
 
 ## Keeping time with the music
 

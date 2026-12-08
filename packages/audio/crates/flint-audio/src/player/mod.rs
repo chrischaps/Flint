@@ -115,7 +115,8 @@ pub struct VolumeArgs {
 
     /// Sends no sound to the speakers: the main track stays silent over
     /// every bus, whatever a script sets. Sounds still play, so the game
-    /// runs as it would (`flint capture` passes it)
+    /// runs as it would (`flint capture` doesn't pass it: a take's stepped
+    /// run opens no device, and its `sound.wav` is the main track)
     #[arg(long)]
     pub mute: bool,
 }

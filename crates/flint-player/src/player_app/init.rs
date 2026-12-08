@@ -88,6 +88,11 @@ impl PlayerApp {
         if let Some(failure) = self.frame_grabs.failure() {
             return Some(failure);
         }
+        // A stepped run's mix that wasn't written (#2067)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(failure) = self.sound_out_failure() {
+            return Some(failure);
+        }
         // A trace that couldn't be written (#1097)
         if let Some(failure) = self.trace_failure() {
             return Some(failure);

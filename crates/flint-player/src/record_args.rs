@@ -22,6 +22,13 @@ pub struct RecordArgs {
     /// --frame-step, so a stepped run records the same frames every time)
     #[arg(long, value_name = "FPS", default_value_t = 8.0, requires = "record")]
     pub record_fps: f64,
+
+    /// Write the run's sound to this file as a WAV at the exit (#2067):
+    /// with --frame-step the mix is made on the game clock with no device,
+    /// a frame's game time a frame, so it keeps time with the frames and is
+    /// the same every run. Needs --frame-step. Desktop only
+    #[arg(long, value_name = "FILE.wav")]
+    pub sound_out: Option<std::path::PathBuf>,
 }
 
 impl Default for RecordArgs {
@@ -29,6 +36,7 @@ impl Default for RecordArgs {
         Self {
             record: None,
             record_fps: 8.0,
+            sound_out: None,
         }
     }
 }
@@ -36,19 +44,28 @@ impl Default for RecordArgs {
 impl RecordArgs {
     /// Start the recording on `app`, before `run_app`: the folder made and
     /// checked and the rate refused here, before a window opens.
+    /// `--sound-out` keeps the mix from here on, so it is applied once the
+    /// sound is opened and before the first frame.
     pub fn apply(&self, app: &mut PlayerApp) -> anyhow::Result<()> {
-        let Some(dir) = &self.record else {
-            return Ok(());
-        };
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (dir, app);
-            anyhow::bail!("--record is desktop only: the web player writes no files");
+            if self.record.is_some() || self.sound_out.is_some() {
+                anyhow::bail!(
+                    "--record and --sound-out are desktop only: the web player writes no files"
+                );
+            }
+            let _ = app;
+            Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            crate::player_app::frame_grab::check_record_dir(dir, self.record_fps)?;
-            app.record_frames(dir.clone(), self.record_fps);
+            if let Some(dir) = &self.record {
+                crate::player_app::frame_grab::check_record_dir(dir, self.record_fps)?;
+                app.record_frames(dir.clone(), self.record_fps);
+            }
+            if let Some(path) = &self.sound_out {
+                app.keep_sound_to(path.clone())?;
+            }
             Ok(())
         }
     }
@@ -83,6 +100,13 @@ mod tests {
         assert!(
             Cli::try_parse_from(["x", "--record-fps", "24"]).is_err(),
             "a rate needs a recording"
+        );
+        assert!(cli.record.sound_out.is_none());
+        let cli = Cli::try_parse_from(["x", "--sound-out", "t/sound.wav"]).unwrap();
+        assert_eq!(
+            cli.record.sound_out.as_deref(),
+            Some(std::path::Path::new("t/sound.wav")),
+            "a take's sound needs no recording"
         );
     }
 }

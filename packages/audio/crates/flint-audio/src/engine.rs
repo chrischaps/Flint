@@ -269,7 +269,7 @@ pub struct AudioEngine {
     /// `set_bus_volume("master", v)`), over every bus and stem bus. The
     /// player's own is `user_volumes["master"]`.
     main_volume: f64,
-    /// The run is silent (#2071, `--mute`, which a capture passes): the
+    /// The run is silent (#2071, `--mute`): the
     /// main track stays at nothing, whatever the game or the player sets.
     muted: bool,
     /// The run's own factor for `sfx` and `music` (`--sfx-volume`,
@@ -566,6 +566,19 @@ impl AudioEngine {
     /// device's, the browser's, or none.
     pub fn game_clock(&self) -> Option<f64> {
         self.mixer.game_clock()
+    }
+
+    /// Keep every sample mixed from now on (#2067), on a mixer on the game
+    /// clock: a filmed take's sound, the same every run. Says whether the
+    /// mixer can; a device's or the browser's can't.
+    pub fn keep_mix(&mut self) -> bool {
+        self.mixer.keep_mix()
+    }
+
+    /// The mix kept since [`keep_mix`](Self::keep_mix), handed over: from
+    /// game time 0 when it was asked before the first frame.
+    pub fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        self.mixer.take_mix()
     }
 
     /// Now, on the clock the sound runs on: the wall clock, or for a mix on
@@ -950,7 +963,7 @@ impl AudioEngine {
         self.main_volume
     }
 
-    /// Silence the run (#2071; `--mute`, a capture's): the main track stays
+    /// Silence the run (#2071; `--mute`): the main track stays
     /// at nothing whatever a script or the player sets, until unmuted. The
     /// sounds still play, so a game that waits on one runs as it would.
     pub fn set_muted(&mut self, muted: bool) {

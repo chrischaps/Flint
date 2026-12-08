@@ -159,6 +159,12 @@ pub(crate) trait MixerBackend {
     /// The game seconds a mixer on the game clock has mixed; `None` for one
     /// on the wall clock (a device, the browser's) and for none.
     fn game_clock(&self) -> Option<f64>;
+    /// Keep every sample mixed from now on, for [`take_mix`](Self::take_mix)
+    /// (#2067): only a mixer on the game clock can, since only its samples
+    /// are the same every run. Says whether it does.
+    fn keep_mix(&mut self) -> bool;
+    /// The samples kept since [`keep_mix`](Self::keep_mix), handed over.
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix>;
 
     /// The mixer content with its own clock and stem buses starts on (a
     /// music suite, #1216), or why there is none here.
@@ -250,6 +256,12 @@ impl MixerBackend for Silent {
     }
     fn advance(&mut self, _: f64) {}
     fn game_clock(&self) -> Option<f64> {
+        None
+    }
+    fn keep_mix(&mut self) -> bool {
+        false
+    }
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
         None
     }
     fn host(&mut self) -> std::result::Result<&mut dyn ClockedMixer, Unhosted> {
