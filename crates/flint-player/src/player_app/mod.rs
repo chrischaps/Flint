@@ -111,6 +111,9 @@ pub mod playtest_warnings;
 #[cfg(test)]
 mod procgen_extension_tests;
 mod quality;
+// A rebind captures a whole stick for an axis2d action (#1828)
+#[cfg(test)]
+mod rebind_capture_tests;
 pub mod render_scale;
 mod sampler_marks;
 mod scene_entry;

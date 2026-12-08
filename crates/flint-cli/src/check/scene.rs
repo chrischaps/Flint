@@ -11,7 +11,7 @@ use flint_asset::HeldAssets;
 use flint_constraint::{ConstraintEvaluator, BAD_CONSTRAINT};
 use flint_core::diagnostic::{self, codes, Diagnostic, Severity};
 use flint_core::project::{shown, AssetKind, Project};
-use flint_core::vfs;
+use flint_core::vfs::{self, normalize};
 use flint_ecs::FlintWorld;
 use flint_scene::{load_scene_diagnosed, EntityDef, SceneFile};
 use flint_schema::{ReferenceKind, SchemaRegistry};
@@ -266,8 +266,40 @@ pub struct SceneFound {
     /// What the resolver was asked about by schema, which the bare-string
     /// pass then leaves alone.
     pub(super) asked: Asked,
+    /// Each file a field of the scene names, as the search found it, with
+    /// the place that names it (#1845).
+    pub(super) named: Vec<Named>,
     /// How many the project's `[project.diagnostics] allow` took out (#795).
     pub allowed: usize,
+}
+
+/// A file a scene's field names, and where: what reads the file there (a
+/// package's check, a terrain's recipe) says at that place when it doesn't
+/// load, so the file's own pass need not say it again (#1845).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Named {
+    pub file: PathBuf,
+    pub scene: PathBuf,
+    pub entity: String,
+    pub component: String,
+    pub field: String,
+}
+
+impl Named {
+    /// Whether `d` is an error said at this place.
+    pub(super) fn said_by(&self, d: &Diagnostic) -> bool {
+        d.severity == Severity::Error
+            && d.file.as_deref().is_some_and(|f| same_file(f, &self.scene))
+            && d.entity.as_deref() == Some(self.entity.as_str())
+            && d.component.as_deref() == Some(self.component.as_str())
+            && d.field.as_deref() == Some(self.field.as_str())
+    }
+}
+
+/// Whether two spellings of a path are one file.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    key(a) == key(b)
 }
 
 /// Everything `checks` asks of the scene at `scene`. Never stops at the
@@ -709,6 +741,13 @@ fn assets(
                             out.diagnostics.push(d);
                         }
                     }
+                    out.named.push(Named {
+                        file: path.clone(),
+                        scene: scene.to_path_buf(),
+                        entity: entity.clone(),
+                        component: component.to_string(),
+                        field: field.to_string(),
+                    });
                     out.reached.push(path)
                 }
                 None => {

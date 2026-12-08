@@ -10,7 +10,7 @@ default = ["gamepad"]
 # Gamepads through gilrs (libudev on Linux), read through flint-runtime's
 # `pad` (#748). Off, `pad` is a stand-in whose `Gilrs::new()` always fails:
 # no pads, capture refuses to start (#221).
-gamepad = ["flint-runtime/gamepad", "dep:gilrs-core"]
+gamepad = ["flint-runtime/gamepad", "dep:gilrs-core", "dep:rusty-xinput"]
 
 [dependencies]
 web-time = { workspace = true }
@@ -24,6 +24,12 @@ tracing = { workspace = true }
 # threads to spawn and no direct motor writes (ADR 0025).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs-core = { workspace = true, optional = true }
+
+# The capture's own pad read on Windows (#1848): gilrs-core reads XInput
+# every 10 ms on its own thread, so the 1 kHz thread calls XInputGetState
+# itself. The loader gilrs-core already uses, so nothing new is built.
+[target.'cfg(windows)'.dependencies]
+rusty-xinput = { version = "1.3", optional = true }
 
 [lints]
 workspace = true
