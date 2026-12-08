@@ -22,3 +22,8 @@ pub use kind::FlipbookKind;
 
 /// The package's name, as its manifest gives it.
 pub const PACKAGE_NAME: &str = "flipbook";
+
+/// The `sprite` component a clip writes its sheet and rect into: the sprite
+/// package's (`flint_sprite::components::SPRITE`), which this package
+/// requires but whose crate (the 2D renderer) it doesn't link (#1852).
+pub const SPRITE: &str = "sprite";

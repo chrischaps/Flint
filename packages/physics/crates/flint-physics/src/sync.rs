@@ -29,6 +29,10 @@ use rapier3d::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+/// The sprite package's component (`flint_sprite::components::SPRITE`),
+/// spelled here: this crate doesn't link that package (#1852).
+const SPRITE: &str = "sprite";
+
 /// What `rigidbody.body_type` may be. `kinematic` is position-based.
 pub const BODY_TYPES: &[&str] = &[
     "static",
@@ -801,7 +805,7 @@ impl PhysicsSync {
             ),
             "sprite" => {
                 // Auto-size from sprite component dimensions
-                let sprite = world.view(entity_id, comp::SPRITE);
+                let sprite = world.view(entity_id, SPRITE);
                 let sw = sprite.f32("width", 1.0);
                 let sh = sprite.f32("height", 1.0);
                 (
@@ -2486,7 +2490,7 @@ fn normalize_or_x(v: [f32; 3]) -> [f32; 3] {
 /// `anchor_y = 0` (bottom-anchored) the centre is `height / 2` above the
 /// entity position. `sync_from_rapier` reverses it.
 fn sprite_anchor_offset_y(world: &FlintWorld, id: EntityId) -> f32 {
-    let sprite = world.view(id, comp::SPRITE);
+    let sprite = world.view(id, SPRITE);
     if !sprite.exists() {
         return 0.0;
     }

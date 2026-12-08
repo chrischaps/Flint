@@ -28,7 +28,7 @@ pub mod render;
 pub use render::SpriteFeature;
 
 /// The package's name (`packages/sprite/package.toml`).
-pub const PACKAGE_NAME: &str = flint_core::components::SPRITE;
+pub const PACKAGE_NAME: &str = components::SPRITE;
 
 /// The 2D sprites' place, as the scene pass's debug group, the pass knobs
 /// and a frame's description name it: what the renderer called its 2D

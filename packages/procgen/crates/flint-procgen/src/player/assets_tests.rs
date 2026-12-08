@@ -80,8 +80,19 @@ fn discover(resolver: &mut ProcGenResolver, scene: &str) {
 }
 
 /// A world of entities naming `model.asset`s, and one ground naming a texture.
+/// Its asset fields are the engine's `material.texture`, as a scene's load
+/// would give it (#1852: the textures asked for are what the schemas type).
 fn world(models: &[&str], texture: Option<&str>) -> FlintWorld {
     let mut world = FlintWorld::new();
+    let mut registry = flint_schema::SchemaRegistry::new();
+    registry
+        .load_component_string(
+            r#"[component.material.fields]
+texture = { type = "asset", kind = ["textures", "specs"] }
+"#,
+        )
+        .unwrap();
+    world.set_asset_fields(Arc::new(flint_schema::AssetFields::of(&registry)));
     for (i, asset) in models.iter().enumerate() {
         let id = world.spawn(format!("thing_{i}")).unwrap();
         let mut model = toml::map::Map::new();

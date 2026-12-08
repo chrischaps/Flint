@@ -5,7 +5,7 @@
 //! `sprite` and leave one without it alone. The sprite package's since #1665:
 //! it was flint-script's.
 
-use flint_core::components as comp;
+use crate::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_script::api::builder::kind::{Bool, Entity, Int, Num};

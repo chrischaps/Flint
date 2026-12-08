@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn each_readers_choices_are_its_schemas_values() {
         use crate::components::{SCREEN_ANCHOR, UI_FILL};
-        use flint_core::components::{SPRITE, UI_TEXT};
+        use crate::components::{SPRITE, UI_TEXT};
         use flint_render::TEXT_ALIGNS;
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let values = |component: &str, field: &str| -> Vec<String> {

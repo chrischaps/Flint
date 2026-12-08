@@ -127,9 +127,9 @@ pub(super) fn build_model_load_config_of(
 
     for &id in ids {
         let model = world.view(id, comp::MODEL).opt_str("asset");
-        let textures =
-            [comp::MATERIAL, comp::SPRITE].map(|table| world.view(id, table).opt_str("texture"));
-        for name in std::iter::once(model).chain(textures).flatten() {
+        // Each texture a field its schemas type `asset` names (#1852)
+        let textures = world.asset_names(id, AssetKind::Textures);
+        for name in model.into_iter().chain(textures) {
             if !config.overrides.contains_key(name) {
                 if let Some(path) = held.path_of(name) {
                     config.overrides.insert(name.to_string(), path);

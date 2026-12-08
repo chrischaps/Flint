@@ -35,7 +35,7 @@ fn clip(name: &str, loop_mode: LoopMode, durations: &[u32]) -> SpriteAnimClip {
 fn sprite(world: &mut FlintWorld, clip: &str) -> EntityId {
     let id = world.spawn("hero").unwrap();
     let sprite: toml::Value = toml::from_str("mode = \"sprite2d\"").unwrap();
-    world.set_component(id, comp::SPRITE, sprite).unwrap();
+    world.set_component(id, crate::SPRITE, sprite).unwrap();
     let mut comps = world.get_components_mut(id).unwrap();
     animator::write(&mut comps).clip(clip).playing(true);
     id
@@ -43,7 +43,7 @@ fn sprite(world: &mut FlintWorld, clip: &str) -> EntityId {
 
 /// The column the sprite shows (its frame's index: `col` is the frame's).
 fn shown(world: &FlintWorld, id: EntityId) -> Option<usize> {
-    let rect = world.view(id, comp::SPRITE).vec4("source_rect", [-1.0; 4]);
+    let rect = world.view(id, crate::SPRITE).vec4("source_rect", [-1.0; 4]);
     (rect[0] >= 0.0).then_some(rect[0] as usize / 32)
 }
 
@@ -404,7 +404,7 @@ fn clip_on(name: &str, sheet: Option<&str>) -> SpriteAnimClip {
 
 /// The sheet the sprite draws from.
 fn worn(world: &FlintWorld, id: EntityId) -> String {
-    world.view(id, comp::SPRITE).str("texture", "").to_string()
+    world.view(id, crate::SPRITE).str("texture", "").to_string()
 }
 
 /// A clip on a second sheet draws from it (#1657): its sheet goes on the
@@ -418,7 +418,7 @@ fn a_clip_on_a_second_sheet_puts_it_on_the_sprite_when_it_starts() {
     world
         .get_components_mut(id)
         .unwrap()
-        .set_field(comp::SPRITE, "texture", "walk.png".into());
+        .set_field(crate::SPRITE, "texture", "walk.png".into());
     let mut system = system_with(vec![
         clip_on("walk", Some("walk.png")),
         clip_on("attack", Some("attack.png")),
@@ -442,7 +442,7 @@ fn a_clip_on_a_second_sheet_puts_it_on_the_sprite_when_it_starts() {
 
     // A palette swap mid-clip holds: the clip has started already
     world.get_components_mut(id).unwrap().set_field(
-        comp::SPRITE,
+        crate::SPRITE,
         "texture",
         "attack_red.png".into(),
     );

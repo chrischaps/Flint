@@ -712,7 +712,7 @@ fn load_models(
     result
 }
 
-/// Load texture files referenced by material and sprite components.
+/// Load the texture files and fonts the world's entities name.
 pub fn load_textures_from_world(
     world: &FlintWorld,
     renderer: &mut SceneRenderer,
@@ -725,6 +725,14 @@ pub fn load_textures_from_world(
 }
 
 /// [`load_textures_from_world`] for the entities `ids` alone (#1107).
+///
+/// What an entity names is what its schemas say (#1852,
+/// [`FlintWorld::asset_names`]): each field typed `asset` whose kinds
+/// include `textures` (`material.texture`, a package's sprite) is a texture
+/// found by the project's search, and each whose kinds include `fonts` (the
+/// bitmap fonts: a package's `ui_text.font`) is built into a glyph atlas and
+/// uploaded here, so extraction only lays text out (ADR 0113). No component
+/// is named.
 pub fn load_textures_of(
     world: &FlintWorld,
     ids: &[EntityId],
@@ -734,38 +742,26 @@ pub fn load_textures_of(
     config: &ModelLoadConfig,
 ) {
     let mut loaded = std::collections::HashSet::new();
+    let mut scope = None;
 
     for &id in ids {
-        let mut tex_names = Vec::new();
-
-        // Through the typed view (ADR 0115): a name that is no string is
-        // reported once, as the frame's own reads of it are
-        if let Some(tex) = world.view(id, comp::MATERIAL).opt_str("texture") {
-            tex_names.push(tex.to_string());
+        for font in world.asset_names(id, AssetKind::Fonts) {
+            let scope = scope.get_or_insert_with(|| {
+                flint_core::project::AssetScope::new(
+                    config.project.clone(),
+                    config.scene_dir.clone(),
+                )
+            });
+            renderer.load_ui_font(device, queue, font, scope);
         }
-        let sprite_texture = world.view(id, comp::SPRITE).str("texture", "");
-        if !sprite_texture.is_empty() {
-            tex_names.push(sprite_texture.to_string());
-        }
-        // Fonts ui_text names: built into glyph atlases and uploaded
-        // here, so extraction only lays text out (ADR 0113)
-        let font = world.view(id, comp::UI_TEXT).str("font", "");
-        if !font.is_empty() {
-            let scope = flint_core::project::AssetScope::new(
-                config.project.clone(),
-                config.scene_dir.clone(),
-            );
-            renderer.load_ui_font(device, queue, font, &scope);
-        }
-
-        for tex_name in tex_names {
-            load_texture_named(&tex_name, &mut loaded, renderer, device, queue, config);
+        for tex_name in world.asset_names(id, AssetKind::Textures) {
+            load_texture_named(tex_name, &mut loaded, renderer, device, queue, config);
         }
     }
 }
 
 /// Load the textures named `names`, each found by the project's search as
-/// a `sprite.texture` or `material.texture` is, with its `_normal` and
+/// a `material.texture` is, with its `_normal` and
 /// `_roughness` companions: what a package's own data names that no
 /// component of the world does yet (a flipbook clip's sheet, #1657). A
 /// name already uploaded is skipped; one not found is warned, naming every
