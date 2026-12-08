@@ -52,9 +52,16 @@ impl SceneRenderer {
         let log = *self.frame_log.take()?;
         // Each render feature's section: its input and its state (#1737)
         let features = self.describe_features(world);
+        // The core's meshes, then each feature's own (#1843)
+        let mut meshes = self.mesh_cache.names_by_buffer();
+        for models in self.features.models() {
+            models.name_meshes(&mut |key, asset, i, material| {
+                meshes.insert(key, (asset.to_string(), i, material.to_string()));
+            });
+        }
         let mut names = Namer {
             world,
-            meshes: self.mesh_cache.names_by_buffer(),
+            meshes,
             materials: HashMap::new(),
         };
         let FrameLog {

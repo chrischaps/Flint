@@ -189,7 +189,7 @@ impl PlayerApp {
             &mut self.late_models.expansions,
         );
         for (_, asset) in wanted {
-            if !renderer.mesh_cache().contains(&asset) {
+            if !renderer.has_model(&asset) {
                 self.late_models.missing.insert(asset);
             }
         }

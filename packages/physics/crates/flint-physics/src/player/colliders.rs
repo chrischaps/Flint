@@ -311,7 +311,7 @@ impl Colliders {
     ) -> Option<Arc<ColliderMesh>> {
         let renderer = renderer?;
         let Some(ray) = renderer.ray_mesh(name) else {
-            if renderer.mesh_cache().contains(name) && self.warned.insert(entity) {
+            if renderer.has_model(name) && self.warned.insert(entity) {
                 tracing::warn!(
                     "collider: {}'s `{}` collider has no triangles: its runtime mesh '{name}' \
                      was uploaded without `ray_target`, so it stays a box of `size`; upload it \

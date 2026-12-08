@@ -434,12 +434,43 @@ the move needed:
    on the feature (`feature_mut::<RigFeature>()`). Animation names no
    package: its `KindEntry::skins` is the writer rig's skeletal kind brings.
    Living and procgen reach it through `[with.rig]` parts; without rig a
-   skinned model loads and draws nothing.
+   skinned model loads and draws nothing (since #1843 it isn't loaded, and
+   is said once).
 
 `GpuSkinnedMesh` stayed in the core's mesh cache, against the ticket's
 scope: the skinned vertex format is the core's vertex stage, and the model
 loader, the frame description's mesh names and the memory count read the
 cache. Moving it is #1843.
+
+**As built (#1843): a model-load point, and the skinned upload in rig.**
+`RenderFeature` gained `models()` / `models_mut()`, each feature's
+`Option<&dyn FeatureModels>` (every one but rig's answers `None`; read
+once, when the set is made). `FeatureModels` is the point beside the
+feature list: `load_model(&ModelCx, name, import) -> bool`, `unload_model`,
+`holds_model`, `model_names`, `clear_models`, `name_meshes` (the frame
+description's `<asset>#<n>` names, by vertex buffer) and `model_bytes`
+(`gpu_memory`'s mesh buffers). `ModelCx` lends the device, the layouts
+(the bone layout among them), each mesh's material with its textures named
+as the core uploads them (`material(index)`, the skinned fallback colour
+for none) and the core's kept geometry buffers (`geometry_buffer`, #961).
+The model loader offers a model the core's static meshes can't draw (skins
+and a mesh with joints) through `SceneRenderer::load_feature_model`, which
+uploads its textures only once a feature took it, then uploads the static
+meshes too, as before. The walk leaves an entity of a model a feature
+holds to it (`FeatureSet::holds_model`), and `SceneRenderer::has_model`
+(the static cache or a feature) is what late models, physics' colliders
+and procgen ask. `remove_mesh` and `clear_model_data` ask the features too,
+and `set_features` drops the static copies of the old features' models so
+the next load reads them afresh. `GpuSkinnedMesh`, the upload and the
+asset's shared bone buffer are `flint_rig::render::models`
+(`SkinnedModels`); `upload_skin` and a replay's restore find the asset's
+buffer there. **Without the rig a skinned model isn't loaded**, and is said
+once by name (`model_unheld`: its file isn't read again for the next
+entity). Drawing its bind pose through the static path was the other
+choice; it would have been a figure frozen in its rest pose, and a model
+loaded whole by one entity and expanded into nodes by the next (#624's
+case), so a rig-less build now says what it can't draw instead of drawing
+it wrong.
 
 So **wooze's vertex stage stays as plain data**, and `wooze_pipeline.rs`
 stays in the core with it. Its `WoozePipelineSet`s are the core's own

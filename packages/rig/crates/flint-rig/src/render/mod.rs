@@ -16,7 +16,9 @@
 //! 4): every pass that redraws a skinned mesh binds its `MeshRef`'s bones
 //! through its own skinned pipeline. What this half owns is the scene's
 //! skinned pipelines (opaque, blended, soft edge, echo lighten, the
-//! wireframe's lines, shallow wooze's woozy set), the bone state
+//! wireframe's lines, shallow wooze's woozy set), the skinned models
+//! ([`models`], #1843: each asset's sub-meshes and shared bone buffer,
+//! loaded through the seam's model-load point), the bone state
 //! ([`skinning`]: each entity's bones, shadow bones, echoes, part tints and
 //! softness) and the extraction that reads it into draws, through the
 //! core's model material and bind cache (`PrepareCx::model_material`,
@@ -30,9 +32,11 @@
 //! `replay/rig/skinning.bin`; a capture from before #1744 restores from
 //! `inputs.json`'s old `renderer` fields and `replay/skinning.bin`.
 
+mod models;
 mod pipeline;
 mod skinning;
 
+pub use models::{GpuSkinnedMesh, SkinnedModels};
 pub use pipeline::{source, wire_source, EchoVeils, SkinnedPipeline};
 pub use skinning::{RigSection, SKINNING_BIN};
 
@@ -136,6 +140,8 @@ pub struct RigFeature {
     bone_layout: Option<wgpu::BindGroupLayout>,
     format: Option<(wgpu::TextureFormat, u32)>,
     skinning: SkinningState,
+    /// The skinned models it holds, by asset (#1843).
+    models: SkinnedModels,
     /// The frame's draws: an item's index is its place here.
     draws: Vec<RigDraw>,
     /// Counts prepares, for the bone binds' eviction.
@@ -153,13 +159,18 @@ impl RigFeature {
         Box::new(Self::new())
     }
 
+    /// The skinned models it holds (#1843).
+    pub fn skinned_models(&self) -> &SkinnedModels {
+        &self.models
+    }
+
     /// The draws of the frame last prepared.
     pub fn draw_count(&self) -> usize {
         self.draws.len()
     }
 
     /// Upload an entity's bone matrices (`asset`'s sub-meshes share
-    /// `asset_buffer`, the core's); see [`upload_skin`], which hosts call.
+    /// `asset_buffer`); see [`upload_skin`], which hosts call.
     #[allow(clippy::too_many_arguments)]
     pub fn update_bone_matrices(
         &mut self,
@@ -352,8 +363,7 @@ impl RigFeature {
         any_woozy: &mut bool,
         any_echo: &mut bool,
     ) {
-        let meshes = cx.meshes;
-        let Some(skinned_meshes) = meshes.get_skinned(asset_name) else {
+        let Some(skinned_meshes) = self.models.get(asset_name) else {
             return;
         };
         let inv_transpose = mesh::inverse_transpose(&model_matrix);
@@ -619,15 +629,12 @@ pub fn upload_skin(
     asset: &str,
     matrices: &[[[f32; 4]; 4]],
 ) {
-    // Its sub-meshes' shared buffer, the core's
-    let asset_buffer = renderer
-        .mesh_cache()
-        .get_skinned(asset)
-        .and_then(|m| m.first())
-        .map(|m| m.bone_buffer.clone());
-    let has = renderer
-        .feature::<RigFeature>()
-        .is_some_and(|r| r.skinning.bone_buffers.contains_key(&entity));
+    // Its sub-meshes' shared buffer
+    let Some(rig) = renderer.feature::<RigFeature>() else {
+        return;
+    };
+    let asset_buffer = rig.models.asset_bones(asset).cloned();
+    let has = rig.skinning.bone_buffers.contains_key(&entity);
     // Asked only once the entity has a buffer, as the renderer did
     let due = !has || renderer.bones_due(entity);
     if let Some(rig) = renderer.feature_mut::<RigFeature>() {
@@ -791,7 +798,7 @@ impl RenderFeature for RigFeature {
             let Some(asset) = model.opt_str("asset") else {
                 continue;
             };
-            if cx.meshes.get_skinned(asset).is_none() {
+            if !self.models.holds_model(asset) {
                 continue;
             }
             let asset = asset.to_string();
@@ -1007,7 +1014,7 @@ impl RenderFeature for RigFeature {
             cx.device,
             cx.queue,
             cx.world,
-            cx.meshes,
+            &self.models,
             &section,
             skinning,
         )
@@ -1041,5 +1048,13 @@ impl RenderFeature for RigFeature {
 
     fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
         None
+    }
+
+    fn models(&self) -> Option<&dyn FeatureModels> {
+        Some(&self.models)
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn FeatureModels> {
+        Some(&mut self.models)
     }
 }
