@@ -24,3 +24,7 @@ crates/flint-player/CLAUDE.md: playtest
 # notes (`x = "*"`, `name = "*"`, `InUse::on`)
 crates/flint-cli/CLAUDE.md: name x
 crates/flint-core/CLAUDE.md: on x
+
+# A suite manifest has an `[audio]` table of its own (`sample_rate`); the
+# scene table of that name is the audio package's (#2078)
+concepts/music-sessions.md: audio
