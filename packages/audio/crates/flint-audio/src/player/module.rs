@@ -182,6 +182,8 @@ pub struct HeardSound {
     /// Its file, as the scene names it.
     pub name: String,
     pub bus: String,
+    /// Its component's `group` (#2102), which a filter's `group` matches.
+    pub group: Option<String>,
     pub looping: bool,
     pub placed: bool,
     /// Paused because nobody can hear it (a loop past its reach).
@@ -189,18 +191,22 @@ pub struct HeardSound {
 }
 
 impl HeardSound {
-    /// As a script reads it: the scripts' keys, with `handle`, `group`,
-    /// `seconds` and `owner` `()`.
+    /// As a script reads it: the scripts' keys, with `handle`, `seconds`
+    /// and `owner` `()` (and `group` for one in none).
     pub fn to_map(&self) -> rhai::Map {
         let mut m = rhai::Map::new();
         m.insert("kind".into(), self.kind.word().into());
         m.insert("entity".into(), (self.entity.raw() as i64).into());
         m.insert("name".into(), self.name.clone().into());
         m.insert("bus".into(), self.bus.clone().into());
+        m.insert(
+            "group".into(),
+            self.group.clone().map_or(Dynamic::UNIT, Dynamic::from),
+        );
         m.insert("looping".into(), self.looping.into());
         m.insert("placed".into(), self.placed.into());
         m.insert("culled".into(), self.culled.into());
-        for unit in ["handle", "group", "seconds", "owner"] {
+        for unit in ["handle", "seconds", "owner"] {
             m.insert(unit.into(), Dynamic::UNIT);
         }
         m
@@ -259,7 +265,13 @@ impl SoundFilter {
     /// Whether a source's or a trigger's sound is one it means (#2101):
     /// it has no group, so a filter naming one means none of them.
     pub fn matches_heard(&self, sound: &HeardSound) -> bool {
-        self.matches_parts(&sound.bus, &sound.name, None, sound.looping, sound.placed)
+        self.matches_parts(
+            &sound.bus,
+            &sound.name,
+            sound.group.as_ref(),
+            sound.looping,
+            sound.placed,
+        )
     }
 
     fn matches_parts(
@@ -420,6 +432,11 @@ pub enum SoundCommand {
     /// `fade` seconds in pitch, held by the subsystem until `Stage::Sync`,
     /// where the last of a frame's is set.
     SetAudioLowpass { cutoff_hz: f32, fade: f64 },
+    /// `set_listener_to_camera`: whether the listener goes where the frame
+    /// is drawn from every frame, eye or no eye (#2098); off, it is a
+    /// controller's eye where one placed it and a script's camera where
+    /// none did. The scene's, until it ends.
+    ListenerToCamera { on: bool },
     /// `play_audio`: start an entity's `audio_source` from its beginning,
     /// `autoplay` or not (#2069).
     PlayAudio { entity: EntityId },
@@ -492,6 +509,9 @@ pub struct MixReadout {
     /// Every `audio_source` with a sound started, and every
     /// `audio_trigger` with one playing, by entity (#2101).
     pub entities: HashMap<EntityId, SoundReadout>,
+    /// Where the listener stood as the frame began; `None` before there
+    /// is one (#2098).
+    pub listener: Option<flint_core::Vec3>,
 }
 
 /// One bus, as [`MixReadout`] has it.
@@ -877,7 +897,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "stop_sounds",
-            "Stop every sound scripts started that a map matches (any of bus, name, group, looping, placed), fading out over its fade seconds.",
+            "Stop every sound scripts started that a map matches (any of bus, name, group, looping, placed), fading out over its fade seconds. A map naming a group stops the scene's sounds in it too: each audio_source of that group (until play_audio) and what an audio_trigger of that group is playing.",
         )
         .arg("filter", Map)
         .run(|call, (filter,)| {
@@ -887,7 +907,7 @@ impl ScriptModule for AudioModule {
 
         m.func(
             "stop_sound_group",
-            "Stop every sound started in a group (play_sound's group option), without its handles.",
+            "Stop every sound started in a group (play_sound's group option), without its handles: a script's, an audio_source's of that group (until play_audio) and what an audio_trigger of that group is playing.",
         )
         .arg("group", Str)
         .run(|call, (group,)| stop_group(call, &group, 0.0));
@@ -1095,6 +1115,19 @@ impl ScriptModule for AudioModule {
         .arg("fade", Num)
         .run(|call, (cutoff_hz, fade)| set_audio_lowpass(call, cutoff_hz, fade));
 
+        m.func(
+            "set_listener_to_camera",
+            "Whether the listener goes where the frame is drawn from, every frame, for the rest of the scene: true puts the ears on the camera even while a first-person player's eye is placed (a cutscene, a tour, a fixed view); false, how a scene starts, keeps them on that eye while there is one (a third-person camera's ears stay on the character) and on a script's camera only where there is none.",
+        )
+        .arg("on", Bool)
+        .run(|call, (on,)| {
+            queue(
+                call,
+                "set_listener_to_camera",
+                SoundCommand::ListenerToCamera { on },
+            )
+        });
+
         declare_readers(m);
     }
 }
@@ -1196,6 +1229,27 @@ fn stop_group(call: &mut Call<'_>, group: &str, fade: f64) {
 
 /// What a script reads back from the mixer (#2068), as the frame began.
 fn declare_readers(m: &mut Module<'_>) {
+    m.func(
+        "listener_position",
+        "Where the listener stood as the frame began: the place placed sounds are heard from (set_listener_to_camera says which camera's that is).",
+    )
+    .returns(
+        Any,
+        "#{x, y, z}; () before there is a listener and with no sound",
+    )
+    .run(|call, ()| {
+        readout(call)
+            .listener
+            .map(|at| {
+                let mut m = rhai::Map::new();
+                m.insert("x".into(), Dynamic::from_float(at.x as f64));
+                m.insert("y".into(), Dynamic::from_float(at.y as f64));
+                m.insert("z".into(), Dynamic::from_float(at.z as f64));
+                Dynamic::from_map(m)
+            })
+            .unwrap_or(Dynamic::UNIT)
+    });
+
     m.func(
         "audio_level",
         "How loud everything heard is: the main track, after the master low-pass, as the mixer measured it over the last frame.",
@@ -1648,7 +1702,35 @@ mod tests {
             S::SetAudioLowpass { .. } => "set_audio_lowpass",
             S::PlayAudio { .. } => "play_audio",
             S::StopAudio { .. } => "stop_audio",
+            S::ListenerToCamera { .. } => "set_listener_to_camera",
         }
+    }
+
+    /// #2098: `set_listener_to_camera` queues the scene's word for the
+    /// subsystem, and `listener_position` reads where the ears stood as
+    /// the frame began: `()` until a sound placed them.
+    #[test]
+    fn a_script_says_where_the_listener_goes_and_reads_where_it_is() {
+        let mut s = system();
+        let _: () = eval(
+            &mut s,
+            "set_listener_to_camera(true); set_listener_to_camera(false)",
+        );
+        assert_eq!(
+            sounds(&mut s),
+            [
+                SoundCommand::ListenerToCamera { on: true },
+                SoundCommand::ListenerToCamera { on: false }
+            ]
+        );
+        assert!(eval::<Dynamic>(&mut s, "listener_position()").is_unit());
+        s.set_module_state(MixReadout {
+            listener: Some(flint_core::Vec3::new(30.0, 1.5, -2.0)),
+            ..MixReadout::default()
+        });
+        let at: rhai::Map = eval(&mut s, "listener_position()");
+        let get = |k: &str| at[k].as_float().unwrap();
+        assert_eq!((get("x"), get("y"), get("z")), (30.0, 1.5, -2.0));
     }
 
     #[test]
@@ -2046,6 +2128,7 @@ mod tests {
             entity: EntityId(entity),
             name: name.into(),
             bus: "sfx".into(),
+            group: (kind == SoundKind::Trigger).then(|| "dock".to_string()),
             looping,
             placed: true,
             culled: false,
@@ -2102,15 +2185,26 @@ mod tests {
             ["3"],
             "a stem finds its file; the entity reads it back"
         );
+        assert_eq!(
+            kinds(
+                &mut s,
+                r#"playing_sounds(#{ kind: "all", group: "dock" }).map(|s| s.kind)"#
+            ),
+            ["script", "trigger"],
+            "a group finds a trigger's sound by its component's group (#2102)"
+        );
         assert!(
             kinds(
                 &mut s,
-                r#"playing_sounds(#{ kind: "trigger", group: "dock" })"#
+                r#"playing_sounds(#{ kind: "source", group: "dock" })"#
             )
             .is_empty(),
-            "a trigger's sound is in no group"
+            "the sea is in no group"
         );
+        let sea: rhai::Map = eval(&mut s, r#"playing_sounds(#{ kind: "source" })[0]"#);
+        assert!(sea["group"].is_unit());
         let knock: rhai::Map = eval(&mut s, r#"playing_sounds(#{ kind: "trigger" })[0]"#);
+        assert_eq!(knock["group"].clone().into_string().unwrap(), "dock");
         assert!(knock["handle"].is_unit() && knock["owner"].is_unit());
         assert_eq!(knock["entity"].as_int().unwrap(), 4);
         let bell: rhai::Map = eval(&mut s, "playing_sounds()[0]");

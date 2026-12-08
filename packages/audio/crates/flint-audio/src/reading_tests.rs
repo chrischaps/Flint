@@ -264,15 +264,26 @@ fn through_a_doppler_pass_the_heard_pitch_is_the_formulas_and_the_mixers() {
 /// the trigger's.
 #[test]
 fn a_triggers_sound_is_read_by_its_entity() {
+    ring_a_trigger("");
+}
+
+/// A trigger in a group plays its sound keyed, for a group stop (#2102):
+/// it is read by its entity all the same, and listed as the trigger's.
+#[test]
+fn a_grouped_triggers_keyed_sound_is_read_by_its_entity() {
+    ring_a_trigger("\ngroup = \"dock\"");
+}
+
+/// Ring a bell's `audio_trigger` (its component's lines and `extra`) and
+/// read it back by its entity while it rings and after.
+fn ring_a_trigger(extra: &str) {
     let mut world = FlintWorld::new();
+    let trigger = format!("on_collision = \"audio/tone.ogg\"\nvolume = 0.5{extra}");
     let bell = put(
         &mut world,
         "bell",
         [0.0, 0.0, -2.0],
-        &[(
-            "audio_trigger",
-            "on_collision = \"audio/tone.ogg\"\nvolume = 0.5",
-        )],
+        &[("audio_trigger", trigger.as_str())],
     );
     let ball = put(&mut world, "ball", [0.0, 0.0, -2.0], &[]);
     let mut system = system(&mut world);
@@ -293,6 +304,12 @@ fn a_triggers_sound_is_read_by_its_entity() {
     for _ in 0..frames(0.25) {
         frame(&mut system, &mut world);
     }
+    let grouped = !extra.is_empty();
+    assert_eq!(
+        system.trigger_sounds().len(),
+        usize::from(grouped),
+        "kept for its group only when it has one"
+    );
     assert_eq!(system.engine.sounding_triggers(), [bell]);
     let r = system.engine.trigger_reading(bell).expect("ringing");
     assert!(!r.level.is_silent(), "the mixer hears it");

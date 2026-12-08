@@ -66,6 +66,7 @@ pub(crate) use keyed::PITCH_RANGE;
 pub use keyed::{KeyedPlay, MIN_FADE};
 pub use readout::{combined, MixLevels, Reading};
 pub use send::SendTo;
+pub(crate) use send::Sent;
 pub use stepped::STEPPED_RATE;
 
 /// `StaticSoundData::from_file`, read through the vfs: the bytes come from
@@ -1563,11 +1564,8 @@ impl AudioEngine {
             self.start_panned(sound_name, volume * gain as f64, pan, pitch, looping, bus)?;
         // A caller's sound can be read back (#2068): how loud, and where;
         // a trigger's by its entity (#2101).
-        let entity = if key.is_none() {
-            self.asker_entity
-        } else {
-            None
-        };
+        // (keyed when it is in a group, #2102)
+        let entity = self.asker_entity;
         if key.is_some() || entity.is_some() {
             handle.meter();
             handle.watch();

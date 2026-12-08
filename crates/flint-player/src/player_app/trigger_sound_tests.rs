@@ -3,6 +3,8 @@
 //! quieter each bounce, and `on_interact` plays when the player interacts.
 
 use super::script_sound_tests::{in_scene, sent};
+use crate::PlayerApp;
+use flint_audio::engine::account::Asker;
 use flint_audio::remote::protocol::Command;
 use flint_runtime::GameEvent;
 
@@ -98,5 +100,145 @@ fn on_interact_plays_when_the_player_interacts_in_reach() {
             plays(&sent(link)).is_empty(),
             "another action plays nothing"
         );
+    });
+}
+
+/// #2102's Soundings shape: a glass plate whose last bounces come faster
+/// than its 0.7 s plink asks for `max_same = 8` (a tin one beside it keeps
+/// the project's 4), a bell is silent until the director switches it on,
+/// and the station's sea and plinks share a `group` with what the director
+/// plays, so one `stop_sound_group` leaves the station quiet.
+const STATION: &str = r#"[scene]
+name = "Station"
+
+[entities.glass.transform]
+position = [1.0, 0.0, 0.0]
+[entities.glass.audio_trigger]
+on_collision = "plink"
+max_same = 8
+group = "glass"
+
+[entities.tin.transform]
+position = [-1.0, 0.0, 0.0]
+[entities.tin.audio_trigger]
+on_collision = "tink"
+
+[entities.bell.transform]
+position = [0.0, 0.0, 1.0]
+[entities.bell.audio_trigger]
+on_collision = "ding"
+enabled = false
+
+[entities.sea.audio_source]
+file = "sea"
+loop = true
+spatial = false
+group = "glass"
+
+[entities.beacon.audio_source]
+file = "beacon"
+loop = true
+spatial = false
+
+[entities.ball.transform]
+position = [0.0, 0.0, 0.0]
+
+[entities.speaker.script]
+source = "speaker.rhai"
+"#;
+
+const DIRECTOR: &str = r#"
+let frame = 0;
+fn on_update() {
+    if frame == 2 {
+        stop_sound_group("glass", 0.0);
+        set_field(get_entity("bell"), "audio_trigger", "enabled", true);
+    }
+    frame += 1;
+}
+"#;
+
+#[test]
+fn a_trigger_caps_its_own_sound_waits_to_be_switched_on_and_stops_with_its_group() {
+    let sounds = [
+        ("plink", 0.7),
+        ("tink", 0.7),
+        ("ding", 0.7),
+        ("sea", 1.0),
+        ("beacon", 1.0),
+    ];
+    in_scene(STATION, DIRECTOR, &sounds, |app, link| {
+        app.tick();
+        sent(link);
+        let id = |app: &PlayerApp, name: &str| app.core.world.get_id(name).unwrap();
+        let (glass, tin, bell, ball) = (
+            id(app, "glass"),
+            id(app, "tin"),
+            id(app, "bell"),
+            id(app, "ball"),
+        );
+        let hit = |plate| GameEvent::CollisionStarted {
+            entity_a: ball,
+            entity_b: plate,
+            contact: None,
+        };
+        // Eight quick bounces on each plate, two on the silent bell
+        for plate in [glass, tin, bell] {
+            let n = if plate == bell { 2 } else { 8 };
+            for _ in 0..n {
+                app.core.events.push(hit(plate));
+            }
+        }
+        app.tick();
+        let report = app.test_audio().report();
+        let counts = |name: &str| report.sounds.get(name).copied().unwrap_or_default();
+        assert_eq!(
+            (counts("plink").started, counts("plink").stolen),
+            (8, 0),
+            "max_same = 8: every plink plays"
+        );
+        assert_eq!(
+            (counts("tink").started, counts("tink").stolen),
+            (8, 4),
+            "the project's cap of 4 takes the rest"
+        );
+        assert_eq!(counts("ding").started, 0, "switched off");
+        assert_eq!(
+            app.test_audio().trigger_sounds().len(),
+            8,
+            "the grouped plinks"
+        );
+        let sources = |app: &mut PlayerApp| -> Vec<String> {
+            let mut s: Vec<String> = app
+                .test_audio()
+                .playing()
+                .into_iter()
+                .filter(|p| p.asker == Asker::Source)
+                .map(|p| p.sound)
+                .collect();
+            s.sort();
+            s
+        };
+        assert_eq!(sources(app), ["beacon", "sea"]);
+        sent(link);
+
+        // The director's frame: the group stops, the bell is switched on
+        app.tick();
+        let stops = sent(link)
+            .iter()
+            .filter(|c| matches!(c, Command::VoiceStop { .. }))
+            .count();
+        assert_eq!(stops, 9, "eight plinks and the sea");
+        assert!(app.test_audio().trigger_sounds().is_empty());
+        assert_eq!(
+            sources(app),
+            ["beacon"],
+            "the sea stopped, the beacon plays on"
+        );
+
+        app.core.events.push(hit(bell));
+        app.tick();
+        let report = app.test_audio().report();
+        assert_eq!(report.sounds["ding"].started, 1, "on from the next frame");
     });
 }

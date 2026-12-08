@@ -88,6 +88,39 @@ fn what_is_not_heard_is_dashed() {
     assert!(dashed.iter().all(|l| l.color == [r, g, b, 0.3]));
 }
 
+/// Ears away from the camera (a walker's eye while a script flies the
+/// camera, #2098) are drawn where they are, and the lines start from them;
+/// ears at the camera are not drawn.
+#[test]
+fn ears_away_from_the_camera_are_marked_and_heard_from() {
+    let reaches = [Reach {
+        position: Vec3::new(0.0, 0.0, -8.0),
+        falloff: Falloff {
+            min: 2.5,
+            max: 16.0,
+            rolloff: DEFAULT_ROLLOFF,
+        },
+        bus: Bus::SFX,
+        culled: false,
+    }];
+    let ears_lines = |out: &[WorldLine]| out.iter().filter(|l| l.color == EARS).count();
+    let mut out = Vec::new();
+    let away = Vec3::new(5.0, 1.0, 3.0);
+    draw_reaches(&reaches, Some(away), EYE, ViewParts::default(), &mut out);
+    assert_eq!(ears_lines(&out), RING * 3, "a sphere at the ears");
+    let heard: Vec<&WorldLine> = out
+        .iter()
+        .filter(|l| l.thickness == LISTEN_WIDTH && l.b == [0.0, 0.0, -8.0])
+        .collect();
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].a, [5.0, 1.0, 3.0], "heard from the ears");
+    for at_camera in [None, Some(Vec3::new(0.0, 0.0, 0.0))] {
+        let mut out = Vec::new();
+        draw_reaches(&reaches, at_camera, EYE, ViewParts::default(), &mut out);
+        assert_eq!(ears_lines(&out), 0, "{at_camera:?}");
+    }
+}
+
 #[test]
 fn a_part_switched_off_draws_nothing() {
     let mut world = world(&[("near", NEAR)]);

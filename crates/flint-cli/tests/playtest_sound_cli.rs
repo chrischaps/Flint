@@ -339,3 +339,104 @@ fn a_playtest_reads_a_sources_level_and_its_doppler_pitch_by_entity() {
     assert!((coming / (c / (c - 24.0)) - 1.0).abs() < 0.01, "{log:#}");
     assert!((going / (c / (c + 24.0)) - 1.0).abs() < 0.01, "{log:#}");
 }
+
+/// A walker stands at the origin; a script flies the camera 30 m away and
+/// looks along it every frame, as a tour or a cutscene does (#2098).
+const WALKER: &str = "[scene]\nname = \"Tour\"\n\n\
+    [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+    [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+    [entities.floor.collider]\nshape = \"box\"\nsize = [80.0, 1.0, 80.0]\n\n\
+    [entities.player]\n[entities.player.transform]\nposition = [0.0, 1.0, 0.0]\n\
+    [entities.player.rigidbody]\nbody_type = \"kinematic\"\n\
+    [entities.player.collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+    [entities.player.character_controller]\n\n\
+    [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n";
+
+/// The tour's director: `{ears}` is its first frame's word for the
+/// listener. On the fourth frame one bell plays unplaced, one at the
+/// camera and one at the walker, each heard 1 to 60 m; then each one's
+/// loudest peak and where the listener stood are logged. Each placed bell
+/// is 0.8 m in front of its eye (the camera looks down -Z, a walker starts
+/// facing +Z): inside `min_distance`, so distance takes nothing, and not
+/// on the head itself, which the ears' facing hears as behind both.
+const TOUR: &str = "let frame = 0;\n\
+    let bells = [];\n\
+    let loudest = [0.0, 0.0, 0.0];\n\
+    fn on_update() {\n\
+    \x20   if frame == 0 { {ears} }\n\
+    \x20   set_camera_position(30.0, 1.7, 0.0);\n\
+    \x20   set_camera_target(30.0, 1.7, -10.0);\n\
+    \x20   let far = #{ min_distance: 1.0, max_distance: 60.0 };\n\
+    \x20   if frame == 3 {\n\
+    \x20       let eye = get_position(get_entity(\"player\"));\n\
+    \x20       bells = [play_sound(\"bell\"), play_sound_at(\"bell\", 30.0, 1.7, -0.8, far),\n\
+    \x20                play_sound_at(\"bell\", 0.0, eye.y + 0.6, 0.8, far)];\n\
+    \x20   }\n\
+    \x20   for i in 0..bells.len() {\n\
+    \x20       let p = sound_level(bells[i]).peak;\n\
+    \x20       if p > loudest[i] { loudest[i] = p; }\n\
+    \x20   }\n\
+    \x20   test_log(\"loudest\", loudest);\n\
+    \x20   test_log(\"ears\", listener_position());\n\
+    \x20   frame += 1;\n\
+    }\n";
+
+const TOUR_CHECKS: &str = "fn on_update() { if total_time() > 0.6 { test_pass(); } }\n";
+
+/// The tour's placed bells in dB under the unplaced one (at the camera, at
+/// the walker), and where the listener stood, with `ears` as the
+/// director's first-frame word.
+fn tour(name: &str, ears: &str) -> ((f64, f64), Value) {
+    let game = TOUR.replace("{ears}", ears);
+    let dir = project(name, WALKER, &game, TOUR_CHECKS, &[("bell", 1.0)]);
+    let (out, d) = playtest(&dir, &["--timeout", "3"]);
+    assert!(out.status.success(), "{d:#}");
+    let loudest: Vec<f64> = d["log"]["loudest"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{d:#}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    assert!(loudest[0] > 0.05, "the unplaced bell is heard: {d:#}");
+    let db = |p: f64| 20.0 * (p / loudest[0]).max(1e-9).log10();
+    let (camera, walker) = (db(loudest[1]), db(loudest[2]));
+    let ears = d["log"]["ears"].clone();
+    eprintln!("{name}: camera's bell {camera:.1} dB, walker's {walker:.1} dB, ears at {ears}");
+    ((camera, walker), ears)
+}
+
+/// #2098's done-when: with a first-person player in the scene, a script
+/// flying the camera hears a bell at the camera at full volume once it says
+/// `set_listener_to_camera(true)`, and the walker's bell 30 m off falls
+/// away. Without the call the ears stay on the walker, as they always have
+/// (a third-person camera relies on it), so the same run hears it the
+/// other way round. Before, no call could make it so.
+///
+/// Full volume for a placed sound is the pan's centre: about 3 dB under an
+/// unplaced one (measured -2.8). The falloff's -60·r² dB at 30 m of 1 to
+/// 60 m is -14.5.
+#[test]
+fn a_script_camera_takes_the_listener_from_a_walker_with_one_call() {
+    const FULL: f64 = -4.5;
+    const FAR: f64 = -12.0;
+    let ((camera, walker), ears) = tour("tour_ears_on_camera", "set_listener_to_camera(true);");
+    assert!(
+        camera > FULL,
+        "the camera's bell at full volume: {camera:.1} dB"
+    );
+    assert!(walker < FAR, "the walker's bell 30 m off: {walker:.1} dB");
+    let x = ears["x"].as_f64().unwrap_or_else(|| panic!("{ears}"));
+    assert!(
+        (x - 30.0).abs() < 1e-3,
+        "the listener at the camera: {ears}"
+    );
+
+    let ((camera, walker), ears) = tour("tour_ears_on_walker", "");
+    assert!(
+        camera < FAR,
+        "the camera's bell from the walker: {camera:.1} dB"
+    );
+    assert!(walker > FULL, "the walker's own bell: {walker:.1} dB");
+    let x = ears["x"].as_f64().unwrap_or_else(|| panic!("{ears}"));
+    assert!(x.abs() < 1e-3, "the listener at the walker's eye: {ears}");
+}

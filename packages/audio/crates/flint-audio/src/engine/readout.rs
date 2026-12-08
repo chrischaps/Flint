@@ -295,7 +295,7 @@ impl AudioEngine {
         for o in self
             .oneshots
             .iter()
-            .filter(|o| o.entity == Some(entity) && o.key.is_none() && o.is_sounding(now))
+            .filter(|o| o.entity == Some(entity) && o.is_sounding(now))
         {
             let heard_pitch = o.pace.at(now) * o.shift;
             let position = self.playhead(&o.handle, o.pace, o.shift, &o.sound, o.looping);
@@ -323,7 +323,7 @@ impl AudioEngine {
         let mut ids: Vec<EntityId> = self
             .oneshots
             .iter()
-            .filter(|o| o.key.is_none() && o.is_sounding(now))
+            .filter(|o| o.is_sounding(now))
             .filter_map(|o| o.entity)
             .collect();
         ids.sort();

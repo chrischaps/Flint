@@ -417,7 +417,8 @@ impl AudioEngine {
                 volume: o.ramp.map_or(o.volume, |ramp| ramp.at(now).0),
                 pitch: o.pace.at(now),
                 placed: Some(self.placed(o.position, o.falloff)),
-                asker: if o.key.is_some() {
+                // A trigger's grouped sound is keyed too (#2102)
+                asker: if o.key.is_some() && o.entity.is_none() {
                     Asker::Script
                 } else {
                     o.asker
