@@ -52,6 +52,13 @@ plumbing was deferred to Phase 4 on purpose, so Phase 2 stayed CLI-first.
   thread compiles out on wasm32 (#100) and without the `gamepad` feature
   (#221); ordinary pad input and script `rumble()` moved to
   `flint_runtime::pad`, leaving this crate the rhythm layer's alone (#748).
+- Since then (#1848): polling gilrs at 1 kHz gained nothing on Windows,
+  because gilrs-core reads XInput on a thread of its own every 10 ms, and
+  every stamp sat on that grid. On Windows the thread now calls
+  `XInputGetState` itself (`xinput.rs`), the way rumble writes the motors
+  past gilrs ([ADR 0025](0025-rumble-through-direct-xinput.md)), with gilrs's
+  values, and gilrs only names the pads. The loop's `sleep(1 ms)` lands at
+  1.5 ms (p50) on Windows, so that is the capture's real grain there.
 
 ## Sources
 
