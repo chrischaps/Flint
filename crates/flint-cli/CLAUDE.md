@@ -312,7 +312,7 @@ Flint uses an **edit -> validate -> play** loop:
 What the root's tree said after `Commands:`:
 
 ```
-flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
+flint-cli           CLI binary (clap). Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, describe, validate,
   │                 examples, asset, render, style, gen, prefab, bundle, export, music, goldens, dxc, package, build
   │                 (`music`: validate, play, render, calibrate, chart play|replay, #709; hidden aliases: serve, preview,
   │                 gen-preview, spline-edit, terrain-edit, tex-edit; the old music names and spike-rumble are gone, #1141)
