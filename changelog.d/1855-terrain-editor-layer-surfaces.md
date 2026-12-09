@@ -1,4 +1,0 @@
-### The terrain editor edits a layer's normal map, roughness and triplanar, and its save keeps the recipe as written (#1855)
-**Package.** terrain
-**What changed.** `flint edit x.terrain.toml`'s Texture Layers panel has, for each layer, its colour and `normal` paths (each with a browse button), a `roughness` slider (unset follows `[textures] roughness`, with Unset to go back) and a `triplanar` box. A roughness, a triplanar box or a PBR slider draws on the next frame with no bake; a path is read again once the typing stops. Save (and Save As) now writes only what changed into the recipe as it is on disk, keeping comments, blank lines, key order, left-out defaults and keys nothing reads; before, a save rewrote the whole file from the spec. The preview's heights are quantized as a scene's are, so `flint edit x.terrain.toml --render` matches `flint render` of a scene naming the recipe.
-**What to do.** Nothing.
