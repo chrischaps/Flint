@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub struct CrateMeta {
     pub name: String,
+    /// From the repo root, with `/`: `packages/physics/crates/flint-physics`.
     pub path: String,
     pub description: Option<String>,
     pub external_deps: Vec<String>,
@@ -107,11 +108,13 @@ pub fn parse_crate(workspace_root: &Path, crate_dir: &Path) -> (CrateMeta, Vec<E
         .and_then(|d| d.as_str())
         .map(|s| s.to_string());
 
+    // From the repo root, `/` on every host: `crates/flint-ecs` for the
+    // kernel's, `packages/physics/crates/flint-physics` for a package's.
     let rel_path = crate_dir
         .strip_prefix(workspace_root)
         .unwrap_or(crate_dir)
         .to_string_lossy()
-        .to_string();
+        .replace('\\', "/");
 
     let mut internal_deps = Vec::new();
     let mut external_deps = Vec::new();
@@ -207,6 +210,20 @@ mod tests {
         assert!(edges
             .iter()
             .any(|e| e.from == "flint-ecs" && e.to == "flint-core"));
+    }
+
+    #[test]
+    fn test_crate_path_is_from_the_repo_root_with_slashes() {
+        let root = find_workspace_root_for_test();
+        let (kernel, _) = parse_crate(&root, &root.join("crates").join("flint-ecs"));
+        assert_eq!(kernel.path, "crates/flint-ecs");
+        let dir = root
+            .join("packages")
+            .join("physics")
+            .join("crates")
+            .join("flint-physics");
+        let (package, _) = parse_crate(&root, &dir);
+        assert_eq!(package.path, "packages/physics/crates/flint-physics");
     }
 
     #[test]

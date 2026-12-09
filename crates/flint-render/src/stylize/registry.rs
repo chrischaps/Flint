@@ -28,7 +28,8 @@
 //! installs, and [`intern`]'s pool of the user styles' names and labels,
 //! keyed by content, so a reload that changes none of them adds nothing.
 
-use super::{custom, ownership, StyleDescriptor, StyleStage};
+use super::source::{OwnedStyle, SourceState, StyleSource};
+use super::{ownership, StyleDescriptor, StyleStage};
 use crate::postprocess::PostProcessConfig;
 use crate::style_mask::StyleIds;
 use std::sync::Arc;
@@ -120,15 +121,15 @@ pub fn intern_list(items: &[&str]) -> &'static [&'static str] {
 }
 
 /// One registered style: a built-in's or a game's `static` descriptor, or
-/// a user style's, held with what was loaded for it. Reads as its
-/// [`StyleDescriptor`].
+/// one a style source loaded (a user style, #1929: [`OwnedStyle`]), held
+/// with what the source keeps for it. Reads as its [`StyleDescriptor`].
 #[derive(Clone)]
 pub struct Style(Kind);
 
 #[derive(Clone)]
 enum Kind {
     Native(&'static StyleDescriptor),
-    User(Arc<custom::Loaded>),
+    Owned(Arc<dyn OwnedStyle>),
 }
 
 impl Style {
@@ -137,30 +138,32 @@ impl Style {
         Style(Kind::Native(descriptor))
     }
 
-    pub(crate) fn user(loaded: Arc<custom::Loaded>) -> Self {
-        Style(Kind::User(loaded))
+    /// A style a style source loaded ([`OwnedStyle`], #1929).
+    pub fn owned(style: Arc<dyn OwnedStyle>) -> Self {
+        Style(Kind::Owned(style))
     }
 
     /// The descriptor.
     pub fn descriptor(&self) -> &StyleDescriptor {
         match &self.0 {
             Kind::Native(d) => d,
-            Kind::User(l) => &l.descriptor,
+            Kind::Owned(o) => o.descriptor(),
         }
     }
 
-    /// What was loaded for a user style (its description, errors and bind
-    /// names); `None` for a native one.
-    pub(crate) fn loaded(&self) -> Option<&Arc<custom::Loaded>> {
+    /// What its style source keeps for a loaded style (its description,
+    /// errors and bind names); `None` for a native one.
+    pub fn owned_style(&self) -> Option<&Arc<dyn OwnedStyle>> {
         match &self.0 {
             Kind::Native(_) => None,
-            Kind::User(l) => Some(l),
+            Kind::Owned(o) => Some(o),
         }
     }
 
-    /// Whether it is a user `.shader.toml` style.
+    /// Whether a style source loaded it from a file (a user `.shader.toml`
+    /// style), not a native one.
     pub fn is_user(&self) -> bool {
-        matches!(self.0, Kind::User(_))
+        matches!(self.0, Kind::Owned(_))
     }
 
     /// Whether `self` and `other` are the same install of the same style:
@@ -210,14 +213,16 @@ pub struct StyleRegistry {
     /// `[packages]` leaving it out): what a table or `--style` naming one
     /// is told instead of an unknown style's list.
     missing: Vec<(String, String, String)>,
-    /// The `.shader.toml`s that didn't load, by path (#425), until they do
-    /// or are deleted.
-    pub(crate) failed: std::collections::BTreeMap<std::path::PathBuf, custom::Failure>,
-    /// The style folders the reload poll last searched, and for which
-    /// scope (#1121): worked out once a scope, since working them out asks
-    /// the working directory and the disk (`Project::search_dirs`).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) poll_dirs: Option<(flint_core::project::AssetScope, Vec<std::path::PathBuf>)>,
+    /// The style sources that load styles from files into it (#1929: the
+    /// `user-styles` package's), asked in this order.
+    pub(crate) sources: Vec<&'static dyn StyleSource>,
+    /// What each source keeps beside its styles (the files that didn't
+    /// load, the folders it polls), one value a type
+    /// ([`source_state_mut`](Self::source_state_mut)).
+    pub(crate) states: Vec<Box<dyn SourceState>>,
+    /// The package a style source this registry lacks is, and why, when a
+    /// host noted one ([`note_missing_source`](Self::note_missing_source)).
+    pub(crate) missing_source: Option<(String, String)>,
 }
 
 impl Default for StyleRegistry {
@@ -240,8 +245,9 @@ impl StyleRegistry {
             game: Vec::new(),
             packaged: Vec::new(),
             missing: Vec::new(),
-            failed: Default::default(),
-            poll_dirs: None,
+            sources: Vec::new(),
+            states: Vec::new(),
+            missing_source: None,
         }
     }
 
@@ -255,14 +261,15 @@ impl StyleRegistry {
             game: Vec::new(),
             packaged: Vec::new(),
             missing: Vec::new(),
-            failed: Default::default(),
-            poll_dirs: None,
+            sources: Vec::new(),
+            states: Vec::new(),
+            missing_source: None,
         }
     }
 
-    /// A copy holding only the native styles (built-ins and the game's):
-    /// what [`for_scene`](Self::for_scene) loads a scene's user styles
-    /// into.
+    /// A copy holding only the native styles (built-ins and the game's),
+    /// with the same style sources and none of their state: what
+    /// [`for_scene`](Self::for_scene) loads a scene's user styles into.
     pub fn natives(&self) -> Self {
         Self {
             styles: self
@@ -274,8 +281,9 @@ impl StyleRegistry {
             game: self.game.clone(),
             packaged: self.packaged.clone(),
             missing: self.missing.clone(),
-            failed: Default::default(),
-            poll_dirs: None,
+            sources: self.sources.clone(),
+            states: Vec::new(),
+            missing_source: self.missing_source.clone(),
         }
     }
 
@@ -312,7 +320,7 @@ impl StyleRegistry {
     /// style's name afterwards, and a hot reload never replaces one.
     pub fn register(&mut self, descriptor: &'static StyleDescriptor) -> Result<(), String> {
         let name = descriptor.name;
-        if !custom::is_identifier(name) {
+        if !super::is_identifier(name) {
             return Err(format!(
                 "style name \"{name}\" must start with a lowercase letter and hold only \
                  lowercase letters, digits and _"

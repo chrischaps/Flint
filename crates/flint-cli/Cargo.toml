@@ -76,7 +76,7 @@ packages = [
     "ai", "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom",
     "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
     "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
-    "rhythm", "rig", "rig-2d", "sprite", "terrain", "vehicle", "watercolor",
+    "rhythm", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -111,6 +111,9 @@ rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
 rig-2d = ["animation", "rig", "sprite", "flint-player/rig-2d"]
 sprite = ["flint-player/sprite"]
 terrain = ["flint-player/terrain", "dep:flint-terrain", "flint-terrain?/cli"]
+user-styles = [
+    "flint-player/user-styles", "dep:flint-user-styles", "flint-user-styles?/cli",
+]
 vehicle = ["physics", "flint-player/vehicle"]
 watercolor = ["flint-player/watercolor"]
 # package-sync:end
@@ -149,6 +152,11 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 anyhow = { workspace = true }
+# Package sources (#2171): release versions, the written-out copy's hash,
+# and the user cache the git mirrors live in
+semver = { workspace = true }
+sha2 = { workspace = true }
+dirs = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-mini = { workspace = true }
 winit = { workspace = true }
@@ -178,6 +186,7 @@ flint-procgen-cli = { workspace = true, optional = true }
 flint-rhythm-game = { workspace = true, optional = true }
 flint-rig = { workspace = true, optional = true }
 flint-terrain = { workspace = true, optional = true }
+flint-user-styles = { workspace = true, optional = true }
 # package-sync:end
 
 # `flint capture` asks the disk under `out` for its free space (#1196): std

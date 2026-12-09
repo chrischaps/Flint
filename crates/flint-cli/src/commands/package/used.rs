@@ -266,6 +266,26 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
         }
     }
 
+    // Style files (#1929): a scene loads every one its search lists, named
+    // or not, so a style file is a use of the package whose `[provides]
+    // specs` reads it (the user styles' `*.shader.toml`) by being there
+    for file in files {
+        if !flint_render::stylize::source::is_style_file(Path::new(file)) {
+            continue;
+        }
+        if let Some(owner) = spec_owner(file) {
+            found
+                .entry(owner.name.clone())
+                .or_default()
+                .uses
+                .insert(Use {
+                    file: file.clone(),
+                    kind: Kind::Spec.noun(),
+                    item: file.clone(),
+                });
+        }
+    }
+
     // Models: the parts of each a package draws (`skin`, #1811)
     for file in files {
         for part in model_parts(&root.join(file)) {
@@ -732,6 +752,7 @@ mod tests {
                 "rig",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "watercolor"
             ]
         );
@@ -835,6 +856,7 @@ mod tests {
                 "rig",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "watercolor"
             ]
         );
@@ -898,6 +920,7 @@ mod tests {
                 "rig",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "watercolor"
             ]
         );

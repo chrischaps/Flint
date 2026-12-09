@@ -2178,7 +2178,7 @@ or a sort goes to the crate of its `T`:
   -i wgpu` still shows dx12, vulkan, gles and metal). `scripts/wasm-check.sh`
   (CI's wasm job) fails when `cargo tree -p flint-player --target
   wasm32-unknown-unknown` holds wgpu-core again, and prints what turns it on.
-  So #415's note in `stylize/custom/check.rs`, no naga in the web player, is
+  So #415's note in `stylize/custom/check.rs` (flint-user-styles' `check.rs` since #1929), no naga in the web player, is
   true again. Checked in headless Chrome: the built-in scene played 1,240
   frames in 10 s on WebGPU with no hitch and no error.
 - **egui's new text: 0.97 MB of code, kept.** skrifa, read-fonts, vello_cpu,

@@ -187,19 +187,6 @@ fn the_palette_matcher_is_written_once() {
     }
 }
 
-/// The user prelude is the same text, not a copy that could drift.
-#[test]
-fn the_user_prelude_includes_the_shared_chunks() {
-    let compose = include_str!("custom/compose.rs");
-    for chunk in [
-        "include_str!(\"../noise.wgsl\")",
-        "include_str!(\"../mask_read.wgsl\")",
-        "include_str!(\"../mask_slot.wgsl\")",
-    ] {
-        assert!(compose.contains(chunk), "custom/compose.rs should {chunk}");
-    }
-}
-
 /// Every `.wgsl` under a package crate's `src/` (`packages/*/crates/*/src`),
 /// by its path from the repository's root: where a style that left the
 /// kernel keeps its shaders (#1915), and a render feature its own.

@@ -498,6 +498,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
             { "name": "rig", "line": "rig = false" },
             { "name": "sprite", "line": "sprite = false" },
             { "name": "terrain", "line": "terrain = false" },
+            { "name": "user-styles", "line": "user-styles = false" },
             { "name": "watercolor", "line": "watercolor = false" }
         ]),
         "{doc:#}"
@@ -528,7 +529,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
         &game,
         "procgen = false\nanimation = false\nflipbook = false\nparticles = false\n\
          rig = false\nterrain = false\ngrass = false\nfirst-person = false\naudio = false\n\
-         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\nreality = false\nwatercolor = false\npencil = false\nascii = false\n",
+         panels = false\nocean = false\nsprite = false\ninvert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\nreality = false\nwatercolor = false\npencil = false\nascii = false\nuser-styles = false\n",
     );
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     assert_eq!(doc["leave_out"], serde_json::json!([]), "{doc:#}");
@@ -537,7 +538,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(
         stdout(&o).contains(
             "left out  animation, ascii, audio, contour, display-bloom, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
-             particles, pencil, procgen, reality, rig, sprite, terrain, watercolor, ai, living, music, rhythm, rig-2d, vehicle"
+             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, living, music, rhythm, rig-2d, vehicle"
         ),
         "{}",
         said(&o)
@@ -606,6 +607,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "rig",
             "sprite",
             "terrain",
+            "user-styles",
             "watercolor"
         ],
         "{doc:#}"
@@ -639,6 +641,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
             "rig",
             "sprite",
             "terrain",
+            "user-styles",
             "watercolor"
         ]),
         "{doc:#}"
@@ -731,7 +734,7 @@ fn build_dry_run_names_a_launcher_holding_only_the_listed_package() {
         "procgen = \"*\"\ndebug-hud = false\nanimation = false\nflipbook = false\n\
          particles = false\nphysics = false\nrig = false\nterrain = false\ngrass = false\n\
          first-person = false\naudio = false\npanels = false\nocean = false\nsprite = false\n\
-         invert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\nreality = false\nwatercolor = false\npencil = false\nascii = false\n",
+         invert = false\npalette-style = false\ncontour = false\nkuwahara = false\ndisplay-bloom = false\nreality = false\nwatercolor = false\npencil = false\nascii = false\nuser-styles = false\n",
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert!(o.status.success(), "{}", said(&o));
@@ -1379,9 +1382,51 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
     );
     assert_eq!(
         bad["hint"],
-        format!("write `vehicle = \"{caret}\"` (the version on disk) or `vehicle = \"*\"`")
+        format!(
+            "write `vehicle = \"{caret}\"` (the version on disk) or `vehicle = \"*\"`; or run \
+             `flint build`, which fetches one the line admits from the engine repository's \
+             release tags (ADR 0145 section 5)"
+        )
     );
-    let o = flint(&game, &["build", "--dry-run"]);
+    // `flint build` looks the range up in the default source (#2171): here
+    // a local repository with no release, never the network
+    let source = game.join("no-releases");
+    std::fs::create_dir_all(&source).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ] {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(&source)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", said(&o));
+    }
+    let url = format!(
+        "file:///{}",
+        source
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let o = Command::new(FLINT)
+        .args(["build", "--dry-run"])
+        .current_dir(&game)
+        .env("FLINT_PACKAGE_SOURCE", &url)
+        .env("FLINT_PACKAGE_CACHE", game.join("cache"))
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
     assert!(
         said(&o).contains(&format!("`vehicle = \"{missed}\"`")),

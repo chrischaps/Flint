@@ -13,9 +13,10 @@
 //! scene names reach, each mapped to its owner by the package manifests.
 //! [`misplaced`] holds a list to it: the kernel's list may reach no
 //! package, and a package's reaches its own package and only what that
-//! one requires, and the packages its `[suite] with` names (#1811: grass's
-//! cases that draw a skinned YBot are `grass-with-rig.goldens.toml`, with
-//! `with = ["rig"]`), which a build must have too to run it. So a case
+//! one requires, and the packages its `[suite] with` names (#1811: the
+//! user styles' cases over a grass meadow with a skinned YBot are
+//! `user-styles-with-grass-rig.goldens.toml`, with `with = ["grass",
+//! "rig"]`), which a build must have too to run it. So a case
 //! that would draw a package's feature can't sit in the list a build
 //! without that feature runs. A model's parts count as uses too: a glTF
 //! with skins is the rig's (`[provides] model_parts`).
@@ -84,6 +85,9 @@ const NAMED_KINDS: &[AssetKind] = &[
     AssetKind::Scripts,
     AssetKind::Specs,
     AssetKind::WoozePresets,
+    // A style a scene names (`style_mask { style = "hologram" }`): a user
+    // style's file, the user-styles package's (#1929)
+    AssetKind::Styles,
 ];
 
 /// The files a case reads, from `root` with `/`: its scene, and every file
@@ -219,6 +223,39 @@ pub fn case_uses(root: &Path, scene: &str, packages: &Packages) -> BTreeMap<Stri
 /// `` `--style invert` in the case's args ``. A case that draws invert by
 /// its flag alone is the invert package's, as one whose scene has the table
 /// is.
+/// What a case's `--style <name>` uses when the name is a style file the
+/// scene's search finds (#1929, `styles/broken.shader.toml`): the package
+/// whose `[provides] specs` reads it, the user styles'.
+pub fn style_file_uses(
+    root: &Path,
+    scene: &str,
+    args: &[String],
+    packages: &Packages,
+    uses: &mut BTreeMap<String, Vec<String>>,
+) {
+    let scope = AssetScope::for_scene(&normal(&root.join(scene)));
+    for pair in args.windows(2) {
+        if pair[0] != "--style" {
+            continue;
+        }
+        let name = pair[1].split(':').next().unwrap_or_default().trim();
+        let Some(file) = found(&scope, AssetKind::Styles, name) else {
+            continue;
+        };
+        let Some(owner) = packages
+            .spec_owner(&shown(&file))
+            .filter(|p| p.tier != Tier::Kernel)
+        else {
+            continue;
+        };
+        let line = format!("`--style {name}` in the case's args, a style file");
+        let lines = uses.entry(owner.name.clone()).or_default();
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+}
+
 pub fn arg_uses(args: &[String], packages: &Packages, uses: &mut BTreeMap<String, Vec<String>>) {
     // A `render` flag a package's manifest lists as its own (`[provides]
     // flags`, #1971: the deprecated `--render-mode`, which draws the reality
@@ -621,6 +658,7 @@ mod tests {
                     })
                     .unwrap_or_default();
                 arg_uses(&args, &packages, &mut uses);
+                style_file_uses(&root, scene, &args, &packages, &mut uses);
                 problems.extend(misplaced(name, package, &with, &uses, &packages));
             }
         }

@@ -101,8 +101,9 @@ pub fn totals() -> GpuCalls {
     }
 }
 
-/// A shader module made (the two places that make them call this).
-pub(crate) fn count_shader_module() {
+/// A shader module made (the frame and a style source that makes its own
+/// modules, the user-styles package, #1929, call this).
+pub fn count_shader_module() {
     add(SHADER_MODULES, 1);
 }
 

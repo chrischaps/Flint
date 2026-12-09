@@ -1059,7 +1059,7 @@ impl StyleDescriptor {
 }
 
 /// `tint_r` -> `Tint r`: a setting's name as a label.
-pub(super) fn humanize(name: &str) -> String {
+pub fn humanize(name: &str) -> String {
     let spaced = name.replace('_', " ");
     let mut chars = spaced.chars();
     match chars.next() {

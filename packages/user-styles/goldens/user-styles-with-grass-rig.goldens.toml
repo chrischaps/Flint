@@ -1,29 +1,16 @@
-# The grass package's cases that also draw a skinned model (#1811, #1746): a
-# glTF with skins is the rig's (packages/rig/package.toml's
-# `model_parts`), which `grass` doesn't require, so they run only in a
-# build with both. They were grass.goldens.toml's, whose last two cases
-# (the rotoscope meadows) are the pencil package's since #1980, so that list
-# is gone; their goldens stay in this folder. What follows was its header.
+# The user-styles package's cases over tests/fixtures/scenes/user_styles.scene.toml
+# (#1929): its meadow is a grass_ground (the grass package's) and its YBot a
+# skinned model (the rig's), so they run only in a build with both. They
+# were the grass package's list's (grass-with-rig, #1742, #1811), and the
+# kernel's stylize list's before that, blessed there: the bytes moved, not
+# one pixel.
 #
-# The grass package's goldens (#1742): its cases and their goldens, beside
-# the package. Each case's scene has a `grass_ground`, which a build without
-# the package neither binds nor draws, so the kernel's list can't hold them
-# (crates/flint-cli/src/commands/golden_lists.rs holds where each case
-# belongs). They were the kernel's stylize list's until the grass left the
-# renderer, blessed there: the bytes moved, not one pixel.
-#
-#   cargo run --bin flint -- goldens packages/grass/goldens/grass-with-rig.goldens.toml
-#   cargo run --bin flint -- goldens            # every list the build has
-#
-# The scenes stay in tests/fixtures/scenes/, which other tests load too, and
-# the masks and models they name resolve beside them there.
+#   cargo run --bin flint -- goldens packages/user-styles/goldens/user-styles-with-grass-rig.goldens.toml
 
 [suite]
-name = "grass-with-rig"
-package = "grass"
-# Its cases draw a skinned YBot too (#1811): a build runs them only with
-# the rig as well
-with = ["rig"]
+name = "user-styles-with-grass-rig"
+package = "user-styles"
+with = ["grass", "rig"]
 root = "../../.."
 width = 640
 height = 360
@@ -36,10 +23,6 @@ args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
 level = 48
 share = 0.02
 mean = 3.0
-
-
-# Watercolor per entity (#266, #547) is the watercolor package's since
-# #1973: packages/watercolor/goldens/watercolor-with-grass.goldens.toml
 
 # Hologram on the barrel and YBot, as the scene authors it: the mask
 # binding and `flint_style_blend`. The two props are about a twentieth of
@@ -78,6 +61,3 @@ args = ["--no-grid", "--style", "contour_map"]
 name = "user-style-darkroom"
 scene = "tests/fixtures/scenes/user_styles.scene.toml"
 args = ["--no-grid", "--style", "darkroom:paper=papers/kraft.png,finish=gloss"]
-
-# Its cases that draw ASCII (#1982) are the list
-# packages/ascii/goldens/ascii-with-grass-rig.goldens.toml

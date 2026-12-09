@@ -137,7 +137,7 @@ fn renderer_for(
     dir: &std::path::Path,
 ) -> (SceneRenderer, StyleRegistry) {
     let scope = flint_core::project::AssetScope::for_dir(dir);
-    let (styles, messages) = StyleRegistry::new().for_scene(&scope);
+    let (styles, messages) = flint_user_styles::with_source(StyleRegistry::new()).for_scene(&scope);
     assert!(messages.is_empty(), "{messages:?}");
     let mut renderer =
         SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());

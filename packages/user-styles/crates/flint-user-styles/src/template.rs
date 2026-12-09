@@ -49,7 +49,7 @@ fn toml(name: &str, stage: StyleStage, inputs: Inputs) -> String {
         .map(|i| format!("\"{i}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let label = super::super::humanize(name);
+    let label = flint_render::stylize::humanize(name);
     let mask_note = if inputs.mask {
         format!(
             "\n# With \"mask\", the style is per-entity (#414): it reaches the entities\n\

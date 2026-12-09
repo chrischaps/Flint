@@ -1,5 +1,6 @@
 //! Loading `styles/*.shader.toml` into a [`StyleRegistry`], hot reload and
-//! errors (moved from `custom.rs`, #742).
+//! errors (moved from `custom.rs`, #742; the package's since #1929, where
+//! the registry's own methods ask it through [`SOURCE`](crate::SOURCE)).
 
 use super::*;
 
@@ -10,7 +11,7 @@ use super::*;
 /// What a user style was loaded as: its descriptor, its description and
 /// its errors, shared by the registries that hold it and the pass built
 /// from it, and freed with the last of them (#742).
-pub(crate) struct Loaded {
+pub struct Loaded {
     /// The descriptor the registry hands out ([`Style`]): its names and
     /// labels interned ([`intern`]), its parameter and option lists its own.
     pub(crate) descriptor: StyleDescriptor,
@@ -62,12 +63,7 @@ pub(super) fn join_errors(errors: &[Option<String>]) -> Option<String> {
     (!all.is_empty()).then(|| all.join("\n"))
 }
 
-/// The folders a scene finds styles in, nearest first: `styles/` in the
-/// scene's directory, in each directory above it up to the project root,
-/// then in the mounted engine (ADR 0114; [`AssetKind::Styles`]).
-pub fn style_dirs(scope: &AssetScope) -> Vec<PathBuf> {
-    scope.search_dirs(AssetKind::Styles)
-}
+pub use flint_render::stylize::style_dirs;
 
 /// A `.shader.toml` that didn't load (#425): it registered nothing, so no
 /// [`Loaded`] holds its error.
@@ -82,42 +78,98 @@ pub(crate) struct Failure {
     pub(super) modified: Option<std::time::SystemTime>,
 }
 
+/// What the package keeps in a registry beside its styles (#1929: the
+/// registry's `failed` and `poll_dirs` until then), cloned with it.
+#[derive(Clone, Default)]
+pub(crate) struct UserState {
+    /// The `.shader.toml`s that didn't load, by path (#425), until they do
+    /// or are deleted.
+    pub(crate) failed: BTreeMap<PathBuf, Failure>,
+    /// The style folders the reload poll last searched, and for which
+    /// scope (#1121): worked out once a scope, since working them out asks
+    /// the working directory and the disk (`Project::search_dirs`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) poll_dirs: Option<(AssetScope, Vec<PathBuf>)>,
+}
+
+impl flint_render::stylize::OwnedStyle for Loaded {
+    fn descriptor(&self) -> &StyleDescriptor {
+        &self.descriptor
+    }
+
+    fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+        self
+    }
+
+    /// Each pass's WGSL and the targets the passes write (#412), for F4's
+    /// hover on the style's `user` tag.
+    fn describe(&self) -> String {
+        let source = &self.source;
+        let mut hover = source.toml_path.display().to_string();
+        for pass in &source.passes {
+            hover.push('\n');
+            hover.push_str(&pass.wgsl_path.display().to_string());
+            if source.passes.len() > 1 {
+                hover.push_str(&format!("  (pass {})", pass.name));
+            }
+        }
+        for t in &source.targets {
+            hover.push_str(&format!(
+                "\ntarget {}: {} at {} of the stage{}",
+                t.name,
+                t.format.name(),
+                t.scale,
+                if t.history { ", with history" } else { "" }
+            ));
+        }
+        hover.push_str("\nSaving any of these files reloads it");
+        hover
+    }
+}
+
+/// What was loaded for `style`, when the package loaded it.
+pub fn loaded(style: &Style) -> Option<Arc<Loaded>> {
+    style
+        .owned_style()
+        .and_then(|o| o.clone().into_any().downcast::<Loaded>().ok())
+}
+
 /// The user styles' half of a [`StyleRegistry`] (#274, #742): loading a
-/// scene's `.shader.toml`s, their hot reload and their errors.
-impl StyleRegistry {
-    /// The built-ins (and any game styles of `self`) with the user styles
-    /// `scope` can see: what a host draws a scene with. A style `self`
-    /// already loaded from the same file, unchanged since, is shared rather
-    /// than read again, so a transition between two scenes of one folder
-    /// keeps its built passes; one only another scene could see is not in
-    /// the result, so it is neither drawn nor named there (#426). Returns
-    /// the registry and [`load_for`](Self::load_for)'s messages.
-    pub fn for_scene(&self, scope: &AssetScope) -> (StyleRegistry, Vec<String>) {
-        let mut next = self.natives();
-        let mut messages = Vec::new();
+/// scene's `.shader.toml`s, their hot reload and their errors, as free
+/// functions the registry's methods reach through [`SOURCE`](crate::SOURCE)
+/// (#1929).
+pub(crate) struct Registry;
+
+impl Registry {
+    /// The user styles `scope` can see, into `next` (which holds `from`'s
+    /// native styles): what a host draws a scene with
+    /// (`StyleRegistry::for_scene`). A style `from` already loaded from the
+    /// same file, unchanged since, is shared rather than read again, so a
+    /// transition between two scenes of one folder keeps its built passes;
+    /// one only another scene could see is not in the result, so it is
+    /// neither drawn nor named there (#426).
+    pub(crate) fn for_scene(
+        from: &StyleRegistry,
+        next: &mut StyleRegistry,
+        scope: &AssetScope,
+        messages: &mut Vec<String>,
+    ) {
         for listed in scope.list(AssetKind::Styles) {
-            if let Some(kept) = self.unchanged_from(&listed.path) {
+            if let Some(kept) = Self::unchanged_from(from, &listed.path) {
                 if next.find(kept.source.name.as_str()).is_none() {
-                    next.styles.push(Style::user(kept));
+                    next.install_owned(kept, false);
                 }
                 continue;
             }
-            if let Err(e) = next.load_file(&listed.path, &mut messages) {
+            if let Err(e) = Self::load_file(next, &listed.path, messages) {
                 messages.push(e);
             }
         }
-        (next, messages)
-    }
-
-    /// [`for_scene`](Self::for_scene) for a scene at `scene_path`, its
-    /// project found from there.
-    pub fn for_scene_path(&self, scene_path: &Path) -> (StyleRegistry, Vec<String>) {
-        self.for_scene(&AssetScope::for_scene(scene_path))
     }
 
     /// The user style loaded from `path` whose file hasn't moved since.
-    pub(super) fn unchanged_from(&self, path: &Path) -> Option<Arc<Loaded>> {
-        let loaded = self.loaded_from(path)?;
+    pub(crate) fn unchanged_from(reg: &StyleRegistry, path: &Path) -> Option<Arc<Loaded>> {
+        let loaded = Self::loaded_from(reg, path)?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let then = *loaded
@@ -131,55 +183,34 @@ impl StyleRegistry {
         Some(loaded)
     }
 
-    /// [`load_for`](Self::load_for) for a host that kept only the scene's
-    /// directory: the project is found from it.
-    pub fn load_dir(&mut self, scene_dir: &Path) -> Vec<String> {
-        self.load_for(&AssetScope::for_dir(scene_dir))
-    }
-
-    /// Register every user style a scene can see: each `*.shader.toml` the
-    /// project's one search lists from `scope`
-    /// ([`Project::list`](flint_core::project::Project::list)). Call it
-    /// before the scene's `[post_process]` is read against this registry,
-    /// or its tables name an unknown style. Returns one message for each
-    /// file that couldn't be loaded (and each warning a check raised); a
-    /// style whose shader fails still registers, drawing a passthrough.
+    /// Register the style `path` describes (`StyleRegistry::load_for`):
+    /// new, or in place of the style of its name loaded from another file.
     ///
     /// Which of two styles of one name wins (#426): the nearest to the
     /// scene, as for every asset. In one `styles/` folder a style is its
     /// file's name, so there is one of a name. A style this registry holds
     /// from another file (loaded for another scope) is replaced in place,
-    /// as a hot reload does; a host that moves between scenes takes a
-    /// fresh registry with [`for_scene`](Self::for_scene) instead, which
-    /// holds only what the new scene sees.
-    pub fn load_for(&mut self, scope: &AssetScope) -> Vec<String> {
-        let mut messages = Vec::new();
-        for listed in scope.list(AssetKind::Styles) {
-            if let Err(e) = self.load_file(&listed.path, &mut messages) {
-                messages.push(e);
-            }
-        }
-        messages
-    }
-
-    /// Register the style `path` describes (see [`load_for`](Self::load_for)):
-    /// new, or in place of the style of its name loaded from another file.
+    /// as a hot reload does.
     ///
     /// A file that doesn't read (a TOML typo, a `name` that isn't the
     /// file's, an unknown input, a default outside its range, the name of a
     /// game's style) registers nothing: its error is kept by path for
-    /// [`errors`](Self::errors) until the file loads or goes (#425), so the
-    /// host's card shows it as it shows a shader that fails.
-    pub fn load_file(&mut self, path: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+    /// [`errors`](StyleRegistry::errors) until the file loads or goes
+    /// (#425), so the host's card shows it as it shows a shader that fails.
+    pub(crate) fn load_file(
+        reg: &mut StyleRegistry,
+        path: &Path,
+        messages: &mut Vec<String>,
+    ) -> Result<(), String> {
         // Loaded from this very file: a changed one is the reload's to read
-        if self.loaded_from(path).is_some() {
+        if Self::loaded_from(reg, path).is_some() {
             return Ok(());
         }
         // Stamped before the read, so a save during it is read at the next poll
         #[cfg(not(target_arch = "wasm32"))]
         let stamp = modified(path);
         let read = read_source(path).and_then(|source| {
-            if self.is_game_style(&source.name) {
+            if reg.is_game_style(&source.name) {
                 Err(format!(
                     "{}: \"{}\" is a style the game registers in Rust (#419); pick another name",
                     shown(path),
@@ -201,12 +232,14 @@ impl StyleRegistry {
                     #[cfg(not(target_arch = "wasm32"))]
                     modified: stamp,
                 };
-                self.failed.insert(path.to_path_buf(), failure);
+                reg.source_state_mut::<UserState>()
+                    .failed
+                    .insert(path.to_path_buf(), failure);
                 return Err(e);
             }
         };
-        self.failed.remove(path);
-        match self.user(&source.name) {
+        reg.source_state_mut::<UserState>().failed.remove(path);
+        match Self::user(reg, &source.name) {
             Some(existing) => {
                 tracing::info!(
                     "style '{}': {} takes over from {} (the nearest styles/ to the scene wins)",
@@ -214,25 +247,25 @@ impl StyleRegistry {
                     shown(path),
                     shown(&existing.source.toml_path)
                 );
-                self.install(source, messages, true);
+                Self::install(reg, source, messages, true);
             }
-            None => self.install(source, messages, false),
+            None => Self::install(reg, source, messages, false),
         }
         Ok(())
     }
 
     /// What was loaded for user style `name`.
-    pub(crate) fn user(&self, name: &str) -> Option<Arc<Loaded>> {
-        self.style(name).and_then(Style::loaded).cloned()
+    pub(crate) fn user(reg: &StyleRegistry, name: &str) -> Option<Arc<Loaded>> {
+        reg.style(name).and_then(loaded)
     }
 
-    /// Every user style this registry holds, in load order.
-    pub(super) fn users(&self) -> impl Iterator<Item = &Arc<Loaded>> + '_ {
-        self.styles.iter().filter_map(Style::loaded)
+    /// Every user style the registry holds, in load order.
+    pub(crate) fn users(reg: &StyleRegistry) -> impl Iterator<Item = Arc<Loaded>> + '_ {
+        reg.styles().iter().filter_map(loaded)
     }
 
     /// The loaded style whose description is the file at `path`.
-    pub(super) fn loaded_from(&self, path: &Path) -> Option<Arc<Loaded>> {
+    pub(crate) fn loaded_from(reg: &StyleRegistry, path: &Path) -> Option<Arc<Loaded>> {
         // The spelling first: the reload poll asks this of every file in
         // every style folder, a few times a second on the frame thread, and
         // lists them from the folders the load read them from, so a loaded
@@ -240,36 +273,23 @@ impl StyleRegistry {
         // working directory and the disk (`anchor`): with the frame's other
         // threads busy on files that took 16-37 ms a style and stopped the
         // looks tour 150-200 ms a poll (#1121)
-        self.users()
+        Self::users(reg)
             .find(|l| l.source.toml_path == path)
             .or_else(|| {
-                self.users()
-                    .find(|l| flint_core::project::same_path(&l.source.toml_path, path))
+                Self::users(reg).find(|l| flint_core::project::same_path(&l.source.toml_path, path))
             })
-            .cloned()
     }
 
     /// Make `source`'s descriptor and register it: appended, or with
     /// `replace`, put where the style of the same name stands (#275).
-    pub(super) fn install(
-        &mut self,
+    pub(crate) fn install(
+        reg: &mut StyleRegistry,
         source: StyleSource,
         messages: &mut Vec<String>,
         replace: bool,
     ) {
         let loaded = Arc::new(build_loaded(source, messages));
-        let at = self
-            .styles
-            .iter()
-            .position(|s| replace && s.is_user() && s.name == loaded.descriptor.name);
-        match at {
-            // The old install's groups bind the old pass's buffers and no
-            // one asks for them again: a renderer drawing with this registry
-            // drops them at its next frame, not at the next resize, since its
-            // registry no longer holds that install (#427, #1271)
-            Some(i) => self.styles[i] = Style::user(loaded),
-            None => self.styles.push(Style::user(loaded)),
-        }
+        reg.install_owned(loaded, replace);
     }
 
     /// Hot reload of the descriptions (#275), natively: read again every
@@ -279,21 +299,18 @@ impl StyleRegistry {
     /// than the style of its name that is loaded takes over, and when it
     /// goes the next one out is loaded again. A description that no longer
     /// reads keeps the style as it was and shows the error
-    /// ([`errors`](Self::errors)); one that does replaces the style at its
-    /// index, so the renderer builds it again on the next frame once it is
-    /// handed this registry. The WGSL itself is polled by the pass, so a
-    /// shader edit needs nothing from the host.
+    /// ([`errors`](StyleRegistry::errors)); one that does replaces the
+    /// style at its index, so the renderer builds it again on the next
+    /// frame once it is handed this registry. The WGSL itself is polled by
+    /// the pass, so a shader edit needs nothing from the host.
     ///
     /// Costs one `stat` a loaded style and one directory listing a style
     /// folder: call it a few times a second, not every frame. On the web it
     /// does nothing.
-    pub fn reload_changed_for(&mut self, scope: &AssetScope) -> Reload {
-        // Filled natively; the web returns it empty
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut reload = Reload::default();
+    pub(crate) fn reload_changed(reg: &mut StyleRegistry, scope: &AssetScope, reload: &mut Reload) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let current: Vec<Arc<Loaded>> = self.users().cloned().collect();
+            let current: Vec<Arc<Loaded>> = Self::users(reg).collect();
             for l in current {
                 let now = modified(&l.source.toml_path);
                 if now.is_none()
@@ -304,7 +321,7 @@ impl StyleRegistry {
                 match read_source(&l.source.toml_path) {
                     Ok(source) => {
                         let name = source.name.clone();
-                        self.install(source, &mut reload.messages, true);
+                        Self::install(reg, source, &mut reload.messages, true);
                         tracing::info!("style '{name}': {} reloaded", shown(&l.source.toml_path));
                         reload.replaced.push(name);
                     }
@@ -317,13 +334,14 @@ impl StyleRegistry {
                     }
                 }
             }
-            self.reload_rechosen(&mut reload);
-            let before: Vec<(String, PathBuf)> = self
-                .users()
+            Self::reload_rechosen(reg, reload);
+            let before: Vec<(String, PathBuf)> = Self::users(reg)
                 .map(|l| (l.source.name.clone(), l.source.toml_path.clone()))
                 .collect();
             // A file that didn't load and is gone takes its error with it (#425)
-            self.failed.retain(|path, _| modified(path).is_some());
+            reg.source_state_mut::<UserState>()
+                .failed
+                .retain(|path, _| modified(path).is_some());
             // New files; one that failed is tried again only once it changes,
             // so a broken new file reports once, not four times a second (the
             // load that first refused it, `load_for`'s included, stamped it)
@@ -334,10 +352,11 @@ impl StyleRegistry {
             // The folders are the scope's paths alone, existing or not, so
             // they are worked out once a scope rather than every poll: the
             // working out asks the working directory and the disk
-            if self.poll_dirs.as_ref().is_none_or(|(s, _)| s != scope) {
-                self.poll_dirs = Some((scope.clone(), style_dirs(scope)));
+            let state = reg.source_state_mut::<UserState>();
+            if state.poll_dirs.as_ref().is_none_or(|(s, _)| s != scope) {
+                state.poll_dirs = Some((scope.clone(), style_dirs(scope)));
             }
-            let dirs = self
+            let dirs = state
                 .poll_dirs
                 .as_ref()
                 .map(|(_, d)| d.clone())
@@ -351,20 +370,23 @@ impl StyleRegistry {
                     let Some(name) = AssetKind::Styles.info().name_of(&path) else {
                         continue;
                     };
-                    if !seen.insert(name) || self.loaded_from(&path).is_some() {
+                    if !seen.insert(name) || Self::loaded_from(reg, &path).is_some() {
                         continue;
                     }
                     let now = modified(&path);
-                    let refused_at = self.failed.get(&path).map(|f| f.modified);
+                    let refused_at = reg
+                        .source_state::<UserState>()
+                        .and_then(|s| s.failed.get(&path))
+                        .map(|f| f.modified);
                     if refused_at == Some(now) {
                         continue;
                     }
-                    if let Err(e) = self.load_file(&path, &mut reload.messages) {
+                    if let Err(e) = Self::load_file(reg, &path, &mut reload.messages) {
                         reload.messages.push(e);
                     }
                 }
             }
-            for l in self.users() {
+            for l in Self::users(reg) {
                 let name = &l.source.name;
                 match before.iter().find(|(n, _)| n == name) {
                     None => reload.added.push(name.clone()),
@@ -379,8 +401,7 @@ impl StyleRegistry {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = scope;
-        reload
+        let _ = (reg, scope, reload);
     }
 
     /// The image options' folders (#558): a style with an image option that
@@ -392,8 +413,8 @@ impl StyleRegistry {
     /// its settings. A style the `.shader.toml` poll just read is passed
     /// over: its install listed the folder.
     #[cfg(not(target_arch = "wasm32"))]
-    fn reload_rechosen(&mut self, reload: &mut Reload) {
-        let current: Vec<Arc<Loaded>> = self.users().cloned().collect();
+    fn reload_rechosen(reg: &mut StyleRegistry, reload: &mut Reload) {
+        let current: Vec<Arc<Loaded>> = Self::users(reg).collect();
         for l in current {
             if reload.replaced.contains(&l.source.name) {
                 continue;
@@ -421,10 +442,10 @@ impl StyleRegistry {
             match read_source(&l.source.toml_path) {
                 Ok(source) => {
                     let name = source.name.clone();
-                    self.install(source, &mut reload.messages, true);
+                    Self::install(reg, source, &mut reload.messages, true);
                     // What the poll saw, not what the load's read listed: the
                     // next poll compares with the same answer it gave
-                    if let Some(new) = self.user(&name) {
+                    if let Some(new) = Self::user(reg, &name) {
                         *new.folders.lock().unwrap_or_else(|e| e.into_inner()) = listed;
                     }
                     tracing::info!("style '{name}': an image option's folder changed");
@@ -437,45 +458,24 @@ impl StyleRegistry {
         }
     }
 
-    /// [`reload_changed_for`](Self::reload_changed_for) for a host that kept
-    /// only the scene's directory. The project is found from it each call:
-    /// a host that polls holds an [`AssetScope`].
-    pub fn reload_changed(&mut self, scene_dir: &Path) -> Reload {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.reload_changed_for(&AssetScope::for_dir(scene_dir));
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = scene_dir;
-            Reload::default()
-        }
+    /// The `.shader.toml` files that didn't load, as
+    /// [`errors`](StyleRegistry::errors) lists them: a file's entry stays
+    /// until it loads or is deleted (the reload poll notices both).
+    pub(crate) fn load_errors(reg: &StyleRegistry) -> Vec<(String, String)> {
+        reg.source_state::<UserState>()
+            .map(|s| {
+                s.failed
+                    .values()
+                    .map(|f| (f.name.clone(), f.message.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    /// Every user style with its current error, for a host to show (a
-    /// console line, an overlay): `(style, message)`. First each
-    /// `.shader.toml` that didn't load (#425: it registered nothing, so the
-    /// scene's table for it names an unknown style; the style is the one
-    /// its file names, and the message starts with the file's path), then
-    /// each loaded style whose shader, images or description fail. Empty
-    /// when all of them load and compile.
-    pub fn errors(&self) -> Vec<(String, String)> {
-        let mut all = self.load_errors();
-        all.extend(self.compile_errors());
-        all
-    }
-
-    /// The `.shader.toml` files that didn't load, as [`errors`](Self::errors)
-    /// lists them: a file's entry stays until it loads or is deleted (the
-    /// reload poll notices both).
-    pub fn load_errors(&self) -> Vec<(String, String)> {
-        self.failed
-            .values()
-            .map(|f| (f.name.clone(), f.message.clone()))
-            .collect()
-    }
-
-    /// The loaded styles' errors, as [`errors`](Self::errors) lists them.
-    pub(super) fn compile_errors(&self) -> Vec<(String, String)> {
-        self.users()
+    /// The loaded styles' errors, as [`errors`](StyleRegistry::errors)
+    /// lists them.
+    pub(crate) fn compile_errors(reg: &StyleRegistry) -> Vec<(String, String)> {
+        Self::users(reg)
             .filter_map(|l| {
                 let shader = l.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let images = l
@@ -494,46 +494,23 @@ impl StyleRegistry {
 
     /// Record that user style `name`'s pass panicked while it was built
     /// (the renderer caught it): it stays off, and its error says so.
-    pub fn report_build_panic(&self, name: &str) {
-        if let Some(l) = self.user(name) {
-            let e = format!(
-                "{}: building the style panicked; it stays off until its files change",
-                shown(&l.source.toml_path)
-            );
-            tracing::warn!("style '{name}': {e}");
-            *l.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
-        }
-    }
-
-    /// The source user style `name` was read from.
-    pub fn source(&self, name: &str) -> Option<StyleSource> {
-        self.user(name).map(|l| l.source.clone())
+    pub(crate) fn report_build_panic(reg: &StyleRegistry, name: &str) -> bool {
+        let Some(l) = Self::user(reg, name) else {
+            return false;
+        };
+        let e = format!(
+            "{}: building the style panicked; it stays off until its files change",
+            shown(&l.source.toml_path)
+        );
+        tracing::warn!("style '{name}': {e}");
+        *l.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+        true
     }
 }
 
-/// What [`StyleRegistry::reload_changed_for`] did.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Reload {
-    /// Styles whose `.shader.toml` was read again and replaced (new
-    /// parameters, a new stage, another shader). A host re-reads its
-    /// scene's `[post_process.styles.<name>]` for each, since the tables
-    /// were checked against the old parameters.
-    pub replaced: Vec<String>,
-    /// Styles found in a style folder for the first time.
-    pub added: Vec<String>,
-    /// Styles installed again because an image option's folder holds other
-    /// images now (#558): the same parameters with other choices, so a host
-    /// hands the renderer the registry but keeps the settings it has.
-    pub rechosen: Vec<String>,
-    /// Load errors and check warnings, one line each.
-    pub messages: Vec<String>,
-}
-
-impl Reload {
-    /// Whether the registry changed.
-    pub fn changed(&self) -> bool {
-        !self.replaced.is_empty() || !self.added.is_empty() || !self.rechosen.is_empty()
-    }
+/// The source user style `name` was read from, when `styles` holds it.
+pub fn source_of(styles: &StyleRegistry, name: &str) -> Option<StyleSource> {
+    Registry::user(styles, name).map(|l| l.source.clone())
 }
 
 /// An image option's choices as the reload poll sees its folder now
@@ -548,20 +525,6 @@ fn listed_choices(dir: &Path, default: &str) -> Option<Vec<String>> {
         .filter(|(_, is_dir)| !is_dir)
         .filter_map(|(path, _)| Some(path.file_name()?.to_str()?.to_string()));
     Some(image_choices(default, names))
-}
-
-/// Re-read the settings of each style `reload` touched from `authored`
-/// (the scene's `[post_process]`, parsed again now that the registry
-/// knows their new parameters) into `config`, leaving every other style as
-/// the host has it (#275).
-pub fn refresh_settings(
-    config: &mut crate::postprocess::PostProcessConfig,
-    authored: &crate::postprocess::PostProcessConfig,
-    reload: &Reload,
-) {
-    for name in reload.replaced.iter().chain(&reload.added) {
-        config.styles.restore(name, &authored.styles);
-    }
 }
 
 /// Read and check the description at `path` (not its shader).

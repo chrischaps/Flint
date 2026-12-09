@@ -82,10 +82,15 @@ use std::process::{Command, Stdio};
 
 #[path = "build_launch.rs"]
 mod launch;
+#[path = "build_source.rs"]
+mod sources;
 #[path = "build_tree.rs"]
 mod tree;
 #[path = "build_web.rs"]
 pub(crate) mod web;
+
+/// The file in the engine's target folder a build holds while cargo runs.
+const LOCK_FILE: &str = "flint-build.lock";
 
 /// The two binaries, by package and target name.
 const PLAYER: &str = "flint-player";
@@ -122,6 +127,11 @@ pub struct BuildArgs {
     /// with the listed packages, in the site's web-release profile
     #[arg(long, conflicts_with = "target")]
     pub web: bool,
+
+    /// Fetch nothing: a package source the cache's mirror can't meet is an
+    /// error naming the package (#2171)
+    #[arg(long)]
+    pub offline: bool,
 }
 
 /// A package in the build, and why.
@@ -130,6 +140,8 @@ struct Included {
     name: String,
     tier: Tier,
     why: String,
+    /// Where a package from a source came from (#2171).
+    source: Option<String>,
 }
 
 /// One `cargo build` and the binaries it writes.
@@ -211,6 +223,13 @@ struct Plan {
     /// Where it waits between builds (#1608): in the engine's target
     /// folder, outside the workspace, so the engine is left as it was found.
     parked: PathBuf,
+    /// The packages taken from a source (#2171), written out under the
+    /// game's `.flint/packages/`, and a line each saying which and why.
+    sources: sources::Sourced,
+    /// The file a build holds while cargo runs (ADR 0145 section 9), in the
+    /// engine's target folder: two games built from one checkout at once
+    /// take turns at `launch/` and `Cargo.lock`.
+    lock: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -367,10 +386,23 @@ fn plan(
 ) -> Result<Plan> {
     // The engine's packages, then the game's own (#1562)
     let game_packages = project::game_packages_beside(&project.root.join("schemas"));
-    let packages = Packages::read_with_game(
-        &engine.join(flint_core::package::PACKAGES_DIR),
-        game_packages.as_deref(),
-    );
+    let packages_dir = engine.join(flint_core::package::PACKAGES_DIR);
+    let carried = Packages::read_with_game(&packages_dir, game_packages.as_deref());
+    if carried.failed() {
+        let lines: Vec<String> = carried.problems.iter().map(|d| d.one_line()).collect();
+        bail!(
+            "the engine's package manifests don't read:\n  {}",
+            lines.join("\n  ")
+        );
+    }
+    // Then what the list takes from a source, fetched and written out for
+    // this engine (#2171): a game that names none reads as before
+    let sources = sources::resolve(project, &engine, &carried, args.offline)?;
+    let packages = if sources.any() {
+        Packages::read_for(&packages_dir, game_packages.as_deref(), Some(&project.root))
+    } else {
+        carried
+    };
     if packages.failed() {
         let lines: Vec<String> = packages.problems.iter().map(|d| d.one_line()).collect();
         bail!(
@@ -405,6 +437,12 @@ fn plan(
         if p.tier == Tier::Kernel {
             launcher.insert(0, p.name.clone());
         }
+        // A package from a source is the generated launcher's own
+        // dependency, and the stock feature of the one it replaces is left
+        // off (ADR 0145 section 9)
+        if p.source.is_some() {
+            continue;
+        }
         for f in &p.features {
             let on_player = has_feature(&player_toml, f);
             let on_cli = has_feature(&cli_toml, f);
@@ -434,11 +472,14 @@ fn plan(
     cli.options = build_options(&cli_toml, &package_features);
     let without = without(project, args);
     leave_out_options(&without, &mut player, &mut cli, &packages)?;
-    // The game's own packages with Rust, which a generated launcher lists
+    // The game's own packages with Rust, and those from a source (#2171),
+    // which a generated launcher lists
     let own: Vec<&flint_core::package::Package> = included
         .iter()
         .filter_map(|i| packages.get(&i.name))
-        .filter(|p| p.tier == Tier::Game && (p.player.is_some() || p.cli.is_some()))
+        .filter(|p| {
+            (p.tier == Tier::Game || p.source.is_some()) && (p.player.is_some() || p.cli.is_some())
+        })
         .collect();
     launcher.extend(
         own.iter()
@@ -629,6 +670,8 @@ fn plan(
         project: project.root.clone(),
         launch_dir: launch::dir_for(project, &engine),
         parked: launch::parked_in(&engine_target, project),
+        lock: engine_target.join(LOCK_FILE),
+        sources,
         engine,
         engine_from,
         manifest: in_use.map(|u| u.manifest),
@@ -983,10 +1026,15 @@ fn included(
                 .collect();
             format!("required by {}", by.join(", "))
         };
+        let why = match &p.source {
+            Some(from) => format!("{why}, from {from}"),
+            None => why,
+        };
         included.push(Included {
             name: p.name.clone(),
             tier: p.tier,
             why,
+            source: p.source.clone(),
         });
     }
     (included, left_out)
@@ -1222,6 +1270,8 @@ impl Plan {
 /// be replaced. The set-aside copies that are still there after, deleted
 /// where they can be.
 fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
+    // One build at a time in an engine checkout (ADR 0145 section 9)
+    let _held = hold(&plan.lock)?;
     let Some(launch) = &plan.launch else {
         launch::remove_stale(&plan.launch_dir)?;
         launch::remove_stale(&plan.parked)?;
@@ -1249,6 +1299,35 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let built = built?;
     parked?;
     Ok(built)
+}
+
+/// Take the engine's build lock, waiting (and saying so) while another
+/// `flint build` holds it. Let go when the file drops.
+fn hold(lock: &Path) -> Result<std::fs::File> {
+    if let Some(dir) = lock.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", project::shown(dir)))?;
+    }
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .with_context(|| format!("opening {}", project::shown(lock)))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            crate::output::progress!(
+                "waiting for another flint build in this engine to finish ({})",
+                project::shown(lock)
+            );
+            file.lock()
+                .with_context(|| format!("locking {}", project::shown(lock)))?;
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(e).with_context(|| format!("locking {}", project::shown(lock)));
+        }
+    }
+    Ok(file)
 }
 
 fn build_runs(plan: &Plan) -> Result<Vec<PathBuf>> {
@@ -1370,6 +1449,9 @@ fn plan_text(plan: &Plan) -> String {
         .map(|i| format!("{} ({})", i.name, i.why))
         .collect();
     out.push_str(&format!("packages  {}\n", inc.join(", ")));
+    for line in &plan.sources.lines {
+        out.push_str(&format!("source    {line}\n"));
+    }
     if !plan.left_out.is_empty() {
         out.push_str(&format!("left out  {}\n", plan.left_out.join(", ")));
     }
@@ -1486,7 +1568,18 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
             "name": i.name,
             "tier": i.tier.as_str(),
             "why": i.why,
+            "source": i.source,
         })).collect::<Vec<_>>(),
+        "sources": plan.sources.fetched.packages.iter().map(|f| json!({
+            "name": f.name,
+            "version": f.version,
+            "source": f.source,
+            "tag": f.tag,
+            "commit": f.commit,
+            "cargo_version": f.cargo_version,
+            "folder": project::shown(&plan.project.join(flint_core::package::source::FETCHED_DIR).join(&f.folder)),
+        })).collect::<Vec<_>>(),
+        "source_lines": plan.sources.lines,
         "left_out": plan.left_out,
         "launcher": match &plan.launch {
             Some(launch) => json!({
@@ -1588,6 +1681,7 @@ mod tests {
             engine_path: None,
             without: Vec::new(),
             web: false,
+            offline: false,
         }
     }
 
@@ -2132,6 +2226,7 @@ mod tests {
                 "rig-2d",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "vehicle",
                 "watercolor"
             ]
@@ -2168,6 +2263,7 @@ mod tests {
                 "rig-2d",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "vehicle",
                 "watercolor"
             ]

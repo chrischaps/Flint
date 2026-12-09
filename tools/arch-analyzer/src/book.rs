@@ -95,17 +95,14 @@ pub fn render(workspace_root: &Path) -> String {
     let mut package_dirs: Vec<String> = crates
         .iter()
         .filter(|c| in_package(c))
-        .filter_map(|c| {
-            let path = c.path.replace('\\', "/");
-            path.rsplit_once('/').map(|(dir, _)| format!("`{dir}/`"))
-        })
+        .filter_map(|c| c.path.rsplit_once('/').map(|(dir, _)| format!("`{dir}/`")))
         .collect();
     package_dirs.dedup();
     let packaged = crates.iter().filter(|c| in_package(c)).count();
     let tools: Vec<String> = crates
         .iter()
         .filter(|c| !is_engine(c))
-        .map(|c| format!("`{}`", c.path.replace('\\', "/")))
+        .map(|c| format!("`{}`", c.path))
         .collect();
     let where_ = if packaged == 0 {
         "under `crates/`".to_string()
@@ -162,7 +159,7 @@ pub fn render(workspace_root: &Path) -> String {
         let name = if is_engine(c) {
             format!("`{}`", c.name)
         } else {
-            format!("`{}` (`{}`)", c.name, c.path.replace('\\', "/"))
+            format!("`{}` (`{}`)", c.name, c.path)
         };
         out.push_str(&format!(
             "| {} | {} | {} | {} |\n",

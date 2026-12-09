@@ -62,16 +62,21 @@ pub fn run(cmd: PackageCommands) -> Result<()> {
 }
 
 fn list(args: ListArgs) -> Result<()> {
-    let (dir, game) = match args.dir {
-        Some(dir) => (dir, None),
+    let (dir, game, root) = match args.dir {
+        Some(dir) => (dir, None, None),
         None => {
             let project = flint_core::project::Project::current()?;
-            (default_dir(&project)?, game_dir(&project))
+            (
+                default_dir(&project)?,
+                game_dir(&project),
+                Some(project.root.clone()),
+            )
         }
     };
     // Absolute, so each file prints from the working directory
     let dir = std::path::absolute(&dir).unwrap_or(dir);
-    let mut read = Packages::read_with_game(&dir, game.as_deref());
+    // With what `flint build` fetched for the game (#2171)
+    let mut read = Packages::read_for(&dir, game.as_deref(), root.as_deref());
     let game = game.as_deref();
     if !args.built {
         return output::emit(&answer(&read, game));
@@ -90,11 +95,13 @@ fn list(args: ListArgs) -> Result<()> {
 /// player is in the run's launcher (#1608): a game package has no feature,
 /// so only the game's `flint build` brings it in.
 pub(crate) fn is_built(p: &Package) -> bool {
-    let features = p
-        .features
-        .iter()
-        .all(|f| crate::commands::absent::built_with(f));
-    let player = p.tier != package::Tier::Game
+    // A package from a source is built through the game's launcher, its
+    // stock feature left off (#2171): the registry says whether it is in
+    let features = p.source.is_some()
+        || p.features
+            .iter()
+            .all(|f| crate::commands::absent::built_with(f));
+    let player = (p.tier != package::Tier::Game && p.source.is_none())
         || p.player.is_none()
         || flint_player::packages::registry().has(&p.name);
     features && player
@@ -137,8 +144,13 @@ fn built_text(read: &Packages, of: usize) -> String {
         .unwrap_or(0);
     let mut out = String::new();
     for p in &read.packages {
+        let from = p
+            .source
+            .as_ref()
+            .map(|s| format!("  (from {s})"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "{:width$}  {:<8}  {}  {}\n",
+            "{:width$}  {:<8}  {}  {}{from}\n",
             p.name,
             p.tier.as_str(),
             p.version,
@@ -180,6 +192,10 @@ pub fn unbuilt_in(
 ) -> Option<flint_player::packages::Unbuilt> {
     let known = |f: &str| crate::commands::absent::built_features().any(|(k, _)| *k == f);
     flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), |m| {
+        // A package from a source is the launcher's, not a feature (#2171)
+        if m.source.is_some() {
+            return m.player.is_some() && !flint_player::packages::registry().has(&m.name);
+        }
         m.features.iter().any(|f| lacks(f) || !known(f))
     })
 }
@@ -203,7 +219,11 @@ pub fn project_in_use() -> Result<Option<package::InUse>> {
 /// of those `tier = "game"` (#1608).
 pub(crate) fn project_packages(project: &flint_core::project::Project) -> Result<Packages> {
     let dir = packages_dir_for(project)?;
-    Ok(Packages::read_with_game(&dir, game_dir(project).as_deref()))
+    Ok(Packages::read_for(
+        &dir,
+        game_dir(project).as_deref(),
+        Some(&project.root),
+    ))
 }
 
 /// A game's own package folder (#1562): `packages/` at the project root,
@@ -289,6 +309,7 @@ pub(crate) fn package_json(p: &Package) -> Value {
         "requires": p.requires,
         "features": p.features,
         "file": shown(&p.file),
+        "source": p.source,
     });
     for kind in Kind::ALL {
         v[kind.key()] = json!(p.provides.of(kind));
@@ -352,6 +373,9 @@ fn text(read: &Packages, game: Option<&Path>) -> String {
         }
         if !p.features.is_empty() {
             rows.push(("features", p.features.join(", ")));
+        }
+        if let Some(source) = &p.source {
+            rows.push(("source", source.clone()));
         }
         for kind in Kind::ALL {
             let items = p.provides.of(kind);
@@ -483,7 +507,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.trim_end().ends_with("30 packages in ") || text.contains("30 packages in "),
+            text.trim_end().ends_with("31 packages in ") || text.contains("31 packages in "),
             "{text}"
         );
     }

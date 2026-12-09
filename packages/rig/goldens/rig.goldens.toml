@@ -41,13 +41,8 @@ name = "edges-view"
 scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
 args = ["--no-grid", "--style", "edges_view"]
 
-# A user style reading them (tests/fixtures/scenes/styles/inkline.*, inputs = ["edges"])
-# beside edges_view in one frame: the pass runs once for both, and at
-# --render-scale 0.5 both read it by UV at the scene's smaller size
-[[case]]
-name = "edges-inkline-scale05"
-scene = "tests/fixtures/scenes/pbr_test.scene.toml"
-args = ["--no-grid", "--render-scale", "0.5", "--style", "edges_view", "--style", "inkline"]
+# A user style reading them (inkline) is the user-styles package's since
+# #1929: packages/user-styles/goldens/user-styles-with-rig.goldens.toml
 # The tear's cases that draw a reality style (ascii-tear-matrix, the
 # deprecated render mode's, ascii-tear-calm, tear-default-params) and the
 # reality styles' own are the reality package's since #1971:

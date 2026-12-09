@@ -78,6 +78,10 @@ pub struct Without {
     /// Its looks (`styles/<name>.look.toml` in its folder, #2017): what a
     /// build without it names as its when a script or scene asks for one.
     pub looks: &'static [&'static str],
+    /// `[provides] specs` (#1929): the scene files it reads, as patterns
+    /// (`*.shader.toml`). A package whose files are style files brings a
+    /// style source: a build without it names it where a scene keeps one.
+    pub specs: &'static [&'static str],
 }
 
 /// [`Without`] of every package in [`PLAYER_PACKAGES`], in that order.
@@ -229,6 +233,11 @@ pub fn note_unbuilt_styles(styles: &mut flint_render::stylize::StyleRegistry) {
         }
         for look in without.looks {
             flint_render::look::note_missing_look(look, without.package, WHY);
+        }
+        // A style source's package (user styles, #1929): each style file a
+        // scene keeps is named as its
+        if without.specs.iter().any(|s| s.ends_with(".shader.toml")) {
+            styles.note_missing_source(without.package, WHY);
         }
         for field in without.fields {
             if let Some(style) = field.strip_prefix(STYLE_FIELDS) {
@@ -483,7 +492,8 @@ pub fn unbuilt(
         .dirs
         .iter()
         .find_map(|d| flint_core::project::game_packages_beside(d));
-    let manifests = Packages::read_with_game(&folder, game.as_deref());
+    // The packages `flint build` fetched for the game too (#2171)
+    let manifests = Packages::read_for(&folder, game.as_deref(), in_use.manifest.parent());
     let packages: Vec<String> = in_use
         .on
         .iter()
@@ -888,6 +898,7 @@ mod tests {
             "sprite",
             "flipbook",
             "terrain",
+            "user-styles",
             "watercolor",
             "living",
             "music",
@@ -933,6 +944,7 @@ mod tests {
             "sprite",
             "flipbook",
             "terrain",
+            "user-styles",
             "watercolor",
             "living",
             "music",
@@ -967,6 +979,7 @@ mod tests {
             "sprite",
             "flipbook",
             "terrain",
+            "user-styles",
             "watercolor",
             "living",
             "music",

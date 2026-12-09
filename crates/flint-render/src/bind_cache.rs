@@ -601,7 +601,7 @@ mod tests {
             .all(|&b| b == 0));
     }
 
-    /// A user style's names, as `custom::install` makes them: the same for
+    /// A user style's names, as the user-styles package's install makes them: the same for
     /// every install of the style (interned), which its generation tells
     /// apart.
     const STYLE_NAMES: [&str; 4] = [

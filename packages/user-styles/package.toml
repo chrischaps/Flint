@@ -1,0 +1,42 @@
+# User styles (#274, ADR 0112; a package since #1929, epic #1909, ADR
+# 0143): a scene's own styles, a `styles/<name>.shader.toml` and its WGSL,
+# read, checked without a GPU, their loops guarded, hot-reloaded and drawn
+# by the kernel's style frame. A standard package, on unless a game writes
+# `user-styles = false`: then the game links no naga-guarded user pass, and
+# a scene beside a `.shader.toml` hears which package reads it.
+#
+# Its crate is in this folder: crates/flint-user-styles. It is the kernel's
+# one style source (`flint_user_styles::SOURCE`, a
+# `flint_render::stylize::StyleSource`): every host's base style registry
+# holds it, and binding a scene, the player's and viewer's reload, `flint
+# render --watch`, `flint check` and a bundle ask the registry, which asks
+# it. Its `player` part registers the source (`Registry::style_source`); its
+# `cli` part the commands under the kernel's `style` (whose `list` stays the
+# kernel's).
+
+[package]
+name = "user-styles"
+version = "0.1.0"
+tier = "standard"
+summary = "A scene's own styles: styles/*.shader.toml and their WGSL, checked, guarded, hot-reloaded and drawn"
+engine = "^0.1"
+
+[build]
+features = ["user-styles"]
+
+[rust]
+player = "flint-user-styles"
+cli = "flint-user-styles"
+
+[provides]
+crates = ["flint-user-styles"]
+commands = ["style new", "style check", "style prelude"]
+# The files a scene keeps that this package reads (`flint package used`
+# names it for them, and a player built without it names it where a scene
+# keeps one)
+specs = ["*.shader.toml"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# whose search lists style files hears once that they load nothing.
+[without]
+does = "load nothing, so the scene draws without them"

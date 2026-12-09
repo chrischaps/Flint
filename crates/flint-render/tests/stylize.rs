@@ -25,7 +25,9 @@ use flint_render::{Camera, RendererConfig, SceneRenderer};
 /// package's now, and these tests draw it as their whole-frame display
 /// style, as every host that lists the package does.
 fn invert_styles() -> flint_render::stylize::StyleRegistry {
-    let mut styles = flint_render::stylize::StyleRegistry::new();
+    // With the user-styles package's source (#1929): the user-style tests
+    // load `.shader.toml`s through it, as every host that lists it does
+    let mut styles = flint_user_styles::with_source(flint_render::stylize::StyleRegistry::new());
     styles
         .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
         .unwrap();
@@ -3191,7 +3193,7 @@ fn a_saved_wgsl_draws_at_the_frame_after_poll_files_now() {
     let unasked = level(&gpu.frame(&mut renderer, &world));
     assert_eq!(unasked, before, "the pass looked before its 15 frames");
 
-    flint_render::stylize::custom::poll_files_now();
+    flint_user_styles::poll_files_now();
     let asked = level(&gpu.frame(&mut renderer, &world));
     assert!((asked as f32 - 191.0).abs() < 6.0, "drew {asked} for 0.75");
     let _ = std::fs::remove_dir_all(&dir);
@@ -4840,7 +4842,7 @@ fn a_loop_that_never_ends_draws_a_frame() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    use flint_render::stylize::custom;
+    use flint_user_styles as custom;
     // Counts forever; guarded, it stops at LOOP_LIMIT, so n / LIMIT is white
     let wgsl = "fn style(p: StylePixel) -> vec4<f32> {\n    \
                 var n = 0u;\n    \
@@ -4896,7 +4898,7 @@ fn a_bounded_loop_draws_the_same_guarded() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    use flint_render::stylize::custom;
+    use flint_user_styles as custom;
     let wgsl = "fn style(p: StylePixel) -> vec4<f32> {\n    \
                 var acc = vec4<f32>(0.0);\n    \
                 let r = 4 + i32(flint.texel.x * 0.0);\n    \

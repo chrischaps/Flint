@@ -327,6 +327,9 @@ function showCrateDetail(crate) {
   html += '<div class="detail-label">Crate</div>';
   html += '<div class="detail-name" style="color:' + tierColor + '">' + escapeHtml(crate.name) + '</div>';
   html += '<div class="detail-path">' + escapeHtml(crate.path) + '</div>';
+  if (crate.package) {
+    html += '<div class="detail-stat">Package ' + escapeHtml(crate.package) + '</div>';
+  }
   html += '<div class="detail-stat">' + crate.lines.toLocaleString() + ' lines &middot; Tier ' + crate.tier + '</div>';
 
   if (crate.description) {
