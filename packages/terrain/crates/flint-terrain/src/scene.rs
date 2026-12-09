@@ -20,7 +20,7 @@
 //! no GPU; this file uploads them ([`build_terrain`]), at the bind and again
 //! when the player's subsystem sees the recipe saved.
 
-use crate::far::{far_mesh, FarMesh, FarRing};
+use crate::far::{far_mesh_around, FarMesh, FarRing, Rim};
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
 use crate::{Terrain, TerrainConfig};
@@ -444,8 +444,12 @@ pub fn bind_terrain(
         !rings.is_empty(),
     );
     // The far rings, around the ground just built and the tiles to come
-    // (#1890)
+    // (#1890), its rim kept for a ring rebuilt in play (#1945)
+    if rings.is_empty() {
+        return loaded;
+    }
     let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
+    let rim = ground.as_ref().and_then(Rim::of);
     for (entity, name, made, far) in rings {
         build_far(
             renderer,
@@ -456,8 +460,11 @@ pub fn bind_terrain(
             &name,
             made,
             far,
-            ground.as_ref(),
+            rim.as_ref(),
         );
+    }
+    if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
+        feature.keep_rim(rim);
     }
     loaded
 }
@@ -622,7 +629,9 @@ fn streamed_out(
 }
 
 /// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`
-/// for `entity`, around the playable `ground`: one mesh, one draw, a hole
+/// for `entity`, around the playable ground's `rim` (the bind's, which the
+/// feature keeps: the player's recipe watch rebuilds a ring round it again,
+/// #1945): one mesh, one draw (in place of the one `entity` drew), a hole
 /// where the ground is and a stitch to its border, casting no shadow. It
 /// has no collider; its recipe's `[[scatter]]` is placed off the playable
 /// ground out to the ring's reach and drawn as cards alone (#1944,
@@ -638,7 +647,7 @@ pub fn build_far(
     name: &str,
     made: MadeTerrain,
     far: FarRing,
-    ground: Option<&SceneGround>,
+    rim: Option<&Rim>,
 ) -> Option<FarMesh> {
     if made.tile.is_some() {
         tracing::warn!(
@@ -648,9 +657,9 @@ pub fn build_far(
     }
     let scope = renderer.asset_scope();
     let pos = position_of(world, entity, &made);
-    let mesh = far_mesh(&made.heightmap, &made.config, pos, ground, far);
+    let mesh = far_mesh_around(&made.heightmap, &made.config, pos, rim, far);
     // Its forest, on the heights just made (#1944)
-    let trees = far_trees(name, &made, &mesh, pos, far, ground);
+    let trees = far_trees(name, &made, &mesh, pos, far, rim);
     impostors(
         renderer,
         device,
@@ -671,7 +680,7 @@ pub fn build_far(
         recipe,
         ..
     } = made;
-    if ground.is_none() {
+    if rim.is_none() {
         tracing::warn!(
             "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
         );
@@ -723,7 +732,8 @@ pub fn build_far(
 }
 
 /// What a far ring's `[[scatter]]` places (#1944,
-/// [`crate::scatter::far_placed`]): off the playable `ground` and within
+/// [`crate::scatter::far_placed`]): off the playable ground (its `rim`'s
+/// footprint, #1945) and within
 /// the ring's reach of it, on the heights its `mesh` draws, the ring's
 /// corner at world `pos`. `None` with no recipe, no rule, no reach or no
 /// ground to stand round (a ring drawn whole has nowhere its forest
@@ -734,14 +744,14 @@ fn far_trees(
     mesh: &FarMesh,
     pos: [f32; 3],
     far: FarRing,
-    ground: Option<&SceneGround>,
+    rim: Option<&Rim>,
 ) -> Option<crate::scatter::Scattered> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
     if spec.scatter.is_empty() || far.reach <= 0.0 {
         return None;
     }
-    let world = crate::far::Footprint::of(ground?)?;
+    let world = rim?.footprint();
     let footprint = crate::far::Footprint {
         min: [world.min[0] - pos[0], world.min[1] - pos[2]],
         max: [world.max[0] - pos[0], world.max[1] - pos[2]],
