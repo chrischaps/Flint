@@ -1976,7 +1976,7 @@ fn slashed(path: &Path) -> String {
 /// `canonicalize` gives the engine's folder): cargo refuses it in a
 /// dependency's `path` ("invalid path url"), and a comparison between a
 /// verbatim spelling and a plain one never matches.
-fn plain(path: &Path) -> PathBuf {
+pub(super) fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     let text = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")

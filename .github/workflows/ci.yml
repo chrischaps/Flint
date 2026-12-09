@@ -361,6 +361,18 @@ jobs:
       - name: scripts/package-toy.py
         run: python3 scripts/package-toy.py
 
+      # Phase 5's gate (epic #2170, #2174): a throwaway repository releases
+      # the toy twice (the second adds toy_version(); its dry run must name
+      # only the toy's folder), and two games list one tag each. Both build
+      # from this checkout, one after the other in this target folder, on
+      # the done-when's bootstrap flint: A's flint lacks toy_version, B's
+      # playtest calls it, the locks differ only in toy's lines, both
+      # launchers share one Cargo.lock, and a third game at A's version with
+      # other files is refused by Flint before cargo. The checkout is as it
+      # was after. Run it locally with `python3 scripts/package-versions.py`.
+      - name: scripts/package-versions.py
+        run: python3 scripts/package-versions.py --flint target/tmp/package-done-when/bootstrap/flint
+
   # Epic #1611's gate the way a game meets it (#1624): a flint with no
   # package runs `flint init --template 2d` (five `= false` lines of its
   # own, ADR 0138 decision 7), the script sets the rest of the standard tier
