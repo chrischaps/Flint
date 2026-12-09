@@ -142,6 +142,22 @@ impl TextHalos {
         pos: egui::Pos2,
         spec: HaloSpec,
     ) -> Option<egui::Shape> {
+        self.shape_scaled(ctx, galley, key, pos, spec, 1.0)
+    }
+
+    /// [`Self::shape`] for a galley laid out at a rung of the size ladder
+    /// and drawn `scale` times as big (#2191): the picture is the rung's,
+    /// cached as any other, and its rect is scaled about `pos` as the text
+    /// is, so its band and glow grow by the scale too (2.2% at most).
+    pub fn shape_scaled(
+        &mut self,
+        ctx: &egui::Context,
+        galley: &Arc<egui::Galley>,
+        key: impl Hash,
+        pos: egui::Pos2,
+        spec: HaloSpec,
+        scale: f32,
+    ) -> Option<egui::Shape> {
         let ppp = galley.pixels_per_point;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut h);
@@ -177,14 +193,12 @@ impl TextHalos {
         e.used = self.frame;
         // The tessellator puts a galley on a whole pixel; so does this.
         let snap = |v: f32| (v * ppp).round() / ppp;
+        let px = |v: usize| v as f32 / ppp * scale;
         let min = egui::pos2(
-            snap(pos.x) + e.origin_px[0] as f32 / ppp,
-            snap(pos.y) + e.origin_px[1] as f32 / ppp,
+            snap(pos.x) + e.origin_px[0] as f32 / ppp * scale,
+            snap(pos.y) + e.origin_px[1] as f32 / ppp * scale,
         );
-        let rect = egui::Rect::from_min_size(
-            min,
-            egui::vec2(e.size_px[0] as f32 / ppp, e.size_px[1] as f32 / ppp),
-        );
+        let rect = egui::Rect::from_min_size(min, egui::vec2(px(e.size_px[0]), px(e.size_px[1])));
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         Some(egui::Shape::image(
             e.texture.id(),
