@@ -309,6 +309,10 @@ impl ScriptSystem {
                 .filter(|b| input.is_mouse_button_just_pressed(*b))
                 .map(|b| b as i64)
                 .collect(),
+            mouse_buttons_just_released: (0..3_u32)
+                .filter(|b| input.is_mouse_button_just_released(*b))
+                .map(|b| b as i64)
+                .collect(),
             touches,
             touch_just_started,
             touch_just_ended,
@@ -1041,6 +1045,54 @@ mod tests {
         system.engine.add_script(id, ast, "host.rhai".into());
         system.engine.call_updates(&mut world);
         assert_eq!(*seen.lock().unwrap(), [42, 7, 42, 7]);
+    }
+
+    /// A click read from the frame's `InputState`, as the player hands it
+    /// over (#2188): `is_mouse_just_pressed` on the frame the button goes
+    /// down, `is_mouse_just_released` on the frame it comes up, and each
+    /// for that frame only: what a script needs to tell a click from a drag.
+    #[test]
+    fn a_mouse_button_is_just_pressed_then_just_released_for_one_frame_each() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut system = ScriptSystem::new();
+        {
+            let seen = seen.clone();
+            system
+                .rhai_engine_mut()
+                .register_fn("record", move |s: &str| seen.lock().unwrap().push(s.into()));
+        }
+        let source = r#"
+            fn on_update() {
+                record(`down ${is_mouse_pressed(0)} pressed ${is_mouse_just_pressed(0)} released ${is_mouse_just_released(0)} right ${is_mouse_just_released(1)}`);
+            }
+        "#;
+        let mut world = FlintWorld::new();
+        let id = world.spawn("clicker").unwrap();
+        let ast = system.engine.compile(source).unwrap();
+        system.engine.add_script(id, ast, "clicker.rhai".into());
+
+        let mut input = InputState::new();
+        let mut frame = |act: fn(&mut InputState)| {
+            act(&mut input);
+            system.provide_context(&input, &[], 0.0, 0.016);
+            system.engine.call_updates(&mut world);
+            input.end_frame();
+        };
+        frame(|i| i.process_mouse_button_down(0));
+        frame(|_| {});
+        frame(|i| i.process_mouse_button_up(0));
+        frame(|_| {});
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "down true pressed true released false right false",
+                "down true pressed false released false right false",
+                "down false pressed false released true right false",
+                "down false pressed false released false right false",
+            ]
+        );
     }
 
     #[test]
