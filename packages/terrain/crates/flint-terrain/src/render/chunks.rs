@@ -25,6 +25,11 @@ use flint_render::{MapKind, TextureCache};
 use std::path::Path;
 use std::sync::Arc;
 
+/// A skirt vertex's alpha (#1922): `terrain_shader.wgsl`'s `vs_main` draws
+/// a vertex whose alpha is under a half `SKIRT_DEPTH` deeper. The ground's
+/// is 1, so its depth is the bytes it always was.
+pub(crate) const SKIRT_ALPHA: f32 = 0.0;
+
 /// Where a terrain's splat map comes from (#1697): a file the scene names,
 /// found by the project's search, or the pixels a recipe's bake made.
 /// Both reach the cache as the same texture (sRGB, one level), so a terrain
@@ -765,13 +770,14 @@ impl TerrainRenderer {
             Some(l) => (&l.positions, &l.normals, &l.uvs),
             None => (&chunk.positions, &chunk.normals, &chunk.uvs),
         };
+        let skirt = skirt_vertices(chunk, positions.len());
         let vertices: Vec<Vertex> = {
             flint_core::scope!("terrain::chunk::vertices");
             (0..positions.len())
                 .map(|i| Vertex {
                     position: positions[i],
                     normal: normals[i],
-                    color: [1.0, 1.0, 1.0, 1.0],
+                    color: [1.0, 1.0, 1.0, if skirt[i] { SKIRT_ALPHA } else { 1.0 }],
                     uv: uvs[i],
                 })
                 .collect()
@@ -921,9 +927,49 @@ impl TerrainRenderer {
     }
 }
 
+/// Which of the `count` vertices drawn for `chunk` hang in a skirt
+/// (#1922), which `upload_chunk` marks with [`SKIRT_ALPHA`]: the chunk's own
+/// `skirts`, and every vertex past the chunk's (its levels' skirts).
+fn skirt_vertices(chunk: &flint_geometry::terrain_chunk::TerrainChunk, count: usize) -> Vec<bool> {
+    let mut skirt = vec![false; count];
+    for run in &chunk.skirts {
+        skirt[run.start as usize..run.end as usize].fill(true);
+    }
+    skirt[chunk.positions.len().min(count)..].fill(true);
+    skirt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chunk's skirt vertices are marked, the ground's never (#1922): a
+    /// plain chunk none, a stand-in's its ranges, a chunk's levels every
+    /// vertex past its own.
+    #[test]
+    fn the_skirts_vertices_are_marked_and_the_grounds_are_not() {
+        let chunk = |n: usize, skirts: Vec<std::ops::Range<u32>>| {
+            flint_geometry::terrain_chunk::TerrainChunk {
+                grid_pos: (0, 0),
+                positions: vec![[0.0; 3]; n],
+                normals: vec![[0.0, 1.0, 0.0]; n],
+                uvs: vec![[0.0; 2]; n],
+                indices: Vec::new(),
+                aabb_min: [0.0; 3],
+                aabb_max: [0.0; 3],
+                skirts,
+            }
+        };
+        assert_eq!(skirt_vertices(&chunk(3, vec![]), 3), [false; 3]);
+        assert_eq!(
+            skirt_vertices(&chunk(6, vec![1..2, 4..6]), 6),
+            [false, true, false, false, true, true]
+        );
+        assert_eq!(
+            skirt_vertices(&chunk(3, vec![]), 5),
+            [false, false, false, true, true]
+        );
+    }
 
     /// A terrain's chunks are one grid raised differently, so they share one
     /// triangle list, kept once: the wireframe views make one edge buffer a

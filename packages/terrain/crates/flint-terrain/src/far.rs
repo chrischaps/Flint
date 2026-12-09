@@ -336,10 +336,12 @@ pub fn far_mesh(
                     let (pa, na, ua) = top(a);
                     let (pb, nb, ub) = top(b);
                     let low = |p: [f32; 3]| [p[0], p[1] - skirt, p[2]];
+                    // Its own vertices, its top edge too (#1922)
                     let ia = out.vertex(pa, na, ua);
                     let ib = out.vertex(pb, nb, ub);
                     let la = out.vertex(low(pa), na, ua);
                     let lb = out.vertex(low(pb), nb, ub);
+                    out.skirt_from(ia);
                     out.facing([ia, la, lb], outward);
                     out.facing([ia, lb, ib], outward);
                 }
@@ -634,9 +636,21 @@ struct Builder {
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    /// [`TerrainChunk::skirts`]: the skirts' vertices, which no ground
+    /// triangle shares, a range each run of them.
+    skirts: Vec<std::ops::Range<u32>>,
 }
 
 impl Builder {
+    /// The vertices from `first` to the last made hang in a skirt.
+    fn skirt_from(&mut self, first: u32) {
+        let end = self.positions.len() as u32;
+        match self.skirts.last_mut() {
+            Some(run) if run.end == first => run.end = end,
+            _ => self.skirts.push(first..end),
+        }
+    }
+
     fn vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u32 {
         self.positions.push(p);
         self.normals.push(n);
@@ -689,6 +703,7 @@ impl Builder {
             indices: self.indices,
             aabb_min,
             aabb_max,
+            skirts: self.skirts,
         }
     }
 }
@@ -1013,6 +1028,42 @@ mod tests {
         // Every triangle of the ground faces up
         for t in triangles(&far.chunk) {
             assert!(plan_area(&t) >= -1e-4, "a triangle faces down");
+        }
+    }
+
+    /// The skirts' vertices are their own and named (#1922): a triangle
+    /// uses only `skirts` vertices or none, those it uses only are on end,
+    /// and every one of them hangs in some skirt, so the renderer draws
+    /// the skirts a few depth steps deeper and leaves the ground, the
+    /// stitch included, as it was.
+    #[test]
+    fn the_skirts_share_no_vertex_with_the_ground_and_are_named() {
+        let near = ground();
+        let (far, _) = mesh(100.0, Some(&near));
+        let chunk = &far.chunk;
+        assert!(!chunk.skirts.is_empty());
+        let hung = |i: u32| chunk.skirts.iter().any(|r| r.contains(&i));
+        let mut used = vec![false; chunk.positions.len()];
+        for t in chunk.indices.chunks(3) {
+            let n = t.iter().filter(|&&i| hung(i)).count();
+            assert!(n == 0 || n == 3, "{t:?} mixes the ground and a skirt");
+            if n == 3 {
+                let p = [t[0], t[1], t[2]].map(|i| chunk.positions[i as usize]);
+                assert!(plan_area(&p).abs() <= 1e-4, "a skirt's triangle lies flat");
+                for &i in t {
+                    used[i as usize] = true;
+                }
+            }
+        }
+        for r in &chunk.skirts {
+            assert!(
+                r.clone().all(|i| used[i as usize]),
+                "{r:?}: a vertex no skirt uses"
+            );
+        }
+        // Runs side by side are one range
+        for w in chunk.skirts.windows(2) {
+            assert!(w[0].end < w[1].start, "{:?} then {:?}", w[0], w[1]);
         }
     }
 
