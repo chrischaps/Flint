@@ -187,9 +187,11 @@ impl Template {
     /// #1624). A 2D game leaves out the standard packages a flat game has
     /// no use for, each line saying what it takes; it keeps sound, procgen,
     /// the F3 panels, animation and flipbooks, and lists `sprite`, which
-    /// draws its scene (#1665). The others write none: every standard
-    /// package is in.
-    fn packages(self) -> &'static str {
+    /// draws its scene (#1665), as a range on the version the engine
+    /// carries (`sprite = "^0.1.0"`, #2173): what `flint package add`
+    /// writes, so `flint package update sprite` has a line to move. The
+    /// others write none: every standard package is in.
+    fn packages(self, version_of: &dyn Fn(&str) -> String) -> String {
         match self {
             Template::TwoD => concat!(
                 "physics = false        # bodies, colliders, joints, raycasts, 2D velocity, nav: delete to get physics back\n",
@@ -210,12 +212,29 @@ impl Template {
                 "pencil = false         # the pencil style, its pencil_style component and its five looks: delete to get them back\n",
                 "ascii = false          # the ASCII style, its ascii_style component, its edges debug view and its two looks: delete to get them back\n",
                 "user-styles = false    # a scene's own styles, styles/*.shader.toml: delete to get them back\n",
-                "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
-            ),
-            _ => "",
+            )
+            .to_string()
+                + ranged(TWO_D_RANGED, version_of).as_str(),
+            _ => String::new(),
         }
     }
+}
 
+/// The 2d template's line that lists a package by a range on the version
+/// the engine carries: `{version}` is filled in, the comment kept aligned.
+const TWO_D_RANGED: &str =
+    "sprite = \"^{version}\"   # sprites, their 2D text and fills: the scene draws with it\n";
+
+/// `line` (a template line naming a package and `{version}`) with the
+/// version `version_of` gives for that package, its comment at column 24.
+fn ranged(line: &str, version_of: &dyn Fn(&str) -> String) -> String {
+    let name = line.split(" = ").next().unwrap_or_default();
+    let (key, comment) = line.split_once('#').unwrap_or((line, ""));
+    let key = key.trim_end().replace("{version}", &version_of(name));
+    format!("{key:<23}#{comment}")
+}
+
+impl Template {
     /// What the guide's file table adds about `scripts/`.
     fn scripts_note(self) -> &'static str {
         match self {
@@ -337,6 +356,23 @@ impl InitArgs {
     }
 }
 
+/// The version of the package `name` the project's engine carries: an
+/// `--engine path` checkout's manifest, else the one compiled into this
+/// binary (a subtree isn't there yet when init runs; it is pulled from the
+/// tree this binary was built from).
+fn carried_version(mode: EngineMode, engine_path: Option<&Path>, name: &str) -> String {
+    let on_disk = match mode {
+        EngineMode::Path => engine_checkout(engine_path).ok().and_then(|root| {
+            let file = root.join("packages").join(name).join("package.toml");
+            flint_core::package::read(&file).ok().map(|p| p.version)
+        }),
+        _ => None,
+    };
+    on_disk
+        .or_else(|| super::absent::carried_version(name))
+        .unwrap_or_else(|| "0.1.0".into())
+}
+
 pub fn run(args: InitArgs) -> Result<()> {
     if let Some(package) = &args.package {
         return add_package(Path::new(args.dir()), package, args.force);
@@ -363,6 +399,10 @@ pub fn run(args: InitArgs) -> Result<()> {
         EngineMode::Subtree => Some("engine".to_string()),
         EngineMode::None => None,
     };
+    // The sprite the engine carries, which the 2d template lists by range
+    let packages = args
+        .template
+        .packages(&|name| carried_version(args.engine, args.engine_path.as_deref(), name));
     let schemas = match &engine_dir {
         Some(engine) => format!("[\"{engine}/schemas\", \"schemas\"]"),
         None => "[\"schemas\"]".to_string(),
@@ -412,7 +452,7 @@ pub fn run(args: InitArgs) -> Result<()> {
         ("controls", template.controls()),
         ("menu_lib", menu_lib),
         ("template", template.name()),
-        ("packages", template.packages()),
+        ("packages", &packages),
         ("engine", engine_dir.as_deref().unwrap_or("")),
         ("schemas", &schemas),
         ("name", &name),
@@ -803,6 +843,9 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
+    /// A sprite version to fill the 2d template with.
+    const SPRITE: &str = "0.1.0";
+
     #[test]
     fn an_id_is_made_of_the_name() {
         let id = |n: &str| names(Path::new(n)).unwrap().1;
@@ -833,7 +876,11 @@ mod tests {
         let listed = |t: Template| -> toml::Table {
             let text = fill(
                 flint_toml,
-                &[("packages", t.packages()), ("id", "x"), ("schemas", "[]")],
+                &[
+                    ("packages", &t.packages(&|_| SPRITE.to_string())),
+                    ("id", "x"),
+                    ("schemas", "[]"),
+                ],
             );
             let doc: toml::Table = text.parse().unwrap();
             doc["packages"].as_table().unwrap().clone()
@@ -869,7 +916,11 @@ mod tests {
             ]
         );
         assert_eq!(two_d.len(), 19, "{two_d:?}");
-        assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
+        assert_eq!(
+            two_d["sprite"].as_str(),
+            Some(format!("^{SPRITE}").as_str()),
+            "{two_d:?}"
+        );
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
             let manifest = std::fs::read_to_string(packages.join(name).join("package.toml"))
@@ -993,7 +1044,7 @@ mod tests {
         }
 
         let off: BTreeSet<String> = Template::TwoD
-            .packages()
+            .packages(&|_| SPRITE.to_string())
             .lines()
             .filter(|l| l.contains("= false"))
             .filter_map(|l| l.split_whitespace().next())

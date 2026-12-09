@@ -82,16 +82,21 @@ enum Where {
     Path(PathBuf),
 }
 
-/// A release, as its tag's message states it.
+/// A release, as its tag's message states it. `flint package outdated`
+/// and `info` (#2173) list them too.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Release {
-    name: String,
-    version: semver::Version,
-    /// Its `engine` range (`*` when unstated).
-    engine: String,
-    requires: BTreeMap<String, String>,
-    tag: String,
-    commit: String,
+pub(crate) struct Release {
+    pub name: String,
+    pub version: semver::Version,
+    /// Its `engine` range (`*` when unstated); the kernel's own `api`.
+    pub engine: String,
+    pub requires: BTreeMap<String, String>,
+    /// Its `[recommends]` (ADR 0145 section 8).
+    pub recommends: BTreeMap<String, String>,
+    pub tag: String,
+    pub commit: String,
+    /// The release notes: the message after its head (none for a `rev`).
+    pub notes: String,
 }
 
 /// The release a `flint.lock` table names, and the commit its tag names
@@ -1088,6 +1093,37 @@ fn remove_unrecorded(dir: &Path, fetched: &Fetched) -> Result<()> {
     Ok(())
 }
 
+// ── For the package commands (#2173) ─────────────────────────────────
+
+/// The repository a bare requirement is fetched from (section 5), which
+/// `flint package outdated`, `info` and `update` read a carried package's
+/// releases in.
+pub(crate) fn default_source_of(project: &Project) -> Result<String> {
+    default_source(project)
+}
+
+/// Every release `url`'s tags state, newest first by version (ties by
+/// name). Its mirror is cloned when the cache has none, then fetched once
+/// unless it was just cloned; `offline` fetches nothing, and is an error
+/// naming the source when there is no mirror to read.
+pub(crate) fn releases_in(url: &str, offline: bool) -> Result<Vec<Release>> {
+    let mirror = Mirror::open(url, offline)?;
+    let mirror = if offline || mirror.fetched {
+        mirror
+    } else {
+        mirror.fetch("the package commands", false)?
+    };
+    let mut out = mirror.releases;
+    out.sort_by(|a, b| b.version.cmp(&a.version).then(a.name.cmp(&b.name)));
+    Ok(out)
+}
+
+/// Whether `version` meets `req` by Cargo's rule, a pre-release only when
+/// the requirement names one (section 6): the pick's own test.
+pub(crate) fn meets(req: &str, version: &semver::Version) -> bool {
+    matches_req(req, version)
+}
+
 // ── Git ──────────────────────────────────────────────────────────────
 
 /// The folder the bare mirrors live in (section 4): `FLINT_PACKAGE_CACHE`,
@@ -1485,8 +1521,10 @@ impl Mirror {
             version: semver::Version::parse(&p.version)?,
             engine: p.engine.unwrap_or_else(|| "*".into()),
             requires: p.requires,
+            recommends: p.recommends,
             tag: format!("rev {}", short(commit)),
             commit: commit.to_string(),
+            notes: String::new(),
         })
     }
 
@@ -1619,7 +1657,7 @@ fn parse_releases(out: &str) -> Vec<Release> {
         let Some((name, version)) = split_tag(tag) else {
             continue;
         };
-        let head = message_head(message);
+        let (head, notes) = split_message(message);
         let Ok(data) = head.parse::<toml::Table>() else {
             continue;
         };
@@ -1636,15 +1674,18 @@ fn parse_releases(out: &str) -> Vec<Release> {
         let Ok(v) = semver::Version::parse(version) else {
             continue;
         };
-        let requires = data
-            .get("requires")
-            .and_then(|r| r.as_table())
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let strings = |table: &str| -> BTreeMap<String, String> {
+            data.get(table)
+                .and_then(|r| r.as_table())
+                .map(|t| {
+                    t.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let requires = strings("requires");
+        let recommends = strings("recommends");
         releases.push(Release {
             name: name.to_string(),
             version: v,
@@ -1655,8 +1696,10 @@ fn parse_releases(out: &str) -> Vec<Release> {
                 stated("engine").unwrap_or("*").to_string()
             },
             requires,
+            recommends,
             tag: tag.to_string(),
             commit: commit.trim().to_string(),
+            notes,
         });
     }
     releases
@@ -1690,16 +1733,22 @@ fn split_tag(tag: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// A tag message's head: its leading blank-line-separated chunks that open
-/// with `[` (the release script's `split_message`).
-fn message_head(message: &str) -> String {
+/// A tag message as its head (its leading blank-line-separated chunks that
+/// open with `[`) and its notes (the rest, blank lines trimmed), as the
+/// release script's `split_message` splits it.
+fn split_message(message: &str) -> (String, String) {
     let text = message.replace("\r\n", "\n");
     let chunks: Vec<&str> = text.split("\n\n").collect();
     let n = chunks
         .iter()
         .take_while(|c| c.trim_start().starts_with('['))
         .count();
-    chunks[..n].join("\n\n")
+    let notes = chunks[n..].join("\n\n");
+    // The notes open with #2117's `Notes:` line, which says nothing past
+    // the message's own head
+    let notes = notes.trim_matches('\n');
+    let notes = notes.strip_prefix("Notes:").unwrap_or(notes);
+    (chunks[..n].join("\n\n"), notes.trim().to_string())
 }
 
 /// The written folder's manifest, held to the tag that named it: the
@@ -2096,6 +2145,21 @@ mod tests {
     /// The reader is the release script's (#2117): on one repository of
     /// tags, releases and not, `read_releases` and `package-releases.py
     /// list --json` keep the same tags with the same data.
+    #[test]
+    fn a_tags_notes_are_what_follows_its_head() {
+        let (head, notes) = split_message(
+            "[package]\r\nname = \"toy\"\r\n\r\n[recommends]\r\nliving = \"props\"\r\n\r\n\
+             Notes:\r\n- adds toy_pull()\r\n\r\n- and more\r\n",
+        );
+        assert_eq!(
+            head,
+            "[package]\nname = \"toy\"\n\n[recommends]\nliving = \"props\""
+        );
+        assert_eq!(notes, "- adds toy_pull()\n\n- and more");
+        assert_eq!(split_message("[package]\nname = \"x\"").1, "");
+        assert_eq!(split_message("[package]\n\nNotes: none").1, "none");
+    }
+
     #[test]
     fn the_tags_read_as_the_release_script_reads_them() {
         let dir = std::env::temp_dir().join(format!("flint-release-parity-{}", std::process::id()));

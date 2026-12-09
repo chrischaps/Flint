@@ -28,6 +28,15 @@ fn manifests() -> Vec<flint_core::package::Package> {
         .collect()
 }
 
+/// The version of the package `name` in the tree this binary was built
+/// from (`flint init`'s 2d template lists sprite by it, #2173).
+pub(crate) fn carried_version(name: &str) -> Option<String> {
+    manifests()
+        .into_iter()
+        .find(|p| p.name == name)
+        .map(|p| p.version)
+}
+
 /// A command line `parser` refused with an unknown subcommand, when the
 /// words ask for a command a package provides (its manifest's
 /// `[provides] commands`) that this parser lacks: the package left out of
