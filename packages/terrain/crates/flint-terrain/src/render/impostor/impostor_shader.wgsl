@@ -2,24 +2,25 @@
 // distance as a card that turns to the camera, showing the model as it was
 // baked from the four views nearest the camera's side
 // (flint_pixels::impostor: a hemi-octahedral grid of orthographic views),
-// lit by the sun from the baked normals. One draw a kind: six vertices a
-// card, a card an instance, nothing culled on the CPU. A card nearer than
-// its band's start folds to nothing in the vertex stage.
+// lit by the sun from the baked normals. Six vertices a card, a card an
+// instance. A card nearer than its band's start folds to nothing in the
+// vertex stage.
+//
+// The camera's cards are the cull's (#1935, impostor_cull.wgsl): a draw a
+// tile, indirect, each instance a tree of the tile's share of `visible`.
+// They are drawn twice: `fs_impostor_depth` writes the depth of what the
+// alpha test and the handover's dither keep, then `fs_impostor` again at
+// `Equal`, so only the card in front is lit, once (a tie aside, which the
+// lit draw's blend settles, mod.rs). The pre-pass off, `fs_impostor` alone.
+// The position is `@invariant`, so both draws reach the same depth. A
+// shadow layer draws the tiles in its view (`vs_impostor_shadow`).
 //
 // In front of this: the core's lights, light bindings, BRDF, shadows,
-// direct light, tonemap, mesh vertex (the transform at group 0) and
-// lod_fade.wgsl. Group 0 is the core's transform layout, written by the
-// feature: the camera's view, or in a shadow view the cascade's; only
-// `clip_of` reads it. The frame's eye and light are group 1's `frame`.
-
-struct ImpostorKind {
-    // The model's centre (model space) and the card's half side
-    center: vec4<f32>,
-    // Views a side, metallic, roughness, unused
-    params: vec4<f32>,
-    // The model's box's half extents round `center` (model space)
-    extent: vec4<f32>,
-};
+// direct light, tonemap, mesh vertex (the transform at group 0),
+// lod_fade.wgsl and impostor_card.wgsl. Group 0 is the core's transform
+// layout, written by the feature: the camera's view, or in a shadow view the
+// cascade's; only `clip_of` reads it. The frame's eye and light are group
+// 1's `frame`.
 
 struct ImpostorInstance {
     // The tree's origin (world) and its uniform scale
@@ -32,32 +33,21 @@ struct ImpostorInstance {
     thin: vec4<f32>,
 };
 
-// The most a thinned forest's survivors widen
-const MAX_WIDEN: f32 = 1.5;
-
-// How far under its rank a tree's keep falls, as a share, while it shrinks
-// away: whole while the keep is at least its rank, gone at rank / 1.3
-const THIN_SHRINK: f32 = 0.3;
-
 @group(1) @binding(0) var<uniform> kind: ImpostorKind;
 @group(1) @binding(1) var albedo_atlas: texture_2d<f32>;
 @group(1) @binding(2) var normal_atlas: texture_2d<f32>;
 @group(1) @binding(3) var atlas_sampler: sampler;
 @group(1) @binding(4) var<storage, read> trees: array<ImpostorInstance>;
 
-struct ImpostorFrame {
-    // The camera's position, and 1 in w when the lit stage tonemaps
-    eye: vec4<f32>,
-    // Toward the sun whose cascades the cards cast into, and in w the
-    // renderer's draw-distance scale, which every band is taken at (the
-    // meshes' `lod.draw_distance` is)
-    light: vec4<f32>,
-};
-
 @group(1) @binding(5) var<uniform> frame: ImpostorFrame;
 
+// The cull's trees, each tile's from its draw's offset (#1935)
+@group(3) @binding(0) var<storage, read> visible: array<u32>;
+
 struct CardOut {
-    @builtin(position) clip_position: vec4<f32>,
+    // Invariant: the depth pre-pass and the lit draw place a card's pixels
+    // at the same depth to the bit, so the lit one's `Equal` holds
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     // Where the card's point falls in each of the four views, in the view
     // (0..1 across it)
@@ -102,12 +92,6 @@ fn basis_right(d: vec3<f32>) -> vec3<f32> {
     return normalize(r);
 }
 
-// A model-space vector in the world, turned by the yaw (the transform's
-// rotation about +Y: x' = c x + s z, z' = -s x + c z)
-fn turned(v: vec3<f32>, c: f32, s: f32) -> vec3<f32> {
-    return vec3<f32>(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
-}
-
 // A world vector in the model's space: the yaw undone
 fn unturned(v: vec3<f32>, c: f32, s: f32) -> vec3<f32> {
     return vec3<f32>(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
@@ -133,32 +117,20 @@ fn card(vi: u32, ii: u32, facing_light: bool) -> CardOut {
     var out: CardOut;
     let tree = trees[ii];
     let origin = tree.base.xyz;
-    let scale = tree.base.w;
     let c = tree.turn.x;
     let s = tree.turn.y;
-    let dist = length(origin - frame.eye.xyz);
-    let fade = lod_fade_amount(dist, tree.turn.zw * frame.light.w);
-    out.turn_fade = vec4<f32>(c, s, fade, 0.0);
-    // Thinned with distance (grass's rule, #1788): past `thin` the forest
-    // keeps the share thin / distance of its trees by rank, a tree whole
-    // while the keep is at least its rank and shrinking away as it falls
-    // THIN_SHRINK under it, and the ones kept widen to cover what it did
-    let thin_from = tree.thin.y * frame.light.w;
-    var keep = 1.0;
-    var shown = 1.0;
-    if (thin_from > 0.0) {
-        keep = min(1.0, thin_from / max(dist, 1e-3));
-        shown = clamp((keep * (1.0 + THIN_SHRINK) - tree.thin.x) / (keep * THIN_SHRINK), 0.0, 1.0);
-    }
-    if (fade <= 0.0 || shown <= 0.0) {
-        // Still its mesh, or thinned out: folded to nothing, outside the view
+    // Still its mesh, or thinned out (impostor_card.wgsl's, which the cull
+    // reads too)
+    let shown = card_shown(origin, tree.turn.zw, tree.thin.xy, frame.eye.xyz, frame.light.w);
+    out.turn_fade = vec4<f32>(c, s, shown.fade, 0.0);
+    if (!card_drawn(shown)) {
+        // Folded to nothing, outside the view
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }
-    let tall = scale * shown;
-    let wide = tall * min(inverseSqrt(keep), MAX_WIDEN);
     // The tree's scale along its own x, y and z
-    let sized = vec3<f32>(wide, tall, wide);
+    let sized = card_sized(tree.base.w, shown);
+    let wide = sized.x;
     let center = origin + turned(kind.center.xyz * sized, c, s);
     var v = normalize(frame.eye.xyz - center);
     if (facing_light) {
@@ -208,9 +180,11 @@ fn card(vi: u32, ii: u32, facing_light: bool) -> CardOut {
     return out;
 }
 
+// The camera's: the instance is the tile's `ii`th tree the cull kept (its
+// share of `visible` is its count, then its trees)
 @vertex
 fn vs_impostor(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> CardOut {
-    return card(vi, ii, false);
+    return card(vi, visible[1u + ii], false);
 }
 
 @vertex
@@ -263,28 +237,35 @@ fn blended(in: CardOut) -> Blended {
     return out;
 }
 
-@fragment
-fn fs_impostor(in: CardOut) -> @location(0) vec4<f32> {
-    let b = blended(in);
-    // The normals' derivatives, taken while every pixel of the quad runs
-    var gx: array<vec2<f32>, 4>;
-    var gy: array<vec2<f32>, 4>;
+// The normals' derivatives at each view's atlas point, taken while every
+// pixel of the quad runs (before any discard)
+struct Slopes {
+    x: array<vec2<f32>, 4>,
+    y: array<vec2<f32>, 4>,
+};
+
+fn slopes(b: Blended) -> Slopes {
+    var out: Slopes;
     for (var k = 0u; k < 4u; k = k + 1u) {
-        gx[k] = dpdx(b.at[k].xy);
-        gy[k] = dpdy(b.at[k].xy);
+        out.x[k] = dpdx(b.at[k].xy);
+        out.y[k] = dpdy(b.at[k].xy);
     }
-    if (b.albedo.a < 0.5) {
-        discard;
-    }
-    // The mesh keeps the pixels this leaves (lod_fade.wgsl)
-    if (lod_dither(in.clip_position.xy) >= in.turn_fade.z) {
-        discard;
-    }
+    return out;
+}
+
+// Whether the card keeps the pixel: its colour's alpha test, then the
+// handover's dither (the mesh keeps the pixels this leaves, lod_fade.wgsl)
+fn kept(in: CardOut, b: Blended) -> bool {
+    return b.albedo.a >= 0.5 && lod_dither(in.clip_position.xy) < in.turn_fade.z;
+}
+
+// The card's colour where it drew
+fn lit(in: CardOut, b: Blended, g: Slopes) -> vec4<f32> {
     // The normals only where the card drew (most of a card is discarded
-    // above, on its colour alone), at the derivatives the colour took
+    // on its colour alone), at the derivatives the colour took
     var nl = vec3<f32>(0.0);
     for (var k = 0u; k < 4u; k = k + 1u) {
-        let m = textureSampleGrad(normal_atlas, atlas_sampler, b.at[k].xy, gx[k], gy[k]);
+        let m = textureSampleGrad(normal_atlas, atlas_sampler, b.at[k].xy, g.x[k], g.y[k]);
         nl = nl + (m.xyz * 2.0 - 1.0) * b.at[k].z;
     }
     // The views' mean normal: its direction is lit, and its length (how
@@ -314,6 +295,31 @@ fn fs_impostor(in: CardOut) -> @location(0) vec4<f32> {
         return vec4<f32>(aces_filmic(color), 1.0);
     }
     return vec4<f32>(color, 1.0);
+}
+
+// Tested and lit in one draw: the pre-pass off, and the lit draw after it
+// at `Equal`. That draw tests the colour and the dither again: far off, a
+// Depth32Float step is metres, so a card behind the one the pre-pass kept
+// is often at the same depth, and where it was cut away it would pass
+@fragment
+fn fs_impostor(in: CardOut) -> @location(0) vec4<f32> {
+    let b = blended(in);
+    let g = slopes(b);
+    if (!kept(in, b)) {
+        discard;
+    }
+    return lit(in, b, g);
+}
+
+// The pre-pass: the depth of what the card keeps, and alpha 0 where it
+// wins (only alpha is written): the mark the lit draw looks for
+@fragment
+fn fs_impostor_depth(in: CardOut) -> @location(0) vec4<f32> {
+    let b = blended(in);
+    if (!kept(in, b)) {
+        discard;
+    }
+    return vec4<f32>(0.0);
 }
 
 // A shadow view: only whether the tree is there
