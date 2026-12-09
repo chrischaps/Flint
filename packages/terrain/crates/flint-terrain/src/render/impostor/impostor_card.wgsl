@@ -6,9 +6,11 @@
 struct ImpostorKind {
     // The model's centre (model space) and the card's half side
     center: vec4<f32>,
-    // Views a side, metallic, roughness, unused
+    // Views a side, metallic, roughness, and where its canopy's handover
+    // starts (#1936; metres from the camera to a tile's centre)
     params: vec4<f32>,
-    // The model's box's half extents round `center` (model space)
+    // The model's box's half extents round `center` (model space), and
+    // where the canopy's handover ends (its start or less: no canopy)
     extent: vec4<f32>,
 };
 
@@ -66,6 +68,14 @@ fn card_shown(origin: vec3<f32>, band: vec2<f32>, thin: vec2<f32>, eye: vec3<f32
 // Whether the card is drawn at all: past its band's start, not thinned out
 fn card_drawn(s: CardShown) -> bool {
     return s.fade > 0.0 && s.shown > 0.0;
+}
+
+// How far through its handover to its canopy (#1936) a tile whose centre
+// is `centre` is, from `eye` at the draw-distance `scale`: 0 all cards, 1
+// all canopy. The cards keep a pixel while its dither threshold is at
+// least this, the canopy the rest.
+fn canopy_amount(centre: vec3<f32>, eye: vec3<f32>, scale: f32) -> f32 {
+    return lod_fade_amount(length(centre - eye), vec2<f32>(kind.params.w, kind.extent.w) * scale);
 }
 
 // The card's size along the tree's own x, y and z, for a tree of `scale`

@@ -51,16 +51,25 @@
 //! the card takes the rest, so across the band the two trade pixels and
 //! neither pops.
 //!
+//! **Past a rule's `tile` a tile is one canopy** (#1936, [`canopy`]): a
+//! shell over its trees' crowns, baked at the bind from them (a far ring's
+//! from its recipe's density, with no placement), which takes the tile's
+//! pixels from its cards over the same dither, a tile at a time, by the
+//! camera's distance to the tile's centre. A tile wholly its canopy's is
+//! skipped by the cull before any tree is looked at, so the far forest
+//! costs its tiles, not its trees.
+//!
 //! Its places:
 //!
 //! | place | label | what |
 //! |---|---|---|
 //! | `BeforeShadows` | `Impostors` | the frame's eye and the sun's direction into the one uniform every draw of the frame reads (a buffer holds its last write when the frame is submitted, so they are written once, before anything draws), then the camera's cull |
-//! | `InShadows` | `Impostors` | the cards facing the sun into each of its cascades, only where they are impostors (the mesh casts until its draw distance), the tiles in the cascade's view |
-//! | `Scene(Opaque(20))` | `Impostors` | the cards, after the opaque meshes (so a near mesh's depth saves their fill): each kind's depth, then each kind lit, a listed draw each |
+//! | `InShadows` | `Impostors` | the cards facing the sun into each of its cascades, only where they are impostors (the mesh casts until its draw distance), the tiles in the cascade's view; the canopies into the farthest cascade alone |
+//! | `Scene(Opaque(20))` | `Impostors` | the canopies (`Forest tiles`, a draw a kind), then the cards, after the opaque meshes (so a near mesh's depth saves their fill): each kind's depth, then each kind lit, a listed draw each |
 //! | `AfterScene` | `Impostor Hi-Z` | the depth pyramid the next frame's cull reads, from the scene's depth |
 
 pub mod bake;
+pub mod canopy;
 
 use bytemuck::{Pod, Zeroable};
 use flint_ecs::FlintWorld;
@@ -82,6 +91,13 @@ const PYRAMID_LABEL: &str = "Impostor Hi-Z";
 /// The pre-pass's listed draws (#1935): what F2 and the description call
 /// a kind's depth draw.
 const DEPTH_LABEL: &str = "Impostor depth";
+
+/// The canopies' listed draws (#1936).
+const CANOPY_LABEL: &str = "Forest tiles";
+
+/// The shadow layer a canopy casts into (#1936): the sun's farthest
+/// cascade, the only one that reaches where the canopies start.
+const FARTHEST_CASCADE: usize = flint_render::CASCADE_COUNT - 1;
 
 static PLACES: [PlaceAt; 4] = [
     PlaceAt {
@@ -161,8 +177,9 @@ const SHADOW_VIEWS: usize = 4;
 pub const TILE: f32 = 128.0;
 
 /// A far ring's tile side (#1944): its cards stand kilometres off, where a
-/// 128 m square is a few pixels, and a tile in view is a draw.
-pub const FAR_TILE: f32 = 512.0;
+/// 128 m square is a few pixels, and a tile in view is a draw. The
+/// scatter's, whose far cards stop a tile past the canopy's band (#1936).
+pub use crate::scatter::FAR_TILE;
 
 /// The band of a tree with no mesh: past its end from anywhere.
 pub const ALWAYS: [f32; 2] = [-2.0, -1.0];
@@ -175,14 +192,14 @@ impl ImpostorInstance {
         Self {
             base: [origin[0], origin[1], origin[2], scale],
             turn: [c, s, band[0], band[1]],
-            thin: [0.0; 4],
+            thin: [0.0, 0.0, -1.0, 0.0],
         }
     }
 
     /// Thinned past `from` metres (times the draw-distance scale): kept
     /// while `rank` (0..1) is under `from / distance`, as the shader does.
     pub fn thinned(mut self, rank: f32, from: f32) -> Self {
-        self.thin = [rank.clamp(0.0, 1.0), from.max(0.0), 0.0, 0.0];
+        self.thin = [rank.clamp(0.0, 1.0), from.max(0.0), self.thin[2], 0.0];
         self
     }
 
@@ -351,6 +368,73 @@ pub struct ImpostorKind {
     /// A far ring's trees (#1944): cast no shadow (the ring casts none),
     /// grouped in [`FAR_TILE`] squares.
     pub far: bool,
+    /// Its forest tiles past a distance (#1936), if its rule says `tile`.
+    pub canopy: Option<KindCanopy>,
+}
+
+/// A kind's canopies (#1936): the handover band (metres from the camera to
+/// a tile's centre, times the draw-distance scale), every tile's shell
+/// (keyed as the cards' tiles are, in squares of the kind's side), and its
+/// look.
+pub struct KindCanopy {
+    pub band: [f32; 2],
+    pub tiles: Vec<canopy::CanopyTile>,
+    pub look: canopy::CanopyLook,
+}
+
+/// A kind's canopies on the GPU (#1936).
+struct GpuCanopy {
+    band: [f32; 2],
+    /// Each tile's centre and box, by index
+    tiles: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+    /// This camera's runs of tiles to draw, nearest first
+    runs: Vec<std::ops::Range<u32>>,
+    indices: CountedBuffer,
+    index_count: u32,
+    /// The vertices and look (the centres are the kind's group's too)
+    _buffers: [CountedBuffer; 2],
+}
+
+/// The runs of canopy tiles a camera at `eye` draws (#1936): those in
+/// `frustum` at least as far as the band's start (less a metre, so a tile
+/// the GPU starts on is never left out; the vertex stage folds what is
+/// nearer), neighbours by index joined, nearest run first.
+pub fn canopy_runs(
+    tiles: &[([f32; 3], [f32; 3], [f32; 3])],
+    band: [f32; 2],
+    eye: [f32; 3],
+    frustum: &flint_render::Frustum,
+    scale: f32,
+) -> Vec<std::ops::Range<u32>> {
+    let start = band[0] * scale - 1.0;
+    let mut runs: Vec<(f32, std::ops::Range<u32>)> = Vec::new();
+    for (i, (centre, min, max)) in tiles.iter().enumerate() {
+        let d = distance(*centre, eye);
+        if d < start || !frustum.aabb_visible(*min, *max) {
+            continue;
+        }
+        let i = i as u32;
+        match runs.last_mut() {
+            Some((near, r)) if r.end == i => {
+                r.end = i + 1;
+                *near = near.min(d);
+            }
+            _ => runs.push((d, i..i + 1)),
+        }
+    }
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.start.cmp(&b.1.start)));
+    runs.into_iter().map(|(_, r)| r).collect()
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Whether a tile's canopy, its centre `centre`, has wholly taken over
+/// from its cards for a camera at `eye` (#1936), with a metre to spare so
+/// the GPU never draws a card the CPU left out.
+pub fn past_canopy(centre: Option<[f32; 3]>, band: [f32; 2], eye: [f32; 3], scale: f32) -> bool {
+    centre.is_some_and(|c| band[1] > band[0] && distance(c, eye) > band[1] * scale + 1.0)
 }
 
 /// A square of ground's trees of one kind: a range of its instances, the
@@ -473,6 +557,11 @@ struct GpuKind {
     args: CountedBuffer,
     cull: wgpu::BindGroup,
     _visible: [CountedBuffer; 2],
+    /// Its forest tiles (#1936): each card tile's canopy centre (`None`:
+    /// no canopy there), and the canopies themselves.
+    tile_canopy: Vec<Option<[f32; 3]>>,
+    canopy: Option<GpuCanopy>,
+    _centres: CountedBuffer,
 }
 
 /// A tile's indirect draw's bytes (wgpu's `DrawIndirectArgs`).
@@ -488,6 +577,9 @@ pub struct ImpostorPipelines {
     /// pixel (#1935).
     lit: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    /// The canopies (#1936): lit, and into the farthest cascade.
+    canopy: wgpu::RenderPipeline,
+    canopy_shadow: wgpu::RenderPipeline,
     /// A workgroup a tile, a thread a tree (#1935).
     cull: wgpu::ComputePipeline,
     /// The pyramid's first level from the scene's depth, and each next one.
@@ -533,6 +625,16 @@ impl ImpostorPipelines {
             },
             count: None,
         };
+        let vertex_storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let kind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Impostor Kind Layout"),
             entries: &[
@@ -556,6 +658,10 @@ impl ImpostorPipelines {
                     count: None,
                 },
                 uniform(5),
+                // The canopy (#1936): tile centres, vertices, look
+                vertex_storage(6),
+                vertex_storage(7),
+                uniform(8),
             ],
         });
         let buffer = |binding, visibility, ty, dynamic| wgpu::BindGroupLayoutEntry {
@@ -704,6 +810,77 @@ impl ImpostorPipelines {
             cache: None,
         });
 
+        // The canopies (#1936): an instance a tile, drawn before the cards
+        // with depth as any opaque thing, and into the farthest cascade
+        let canopy_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Impostor Canopy Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(layouts.transform),
+                Some(&kind_layout),
+                Some(layouts.lights),
+            ],
+            immediate_size: 0,
+        });
+        let canopy = device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+            label: Some("Impostor Canopy Pipeline"),
+            layout: Some(&canopy_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_canopy"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_canopy"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive,
+            depth_stencil: Some(targets::depth(true)),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        let canopy_shadow = device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+            label: Some("Impostor Canopy Shadow Pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_canopy"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_canopy_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive,
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // The cull (#1935): the kind, its trees, the list, the draws, the
         // frame; then the camera's slot and the pyramid
         let cull_kind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -715,6 +892,8 @@ impl ImpostorPipelines {
                 buffer(3, compute, write, false),
                 buffer(4, compute, wgpu::BufferBindingType::Uniform, false),
                 buffer(5, compute, read, false),
+                // The canopy's tile centres (#1936)
+                buffer(6, compute, read, false),
             ],
         });
         let unfiltered = |binding| wgpu::BindGroupLayoutEntry {
@@ -811,6 +990,8 @@ impl ImpostorPipelines {
             depth,
             lit,
             shadow,
+            canopy,
+            canopy_shadow,
             cull,
             first,
             down,
@@ -897,9 +1078,22 @@ impl ImpostorFeature {
         Box::<ImpostorFeature>::default()
     }
 
-    /// Whether it draws: kinds with trees, on a device with the pipelines.
+    /// Whether it draws: kinds with trees or forest tiles, on a device with
+    /// the pipelines.
     pub fn drawing(&self) -> bool {
-        self.pipelines.is_some() && self.kinds.iter().any(|k| k.count > 0)
+        self.pipelines.is_some()
+            && self
+                .kinds
+                .iter()
+                .any(|k| k.count > 0 || k.canopy.is_some())
+    }
+
+    /// How many forest tiles each kind holds (#1936), by model.
+    pub fn canopy_tiles(&self) -> Vec<(String, u32)> {
+        self.kinds
+            .iter()
+            .filter_map(|k| Some((k.model.clone(), k.canopy.as_ref()?.tiles.len() as u32)))
+            .collect()
     }
 
     /// How many trees each kind draws, by model.
@@ -950,7 +1144,7 @@ impl ImpostorFeature {
             })
             .clone();
         for kind in kinds {
-            if kind.trees.is_empty() {
+            if kind.trees.is_empty() && kind.canopy.as_ref().is_none_or(|c| c.tiles.is_empty()) {
                 continue;
             }
             self.kinds
@@ -1221,6 +1415,33 @@ fn upload_kind(
     let reach = shape.radius + shape.center[0].abs().max(shape.center[2].abs());
     let side = if kind.far { FAR_TILE } else { TILE };
     let tiles = tile_by(&mut kind.trees, reach, shape.center[1], side);
+    // Each card tile's canopy (#1936), by the square's key: its index,
+    // written into each of its trees and its share, and its centre
+    let canopy_index: std::collections::HashMap<(i64, i64), u32> = kind
+        .canopy
+        .iter()
+        .flat_map(|c| c.tiles.iter().enumerate())
+        .map(|(i, t)| (t.key, i as u32))
+        .collect();
+    let mut tile_canopy = Vec::with_capacity(tiles.len());
+    let mut tile_index = Vec::with_capacity(tiles.len());
+    for t in &tiles {
+        let first = &kind.trees[t.range.start as usize];
+        let key = (
+            (first.base[2] / side).floor() as i64,
+            (first.base[0] / side).floor() as i64,
+        );
+        let index = canopy_index.get(&key).copied();
+        let centre = index.and_then(|i| {
+            let c = kind.canopy.as_ref()?;
+            Some(c.tiles[i as usize].centre)
+        });
+        for tree in &mut kind.trees[t.range.start as usize..t.range.end as usize] {
+            tree.thin[2] = index.map_or(-1.0, |i| i as f32);
+        }
+        tile_canopy.push(centre);
+        tile_index.push(index.unwrap_or(u32::MAX));
+    }
     // Each tile's share of the cull's list starts where a draw can bind it
     // (#1935): at a multiple of the storage offset alignment
     let align = device.limits().min_storage_buffer_offset_alignment / 4;
@@ -1228,8 +1449,11 @@ fn upload_kind(
     let shares: Vec<[u32; 4]> = tiles
         .iter()
         .zip(&first)
-        .map(|(t, &f)| [t.range.start, t.range.end, f, 0])
+        .zip(&tile_index)
+        .map(|((t, &f), &c)| [t.range.start, t.range.end, f, c])
         .collect();
+    let band = kind.canopy.as_ref().map_or([0.0; 2], |c| c.band);
+    let canopy = upload_canopy(device, queue, kind.canopy.as_ref());
     let size = wgpu::Extent3d {
         width: shape.size(),
         height: shape.size(),
@@ -1282,13 +1506,13 @@ fn upload_kind(
             shape.frames as f32,
             kind.atlas.metallic,
             kind.atlas.roughness,
-            0.0,
+            band[0],
         ],
         extent: [
             shape.half_extent[0],
             shape.half_extent[1],
             shape.half_extent[2],
-            0.0,
+            band[1],
         ],
     };
     let kind_buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
@@ -1298,9 +1522,11 @@ fn upload_kind(
         mapped_at_creation: false,
     });
     queue.write_buffer_counted(&kind_buffer, 0, bytemuck::bytes_of(&uniforms));
+    // A kind of forest tiles alone (a far ring's past its cards) has no
+    // tree: its buffer holds one, never read
     let trees = device.create_buffer_counted(&wgpu::BufferDescriptor {
         label: Some("Impostor Trees"),
-        size: (std::mem::size_of::<ImpostorInstance>() * kind.trees.len()) as u64,
+        size: (std::mem::size_of::<ImpostorInstance>() * kind.trees.len().max(1)) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1365,6 +1591,10 @@ fn upload_kind(
                 binding: 5,
                 resource: share_buffer.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: canopy.centres.as_entire_binding(),
+            },
         ],
     });
     queue.write_buffer_counted(&trees, 0, bytemuck::cast_slice(&kind.trees));
@@ -1398,8 +1628,37 @@ fn upload_kind(
                 binding: 5,
                 resource: frame.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: canopy.centres.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: canopy.vertices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: canopy.look.as_entire_binding(),
+            },
         ],
     });
+    let UploadedCanopy {
+        centres,
+        vertices,
+        look,
+        indices,
+    } = canopy;
+    let canopy = match (kind.canopy, indices) {
+        (Some(c), Some((indices, index_count))) if !c.tiles.is_empty() => Some(GpuCanopy {
+            band: c.band,
+            tiles: c.tiles.iter().map(|t| (t.centre, t.min, t.max)).collect(),
+            runs: Vec::new(),
+            indices,
+            index_count,
+            _buffers: [vertices, look],
+        }),
+        _ => None,
+    };
     GpuKind {
         owner,
         model: kind.model,
@@ -1415,6 +1674,81 @@ fn upload_kind(
         args,
         cull,
         _visible: [visible, share_buffer],
+        tile_canopy,
+        canopy,
+        _centres: centres,
+    }
+}
+
+/// A kind's canopy buffers (#1936): every tile's centre, its vertices and
+/// look, and the one tile's lattice as triangles with their count; each
+/// a stand-in a vertex or a uniform long for a kind with none.
+struct UploadedCanopy {
+    centres: CountedBuffer,
+    vertices: CountedBuffer,
+    look: CountedBuffer,
+    indices: Option<(CountedBuffer, u32)>,
+}
+
+fn upload_canopy(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    canopy: Option<&KindCanopy>,
+) -> UploadedCanopy {
+    let storage = |label, data: &[[f32; 4]]| {
+        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (16 * data.len().max(1)) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !data.is_empty() {
+            queue.write_buffer_counted(&buffer, 0, bytemuck::cast_slice(data));
+        }
+        buffer
+    };
+    let tiles = canopy.map_or(&[][..], |c| &c.tiles[..]);
+    let centres: Vec<[f32; 4]> = tiles
+        .iter()
+        .map(|t| [t.centre[0], t.centre[1], t.centre[2], 0.0])
+        .collect();
+    let vertices: Vec<[f32; 4]> = tiles
+        .iter()
+        .flat_map(|t| t.vertices.iter())
+        .flat_map(|v| [[v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]])
+        .collect();
+    let look = device.create_buffer_counted(&wgpu::BufferDescriptor {
+        label: Some("Impostor Canopy Look"),
+        size: std::mem::size_of::<canopy::CanopyLook>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let zero = canopy::CanopyLook {
+        bins: [[0.0; 4]; canopy::ELEVATIONS * 3],
+        misc: [1.0, 0.0, 0.0, 1.0],
+        crowns: [0.0; 4],
+    };
+    queue.write_buffer_counted(
+        &look,
+        0,
+        bytemuck::bytes_of(canopy.map_or(&zero, |c| &c.look)),
+    );
+    let indices = (!tiles.is_empty()).then(|| {
+        let lattice = canopy::lattice_indices();
+        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Impostor Canopy Lattice"),
+            size: (4 * lattice.len()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer_counted(&buffer, 0, bytemuck::cast_slice(&lattice));
+        (buffer, lattice.len() as u32)
+    });
+    UploadedCanopy {
+        centres: storage("Impostor Canopy Tiles", &centres),
+        vertices: storage("Impostor Canopy Vertices", &vertices),
+        look,
+        indices,
     }
 }
 
@@ -1525,6 +1859,13 @@ impl RenderFeature for ImpostorFeature {
         let frustum = flint_render::Frustum::from_view_projection(&cx.view_proj);
         for kind in &mut self.kinds {
             kind.order = tiles_in_order(&kind.tiles, cx.camera_pos, &frustum, cx.draw_scale);
+            // A tile its canopy has wholly taken over draws no card (#1936)
+            if let Some(c) = &mut kind.canopy {
+                let (band, eye, scale) = (c.band, cx.camera_pos, cx.draw_scale);
+                kind.order
+                    .retain(|&t| !past_canopy(kind.tile_canopy[t as usize], band, eye, scale));
+                c.runs = canopy_runs(&c.tiles, band, eye, &frustum, scale);
+            }
         }
         if let Some(frame) = &self.frame {
             cx.queue
@@ -1627,6 +1968,18 @@ impl RenderFeature for ImpostorFeature {
             return false;
         }
         if self.drawing() {
+            // The canopies first (#1936): a draw a kind, an instance a tile
+            for kind in &self.kinds {
+                if let Some(c) = &kind.canopy {
+                    let tiles = c.tiles.len() as u32;
+                    list(Listed {
+                        what: CANOPY_LABEL,
+                        pipeline: "impostors canopy",
+                        instances: tiles,
+                        triangles: tiles * c.index_count / 3,
+                    });
+                }
+            }
             for &(what, pipeline) in self.passes() {
                 for kind in &self.kinds {
                     list(Listed {
@@ -1673,6 +2026,21 @@ impl RenderFeature for ImpostorFeature {
                         pass.draw(0..6, run)
                     });
                 }
+                // The canopies cast into the farthest cascade alone (#1936):
+                // the tiles past the band's start in the cascade's view
+                if layer == FARTHEST_CASCADE {
+                    pass.set_pipeline(&pipelines.canopy_shadow);
+                    for kind in self.kinds.iter().filter(|k| k.casts) {
+                        let Some(c) = &kind.canopy else {
+                            continue;
+                        };
+                        pass.set_bind_group(1, &kind.bind, &[]);
+                        pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for run in canopy_runs(&c.tiles, c.band, [x, y, z], &frustum, scale) {
+                            pass.draw_indexed(0..c.index_count, 0, run);
+                        }
+                    }
+                }
             }
             Place::Scene(_) => {
                 let Some((_, view)) = &self.view else {
@@ -1680,6 +2048,29 @@ impl RenderFeature for ImpostorFeature {
                 };
                 let lights = cx.lights;
                 let mut listed = 0;
+                // The canopies first (#1936), as `listed` lists them
+                let Some(canopy) = cx.pipeline(&pipelines.canopy) else {
+                    return;
+                };
+                for kind in &self.kinds {
+                    let Some(c) = &kind.canopy else {
+                        continue;
+                    };
+                    if listed >= cx.listed_limit {
+                        return;
+                    }
+                    listed += 1;
+                    cx.timed(|pass| {
+                        pass.set_pipeline(&canopy);
+                        pass.set_bind_group(0, view, &[]);
+                        pass.set_bind_group(1, &kind.bind, &[]);
+                        pass.set_bind_group(2, lights, &[]);
+                        pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for run in &c.runs {
+                            pass.draw_indexed(0..c.index_count, 0, run.clone());
+                        }
+                    });
+                }
                 for &(what, _) in self.passes() {
                     let pipeline = match what {
                         DEPTH_LABEL => &pipelines.depth,
@@ -1810,6 +2201,38 @@ mod tests {
         // CullView: a matrix, six planes, the pyramid; inside its slot
         assert_eq!(std::mem::size_of::<CullView>(), 176);
         assert!(std::mem::size_of::<CullView>() as u64 <= CULL_SLOT);
+        // CanopyLook (#1936): three vec4s an elevation, misc, thin
+        assert_eq!(
+            std::mem::size_of::<canopy::CanopyLook>(),
+            16 * (3 * canopy::ELEVATIONS + 2)
+        );
+    }
+
+    /// A camera draws the forest tiles in view past the band's start,
+    /// neighbours joined, nearest first; and a tile past the band's end is
+    /// its canopy's alone, so its cards are left out (#1936).
+    #[test]
+    fn forest_tiles_draw_past_their_band_nearest_first() {
+        let tile = |x: f32| ([x, 0.0, 10.0], [x - 64.0, 0.0, -54.0], [x + 64.0, 20.0, 74.0]);
+        let tiles = [tile(500.0), tile(1300.0), tile(1428.0), tile(2000.0), tile(-1500.0)];
+        let eye = [0.0, 2.0, 10.0];
+        let view = flint_render::Camera {
+            position: flint_core::Vec3::new(eye[0], eye[1], eye[2]),
+            target: flint_core::Vec3::new(100.0, 2.0, 10.0),
+            far: 5000.0,
+            ..Default::default()
+        };
+        let frustum = flint_render::Frustum::from_view_projection(&view.view_projection_matrix());
+        let band = crate::scatter::band_of(1200.0);
+        // 500 m is still cards; the one behind the camera is out of view
+        assert_eq!(canopy_runs(&tiles, band, eye, &frustum, 1.0), vec![1..4]);
+        // At twice the scale every tile is nearer than the band
+        assert!(canopy_runs(&tiles, band, eye, &frustum, 2.0).is_empty());
+        // Past 1,500 m the cards are left out; through the band they stay
+        assert!(!past_canopy(Some(tiles[1].0), band, eye, 1.0));
+        assert!(past_canopy(Some(tiles[3].0), band, eye, 1.0));
+        assert!(!past_canopy(None, band, eye, 1.0));
+        assert!(!past_canopy(Some(tiles[3].0), [0.0, 0.0], eye, 1.0));
     }
 
     /// Each tile's share of the cull's list starts at a multiple of the
