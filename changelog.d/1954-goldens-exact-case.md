@@ -1,4 +1,0 @@
-### `flint goldens --exact` fails on a `--case` that names no case (#1954)
-**Package.** engine
-**What changed.** `--case <name>` still picks the one case with exactly that name, and a word that names no case still picks every case whose name contains it. The run now prints a line saying so, listing the cases the word picked. The new `--exact` flag turns that fallback into an error: when a `--case` names no case, the run stops before anything renders and names every such word. Use it when a script names its cases and expects each one to run. For example, a case may have moved to another package's list since the script was written. With no manifest, `flint goldens` reads every list of the engine, so it finds the case wherever it lives now.
-**What to do.** Nothing. A script that names its cases can add `--exact`, and can drop the manifest so it reads every list.
