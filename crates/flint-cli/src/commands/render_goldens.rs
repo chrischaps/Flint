@@ -170,6 +170,12 @@ pub struct GoldenArgs {
     #[arg(long = "case")]
     pub cases: Vec<String>,
 
+    /// Each `--case` must be exactly a case's name: one that names
+    /// none fails the run before anything renders, instead of picking the
+    /// cases that contain it (#1954: for a CI step that names its cases)
+    #[arg(long, requires = "cases")]
+    pub exact: bool,
+
     /// Where renders, diffs and report.json go (default: a
     /// folder in the system temp dir)
     #[arg(long)]
@@ -891,6 +897,61 @@ impl Suite {
     }
 }
 
+/// What the `--case` filters pick of a run's case names.
+#[derive(Debug, PartialEq)]
+struct Picked<'a> {
+    /// One a name: whether the run draws it.
+    chosen: Vec<bool>,
+    /// Each filter that names no case, with the names that contain it,
+    /// which it picks instead (#388), so a run says so.
+    by_word: Vec<(&'a str, Vec<&'a str>)>,
+}
+
+/// The `--case` filters against every case of the run (#388, #1954). A
+/// filter that is exactly a case's name picks that case alone; one that
+/// names none picks every case whose name contains it, unless `exact`,
+/// when it is an error naming it. That is what keeps a case that moved to
+/// another list from quietly running its neighbours in its place: CI's FXC
+/// step named `invert` in the rig's list after it went to invert's, and
+/// drew three ASCII reveals instead. No filters: every case.
+fn pick_cases<'a>(names: &[&'a str], filters: &'a [String], exact: bool) -> Result<Picked<'a>> {
+    if filters.is_empty() {
+        return Ok(Picked {
+            chosen: vec![true; names.len()],
+            by_word: Vec::new(),
+        });
+    }
+    let (named, words): (Vec<&str>, Vec<&str>) = filters
+        .iter()
+        .map(String::as_str)
+        .partition(|f| names.contains(f));
+    if exact && !words.is_empty() {
+        let quoted = words
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "--exact: no case is named {quoted}; a case that moved to another list runs \
+             when that list is in the run (no manifest reads every list of the engine)"
+        );
+    }
+    let by_word = words
+        .iter()
+        .map(|w| {
+            (
+                *w,
+                names.iter().copied().filter(|n| n.contains(w)).collect(),
+            )
+        })
+        .collect();
+    let chosen = names
+        .iter()
+        .map(|n| named.contains(n) || words.iter().any(|w| n.contains(w)))
+        .collect();
+    Ok(Picked { chosen, by_word })
+}
+
 /// Run every case of `paths`' lists as one run (#1745): one device, one
 /// out dir, one report and sheet. A case's name is unique across them. A
 /// list whose package this build lacks has its cases skipped, each saying
@@ -937,21 +998,28 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
             }
         }
     }
-    // A filter that names a case exactly picks that one; otherwise it
-    // picks every case whose name contains it
-    let picks = |c: &Case| {
-        args.cases.iter().any(|f| {
-            if names.contains_key(f.as_str()) {
-                c.name == *f
-            } else {
-                c.name.contains(f.as_str())
-            }
-        })
-    };
-    let chosen: Vec<(&List, &Case)> = lists
+    let all: Vec<(&List, &Case)> = lists
         .iter()
         .flat_map(|l| l.manifest.cases.iter().map(move |c| (l, c)))
-        .filter(|(_, c)| args.cases.is_empty() || picks(c))
+        .collect();
+    let all_names: Vec<&str> = all.iter().map(|(_, c)| c.name.as_str()).collect();
+    let picked = pick_cases(&all_names, &args.cases, args.exact)
+        .with_context(|| format!("in {manifest_shown}"))?;
+    for (filter, by_word) in &picked.by_word {
+        if by_word.is_empty() {
+            crate::output::say!("--case '{filter}' names no case, and no name contains it");
+        } else {
+            crate::output::say!(
+                "--case '{filter}' names no case: it picks the {} whose name contains it ({})",
+                by_word.len(),
+                by_word.join(", ")
+            );
+        }
+    }
+    let chosen: Vec<(&List, &Case)> = all
+        .into_iter()
+        .zip(&picked.chosen)
+        .filter_map(|(lc, &on)| on.then_some(lc))
         .collect();
     if chosen.is_empty() {
         bail!("no cases to run in {manifest_shown}");
@@ -1717,6 +1785,55 @@ mod tests {
 
     fn solid(v: u8) -> image::RgbaImage {
         image::RgbaImage::from_pixel(10, 10, image::Rgba([v, v, v, 255]))
+    }
+
+    /// #1954: `invert` left the rig's list for invert's, and CI's FXC step,
+    /// still reading the rig's, drew the ASCII reveals with `invert` in
+    /// their names instead. A word still picks what contains it (#388, and
+    /// says so); with `--exact` it fails, naming the word.
+    #[test]
+    fn a_case_that_names_no_case_picks_by_word_unless_exact() {
+        let rig = [
+            "edges-view",
+            "ascii-reveal-iris-invert",
+            "ascii-reveal-invert-zero",
+        ];
+        let filters = |fs: &[&str]| fs.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+
+        let fs = filters(&["invert", "edges-view"]);
+        let picked = pick_cases(&rig, &fs, false).unwrap();
+        assert_eq!(picked.chosen, [true, true, true]);
+        assert_eq!(
+            picked.by_word,
+            [(
+                "invert",
+                vec!["ascii-reveal-iris-invert", "ascii-reveal-invert-zero"]
+            )]
+        );
+        let err = pick_cases(&rig, &fs, true).unwrap_err().to_string();
+        assert!(err.contains("no case is named 'invert'"), "{err}");
+
+        // Every list in the run: the name is exact, so it is the one case
+        let every = ["invert", "edges-view", "ascii-reveal-iris-invert"];
+        let picked = pick_cases(&every, &fs, true).unwrap();
+        assert_eq!(picked.chosen, [true, true, false]);
+        assert!(picked.by_word.is_empty());
+
+        // An exact name skips the names that contain it (#388)
+        let fs = filters(&["edges-view"]);
+        let names = ["edges-view", "edges-view-inkline"];
+        assert_eq!(
+            pick_cases(&names, &fs, false).unwrap().chosen,
+            [true, false]
+        );
+
+        // Every word the run misses is named at once
+        let fs = filters(&["pencil-full", "edges-view", "watercolor"]);
+        let err = pick_cases(&rig, &fs, true).unwrap_err().to_string();
+        assert!(err.contains("'pencil-full', 'watercolor'"), "{err}");
+
+        // No filter: every case
+        assert_eq!(pick_cases(&rig, &[], true).unwrap().chosen, [true; 3]);
     }
 
     #[test]
