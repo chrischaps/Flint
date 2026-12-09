@@ -32,12 +32,13 @@ path = "src/main.rs"
 #            fills the kernel commands' points, listed by `build.rs`
 #   audio    the audio package (#1619): the mixer, `audio_source` and the
 #            `audio` script module, through flint-player's `audio`; music
-#            and rhythm require it
+#            requires it
 #   music    `music validate`, `music play`, `music render`: the package's
 #            own crate's `cli` part since #1555, so without it the parser
 #            has no `music` at all, and a line asking is told to add it
-#   rhythm   `music calibrate`, `music chart`, a suite's chart checks: an
-#            extension under music's `music` (#1555), with no stubs
+#   (rhythm  `music calibrate`, `music chart`, a suite's chart checks: an
+#            extension under music's `music`, in chrischaps/flint-rhythm
+#            since #2175, which a game lists by source)
 #   procgen  the player's procgen at load, `flint gen` for a spec and the
 #            spec editors (`flint edit x.procgen.toml`, `gen-preview`,
 #            `tex-edit`) and check's spec passes: the package's own crate,
@@ -76,7 +77,7 @@ packages = [
     "ai", "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom",
     "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
     "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
-    "rhythm", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -103,10 +104,6 @@ pencil = ["flint-player/pencil"]
 physics = ["flint-player/physics"]
 procgen = ["flint-player/procgen", "dep:flint-procgen-cli", "flint-procgen-cli?/cli"]
 reality = ["flint-player/reality"]
-rhythm = [
-    "audio", "music", "flint-player/rhythm", "dep:flint-rhythm-game",
-    "flint-rhythm-game?/cli",
-]
 rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
 rig-2d = ["animation", "rig", "sprite", "flint-player/rig-2d"]
 sprite = ["flint-player/sprite"]
@@ -183,7 +180,6 @@ flint-living = { workspace = true, optional = true }
 flint-music = { workspace = true, optional = true }
 flint-particles = { workspace = true, optional = true }
 flint-procgen-cli = { workspace = true, optional = true }
-flint-rhythm-game = { workspace = true, optional = true }
 flint-rig = { workspace = true, optional = true }
 flint-terrain = { workspace = true, optional = true }
 flint-user-styles = { workspace = true, optional = true }

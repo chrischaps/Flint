@@ -287,7 +287,7 @@ fn each_template_has_a_build_of_only_its_packages() {
             line.contains(" --no-default-features "),
             "{template}: {line}"
         );
-        for left_out in ["living", "music", "rhythm", "/ai"] {
+        for left_out in ["living", "music", "/ai"] {
             assert!(!line.contains(left_out), "{template}: {left_out} in {line}");
         }
         // The standard packages stay in

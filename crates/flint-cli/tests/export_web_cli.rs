@@ -372,7 +372,7 @@ fn the_folders_player_is_held_to_every_games_packages() {
         .to_string_lossy()
         .trim_start_matches(r"\\?\")
         .replace('\\', "/");
-    let slim = player_without(&dir.join("slim"), &["living", "music", "procgen", "rhythm"]);
+    let slim = player_without(&dir.join("slim"), &["living", "music", "procgen"]);
     let full = player(&dir.join("full"));
     let site = dir.join("site");
     let site_arg = site.to_string_lossy().into_owned();
@@ -398,7 +398,7 @@ fn the_folders_player_is_held_to_every_games_packages() {
     let out = export(&listed, &slim);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
-        text(&out).contains("player:    without living, music, procgen, rhythm"),
+        text(&out).contains("player:    without living, music, procgen"),
         "{}",
         text(&out)
     );
@@ -423,7 +423,7 @@ fn the_folders_player_is_held_to_every_games_packages() {
     assert!(!out.status.success());
     let said = text(&out);
     assert!(said.contains("`bare` has no [packages] list"), "{said}");
-    assert!(said.contains("living, music, procgen, rhythm"), "{said}");
+    assert!(said.contains("living, music, procgen"), "{said}");
     assert!(!site.join("games/bare").exists(), "nothing written: {said}");
     assert_eq!(listing(&site)["games"].as_array().unwrap().len(), 1);
     let staged: Vec<_> = std::fs::read_dir(&site)

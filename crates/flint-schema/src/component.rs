@@ -211,6 +211,11 @@ pub struct FieldSchema {
     pub description: Option<String>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// The package that gives the field its meaning when that isn't the
+    /// component's own (`package = "rhythm"` on music's `music_session.chart`,
+    /// #2175): a scene that writes it with that package out of the build is
+    /// told which package reads it, and where it lives.
+    pub package: Option<String>,
 }
 
 impl FieldSchema {
@@ -223,6 +228,7 @@ impl FieldSchema {
             description: None,
             min: None,
             max: None,
+            package: None,
         }
     }
 }
@@ -344,6 +350,7 @@ pub const FIELD_KEYS: &[&str] = &[
     "builtins",
     "fields",
     "panel",
+    "package",
 ];
 
 /// Field definition as it appears in TOML files
@@ -407,6 +414,9 @@ pub struct DetailedFieldSchema {
     /// fields have none, and every field definition carries the slot.
     #[serde(default)]
     pub panel: Option<Box<toml::Value>>,
+    /// The package that gives the field its meaning (#2175).
+    #[serde(default)]
+    pub package: Option<String>,
 }
 
 impl FieldSchemaDefinition {
@@ -430,6 +440,7 @@ impl FieldSchemaDefinition {
                 description: d.description,
                 min: d.min,
                 max: d.max,
+                package: d.package,
             },
         }
     }

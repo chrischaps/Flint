@@ -34,15 +34,7 @@ fn repo() -> PathBuf {
 
 /// The commands that open a window, play sound or read a pad: `--json`
 /// refuses them. `edit` is one except for a `--render` still (any kind, #712).
-const WINDOWS: &[&str] = &[
-    "play",
-    "edit",
-    "music play",
-    "music calibrate",
-    "music chart play",
-    "prefab view",
-    "frame open",
-];
+const WINDOWS: &[&str] = &["play", "edit", "music play", "prefab view", "frame open"];
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("json_cli_{name}"));
@@ -175,10 +167,6 @@ start_sample = 0
 [buses.pad]
 file = "stems/pad.wav"
 "#;
-
-const TINY_CHART: &str = "schema_version = 0\nsuite = \"tempo-change-test\"\n\
-    [[curves]]\nchannel = \"lean\"\nbeat = 0.0\nvalue = [0.0, 0.0]\ninterp = \"smooth\"\n\
-    [[pulses]]\nbeat = 4.0\n[[pulses]]\nbeat = 6.0\n";
 
 #[test]
 fn every_command_answers_with_one_json_document() {
@@ -560,7 +548,8 @@ fn every_command_answers_with_one_json_document() {
     run("asset costs");
     assert!(ok(&dir, &["asset", "costs"])["total"]["calls"].is_u64());
 
-    // Music: a one-bus suite, mixed offline; a chart replayed
+    // Music: a one-bus suite, mixed offline (a chart's replay is the
+    // rhythm package's, chrischaps/flint-rhythm since #2175)
     std::fs::create_dir_all(dir.join("stems")).unwrap();
     std::fs::write(dir.join("one.suite.toml"), TINY_SUITE).unwrap();
     let tone: Vec<f32> = (0..16_000)
@@ -589,29 +578,6 @@ fn every_command_answers_with_one_json_document() {
         ],
     );
     assert_eq!(mixed["written"], serde_json::json!(["mix.wav"]));
-    run("music chart replay");
-    std::fs::copy(
-        repo.join("packages/rhythm/crates/flint-rhythm/tests/data/tempo_change.suite.toml"),
-        dir.join("tempo.suite.toml"),
-    )
-    .unwrap();
-    std::fs::write(dir.join("tiny.chart.toml"), TINY_CHART).unwrap();
-    let replayed = ok(
-        &dir,
-        &[
-            "music",
-            "chart",
-            "replay",
-            "tempo.suite.toml",
-            "--chart",
-            "tiny.chart.toml",
-            "--synthetic",
-            "perfect",
-            "--out",
-            "judged.jsonl",
-        ],
-    );
-    assert_eq!(replayed["hits"], 2);
 
     // Listings that need no GPU
     run("render");

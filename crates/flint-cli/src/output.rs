@@ -77,6 +77,10 @@ pub fn finish(result: anyhow::Result<()>) -> ExitCode {
             // A package's own `missing` can't tell a folder the launchers
             // don't know yet (#1587); the manifests compiled in can
             crate::commands::absent::judge(&mut e);
+            // A package the engine doesn't carry is told where it lives (#2175)
+            let outside = e
+                .downcast_ref::<MissingPackage>()
+                .and_then(crate::commands::absent::outside_words);
             if json() && !emitted() {
                 let mut doc = error_document(&e);
                 if let Some(m) = e.downcast_ref::<MissingPackage>() {
@@ -84,9 +88,16 @@ pub fn finish(result: anyhow::Result<()>) -> ExitCode {
                     doc["error"]["hint"] = json!(m.hint());
                     doc["error"]["unsynced"] = json!(m.unsynced);
                 }
+                if let Some((message, hint)) = &outside {
+                    doc["error"]["message"] = json!(message);
+                    doc["error"]["hint"] = json!(hint);
+                }
                 document(&doc);
             }
-            eprintln!("Error: {e}");
+            match outside {
+                Some((message, _)) => eprintln!("Error: {message}"),
+                None => eprintln!("Error: {e}"),
+            }
             ExitCode::from(crate::commands::absent::EXIT)
         }
         // A package the project lists that this binary lacks (#1335):

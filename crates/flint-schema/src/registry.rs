@@ -10,11 +10,11 @@ use crate::component::{
 use crate::lint::SchemaKind;
 use crate::scene_rules::SceneRules;
 use flint_core::diagnostic::Diagnostic;
-use flint_core::package::{BuiltWithout, InUse};
+use flint_core::package::{BuiltWithout, InUse, Outside};
 use flint_core::project::SchemaDirs;
 use flint_core::vfs;
 use flint_core::{FlintError, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The `schemas/` directories beside a scene and one level up, whichever
@@ -250,6 +250,10 @@ pub struct SchemaRegistry {
     /// The packages the host was built without (#1601): it names their
     /// components and tables itself, so a load's summary leaves them out.
     built_without: Vec<BuiltWithout>,
+    /// The packages the engine doesn't carry and where each lives (the
+    /// kernel's `[outside]`, #2175), so a field one of them gives its
+    /// meaning (`package = "rhythm"`) is named with its source.
+    outside: BTreeMap<String, Outside>,
 }
 
 impl SchemaRegistry {
@@ -271,7 +275,20 @@ impl SchemaRegistry {
         let dirs = flint_core::project::schema_dirs(scene, flags)?;
         let mut registry = Self::load_from_directories(&dirs.dirs)?;
         registry.set_packages(dirs.packages.clone());
+        registry.set_outside(flint_core::package::outside_for(&dirs.dirs));
         Ok((registry, dirs))
+    }
+
+    /// Where each package the engine doesn't carry lives (the kernel's
+    /// `[outside]`, #2175), which [`resolve`](Self::resolve) reads from
+    /// the engine its directories belong to. Empty: no engine, or none.
+    pub fn outside(&self) -> &BTreeMap<String, Outside> {
+        &self.outside
+    }
+
+    /// Set what [`outside`](Self::outside) answers.
+    pub fn set_outside(&mut self, outside: BTreeMap<String, Outside>) {
+        self.outside = outside;
     }
 
     /// The packages `[packages]` let in when these schemas were read

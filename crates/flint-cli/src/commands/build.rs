@@ -1774,7 +1774,7 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("--no-default-features"), "{line}");
-        for left in ["living", "music", "rhythm", "/ai"] {
+        for left in ["living", "music", "/ai"] {
             assert!(!line.contains(left), "{left} in {line}");
         }
         assert!(line.contains("flint-player/procgen"), "{line}");
@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(plan.cli.options, ["sound", "gamepad", "dialogs"]);
         assert_eq!(
             plan.left_out,
-            ["ai", "living", "music", "rhythm", "rig-2d", "vehicle"]
+            ["ai", "living", "music", "rig-2d", "vehicle"]
         );
     }
 
@@ -1919,7 +1919,7 @@ mod tests {
         let line = command_line(&run.args);
         let head = "cargo build -p scratch-game --bin scratch-game --no-default-features";
         assert!(line.starts_with(head) && line.ends_with(",hud"), "{line}");
-        for left in ["living", "music", "rhythm", "flint-cli/"] {
+        for left in ["living", "music", "flint-cli/"] {
             assert!(!line.contains(left), "{left} in {line}");
         }
         // The stock player's features, by the same plan
@@ -2186,11 +2186,6 @@ mod tests {
         );
         assert!(e.contains("`audio = false` under [packages]"), "{e}");
         assert!(e.contains("its device alone is the `sound` option"), "{e}");
-        let e = refused(&["rhythm"]);
-        assert!(
-            e.contains("its devices alone are the `sound` and `gamepad` options"),
-            "{e}"
-        );
         let e = refused(&["living"]);
         assert!(
             e.contains("`living = false`") && !e.contains("`sound` option"),
@@ -2281,7 +2276,6 @@ mod tests {
                 "physics",
                 "procgen",
                 "reality",
-                "rhythm",
                 "rig",
                 "rig-2d",
                 "sprite",
@@ -2318,7 +2312,6 @@ mod tests {
                 "physics",
                 "procgen",
                 "reality",
-                "rhythm",
                 "rig",
                 "rig-2d",
                 "sprite",
@@ -2333,9 +2326,23 @@ mod tests {
 
     #[test]
     fn a_requirement_comes_in_and_says_who_needs_it() {
-        let plan = plan_for(Some("rhythm = \"*\""), "rhythm");
+        // Since rhythm left (#2175) no engine package requires a feature
+        // package, so a game's own one does: charts judged against music.
+        let project = project_with("requirement", Some("charts = \"*\""));
+        let dir = project.root.join("packages/charts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package.toml"),
+            format!(
+                "[package]\nname = \"charts\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
+                 summary = \"Charts\"\nengine = \"{}\"\n\n[requires]\nmusic = \"*\"\n",
+                engine_range()
+            ),
+        )
+        .unwrap();
+        let plan = plan(&project, engine(), "test", &args()).unwrap();
         let music = plan.included.iter().find(|i| i.name == "music").unwrap();
-        assert_eq!(music.why, "required by rhythm");
+        assert_eq!(music.why, "required by charts");
         assert!(plan.player.packages.contains(&"music".to_string()));
     }
 

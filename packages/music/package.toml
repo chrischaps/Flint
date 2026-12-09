@@ -9,10 +9,20 @@
 # its commands (`flint_music::cli::extensions()`), named by `[rust]` below.
 # The launchers' build scripts list both from here, so flint-player and
 # flint-cli name neither.
+#
+# Rhythm, the chart judged against the music, lives in its own repository
+# since #2175 (the kernel manifest's `[outside]`), and builds against this
+# crate from there. So what it fills and reaches is music's public contract,
+# held by the bump check: the chart judge (`flint_music::player`'s point,
+# which `flint_rhythm_game::player::PACKAGE` fills), `music validate`'s
+# rhythm rules (`flint_music::cli::judge_rhythm_suites_with`), the
+# `conducted` script module, declared here and filled by rhythm's session,
+# and the music_session fields its schema marks `package = "rhythm"`.
+# Narrowing any of it is this package's breaking change, not rhythm's.
 
 [package]
 name = "music"
-version = "0.1.0"
+version = "0.1.1"
 tier = "feature"
 summary = "Music sessions: stems on buses, the conductor and the beat"
 engine = "^0.1"
@@ -22,12 +32,19 @@ engine = "^0.1"
 [requires]
 audio = "*"
 
+# Printed by the package commands, never added (ADR 0145 section 8)
+[recommends]
+rhythm = "charts judged against the music"
+
 [build]
 features = ["music"]
 
 [rust]
 player = "flint-music"
 cli = "flint-music"
+# Rhythm's crates build against it from outside this repository (#2175),
+# so `scripts/package-api-check.py --rust` holds its Rust API by this line
+public = ["flint-music"]
 
 # The sound card (#221, #1568): the launchers' `sound` turns on the crate's
 # `device` (kira's cpal backend), so a build without `sound` plays silent.
@@ -38,9 +55,19 @@ sound = ["flint-music/device"]
 [provides]
 crates = ["flint-music"]
 components = ["music_session"]
-script_modules = ["music"]
+# `conducted` is a rhythm session's state for scripts (ADR 0020, #698): on
+# in every music scene, neutral until rhythm's session fills it (#2175)
+script_modules = ["music", "conducted"]
 # Every function those modules declare (#1641)
-script_functions = ["music_bar", "music_beat", "music_section"]
+script_functions = [
+    "music_bar", "music_beat", "music_section",
+    "conducted_bar", "conducted_bar_phase", "conducted_beat", "conducted_beat_phase",
+    "conducted_blur", "conducted_chromatic", "conducted_coherence", "conducted_cues",
+    "conducted_desaturate", "conducted_lean", "conducted_next_pulse", "conducted_next_target",
+    "conducted_no_input", "conducted_preroll", "conducted_pressure_l", "conducted_pressure_r",
+    "conducted_pulses", "conducted_reassembly", "conducted_rewind", "conducted_section",
+    "conducted_sway", "conducted_target"
+]
 commands = ["music validate", "music play", "music render"]
 
 # What a player built without it says of a scene with a `music_session`

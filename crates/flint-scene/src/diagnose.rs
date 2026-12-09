@@ -359,6 +359,9 @@ fn diagnose_entities(
                         .is_some())
         });
     }
+    // A field a package the engine doesn't carry gives its meaning (#2175:
+    // music's `chart`, which rhythm judges from its own repository)
+    found.extend(outside_fields(scene, registry));
     // A loop of parents needs the whole scene to see, and no schema
     if lookup.is_some() {
         found.extend(parent_cycles(scene));
@@ -370,6 +373,81 @@ fn diagnose_entities(
         for d in &mut found {
             d.file = Some(file.to_path_buf());
         }
+    }
+    found
+}
+
+/// Each field an entity writes whose schema names a package the engine
+/// doesn't carry (`package = "rhythm"` on music's `music_session.chart`,
+/// #2175), when the build doesn't bring that package in from its source:
+/// an `unlisted-package` error a field, on the first entity by name that
+/// writes it, naming the package, where it lives (the kernel's `[outside]`)
+/// and the `[packages]` line to write. A package the registry's list has
+/// on (fetched and listed) says nothing; one the kernel doesn't name is no
+/// outside package, and its field is held to the schema alone.
+pub fn outside_fields(scene: &SceneFile, registry: &SchemaRegistry) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    if registry.outside().is_empty() {
+        return found;
+    }
+    // (component, field) -> (package, entities writing it), in name order
+    let mut uses: std::collections::BTreeMap<(String, String), (String, Vec<&str>)> =
+        Default::default();
+    let mut names: Vec<&String> = scene.entities.keys().collect();
+    names.sort_unstable();
+    for name in names {
+        for (component, data) in &scene.entities[name].components {
+            let (Some(table), Some(schema)) = (data.as_table(), registry.get_component(component))
+            else {
+                continue;
+            };
+            for field in table.keys() {
+                let Some(package) = schema.get_field(field).and_then(|f| f.package.as_deref())
+                else {
+                    continue;
+                };
+                if !registry.outside().contains_key(package)
+                    || registry
+                        .packages()
+                        .is_some_and(|in_use| in_use.on.contains(package))
+                {
+                    continue;
+                }
+                uses.entry((component.clone(), field.clone()))
+                    .or_insert_with(|| (package.to_string(), Vec::new()))
+                    .1
+                    .push(name.as_str());
+            }
+        }
+    }
+    for ((component, field), (package, entities)) in uses {
+        let at = &registry.outside()[&package];
+        let others = match entities.len() {
+            1 => String::new(),
+            2 => " (1 other entity too)".to_string(),
+            n => format!(" ({} other entities too)", n - 1),
+        };
+        let manifest = registry
+            .packages()
+            .map(|in_use| project::shown(&in_use.manifest))
+            .unwrap_or_else(|| "flint.toml".to_string());
+        found.push(
+            Diagnostic::error(
+                codes::UNLISTED_PACKAGE,
+                format!(
+                    "the field `{component}.{field}` is read by the `{package}` package, which \
+                     this engine doesn't carry: it lives at {}{others}",
+                    at.git
+                ),
+            )
+            .hint(format!(
+                "add `{}` under [packages] in {manifest}, then run `flint build`",
+                at.line(&package)
+            ))
+            .entity(entities[0])
+            .component(component.as_str())
+            .field(field.as_str()),
+        );
     }
     found
 }
@@ -2468,5 +2546,60 @@ amount = 1.0
         });
         assert_eq!(unknown(&loaded), ["dawn_style"]);
         assert_eq!(unknown(&diagnosed), ["dusk_style", "dawn_style"]);
+    }
+
+    /// #2175: a field a package outside the engine reads (its schema's
+    /// `package`), written by a scene whose list doesn't bring that package
+    /// in, is one `unlisted-package` a field, naming where the package
+    /// lives and the line to write; a registry with no `[outside]` says
+    /// nothing.
+    #[test]
+    fn a_field_an_outside_package_reads_names_where_it_lives() {
+        let mut registry = SchemaRegistry::new();
+        registry
+            .load_component_string(
+                "[component.session]\n[component.session.fields]\n\
+                 manifest = { type = \"string\" }\n\
+                 chart = { type = \"string\", package = \"rhythm\" }\n",
+            )
+            .unwrap();
+        let scene = SceneFile::parse(
+            "[scene]\nname = \"s\"\n\n[entities.a.session]\nmanifest = \"m\"\nchart = \"c\"\n\n\
+             [entities.b.session]\nchart = \"c\"\n\n[entities.c.session]\nmanifest = \"m\"\n",
+        )
+        .unwrap();
+        assert!(outside_fields(&scene, &registry).is_empty());
+
+        registry.set_outside(
+            [(
+                "rhythm".to_string(),
+                flint_core::package::Outside {
+                    git: "https://example.com/flint-rhythm".to_string(),
+                    version: "^0.1".to_string(),
+                    commands: Vec::new(),
+                },
+            )]
+            .into(),
+        );
+        let found = outside_fields(&scene, &registry);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let d = &found[0];
+        assert_eq!(d.code, codes::UNLISTED_PACKAGE);
+        assert_eq!(
+            (d.entity.as_deref(), d.field.as_deref()),
+            (Some("a"), Some("chart"))
+        );
+        assert_eq!(
+            d.message,
+            "the field `session.chart` is read by the `rhythm` package, which this engine \
+             doesn't carry: it lives at https://example.com/flint-rhythm (1 other entity too)"
+        );
+        assert_eq!(
+            d.hint.as_deref(),
+            Some(
+                "add `rhythm = { version = \"^0.1\", git = \"https://example.com/flint-rhythm\" }` \
+                 under [packages] in flint.toml, then run `flint build`"
+            )
+        );
     }
 }

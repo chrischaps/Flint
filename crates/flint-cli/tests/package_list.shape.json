@@ -18,6 +18,9 @@
     "features": "array",
     "file": "string",
     "source": "string|null",
+    "recommends": "object",
+    "public": "array",
+    "outside": "object",
     "crates": "array",
     "components": "array",
     "archetypes": "array",
@@ -59,7 +62,6 @@
     ["ai", "feature"],
     ["living", "feature"],
     ["music", "feature"],
-    ["rhythm", "feature"],
     ["rig-2d", "feature"],
     ["vehicle", "feature"]
   ]

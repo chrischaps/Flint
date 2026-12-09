@@ -310,6 +310,14 @@ pub(crate) fn package_json(p: &Package) -> Value {
         "features": p.features,
         "file": shown(&p.file),
         "source": p.source,
+        // #2175: what goes well with it, the crates an outside package
+        // builds against, and (the kernel's) where each package the engine
+        // doesn't carry lives
+        "recommends": p.recommends,
+        "public": p.public,
+        "outside": p.outside.iter().map(|(name, at)| {
+            (name.clone(), json!({ "git": at.git, "version": at.version, "commands": at.commands, "line": at.line(name) }))
+        }).collect::<serde_json::Map<_, _>>(),
     });
     for kind in Kind::ALL {
         v[kind.key()] = json!(p.provides.of(kind));
@@ -373,6 +381,15 @@ fn text(read: &Packages, game: Option<&Path>) -> String {
         }
         if !p.features.is_empty() {
             rows.push(("features", p.features.join(", ")));
+        }
+        for (name, why) in &p.recommends {
+            rows.push(("recommends", format!("{name}: {why}")));
+        }
+        if !p.public.is_empty() {
+            rows.push(("public", p.public.join(", ")));
+        }
+        for (name, at) in &p.outside {
+            rows.push(("outside", format!("{name} at {} ({})", at.git, at.version)));
         }
         if let Some(source) = &p.source {
             rows.push(("source", source.clone()));
@@ -503,11 +520,13 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("               commands   music calibrate, music chart (2)\n"),
+            text.contains(
+                "               commands   music validate, music play, music render (3)\n"
+            ),
             "{text}"
         );
         assert!(
-            text.trim_end().ends_with("31 packages in ") || text.contains("31 packages in "),
+            text.trim_end().ends_with("30 packages in ") || text.contains("30 packages in "),
             "{text}"
         );
     }
