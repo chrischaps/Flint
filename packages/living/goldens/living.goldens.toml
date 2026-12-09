@@ -40,6 +40,17 @@ name = "style-veil-echo"
 scene = "packages/living/goldens/scenes/style_veil_echo.scene.toml"
 args = ["--no-grid", "--time", "2"]
 
+# A styled oak's echoes veil too (#1933): the same oak in glyphs of its own.
+# An echo answers `styled: false`, so it takes no style id and the mask
+# never draws it; the veil now leaves out only what the mask draws, so the
+# echoes fade the stone's glyphs behind them (and the oak's own, where one
+# hangs in front of the crown). Before #1933 the veil left out every item
+# of a styled entity, and the stone's glyphs were drawn through its echoes
+[[case]]
+name = "style-veil-styled-echo"
+scene = "packages/living/goldens/scenes/style_veil_styled_echo.scene.toml"
+args = ["--no-grid", "--time", "2"]
+
 # A woozy pane veils where it is drawn (#1241): shallow wooze drifts a pane
 # of glass in front of a glyph crate, and the veil moves it as the main pass
 # did, so the crate's glyphs fade behind the glass and nowhere else; at its

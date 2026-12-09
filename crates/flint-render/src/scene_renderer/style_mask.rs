@@ -227,8 +227,9 @@ impl SceneRenderer {
         if let (Some(pass), Some(q)) = (&mut self.style_mask.passes.mask, &quad) {
             pass.ensure_billboard(device, q.uniforms(), q.texture(), q.quad());
         }
-        // The veil's selector (#290): what's in front of them, every item
-        // that blends and isn't styled itself, drawn as its coverage
+        // The veil's selector (#290, #1933): what's in front of them, every
+        // item that blends and that the mask doesn't draw, drawn as its
+        // coverage
         let mut veil = crate::style_mask::Veil {
             light_bind_group: &self.lights.bind_group,
             meshes: Vec::new(),
@@ -239,7 +240,7 @@ impl SceneRenderer {
         if !draws.is_empty() {
             for item in self.draws.drawn() {
                 let a = asking.of(item);
-                if a.entity().is_some_and(|e| ids.contains_key(e)) {
+                if !in_style_veil(a, ids) {
                     continue;
                 }
                 match a.coverage() {
@@ -584,6 +585,18 @@ fn mask_draw<'a>(
     })
 }
 
+/// Whether the veil may draw an item, from its answers: every item but one
+/// that takes its entity's style id (#1933). Such an item is in the mask
+/// itself, a lens over what's behind it (#310), so it veils nothing over
+/// its own style. A kind that answers `styled: false` takes no id, even on
+/// a styled entity (a styled living prop's echoes): it is in front of the
+/// styled surfaces behind it like anything unstyled, and veils them by its
+/// coverage. Whether it blends, and how it covers, is its `coverage`
+/// answer's to say.
+fn in_style_veil(a: Answers<'_>, ids: &HashMap<EntityId, u16>) -> bool {
+    !(a.styled() && a.entity().is_some_and(|e| ids.contains_key(e)))
+}
+
 /// The albedo's selector: an item's albedo answer, an opaque mesh with a
 /// plain vertex stage (a feature's when its kind answered `albedo`, posed
 /// when it answers `AsSkinned`, #1744). A billboard is never lit (its
@@ -609,4 +622,90 @@ fn albedo_mesh(a: Answers<'_>) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
         material_bind_group: material?,
         bones,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::answers::Asking;
+    use super::super::{Blend, Draw, DrawItem};
+    use super::*;
+    use crate::feature::*;
+
+    /// A blended feature kind that answers `styled` as asked and draws its
+    /// own coverage: rig's echoes when unstyled.
+    fn kind(styled: bool) -> &'static KindAnswers {
+        static STYLED: KindAnswers = blended(true);
+        static UNSTYLED: KindAnswers = blended(false);
+        if styled {
+            &STYLED
+        } else {
+            &UNSTYLED
+        }
+    }
+
+    const fn blended(styled: bool) -> KindAnswers {
+        KindAnswers {
+            name: "veiled",
+            band: Band::Blended(20),
+            sort: Sort::ByOrigin,
+            cull: Cull::Never,
+            blend: Blends::Blended,
+            shadow: Redraw::None,
+            geometry: Redraw::None,
+            albedo: false,
+            coverage: Coverage::Own,
+            styled,
+            selectable: false,
+            wooze: false,
+            wireframe: Lines::None,
+        }
+    }
+
+    /// One item of `answers`' kind drawing `entity`, blended.
+    fn item(entity: Option<EntityId>, answers: &'static KindAnswers) -> DrawItem {
+        DrawItem::new(
+            entity,
+            Blend::Alpha,
+            false,
+            Draw::Feature(FeatureDraw {
+                kind: KindId(0),
+                index: 0,
+                mesh: None,
+                bounds: None,
+                triangles: 0,
+                feature: 0,
+                slot: 0,
+                answers,
+                sort_depth: 0.0,
+                woozy: false,
+                soft_edge: false,
+                lod: None,
+                pipeline: "",
+                instances: 1,
+            }),
+        )
+    }
+
+    /// `KindAnswers::styled`'s doc and the veil's selector agree (#1933):
+    /// only an item that takes its entity's style id is left out of the
+    /// veil. A styled entity's unstyled kind (its echoes) veils what's
+    /// behind it, as an unstyled entity's items and an item of no entity
+    /// (particles) do.
+    #[test]
+    fn the_veil_leaves_out_only_what_takes_its_entitys_style_id() {
+        let (oak, stone) = (EntityId::from_raw(1), EntityId::from_raw(2));
+        let ids: HashMap<EntityId, u16> = [(oak, 1)].into();
+        let asking = Asking::plain();
+        let veils_item =
+            |entity, styled| in_style_veil(asking.of(&item(entity, kind(styled))), &ids);
+        // On the styled oak: its styled kind is the mask's, its echoes aren't
+        assert!(!veils_item(Some(oak), true));
+        assert!(veils_item(Some(oak), false));
+        // On the unstyled stone, either kind veils: neither takes an id
+        assert!(veils_item(Some(stone), true));
+        assert!(veils_item(Some(stone), false));
+        // An item of no entity (the particles') takes no id
+        assert!(veils_item(None, true));
+        assert!(veils_item(None, false));
+    }
 }
