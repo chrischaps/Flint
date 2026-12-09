@@ -1,4 +1,0 @@
-### On Windows a pad's sticks and buttons reach the frame about 5 ms sooner (#1847)
-**Package.** engine
-**What changed.** gilrs reads XInput on a thread of its own every 10 ms (10.4 ms measured), so on Windows a stick push or a press waited 5.2 ms on average, and up to 11, before any frame could see it. The player now reads XInput itself at the frame's pad poll, and gilrs only says which pads are connected. Values are the ones gilrs gave: the same names, scale, dead zones, the 0.01 jitter rule and the triggers' 0.75 / 0.65 press and release, except right at a stick's dead-zone rim, where both axes now come from one read. A tap shorter than a frame, which gilrs's 10 ms reads catch and a once-a-frame read can miss, still plays: as a whole press and release on the frame gilrs reports it, which is when it arrived before. Other platforms, input scripts and the rhythm session's capture are unchanged.
-**What to do.** Nothing.
