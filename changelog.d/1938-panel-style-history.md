@@ -1,4 +1,0 @@
-### A frame capture of a comic page keeps each panel's style history (#1938)
-**Package.** engine
-**What changed.** When a frame is drawn as panels, its capture now keeps the style history of each panel drawn, such as the ASCII tone and edge cells, under that panel's name. The files are in `replay/history/<panel>/`, and each entry in `inputs.json`'s `style_history` has a `view`. `flint frame replay` gives each panel its own past back, so a panelled frame with a history style replays byte for byte. Before, the capture kept one history for the page, and every panel's replay drew from it. History notes start with the panel's name, as in `close: ascii: tone history taken from the capture`. Captures of single-view frames are written and replayed as before.
-**What to do.** Nothing. Captures of panelled frames made before this change still replay, but a panel whose past the capture lacks draws fresh.
