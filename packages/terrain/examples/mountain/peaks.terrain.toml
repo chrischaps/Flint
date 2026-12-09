@@ -206,7 +206,11 @@ slope_min = 0.9
 # clumps (noise_amount over 1.4 opens glades), so the valley reads as stands
 # and openings. Past 500 m from the camera the cards thin by rank and the
 # ones left widen, as a forest seen from afar does: 22,445 cards, which add
-# 0.085 ms of GPU time from the headwall (thinned past 800 m, 0.125)
+# 0.085 ms of GPU time from the headwall (thinned past 800 m, 0.125).
+# Past 1,200 m a tile's cards hand over to its canopy (`tile`, #1936): one
+# shell a 512 m square over the crowns this rule would grow there, so the
+# valleys stay forested out to the ring's edge, 16 km off, with no card
+# placed past the handover's reach
 [[scatter]]
 name = "pines"
 model = "../../../../tests/fixtures/scenes/models/pine.glb"
@@ -219,4 +223,4 @@ noise_amount = 1.8
 noise_scale = 70.0
 scale = [2.0, 3.6]
 sink = 0.3
-impostor = { mesh = false, thin = 500.0 }
+impostor = { mesh = false, thin = 500.0, tile = 1200.0 }

@@ -20,13 +20,13 @@ struct ImpostorInstance {
     thin: vec4<f32>,
 };
 
-// A tile's trees (`start..end` of `trees`) and where its share of
-// `visible` starts
+// A tile's trees (`start..end` of `trees`), where its share of `visible`
+// starts, and its canopy's index (#1936; all ones: none)
 struct TileShare {
     start: u32,
     end: u32,
     first: u32,
-    unused: u32,
+    canopy: u32,
 };
 
 // One tile's indirect draw (wgpu's DrawIndirectArgs)
@@ -54,6 +54,8 @@ struct CullView {
 @group(0) @binding(3) var<storage, read_write> args: array<DrawArgs>;
 @group(0) @binding(4) var<uniform> frame: ImpostorFrame;
 @group(0) @binding(5) var<storage, read> shares: array<TileShare>;
+// Each canopy tile's centre (#1936), which its handover is measured to
+@group(0) @binding(6) var<storage, read> canopy_tiles: array<vec4<f32>>;
 
 @group(1) @binding(0) var<uniform> view: CullView;
 @group(1) @binding(1) var pyramid: texture_2d<f32>;
@@ -149,10 +151,17 @@ fn cs_cull(
     }
     let s = workgroupUniformLoad(&share);
     var kept = 0u;
-    for (var at = s.start; at < s.end; at = at + GROUP) {
+    // A tile its canopy has wholly taken over (#1936) draws no card, and
+    // none of its trees is looked at: the far forest's cull costs a tile
+    var end = s.end;
+    if (s.canopy != 0xffffffffu
+        && canopy_amount(canopy_tiles[s.canopy].xyz, frame.eye.xyz, frame.light.w) >= 1.0) {
+        end = s.start;
+    }
+    for (var at = s.start; at < end; at = at + GROUP) {
         let i = at + lane;
         var keep = 0u;
-        if (i < s.end && keeps(i)) {
+        if (i < end && keeps(i)) {
             keep = 1u;
         }
         // How many of the lanes up to this one keep theirs
