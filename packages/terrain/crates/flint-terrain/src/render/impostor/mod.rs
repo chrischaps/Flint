@@ -849,37 +849,38 @@ impl ImpostorPipelines {
             multiview_mask: None,
             cache: None,
         });
-        let canopy_shadow = device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
-            label: Some("Impostor Canopy Shadow Pipeline"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_canopy"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_canopy_shadow"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive,
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
+        let canopy_shadow =
+            device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+                label: Some("Impostor Canopy Shadow Pipeline"),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_canopy"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
                 },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_canopy_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive,
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         // The cull (#1935): the kind, its trees, the list, the draws, the
         // frame; then the camera's slot and the pyramid
@@ -1081,11 +1082,7 @@ impl ImpostorFeature {
     /// Whether it draws: kinds with trees or forest tiles, on a device with
     /// the pipelines.
     pub fn drawing(&self) -> bool {
-        self.pipelines.is_some()
-            && self
-                .kinds
-                .iter()
-                .any(|k| k.count > 0 || k.canopy.is_some())
+        self.pipelines.is_some() && self.kinds.iter().any(|k| k.count > 0 || k.canopy.is_some())
     }
 
     /// How many forest tiles each kind holds (#1936), by model.
@@ -2213,8 +2210,20 @@ mod tests {
     /// its canopy's alone, so its cards are left out (#1936).
     #[test]
     fn forest_tiles_draw_past_their_band_nearest_first() {
-        let tile = |x: f32| ([x, 0.0, 10.0], [x - 64.0, 0.0, -54.0], [x + 64.0, 20.0, 74.0]);
-        let tiles = [tile(500.0), tile(1300.0), tile(1428.0), tile(2000.0), tile(-1500.0)];
+        let tile = |x: f32| {
+            (
+                [x, 0.0, 10.0],
+                [x - 64.0, 0.0, -54.0],
+                [x + 64.0, 20.0, 74.0],
+            )
+        };
+        let tiles = [
+            tile(500.0),
+            tile(1300.0),
+            tile(1428.0),
+            tile(2000.0),
+            tile(-1500.0),
+        ];
         let eye = [0.0, 2.0, 10.0];
         let view = flint_render::Camera {
             position: flint_core::Vec3::new(eye[0], eye[1], eye[2]),

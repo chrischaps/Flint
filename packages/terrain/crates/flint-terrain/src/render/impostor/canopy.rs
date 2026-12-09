@@ -534,14 +534,27 @@ mod tests {
                 }
             }
         }
-        let look = look_of(&ImpostorImages { shape, albedo, normal }, 3.0, 1.0, 0.0, 0.0);
+        let look = look_of(
+            &ImpostorImages {
+                shape,
+                albedo,
+                normal,
+            },
+            3.0,
+            1.0,
+            0.0,
+            0.0,
+        );
         let lin = srgb_to_linear(188);
         for e in 0..ELEVATIONS {
             let [r, _, _, cover] = look.bins[e * 3];
             assert!((r - lin).abs() < 1e-4);
             assert!((cover - 0.5).abs() < 1e-4);
             let [nx, ny, nz, spread] = look.bins[e * 3 + 1];
-            assert!(nx.abs() < 0.02 && ny.abs() < 0.02 && (nz - 1.0).abs() < 0.02, "{e}");
+            assert!(
+                nx.abs() < 0.02 && ny.abs() < 0.02 && (nz - 1.0).abs() < 0.02,
+                "{e}"
+            );
             assert!(spread < 0.05);
         }
         assert_eq!(look.misc, [1.0, 1.0, 0.0, 289.0]);

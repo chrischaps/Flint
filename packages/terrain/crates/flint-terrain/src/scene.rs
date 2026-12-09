@@ -526,7 +526,11 @@ fn kind_canopy(
                     let g = forest.at(ix as f32 * step - pos[0], iz as f32 * step - pos[2])?;
                     let base = pos[1] + g.ground;
                     if g.trees > 0.0 {
-                        Some((base + (crown * g.scales - g.sunk) / g.trees, g.squares, g.trees))
+                        Some((
+                            base + (crown * g.scales - g.sunk) / g.trees,
+                            g.squares,
+                            g.trees,
+                        ))
                     } else {
                         Some((base + crown * typical, 0.0, 0.0))
                     }
