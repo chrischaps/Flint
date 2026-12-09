@@ -77,6 +77,7 @@ mod hitch_watch;
 mod hold_tests;
 mod hud_render;
 mod init;
+// Text at a size that moves: the size ladder (#2191)
 pub mod input_checks;
 mod input_config;
 mod input_probe;
@@ -87,6 +88,8 @@ mod key_note;
 mod late_models;
 #[cfg(test)]
 mod late_models_tests;
+#[cfg(test)]
+mod text_ladder_tests;
 // The living package's tests that bring a scene up in the player (#1558)
 #[cfg(test)]
 mod living_tests;

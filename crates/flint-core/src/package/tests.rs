@@ -740,8 +740,8 @@ fn the_kernel_says_where_an_outside_package_lives() {
     );
 }
 
-/// #2175: `[recommends]` names packages that go well with this one, each
-/// with its reason on one line (music recommends rhythm).
+/// #2173, #2175: `[recommends]` names packages that go well with this one,
+/// each with its reason on one line (music recommends rhythm).
 #[test]
 fn recommends_names_a_package_and_why() {
     let p = parse(
@@ -759,11 +759,11 @@ fn recommends_names_a_package_and_why() {
     );
     assert_eq!(
         mistakes(&format!("{LIVING}[recommends]\nmusic = true\n")),
-        ["recommends.music: the reason as a string, not a boolean"]
+        ["recommends.music: a one-line reason (`flipbook = \"sprite sheets played as clips\"`), not a boolean"]
     );
     assert_eq!(
         mistakes(&format!("{LIVING}[recommends]\nmusic = \"\"\n")),
-        ["recommends.music: the reason, on one line: what the package adds"]
+        ["recommends.music: the reason is one line of text, not empty"]
     );
 }
 

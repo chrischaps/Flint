@@ -32,6 +32,7 @@
 
 use crate::output::say;
 use anyhow::{bail, Context, Result};
+use flint_core::package::{self, Package, Packages, Tier};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -187,9 +188,11 @@ impl Template {
     /// #1624). A 2D game leaves out the standard packages a flat game has
     /// no use for, each line saying what it takes; it keeps sound, procgen,
     /// the F3 panels, animation and flipbooks, and lists `sprite`, which
-    /// draws its scene (#1665). The others write none: every standard
-    /// package is in.
-    fn packages(self) -> &'static str {
+    /// draws its scene (#1665), as a range on the version the engine
+    /// carries (`sprite = "^0.1.0"`, #2173): what `flint package add`
+    /// writes, so `flint package update sprite` has a line to move. The
+    /// others write none: every standard package is in.
+    fn packages(self, version_of: &dyn Fn(&str) -> String) -> String {
         match self {
             Template::TwoD => concat!(
                 "physics = false        # bodies, colliders, joints, raycasts, 2D velocity, nav: delete to get physics back\n",
@@ -210,12 +213,29 @@ impl Template {
                 "pencil = false         # the pencil style, its pencil_style component and its five looks: delete to get them back\n",
                 "ascii = false          # the ASCII style, its ascii_style component, its edges debug view and its two looks: delete to get them back\n",
                 "user-styles = false    # a scene's own styles, styles/*.shader.toml: delete to get them back\n",
-                "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
-            ),
-            _ => "",
+            )
+            .to_string()
+                + ranged(TWO_D_RANGED, version_of).as_str(),
+            _ => String::new(),
         }
     }
+}
 
+/// The 2d template's line that lists a package by a range on the version
+/// the engine carries: `{version}` is filled in, the comment kept aligned.
+const TWO_D_RANGED: &str =
+    "sprite = \"^{version}\"   # sprites, their 2D text and fills: the scene draws with it\n";
+
+/// `line` (a template line naming a package and `{version}`) with the
+/// version `version_of` gives for that package, its comment at column 24.
+fn ranged(line: &str, version_of: &dyn Fn(&str) -> String) -> String {
+    let name = line.split(" = ").next().unwrap_or_default();
+    let (key, comment) = line.split_once('#').unwrap_or((line, ""));
+    let key = key.trim_end().replace("{version}", &version_of(name));
+    format!("{key:<23}#{comment}")
+}
+
+impl Template {
     /// What the guide's file table adds about `scripts/`.
     fn scripts_note(self) -> &'static str {
         match self {
@@ -337,6 +357,23 @@ impl InitArgs {
     }
 }
 
+/// The version of the package `name` the project's engine carries: an
+/// `--engine path` checkout's manifest, else the one compiled into this
+/// binary (a subtree isn't there yet when init runs; it is pulled from the
+/// tree this binary was built from).
+fn carried_version(mode: EngineMode, engine_path: Option<&Path>, name: &str) -> String {
+    let on_disk = match mode {
+        EngineMode::Path => engine_checkout(engine_path).ok().and_then(|root| {
+            let file = root.join("packages").join(name).join("package.toml");
+            flint_core::package::read(&file).ok().map(|p| p.version)
+        }),
+        _ => None,
+    };
+    on_disk
+        .or_else(|| super::absent::carried_version(name))
+        .unwrap_or_else(|| "0.1.0".into())
+}
+
 pub fn run(args: InitArgs) -> Result<()> {
     if let Some(package) = &args.package {
         return add_package(Path::new(args.dir()), package, args.force);
@@ -363,6 +400,10 @@ pub fn run(args: InitArgs) -> Result<()> {
         EngineMode::Subtree => Some("engine".to_string()),
         EngineMode::None => None,
     };
+    // The sprite the engine carries, which the 2d template lists by range
+    let template_lines = args
+        .template
+        .packages(&|name| carried_version(args.engine, args.engine_path.as_deref(), name));
     let schemas = match &engine_dir {
         Some(engine) => format!("[\"{engine}/schemas\", \"schemas\"]"),
         None => "[\"schemas\"]".to_string(),
@@ -396,6 +437,17 @@ pub fn run(args: InitArgs) -> Result<()> {
         ),
     };
     let template = args.template;
+    // The standard packages this flint lacks, which it would refuse the
+    // project for listing (#2189): of the engine named by path, else of the
+    // tree this flint was built from
+    let lacking = standard_lacking(
+        match args.engine {
+            EngineMode::Path => engine_dir.as_deref().map(Path::new),
+            _ => None,
+        },
+        crate::commands::package::lacks_package,
+    );
+    let packages = PackageLines::of(&template_lines, &lacking, &this_flint());
     // Where `import "menu"` finds the menu helpers
     let menu_lib = match args.engine {
         EngineMode::Subtree => "engine/scripts/lib/menu.rhai",
@@ -412,7 +464,7 @@ pub fn run(args: InitArgs) -> Result<()> {
         ("controls", template.controls()),
         ("menu_lib", menu_lib),
         ("template", template.name()),
-        ("packages", template.packages()),
+        ("packages", &packages.lines),
         ("engine", engine_dir.as_deref().unwrap_or("")),
         ("schemas", &schemas),
         ("name", &name),
@@ -438,8 +490,116 @@ pub fn run(args: InitArgs) -> Result<()> {
         written.push(*path);
     }
 
-    report(&args, &name, engine_dir.as_deref(), &written, &kept);
+    report(
+        &args,
+        &name,
+        engine_dir.as_deref(),
+        &packages,
+        &written,
+        &kept,
+    );
     Ok(())
+}
+
+/// The running flint's path, as the comment over the lines it leaves out
+/// names it.
+fn this_flint() -> String {
+    std::env::current_exe()
+        .map(|exe| slashed(&exe))
+        .unwrap_or_else(|_| "flint".to_string())
+}
+
+/// The standard packages `lacks` says this flint lacks (#2189), by name,
+/// read from `engine`'s `packages/` (an `--engine path` checkout, which
+/// `flint check` reads them from too), else from the manifests compiled
+/// into this flint. A project that lists one (an empty `[packages]` lists
+/// every standard package) is refused by this same flint as
+/// `unbuilt-package`.
+fn standard_lacking(engine: Option<&Path>, lacks: impl Fn(&Package) -> bool) -> Vec<String> {
+    let manifests = engine
+        .map(|e| Packages::read(&e.join(package::PACKAGES_DIR)).packages)
+        .filter(|read| !read.is_empty())
+        .unwrap_or_else(crate::commands::absent::manifests);
+    let mut names: Vec<String> = manifests
+        .iter()
+        .filter(|m| m.tier == Tier::Standard && lacks(m))
+        .map(|m| m.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// What init writes under flint.toml's `[packages]`: the template's lines,
+/// then `= false` for each standard package this flint lacks that they
+/// don't name, under a comment naming the flint (#2189). With a flint that
+/// has every standard package, the template's lines alone.
+struct PackageLines {
+    lines: String,
+    /// What init set false for this flint, beyond the template's lines.
+    left_out: Vec<String>,
+    /// What the template lists in (the 2d's `sprite`) that this flint
+    /// lacks: no line makes that project pass, so the summary warns.
+    listed_lacking: Vec<String>,
+}
+
+impl PackageLines {
+    /// `template` is the template's lines as filled (`Template::packages`).
+    fn of(template: &str, lacking: &[String], flint: &str) -> PackageLines {
+        let mut named = Vec::new();
+        let mut listed_in = Vec::new();
+        for line in template.lines() {
+            if let Some((name, value)) = line.split_once('=') {
+                let name = name.trim().to_string();
+                if !value.trim_start().starts_with("false") {
+                    listed_in.push(name.clone());
+                }
+                named.push(name);
+            }
+        }
+        let left_out: Vec<String> = lacking
+            .iter()
+            .filter(|n| !named.contains(n))
+            .cloned()
+            .collect();
+        let listed_lacking = lacking
+            .iter()
+            .filter(|n| listed_in.contains(n))
+            .cloned()
+            .collect();
+        let mut lines = template.to_string();
+        if !left_out.is_empty() {
+            let (these, them, back) = match left_out.len() {
+                1 => (
+                    "the standard package below",
+                    "it",
+                    "it back, delete the line",
+                ),
+                _ => (
+                    "the standard packages below",
+                    "them",
+                    "one back, delete its line",
+                ),
+            };
+            lines.push_str(&format!(
+                "# The flint that wrote this project was built without {these},\n\
+                 # and refuses a project that lists {them}, so `flint init` left {them} out:\n\
+                 #   {flint}\n\
+                 # To have {back} and run `flint build`.\n"
+            ));
+            for name in &left_out {
+                lines.push_str(&format!(
+                    "{:<23}# not in the flint above\n",
+                    format!("{name} = false")
+                ));
+            }
+        }
+        PackageLines {
+            lines,
+            left_out,
+            listed_lacking,
+        }
+    }
 }
 
 /// What a file is, for the printed list.
@@ -465,7 +625,14 @@ fn describes(path: &str, template: Template) -> String {
     }
 }
 
-fn report(args: &InitArgs, name: &str, engine: Option<&str>, written: &[&str], kept: &[&str]) {
+fn report(
+    args: &InitArgs,
+    name: &str,
+    engine: Option<&str>,
+    packages: &PackageLines,
+    written: &[&str],
+    kept: &[&str],
+) {
     let template = args.template;
     say!(
         "Created Flint project `{name}` ({} template) in {}",
@@ -510,6 +677,25 @@ fn report(args: &InitArgs, name: &str, engine: Option<&str>, written: &[&str], k
         }
     }
     say!();
+    if !packages.left_out.is_empty() {
+        let (it, is, back) = match packages.left_out.len() {
+            1 => ("it", "it is", "it back, delete the line"),
+            _ => ("them", "they are", "one back, delete its line"),
+        };
+        say!("Left out: {}", packages.left_out.join(", "));
+        say!("  This flint was built without {it}, and refuses the project while {is}");
+        say!("  listed, so flint.toml sets {it} false. To have {back} and");
+        say!("  run `flint build`, which builds a flint with what flint.toml lists.");
+        say!();
+    }
+    for missing in &packages.listed_lacking {
+        say!(
+            "Warning: this flint was built without `{missing}`, which the {} template lists,",
+            template.name()
+        );
+        say!("  so `flint check` refuses the project until `flint build` makes a flint with it.");
+        say!();
+    }
     let mut next = Vec::new();
     if Path::new(args.dir()) != Path::new(".") {
         let dir = slashed(Path::new(args.dir()));
@@ -541,7 +727,7 @@ fn report(args: &InitArgs, name: &str, engine: Option<&str>, written: &[&str], k
     say!("CLAUDE.md in the project is the map: the loop, where each file lives, how to");
     say!("find components and script functions, and what trips people up.");
     crate::output::when_json(|| {
-        serde_json::json!({
+        let mut doc = serde_json::json!({
             "name": name,
             "dir": slashed(Path::new(args.dir())),
             "template": template.name(),
@@ -557,7 +743,16 @@ fn report(args: &InitArgs, name: &str, engine: Option<&str>, written: &[&str], k
             "kept": kept,
             "next_steps": next,
             "guide": "CLAUDE.md",
-        })
+        });
+        // Only when there is something to say, so a flint with every
+        // standard package answers as before (#2189)
+        if !packages.left_out.is_empty() {
+            doc["left_out"] = serde_json::json!(packages.left_out);
+        }
+        if !packages.listed_lacking.is_empty() {
+            doc["listed_lacking"] = serde_json::json!(packages.listed_lacking);
+        }
+        doc
     });
 }
 
@@ -803,6 +998,9 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
+    /// A sprite version to fill the 2d template with.
+    const SPRITE: &str = "0.1.0";
+
     #[test]
     fn an_id_is_made_of_the_name() {
         let id = |n: &str| names(Path::new(n)).unwrap().1;
@@ -811,6 +1009,101 @@ mod tests {
         assert_eq!(id("lantern-quest.2"), "lantern_quest_2");
         assert_eq!(id("___"), "game");
         assert_eq!(names(Path::new("a/b/Float")).unwrap().0, "Float");
+    }
+
+    /// The `[packages]` table of a flint.toml made from `lines`.
+    fn packages_table(lines: &str) -> toml::Table {
+        let text = fill(
+            SHARED[0].1,
+            &[("packages", lines), ("id", "x"), ("schemas", "[]")],
+        );
+        let doc: toml::Table = text.parse().unwrap();
+        doc["packages"].as_table().unwrap().clone()
+    }
+
+    /// #2189's second done-when: with a flint that has every standard
+    /// package, init writes what it always wrote.
+    #[test]
+    fn a_flint_with_every_standard_package_writes_the_templates_lines_alone() {
+        let lacking = standard_lacking(Some(&built_from()), |_| false);
+        assert!(lacking.is_empty(), "{lacking:?}");
+        for t in [Template::Walk, Template::Blank, Template::TwoD] {
+            let lines = t.packages(&|_| SPRITE.to_string());
+            let p = PackageLines::of(&lines, &lacking, "flint");
+            assert_eq!(p.lines, lines, "{}", t.name());
+            assert!(p.left_out.is_empty() && p.listed_lacking.is_empty());
+        }
+    }
+
+    /// #2189: a flint built without `procgen` (FlintKart's) made a project
+    /// whose empty `[packages]` listed procgen, which that same flint then
+    /// refused (`unbuilt-package`). Init now writes `procgen = false` for
+    /// it, and the check `flint check` and `flint render` make passes on
+    /// the project; the template's lines alone fail it, as they did. The
+    /// flint is this one less procgen, so the test holds in any build.
+    #[test]
+    fn a_flint_without_procgen_makes_a_project_it_takes() {
+        let lacks = |m: &Package| m.name == "procgen" || crate::commands::package::lacks_package(m);
+        let engine = built_from();
+        let lacking = standard_lacking(Some(&engine), lacks);
+        assert!(lacking.contains(&"procgen".to_string()), "{lacking:?}");
+
+        let dir = std::env::temp_dir().join(format!("flint-2189-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("schemas")).unwrap();
+        let schemas = format!("[\"{}/schemas\", \"schemas\"]", slashed(&engine));
+        let refused = |lines: &str| {
+            let text = fill(
+                SHARED[0].1,
+                &[("packages", lines), ("id", "x"), ("schemas", &schemas)],
+            );
+            fs::write(dir.join("flint.toml"), text).unwrap();
+            let dirs =
+                flint_core::project::schema_dirs(Some(&dir.join("flint.toml")), &[] as &[&Path])
+                    .unwrap();
+            flint_player::packages::unbuilt(&dirs, "flint", lacks).map(|u| u.packages)
+        };
+        for t in [Template::Walk, Template::Blank] {
+            let lines = t.packages(&|_| SPRITE.to_string());
+            let before = refused(&lines).unwrap_or_default();
+            assert!(before.contains(&"procgen".to_string()), "{before:?}");
+            let p = PackageLines::of(&lines, &lacking, "C:/games/kart/flint.exe");
+            assert_eq!(refused(&p.lines), None, "{}:\n{}", t.name(), p.lines);
+            assert!(p
+                .lines
+                .contains("procgen = false        # not in the flint above\n"));
+            assert!(
+                p.lines.contains("#   C:/games/kart/flint.exe\n"),
+                "{}",
+                p.lines
+            );
+            assert_eq!(packages_table(&p.lines)["procgen"].as_bool(), Some(false));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The 2d template sets physics false itself and lists sprite: a flint
+    /// lacking all three adds procgen's line alone (a second `physics` key
+    /// would not parse) and warns of sprite, which no line fixes.
+    #[test]
+    fn the_2d_template_adds_only_the_lines_it_lacks() {
+        let lacking: Vec<String> = ["physics", "procgen", "sprite"].map(String::from).into();
+        let lines = Template::TwoD.packages(&|_| SPRITE.to_string());
+        let p = PackageLines::of(&lines, &lacking, "flint");
+        assert_eq!(p.left_out, ["procgen"]);
+        assert_eq!(p.listed_lacking, ["sprite"]);
+        let table = packages_table(&p.lines);
+        assert_eq!(table["physics"].as_bool(), Some(false));
+        assert_eq!(table["procgen"].as_bool(), Some(false));
+        assert_eq!(
+            table["sprite"].as_str(),
+            Some(format!("^{SPRITE}").as_str())
+        );
+        assert!(
+            p.lines.contains("the standard package below,"),
+            "{}",
+            p.lines
+        );
     }
 
     #[test]
@@ -833,7 +1126,11 @@ mod tests {
         let listed = |t: Template| -> toml::Table {
             let text = fill(
                 flint_toml,
-                &[("packages", t.packages()), ("id", "x"), ("schemas", "[]")],
+                &[
+                    ("packages", &t.packages(&|_| SPRITE.to_string())),
+                    ("id", "x"),
+                    ("schemas", "[]"),
+                ],
             );
             let doc: toml::Table = text.parse().unwrap();
             doc["packages"].as_table().unwrap().clone()
@@ -869,7 +1166,11 @@ mod tests {
             ]
         );
         assert_eq!(two_d.len(), 19, "{two_d:?}");
-        assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
+        assert_eq!(
+            two_d["sprite"].as_str(),
+            Some(format!("^{SPRITE}").as_str()),
+            "{two_d:?}"
+        );
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
             let manifest = std::fs::read_to_string(packages.join(name).join("package.toml"))
@@ -993,7 +1294,7 @@ mod tests {
         }
 
         let off: BTreeSet<String> = Template::TwoD
-            .packages()
+            .packages(&|_| SPRITE.to_string())
             .lines()
             .filter(|l| l.contains("= false"))
             .filter_map(|l| l.split_whitespace().next())

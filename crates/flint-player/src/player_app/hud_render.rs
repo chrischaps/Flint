@@ -1,6 +1,6 @@
 //! Script-driven UI rendering via egui layer painter.
 
-use super::fonts::{resolve_font_id, text_layout_job, warn_missing_glyphs};
+use super::fonts::{resolve_font_id, text_layout_job, warn_missing_glyphs, TextScale};
 use super::text_halo::{stamp_offsets, wants_halo, HaloSpec, TextHalos};
 use flint_script::context::{DrawCommand, DrawItem};
 use flint_script::draw2d::{
@@ -156,48 +156,54 @@ pub(super) fn render_draw_commands(
                     2 => egui::Align2::RIGHT_TOP,
                     _ => egui::Align2::LEFT_TOP,
                 };
-                let font_id = resolve_font_id(*size, font.as_deref(), ui_fonts, ui_fonts_warned);
+                // Text of no size draws nothing, where egui's debug build
+                // panicked on it (a zoom passing 0, #2191)
+                if !TextScale::drawable(*size) {
+                    continue;
+                }
+                // Laid out at a rung of the size ladder and scaled to the
+                // size asked for, so a size that moves makes no new glyphs
+                // (#2191); a whole size is its own rung
+                let ts = TextScale::of(*size);
+                let spacing = ts.in_layout(*letter_spacing);
+                let font_id = resolve_font_id(ts.rung, font.as_deref(), ui_fonts, ui_fonts_warned);
                 warn_missing_glyphs(ctx, "draw_text", text, &font_id, ui_fonts_warned);
                 let main = to_color32(color);
                 // Galleys bake their section colour, so shadow / stroke /
                 // main each get their own (the galley cache makes repeats
                 // cheap). Position comes from the main galley's size.
-                let galley = ctx.fonts_mut(|f| {
-                    f.layout_job(text_layout_job(
-                        text,
-                        font_id.clone(),
-                        main,
-                        *letter_spacing,
-                    ))
-                });
+                let layout = |c: egui::Color32| {
+                    ctx.fonts_mut(|f| {
+                        f.layout_job(text_layout_job(text, font_id.clone(), c, spacing))
+                    })
+                };
+                let laid = layout(main);
+                let galley = ts.apply(laid.clone());
                 let rect = anchor.anchor_size(egui::Pos2::new(*x, *y), galley.size());
                 let pos = rect.min;
 
                 if let Some((shadow_color, dx, dy)) = shadow {
                     let sc = to_color32(shadow_color);
-                    let shadow_galley = ctx.fonts_mut(|f| {
-                        f.layout_job(text_layout_job(text, font_id.clone(), sc, *letter_spacing))
-                    });
+                    let shadow_galley = ts.apply(layout(sc));
                     painter.galley(egui::Pos2::new(pos.x + dx, pos.y + dy), shadow_galley, sc);
                 }
 
                 if wants_halo(*stroke, *glow) {
                     // A wide stroke and any glow: one picture under the
-                    // text, round and even at any width (#626).
-                    let key = (text.as_str(), &font_id, letter_spacing.to_bits());
+                    // text, round and even at any width (#626), made from
+                    // the rung's layout and drawn at the text's scale
+                    let key = (text.as_str(), &font_id, spacing.to_bits());
                     let spec = HaloSpec {
                         stroke: *stroke,
                         glow: *glow,
                     };
-                    if let Some(shape) = halos.shape(ctx, &galley, key, pos, spec) {
+                    if let Some(shape) = halos.shape_scaled(ctx, &laid, key, pos, spec, ts.scale) {
                         painter.add(shape);
                     }
                 } else if let Some((stroke_color, stroke_width)) = stroke {
                     // A thin stroke (outline): the text at 8 compass offsets
                     let sc = to_color32(stroke_color);
-                    let stroke_galley = ctx.fonts_mut(|f| {
-                        f.layout_job(text_layout_job(text, font_id.clone(), sc, *letter_spacing))
-                    });
+                    let stroke_galley = ts.apply(layout(sc));
                     for (dx, dy) in stamp_offsets(*stroke_width) {
                         painter.galley(
                             egui::Pos2::new(pos.x + dx, pos.y + dy),

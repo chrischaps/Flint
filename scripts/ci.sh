@@ -33,11 +33,14 @@
 #                          package done-when job, #1525), then the toy
 #                          package added by its folder alone and taken out
 #                          again (scripts/package-toy.py, the same job,
-#                          #1560), and the 2d template built and played on
-#                          the kernel alone (scripts/package-kernel-2d.py,
-#                          CI's kernel 2d job, #1624). Minutes, and eight
-#                          builds (the third is the debug `flint` most
-#                          worktrees have already).
+#                          #1560), two games on two releases of the toy
+#                          from one checkout (scripts/package-versions.py,
+#                          the same job, #2174: Phase 5's gate), and the 2d
+#                          template built and played on the kernel alone
+#                          (scripts/package-kernel-2d.py, CI's kernel 2d
+#                          job, #1624). Minutes, and ten builds (the third
+#                          is the debug `flint` most worktrees have
+#                          already).
 #   Both run the package gate's quick half: the generated Cargo blocks match
 #   the manifests (scripts/package-sync.py --check), no package is named
 #   in the kernel's source (scripts/package-names-check.py, #1560; every
@@ -233,6 +236,8 @@ if [ "${1:-}" = "--full" ]; then
     "$py" scripts/package-done-when.py
     echo "ci: scripts/package-toy.py"
     "$py" scripts/package-toy.py
+    echo "ci: scripts/package-versions.py"
+    "$py" scripts/package-versions.py --flint target/tmp/package-done-when/bootstrap/flint
     echo "ci: scripts/package-kernel-2d.py"
     "$py" scripts/package-kernel-2d.py
 fi

@@ -646,6 +646,9 @@ pub fn text_measurer(
 ) -> flint_script::context::TextMeasurer {
     Arc::new(
         move |text: &str, size: f32, font: Option<&str>, spacing: f32| {
+            if !TextScale::drawable(size) {
+                return (0.0, 0.0); // drawn as nothing (#2191)
+            }
             if ready
                 .as_ref()
                 .is_some_and(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
@@ -662,14 +665,16 @@ pub fn text_measurer(
                         })
                     })
                     .unwrap_or(egui::FontFamily::Proportional);
+                // Laid out and scaled as the HUD draws it (#2191)
+                let ts = TextScale::of(size);
                 let job = text_layout_job(
                     text,
-                    egui::FontId::new(size, family),
+                    egui::FontId::new(ts.rung, family),
                     egui::Color32::WHITE,
-                    spacing,
+                    ts.in_layout(spacing),
                 );
                 let galley = f.layout_job(job);
-                (galley.size().x, galley.size().y)
+                (galley.size().x * ts.scale, galley.size().y * ts.scale)
             })
         },
     )
@@ -693,6 +698,163 @@ pub fn text_layout_job(
     job.wrap = egui::text::TextWrapping::no_max_width();
     job.break_on_newline = false;
     job
+}
+
+/// Below this many points a rung of the size ladder every
+/// [`RUNGS_PER_POINT`]th of a point; from it up, every
+/// [`RUNGS_PER_OCTAVE`]th of an octave (#2191).
+pub const LADDER_FINE_BELOW: f32 = 24.0;
+/// Rungs to a point below [`LADDER_FINE_BELOW`]: text there is drawn at
+/// most an eighth of a point off its rung (1.25% at 10 pt), where a
+/// glyph's resampling can't be seen. Whole points (4% at 12.5) read soft.
+pub const RUNGS_PER_POINT: f32 = 4.0;
+/// Rungs to an octave from [`LADDER_FINE_BELOW`] up: 4.4% apart, so text
+/// is drawn at most 2.2% off its rung, on glyphs big enough that it shows
+/// less than it would on small ones, and a zoom to 200 pt passes 49 rungs.
+pub const RUNGS_PER_OCTAVE: f32 = 16.0;
+
+/// How text asked for at a size is drawn (#2191): laid out at `rung`, a
+/// size on a ladder of few sizes, and the laid-out text scaled by `scale`
+/// to the size asked for. egui makes and keeps the glyphs of every size it
+/// lays text out at, so a size that moves smoothly (a zoom, a pulse) made
+/// new glyphs every frame: its atlas grew, was uploaded whole each time it
+/// doubled, and at 80% full egui rebuilt every font (a 26 ms frame in
+/// flint-viz). On the ladder a smooth change makes no new glyphs once its
+/// rungs are made, and the text still grows smoothly, since the scale does
+/// the rest. A whole size (a quarter point below 24) is its own rung: such
+/// text draws as it always has, glyph for glyph.
+///
+/// The HUD (`hud_render`) and `measure_text` (`text_measurer`) both take
+/// it, so a measured width is the drawn one at every size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextScale {
+    /// The size the text is laid out at, in points.
+    pub rung: f32,
+    /// What the laid-out text is scaled by: the size asked for over `rung`.
+    pub scale: f32,
+}
+
+impl TextScale {
+    /// Whether text at `size` points can be laid out at all. egui's glyphs
+    /// assert a size above 0 in a debug build, so a script's zoom passing
+    /// through 0 panicked the player; such text draws nothing and measures
+    /// 0 by 0.
+    pub fn drawable(size: f32) -> bool {
+        size.is_finite() && size > 0.0
+    }
+
+    /// The rung and scale of text asked for at `size` points. A whole size,
+    /// and one that isn't [`Self::drawable`], is laid out as asked.
+    pub fn of(size: f32) -> Self {
+        let exact = Self {
+            rung: size,
+            scale: 1.0,
+        };
+        if !Self::drawable(size) || size.fract() == 0.0 {
+            return exact;
+        }
+        let rung = if size < LADDER_FINE_BELOW {
+            ((size * RUNGS_PER_POINT).round() / RUNGS_PER_POINT).max(1.0 / RUNGS_PER_POINT)
+        } else {
+            let steps = ((size / LADDER_FINE_BELOW).log2() * RUNGS_PER_OCTAVE).round();
+            LADDER_FINE_BELOW * (steps / RUNGS_PER_OCTAVE).exp2()
+        };
+        if rung == size {
+            return exact;
+        }
+        Self {
+            rung,
+            scale: size / rung,
+        }
+    }
+
+    /// Whether the text is drawn as laid out.
+    pub fn is_exact(&self) -> bool {
+        self.scale == 1.0
+    }
+
+    /// A length in points at the size asked for, as a length of the
+    /// layout: the letter spacing, which the scale would otherwise grow.
+    pub fn in_layout(self, points: f32) -> f32 {
+        points / self.scale
+    }
+
+    /// `galley`, laid out at `rung`, scaled to the size asked for about its
+    /// own origin. Its positions, sizes and mesh are scaled; its glyphs'
+    /// texels are the rung's, which the GPU samples at the new size. The
+    /// same galley when exact.
+    pub fn apply(&self, galley: Arc<egui::Galley>) -> Arc<egui::Galley> {
+        if self.is_exact() {
+            return galley;
+        }
+        Arc::new(scale_galley(&galley, self.scale))
+    }
+}
+
+/// `galley` scaled by `s` about its origin (#2191). The tessellator still
+/// puts the galley's origin on a whole pixel; inside it the glyphs land
+/// where the scale puts them.
+fn scale_galley(galley: &egui::Galley, s: f32) -> egui::Galley {
+    let pos = |p: egui::Pos2| egui::pos2(p.x * s, p.y * s);
+    let rect = |r: egui::Rect| {
+        if r == egui::Rect::NOTHING {
+            r
+        } else {
+            egui::Rect::from_min_max(pos(r.min), pos(r.max))
+        }
+    };
+    let ppp = galley.pixels_per_point;
+    let snap = |p: egui::Pos2| egui::pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp);
+    let mut out = galley.clone();
+    out.rect = rect(galley.rect);
+    out.mesh_bounds = rect(galley.mesh_bounds);
+    for placed in &mut out.rows {
+        placed.pos = snap(pos(placed.pos));
+        let mut row = (*placed.row).clone();
+        row.size *= s;
+        // Each glyph's quad: its corner moved by the scale and put back on
+        // a whole pixel, as egui lays its own glyphs, so the rung's texels
+        // fall near the screen's pixels and the text stays crisp; its size
+        // scaled, so the glyphs grow with the text
+        let quads: Vec<usize> = row
+            .glyphs
+            .iter()
+            .filter(|g| !g.uv_rect.is_nothing())
+            .map(|g| g.first_vertex as usize)
+            .collect();
+        let vertices = &mut row.visuals.mesh.vertices;
+        let mut moved = vec![false; vertices.len()];
+        for first in quads {
+            let Some(quad) = vertices.get_mut(first..first + 4) else {
+                continue;
+            };
+            let corner = quad
+                .iter()
+                .fold(egui::pos2(f32::MAX, f32::MAX), |m, v| m.min(v.pos));
+            let to = snap(pos(corner));
+            for v in quad {
+                v.pos = to + (v.pos - corner) * s;
+            }
+            moved[first..first + 4].fill(true);
+        }
+        for (v, _) in vertices.iter_mut().zip(&moved).filter(|(_, m)| !**m) {
+            v.pos = pos(v.pos);
+        }
+        for g in &mut row.glyphs {
+            g.pos = pos(g.pos);
+            g.advance_width *= s;
+            g.line_height *= s;
+            g.font_ascent *= s;
+            g.font_height *= s;
+            g.font_face_ascent *= s;
+            g.font_face_height *= s;
+            g.uv_rect.offset *= s;
+            g.uv_rect.size *= s;
+        }
+        row.visuals.mesh_bounds = rect(row.visuals.mesh_bounds);
+        placed.row = Arc::new(row);
+    }
+    out
 }
 
 #[cfg(test)]

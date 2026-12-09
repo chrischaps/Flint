@@ -51,7 +51,7 @@
 pub mod cargo;
 mod effects;
 mod looks;
-mod references;
+pub(crate) mod references;
 pub mod report;
 pub mod scene;
 pub mod scripts;

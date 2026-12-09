@@ -392,9 +392,11 @@ pub struct Package {
     pub api: Option<String>,
     /// The packages it needs, each with its version requirement.
     pub requires: BTreeMap<String, String>,
-    /// `[recommends]` (ADR 0145 section 8): packages that go well with it,
-    /// each with its reason, one line. Said, never added; the name may be
-    /// one this engine doesn't carry (music's `rhythm`, #2175).
+    /// `[recommends]` (ADR 0145 section 8, #2173): packages that go well
+    /// with it, each with a one-line reason. `flint package add`, `update`
+    /// and `info` print the ones a game doesn't list, and never add one.
+    /// The name may be one this engine doesn't carry (music's `rhythm`,
+    /// #2175).
     pub recommends: BTreeMap<String, String>,
     /// The Cargo features of flint-player and flint-cli that turn it on.
     pub features: Vec<String>,
@@ -1191,6 +1193,42 @@ impl Parse<'_> {
         out
     }
 
+    /// `[recommends]`: a package name to a one-line reason (#2173).
+    fn recommends(&mut self, table: &toml::Table, own: Option<&str>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let Some(recommends) = self.sub(table, "recommends") else {
+            return out;
+        };
+        for (name, value) in recommends {
+            let field = format!("recommends.{name}");
+            if !is_name(name) {
+                self.error(field.clone(), format!("`{name}` is no package name"));
+            }
+            if Some(name.as_str()) == own {
+                self.error(field.clone(), "a package does not recommend itself");
+            }
+            match value {
+                toml::Value::String(why) if !why.trim().is_empty() && !why.contains('\n') => {
+                    out.insert(name.clone(), why.clone());
+                }
+                toml::Value::String(_) => {
+                    self.error(field, "the reason is one line of text, not empty");
+                }
+                other => {
+                    self.error(
+                        field,
+                        format!(
+                            "a one-line reason (`flipbook = \"sprite sheets played as clips\"`), \
+                             not {}",
+                            a(other.type_str())
+                        ),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     fn strings(&mut self, table: &toml::Table, at: &str, key: &str) -> Vec<String> {
         let field = format!("{at}.{key}");
         let Some(value) = table.get(key) else {
@@ -1275,40 +1313,6 @@ impl Parse<'_> {
             }
         }
         crates
-    }
-
-    /// `[recommends]`: package names, each with its reason on one line.
-    fn recommends(&mut self, table: &toml::Table, own: Option<&str>) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        let Some(recommends) = self.sub(table, "recommends") else {
-            return out;
-        };
-        for (name, value) in recommends {
-            let field = format!("recommends.{name}");
-            if !is_name(name) {
-                self.error(field.clone(), format!("`{name}` is no package name"));
-                continue;
-            }
-            if Some(name.as_str()) == own {
-                self.error(field, "a package does not recommend itself");
-                continue;
-            }
-            match value {
-                toml::Value::String(why) if !why.trim().is_empty() && !why.contains('\n') => {
-                    out.insert(name.clone(), why.clone());
-                }
-                toml::Value::String(_) => {
-                    self.error(field, "the reason, on one line: what the package adds");
-                }
-                other => {
-                    self.error(
-                        field,
-                        format!("the reason as a string, not {}", a(other.type_str())),
-                    );
-                }
-            }
-        }
-        out
     }
 
     /// `[outside.<package>]`, the kernel's alone: its `git` and `version`.

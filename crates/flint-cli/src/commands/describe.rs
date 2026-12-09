@@ -4,7 +4,17 @@
 //! ```bash
 //! flint describe            # a line a section: how many of each, and what's left out
 //! flint describe --json     # the document
+//! flint describe --files    # and the project's files: what each holds (#2185)
+//! flint describe --file scenes/track.scene.toml   # one of them in full, with values
 //! ```
+//!
+//! With `--files` or `--file`, `project` gains the project's id, the
+//! packages on, left out and its own, and `files[]` ([`files`]): each file
+//! with its kind, a scene's or prefab's entities and components with their
+//! owners and the file and line each is written at, a script's calls and
+//! loads, and what each file reaches for, all joined to the sections
+//! below by name. (Not `--project`: that is the global flag naming the
+//! project's folder.)
 //!
 //! Someone learning the engine, or a tool drawing it, would otherwise run
 //! six commands and join their output by guesswork. Here each part names
@@ -53,16 +63,45 @@ use std::collections::BTreeMap;
 /// The document's shape: see the module docs.
 pub const VERSION: u32 = 1;
 
-#[derive(clap::Args)]
-pub struct DescribeArgs {}
+mod files;
 
-pub fn run(_args: DescribeArgs) -> Result<()> {
+#[derive(clap::Args)]
+pub struct DescribeArgs {
+    /// The project's files too, under `project.files[]`: what each holds,
+    /// where each part is written and what it reaches for (#2185). Every
+    /// scene's entities and components, without their values
+    #[arg(long)]
+    pub files: bool,
+
+    /// One of the project's files in full, its path from the project root:
+    /// `--files` with each component's values as the loaded scene holds
+    /// them, the other files as path, kind and counts
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<String>,
+}
+
+pub fn run(args: DescribeArgs) -> Result<()> {
     let project = flint_core::project::Project::current()?;
     let read = super::package::project_packages(&project)?;
     let in_use = super::package::project_in_use()?;
-    let doc = document(&read, in_use.as_ref());
+    let mut doc = document(&read, in_use.as_ref());
+    let wanted = match args.file.as_deref() {
+        Some(one) => Some(files::Wanted::One(one.trim_start_matches("./"))),
+        None => args.files.then_some(files::Wanted::All),
+    };
+    if let Some(wanted) = wanted {
+        let described = files::describe(&project, &read, in_use.as_ref(), wanted)?;
+        merge_project(&mut doc, described);
+    }
     let text = text(&doc);
     output::emit(&Answer::new(text, doc).failed_if(read.failed()))
+}
+
+/// The files' part laid into the document's `project`.
+fn merge_project(doc: &mut Value, described: Value) {
+    if let (Some(project), Value::Object(more)) = (doc["project"].as_object_mut(), described) {
+        project.extend(more);
+    }
 }
 
 /// The whole document, of the project's packages `read` and its
@@ -408,7 +447,109 @@ fn text(doc: &Value) -> String {
     if !off.is_empty() {
         out.push_str(&format!("left out by the project: {}\n", off.join(", ")));
     }
+    if let Some(files) = doc["project"]["files"].as_array() {
+        out.push_str(&files_text(&doc["project"], files));
+    }
     out.push_str("(--json for the document)\n");
+    out
+}
+
+/// The project's files: how many of each kind, then a line a file that
+/// holds anything, and the one `--file` names in full.
+fn files_text(project: &Value, files: &[Value]) -> String {
+    let mut out = String::new();
+    let by_kind: Vec<String> = files::KINDS
+        .iter()
+        .filter_map(|k| {
+            let n = project["counts"][*k].as_u64().unwrap_or(0);
+            (n > 0).then(|| format!("{n} {k}"))
+        })
+        .collect();
+    out.push_str(&format!(
+        "\nproject {} at {}: {} files ({})\n",
+        project["id"].as_str().unwrap_or("(no id)"),
+        project["root"].as_str().unwrap_or("?"),
+        files.len(),
+        by_kind.join(", ")
+    ));
+    for f in files {
+        let counts = f["counts"].as_object();
+        let Some(counts) = counts.filter(|c| c.values().any(|n| n.as_u64() > Some(0))) else {
+            continue;
+        };
+        // Each list a file has, in one order, named in the singular for one
+        const SAID: &[(&str, &str, &str)] = &[
+            ("entities", "entity", "entities"),
+            ("components", "component", "components"),
+            ("tables", "table", "tables"),
+            ("calls", "call", "calls"),
+            ("declares", "declaration", "declarations"),
+            ("reaches", "reach", "reaches"),
+            ("flags", "flag", "flags"),
+        ];
+        let said: Vec<String> = SAID
+            .iter()
+            .filter_map(|(key, one, many)| {
+                let n = counts.get(*key)?.as_u64().filter(|n| *n > 0)?;
+                Some(format!("{n} {}", if n == 1 { one } else { many }))
+            })
+            .collect();
+        out.push_str(&format!(
+            "  {:8} {}  {}\n",
+            f["kind"].as_str().unwrap_or(""),
+            f["path"].as_str().unwrap_or(""),
+            said.join(", ")
+        ));
+    }
+    let one = project["file"].as_str();
+    for f in files
+        .iter()
+        .filter(|f| one.is_some() && f["path"].as_str() == one)
+    {
+        out.push_str(&format!("\n{}\n", f["path"].as_str().unwrap_or("")));
+        for e in f["entities"].as_array().into_iter().flatten() {
+            let from = e["prefab"]["instance"]
+                .as_str()
+                .map(|i| format!(" (from [prefabs.{i}])"))
+                .unwrap_or_default();
+            out.push_str(&format!("  {}{from}\n", e["name"].as_str().unwrap_or("")));
+            for c in e["components"].as_array().into_iter().flatten() {
+                let owner = c["package"].as_str().unwrap_or("the game's own");
+                let at: Vec<String> = c["written"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|w| match (w["file"].as_str(), w["line"].as_u64()) {
+                        (Some(f), Some(l)) => format!("{f}:{l}"),
+                        (Some(f), None) => f.to_string(),
+                        _ => w["by"].as_str().unwrap_or("").to_string(),
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "    {:24} {:14} {}\n",
+                    c["name"].as_str().unwrap_or(""),
+                    owner,
+                    at.join(" then ")
+                ));
+                for flag in c["flags"].as_array().into_iter().flatten() {
+                    out.push_str(&format!(
+                        "      {}[{}]: {}\n",
+                        flag["severity"].as_str().unwrap_or(""),
+                        flag["code"].as_str().unwrap_or(""),
+                        flag["message"].as_str().unwrap_or("")
+                    ));
+                }
+            }
+        }
+        for r in f["reaches"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "  reaches {} {} -> {}\n",
+                r["kind"].as_str().unwrap_or(""),
+                r["name"].as_str().unwrap_or(""),
+                r["path"].as_str().unwrap_or("(not found)")
+            ));
+        }
+    }
     out
 }
 

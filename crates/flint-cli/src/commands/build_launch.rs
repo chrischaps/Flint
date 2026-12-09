@@ -361,6 +361,267 @@ pub(super) fn remove_broken(dir: &Path) -> Result<()> {
 /// How a launcher's manifest begins.
 const MARK: &str = "# Written by `flint build` for ";
 
+/// The file beside the binaries naming the launcher that last linked them,
+/// with each binary's length and time then.
+const LINKED: &str = ".flint-launch-linked";
+
+/// What [`LINKED`] holds for `launch` and the binaries now at `bins`.
+fn linked_record(launch: &Launch, bins: &[PathBuf]) -> String {
+    let mut out = format!("{}\n", launch.krate);
+    for bin in bins {
+        let (len, nanos) = std::fs::metadata(bin)
+            .ok()
+            .map(|m| {
+                let t = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                (m.len(), t.map(|t| t.as_nanos()).unwrap_or(0))
+            })
+            .unwrap_or((0, 0));
+        out.push_str(&format!("{}\t{len}\t{nanos}\n", slashed(bin)));
+    }
+    out
+}
+
+/// Make cargo link this launcher's binaries again when the ones in the
+/// target folder are another's (#2174). Every launcher's bins are named
+/// `flint` and `flint-player`, and on Windows cargo names a binary in
+/// `deps/` without a hash, so two games' launchers write one file: a game
+/// whose launcher is fresh would get the binaries the last build linked,
+/// another game's or the stock ones. When [`LINKED`] doesn't name this
+/// launcher with the binaries as they are, its two sources are touched,
+/// and cargo builds that one small crate again.
+pub(super) fn relink_unless_ours(launch: &Launch, bins: &[PathBuf]) -> Result<()> {
+    let Some(dir) = bins.first().and_then(|b| b.parent()) else {
+        return Ok(());
+    };
+    let had = std::fs::read_to_string(dir.join(LINKED)).unwrap_or_default();
+    if had == linked_record(launch, bins) {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now();
+    for (name, _) in &launch.files {
+        if name.ends_with(".rs") {
+            let file = launch.dir.join(name);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .and_then(|f| f.set_modified(now))
+                .with_context(|| format!("touching {}", project::shown(&file)))?;
+        }
+    }
+    Ok(())
+}
+
+/// After a build: this launcher linked the binaries at `bins`.
+pub(super) fn record_linked(launch: &Launch, bins: &[PathBuf]) -> Result<()> {
+    let Some(dir) = bins.first().and_then(|b| b.parent()) else {
+        return Ok(());
+    };
+    let file = dir.join(LINKED);
+    std::fs::write(&file, linked_record(launch, bins))
+        .with_context(|| format!("writing {}", project::shown(&file)))
+}
+
+/// A package a launcher's manifest reaches outside the engine, by path:
+/// a game's own package or a fetched one's written-out copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Reached {
+    pub name: String,
+    /// Its `package.toml`'s version.
+    pub version: String,
+    /// The folder holding that `package.toml`.
+    pub folder: PathBuf,
+    /// Each of its crates the launcher reaches, with its Cargo version.
+    pub crates: BTreeMap<String, String>,
+}
+
+/// Every package the launcher manifest `text` (in `dir`) reaches outside
+/// `engine`: its path dependencies, and theirs, each crate's package the
+/// folder two above it (`<package>/crates/<crate>`) that holds a
+/// `package.toml`.
+pub(super) fn reached(text: &str, dir: &Path, engine: &Path) -> Vec<Reached> {
+    let engine = super::sources::plain(engine);
+    let mut out: Vec<Reached> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![(text.to_string(), dir.to_path_buf())];
+    while let Some((text, dir)) = queue.pop() {
+        let Ok(manifest) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        let mut tables: Vec<&toml::Table> = Vec::new();
+        if let Some(t) = manifest.get("dependencies").and_then(|d| d.as_table()) {
+            tables.push(t);
+        }
+        for target in manifest
+            .get("target")
+            .and_then(|t| t.as_table())
+            .into_iter()
+        {
+            for (_, cfg) in target {
+                if let Some(t) = cfg.get("dependencies").and_then(|d| d.as_table()) {
+                    tables.push(t);
+                }
+            }
+        }
+        for dep in tables.into_iter().flat_map(|t| t.values()) {
+            let Some(path) = dep.get("path").and_then(|p| p.as_str()) else {
+                continue;
+            };
+            let krate = super::sources::plain(&dir.join(path));
+            if krate.starts_with(&engine) || !seen.insert(krate.clone()) {
+                continue;
+            }
+            let Ok(crate_text) = std::fs::read_to_string(krate.join("Cargo.toml")) else {
+                continue;
+            };
+            let crate_toml = crate_text.parse::<toml::Table>().unwrap_or_default();
+            let field = |t: &toml::Table, table: &str, key: &str| {
+                t.get(table)
+                    .and_then(|p| p.get(key))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            };
+            let folder = krate.parent().and_then(Path::parent).map(Path::to_path_buf);
+            let package = folder.as_ref().and_then(|f| {
+                let text = std::fs::read_to_string(f.join("package.toml")).ok()?;
+                let t = text.parse::<toml::Table>().ok()?;
+                Some((
+                    field(&t, "package", "name")?,
+                    field(&t, "package", "version")?,
+                ))
+            });
+            if let (Some(folder), Some((name, version))) = (folder, package) {
+                let crate_name = field(&crate_toml, "package", "name").unwrap_or_default();
+                let crate_version = field(&crate_toml, "package", "version").unwrap_or_default();
+                match out.iter_mut().find(|r| r.folder == folder) {
+                    Some(r) => {
+                        r.crates.insert(crate_name, crate_version);
+                    }
+                    None => out.push(Reached {
+                        name,
+                        version,
+                        folder,
+                        crates: BTreeMap::from([(crate_name, crate_version)]),
+                    }),
+                }
+            }
+            queue.push((crate_text, krate));
+        }
+    }
+    out.sort_by(|a, b| (&a.name, &a.folder).cmp(&(&b.name, &b.folder)));
+    out
+}
+
+/// A package folder's files as its package wrote them: a crate's
+/// `Cargo.toml` written out for this engine (`Cargo.toml.orig` beside it)
+/// read as the original, since the written one names the game's own paths.
+fn original_files(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = super::sources::folder_files(folder)?;
+    let origs: Vec<String> = files
+        .keys()
+        .filter(|k| k.ends_with("Cargo.toml.orig"))
+        .cloned()
+        .collect();
+    for orig in origs {
+        if let Some(bytes) = files.remove(&orig) {
+            files.insert(orig.trim_end_matches(".orig").to_string(), bytes);
+        }
+    }
+    Ok(files)
+}
+
+/// Refuse, before cargo, a build whose launcher would share the workspace
+/// with another game's launcher left in `launch/` (a build that stopped
+/// before parking it, or one moved back by hand) holding the same package
+/// at the same version from another folder (ADR 0145 section 9, #2174).
+/// Two versions share one `Cargo.lock`; one version from two folders is
+/// either two sets of files under one number, or one crate version cargo
+/// can write to the lock once (`package collision in the lockfile`, which
+/// names neither game nor fix).
+pub(super) fn refuse_clashes(launch: &Launch, engine: &Path) -> Result<()> {
+    let Some((_, text)) = launch.files.iter().find(|(n, _)| *n == "Cargo.toml") else {
+        return Ok(());
+    };
+    let ours = reached(text, &launch.dir, engine);
+    if ours.is_empty() {
+        return Ok(());
+    }
+    let Some(launch_root) = launch.dir.parent() else {
+        return Ok(());
+    };
+    let Ok(entries) = std::fs::read_dir(launch_root) else {
+        return Ok(());
+    };
+    let mut others: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir() && super::sources::plain(p) != super::sources::plain(&launch.dir))
+        .collect();
+    others.sort();
+    for other in others {
+        let text = std::fs::read_to_string(other.join("Cargo.toml")).unwrap_or_default();
+        if !text.starts_with(MARK) {
+            continue;
+        }
+        let id = other.file_name().unwrap_or_default().to_string_lossy();
+        for theirs in reached(&text, &other, engine) {
+            let Some(mine) = ours
+                .iter()
+                .find(|m| m.name == theirs.name && m.version == theirs.version)
+            else {
+                continue;
+            };
+            if mine.folder == theirs.folder {
+                continue;
+            }
+            let take_out = format!(
+                "take {} out of the workspace (a `flint build` of that game parks it when it \
+                 finishes; deleting the folder is safe too)",
+                project::shown(&other)
+            );
+            if original_files(&mine.folder)? != original_files(&theirs.folder)? {
+                bail!(
+                    "{} {} is in two folders with different files: {} (this game's) and {} \
+                     (game `{id}`'s, whose launcher {} is in the engine's workspace beside this \
+                     one). Bump the version in one of them, so the build can tell them apart, or \
+                     {take_out}",
+                    mine.name,
+                    mine.version,
+                    project::shown(&mine.folder),
+                    project::shown(&theirs.folder),
+                    project::shown(&other)
+                );
+            }
+            let same: Vec<&String> = mine
+                .crates
+                .iter()
+                .filter(|(c, v)| theirs.crates.get(*c) == Some(*v))
+                .map(|(c, _)| c)
+                .collect();
+            if !same.is_empty() {
+                let names: Vec<String> = same
+                    .iter()
+                    .map(|c| format!("{c} {}", mine.crates[*c]))
+                    .collect();
+                bail!(
+                    "{} {} is in two folders at once: {} (this game's) and {} (game `{id}`'s, \
+                     whose launcher {} is in the engine's workspace beside this one). Their \
+                     files are the same, but cargo writes {} to the lock once, from one folder: \
+                     {take_out}",
+                    mine.name,
+                    mine.version,
+                    project::shown(&mine.folder),
+                    project::shown(&theirs.folder),
+                    project::shown(&other),
+                    names.join(" and ")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Write the launcher's files that differ from what is there.
 pub(super) fn write(launch: &Launch) -> Result<()> {
     std::fs::create_dir_all(&launch.dir)
@@ -373,4 +634,221 @@ pub(super) fn write(launch: &Launch) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod clash_tests {
+    use super::*;
+
+    /// A written-out package in `root`: `package.toml` at `version`, one
+    /// crate at `cargo_version` whose `src/lib.rs` is `lib`, its original
+    /// manifest the same in every case. Returns the crate's folder.
+    fn package(root: &Path, version: &str, cargo_version: &str, lib: &str) -> PathBuf {
+        let folder = root.join(format!(".flint/packages/toy-{version}"));
+        let krate = folder.join("crates/flint-toy");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(
+            folder.join("package.toml"),
+            format!("[package]\nname = \"toy\"\nversion = \"{version}\"\n"),
+        )
+        .unwrap();
+        // Written out: its own Cargo version, the engine's crates by path
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"flint-toy\"\nversion = \"{cargo_version}\"\n\n\
+                 [dependencies]\nflint-core = {{ path = \"{}\" }}\n",
+                slashed(&root.join("../engine/crates/flint-core"))
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml.orig"),
+            "[package]\nname = \"flint-toy\"\nversion.workspace = true\n",
+        )
+        .unwrap();
+        std::fs::write(krate.join("src/lib.rs"), lib).unwrap();
+        krate
+    }
+
+    fn launcher_text(id: &str, krate: &Path) -> String {
+        format!(
+            "{MARK}{id} (#1562): test.\n[package]\nname = \"flint-launch-{id}\"\n\n\
+             [dependencies]\nflint-player = {{ path = \"../../crates/flint-player\" }}\n\
+             flint-toy = {{ path = \"{}\", features = [\"player\"] }}\n",
+            slashed(krate)
+        )
+    }
+
+    /// Game `a`'s launcher left in `launch/a`, holding toy 0.1.0 from its
+    /// tag; game `c`'s launch, toy at `version` from its own folder.
+    fn case(name: &str, version: &str, cargo_version: &str, lib: &str) -> Result<()> {
+        let tmp = std::env::temp_dir()
+            .join(format!("flint-launch-clash-{}", std::process::id()))
+            .join(name);
+        let _ = std::fs::remove_dir_all(&tmp);
+        let engine = tmp.join("engine");
+        std::fs::create_dir_all(engine.join("crates/flint-core")).unwrap();
+        let a = package(
+            &tmp.join("a"),
+            "0.1.0",
+            "0.1.0+gaaaaaaaaaaaa",
+            "pub fn a() {}\n",
+        );
+        std::fs::create_dir_all(engine.join("launch/a")).unwrap();
+        std::fs::write(engine.join("launch/a/Cargo.toml"), launcher_text("a", &a)).unwrap();
+        let c = package(&tmp.join("c"), version, cargo_version, lib);
+        let launch = Launch {
+            dir: engine.join("launch/c"),
+            krate: "flint-launch-c".into(),
+            packages: vec!["toy".into()],
+            crates: Vec::new(),
+            files: vec![("Cargo.toml", launcher_text("c", &c))],
+        };
+        let got = refuse_clashes(&launch, &engine);
+        let _ = std::fs::remove_dir_all(&tmp);
+        got
+    }
+
+    /// #2174: with another game's launcher in the workspace, two versions
+    /// pass (one lock holds both), and one version from two folders is
+    /// refused in Flint's words: other files, or the same crate version
+    /// cargo can write to the lock once.
+    #[test]
+    fn another_launcher_with_one_version_from_another_folder_is_refused_naming_both() {
+        case(
+            "two_versions",
+            "0.2.0",
+            "0.2.0+gbbbbbbbbbbbb",
+            "pub fn c() {}\n",
+        )
+        .unwrap();
+        let e = case(
+            "other_files",
+            "0.1.0",
+            "0.1.0+pcccccccccccc",
+            "pub fn c() {}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("toy 0.1.0 is in two folders with different files"),
+            "{e}"
+        );
+        assert!(e.contains("game `a`'s") && e.contains("launch/a"), "{e}");
+        assert!(
+            e.contains("/c/.flint/packages/toy-0.1.0") && e.contains("/a/.flint/"),
+            "{e}"
+        );
+        assert!(e.contains("Bump the version"), "{e}");
+        let e = case(
+            "same_tag",
+            "0.1.0",
+            "0.1.0+gaaaaaaaaaaaa",
+            "pub fn a() {}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("flint-toy 0.1.0+gaaaaaaaaaaaa to the lock once"),
+            "{e}"
+        );
+        assert!(e.contains("out of the workspace"), "{e}");
+        // The same files at another Cargo version: cargo holds both
+        case(
+            "same_files",
+            "0.1.0",
+            "0.1.0+pdddddddddddd",
+            "pub fn a() {}\n",
+        )
+        .unwrap();
+    }
+
+    /// #2174: a launcher whose binaries another build linked since (another
+    /// game's launcher, or the stock crates, which write the same files on
+    /// Windows) has its sources touched, so cargo links it again; one that
+    /// linked them last is left alone, so a second build compiles nothing.
+    #[test]
+    fn a_launcher_links_again_when_the_binaries_are_not_its_own() {
+        let tmp = std::env::temp_dir().join(format!("flint-launch-relink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = tmp.join("launch/a");
+        let debug = tmp.join("target/debug");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&debug).unwrap();
+        let launch = Launch {
+            dir: dir.clone(),
+            krate: "flint-launch-a".into(),
+            packages: Vec::new(),
+            crates: Vec::new(),
+            files: vec![
+                ("Cargo.toml", String::new()),
+                ("player.rs", String::new()),
+                ("flint.rs", String::new()),
+            ],
+        };
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let backdate = || {
+            for name in ["Cargo.toml", "player.rs", "flint.rs"] {
+                let f = std::fs::File::create(dir.join(name)).unwrap();
+                f.set_modified(old).unwrap();
+            }
+        };
+        let touched = |name: &str| {
+            std::fs::metadata(dir.join(name))
+                .unwrap()
+                .modified()
+                .unwrap()
+                != old
+        };
+        let bins = vec![debug.join("flint.exe"), debug.join("flint-player.exe")];
+        for bin in &bins {
+            std::fs::write(bin, "game b's").unwrap();
+        }
+
+        // No record: the binaries are nobody's we know, so link again
+        backdate();
+        relink_unless_ours(&launch, &bins).unwrap();
+        assert!(touched("player.rs") && touched("flint.rs") && !touched("Cargo.toml"));
+        // Linked by this launcher, unchanged since: nothing touched
+        record_linked(&launch, &bins).unwrap();
+        backdate();
+        relink_unless_ours(&launch, &bins).unwrap();
+        assert!(!touched("player.rs") && !touched("flint.rs"));
+        // Another build wrote the binaries since: link again
+        std::fs::write(&bins[0], "the stock flint, longer").unwrap();
+        relink_unless_ours(&launch, &bins).unwrap();
+        assert!(touched("player.rs") && touched("flint.rs"));
+        // Another launcher's record: link again
+        backdate();
+        let b = Launch {
+            krate: "flint-launch-b".into(),
+            ..launch.clone()
+        };
+        record_linked(&b, &bins).unwrap();
+        relink_unless_ours(&launch, &bins).unwrap();
+        let again = touched("player.rs") && touched("flint.rs");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(again, "game b's record makes game a link again");
+    }
+
+    #[test]
+    fn a_launcher_reaches_its_packages_outside_the_engine_only() {
+        let tmp = std::env::temp_dir().join(format!("flint-launch-reach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let engine = tmp.join("engine");
+        std::fs::create_dir_all(engine.join("crates/flint-core")).unwrap();
+        let a = package(&tmp.join("a"), "0.1.0", "0.1.0+gaaaaaaaaaaaa", "\n");
+        let got = reached(&launcher_text("a", &a), &engine.join("launch/a"), &engine);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(
+            (got[0].name.as_str(), got[0].version.as_str()),
+            ("toy", "0.1.0")
+        );
+        assert_eq!(
+            got[0].crates,
+            BTreeMap::from([("flint-toy".to_string(), "0.1.0+gaaaaaaaaaaaa".to_string())])
+        );
+    }
 }

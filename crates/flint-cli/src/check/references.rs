@@ -153,7 +153,7 @@ pub(super) fn joined(dir: &str, rel: &str) -> Option<String> {
 /// Whether a string names a file: a known extension after a non-empty stem,
 /// and nothing that can't be in a path. `".ogg"` (a suffix a script appends
 /// to) and URLs don't count.
-pub(super) fn looks_like_file(s: &str) -> bool {
+pub(crate) fn looks_like_file(s: &str) -> bool {
     if s.contains("://") || s.contains(char::is_whitespace) || s.contains(['{', '}', '"', '*']) {
         return false;
     }
@@ -200,7 +200,7 @@ pub(super) fn candidates(name: &str, from_dirs: &[String]) -> Vec<String> {
 
 /// One string that names a file, and where in its document it stands.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Reference {
+pub(crate) struct Reference {
     pub name: String,
     /// The keys down to the string: `["entities", "raft", "model", "asset"]`.
     pub at: Vec<String>,
@@ -226,7 +226,7 @@ impl Reference {
 /// scene's, leaves out what the scene pass checks through the resolver: the
 /// fields of [`scene::ASSET_FIELDS`] under `[entities.*]`, the ones its
 /// check asked about by schema, and the scene tables' own.
-pub(super) fn toml_refs(value: &toml::Value, asked: Option<&Asked>) -> Vec<Reference> {
+pub(crate) fn toml_refs(value: &toml::Value, asked: Option<&Asked>) -> Vec<Reference> {
     fn walk(
         value: &toml::Value,
         at: &mut Vec<String>,
@@ -272,7 +272,7 @@ pub(super) fn toml_refs(value: &toml::Value, asked: Option<&Asked>) -> Vec<Refer
 /// check` knows about a script today; `flint script check` (#694) is where
 /// compiling it and checking its calls will plug in, as another pass over
 /// the same files.
-pub(super) fn rhai_refs(source: &str) -> Vec<String> {
+pub(crate) fn rhai_refs(source: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = source;
     while let Some(start) = rest.find('"') {

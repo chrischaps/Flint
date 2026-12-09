@@ -22,8 +22,11 @@ use flint_core::package::{self, Kind, Package, Packages};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+mod edit;
+mod game;
 #[cfg(test)]
 mod owners;
+mod releases;
 pub(crate) mod used;
 
 #[derive(clap::Subcommand)]
@@ -36,6 +39,27 @@ pub enum PackageCommands {
     /// their components, scene tables, script calls and procgen specs; with
     /// `--write`, the `[packages]` table of flint.toml that lists them
     Used(used::UsedArgs),
+    /// List a package in flint.toml (`living`, `sprite@^0.4`, `--git <url>`,
+    /// `--path <dir>`) as a range on the version it resolves to, or delete
+    /// a standard package's `= false`; brings what it requires, prints what
+    /// it recommends, writes flint.lock
+    Add(Box<edit::AddArgs>),
+    /// Leave a package out: a standard one is set to `false`, a feature
+    /// package's line deleted; refused while a package in the build
+    /// requires it
+    Remove(Box<edit::RemoveArgs>),
+    /// Pick packages again: every git one inside its line, or one by name
+    /// (to the newest release this engine admits, or `name@<req>`),
+    /// rewriting flint.lock; a release that needs a newer engine is
+    /// refused, naming the engine pull
+    Update(Box<edit::UpdateArgs>),
+    /// Each package in the build against its source's release tags: the
+    /// newest this engine admits, and a newer one that needs a newer engine
+    Outdated(Box<releases::OutdatedArgs>),
+    /// A package's releases, from its source's tags: each version's engine
+    /// range, requirements and notes, and what it recommends and what
+    /// requires it (`info engine`: the engine's own tags)
+    Info(Box<releases::InfoArgs>),
 }
 
 #[derive(clap::Args)]
@@ -58,6 +82,11 @@ pub fn run(cmd: PackageCommands) -> Result<()> {
     match cmd {
         PackageCommands::List(args) => list(args),
         PackageCommands::Used(args) => used::run(args),
+        PackageCommands::Add(args) => edit::add(*args),
+        PackageCommands::Remove(args) => edit::remove(*args),
+        PackageCommands::Update(args) => edit::update(*args),
+        PackageCommands::Outdated(args) => releases::outdated(*args),
+        PackageCommands::Info(args) => releases::info(*args),
     }
 }
 
@@ -190,14 +219,27 @@ pub fn unbuilt_at(at: &Path, flags: &[String]) -> Option<flint_player::packages:
 pub fn unbuilt_in(
     dirs: &flint_core::project::SchemaDirs,
 ) -> Option<flint_player::packages::Unbuilt> {
+    flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), lacks_features)
+}
+
+/// Whether one of `m`'s `[build] features` is compiled out of this flint,
+/// or is one it never heard of: [`unbuilt_in`]'s question of a manifest.
+fn lacks_features(m: &Package) -> bool {
     let known = |f: &str| crate::commands::absent::built_features().any(|(k, _)| *k == f);
-    flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), |m| {
-        // A package from a source is the launcher's, not a feature (#2171)
-        if m.source.is_some() {
-            return m.player.is_some() && !flint_player::packages::registry().has(&m.name);
-        }
-        m.features.iter().any(|f| lacks(f) || !known(f))
-    })
+    // A package from a source is the launcher's, not a feature (#2171)
+    if m.source.is_some() {
+        return m.player.is_some() && !flint_player::packages::registry().has(&m.name);
+    }
+    m.features.iter().any(|f| lacks(f) || !known(f))
+}
+
+/// Whether this flint lacks the package `m`, so a project that lists it
+/// is refused by [`unbuilt_in`] (`flint check`, `flint render`): its
+/// features are out ([`lacks_features`]), or its player part isn't in the
+/// run's registry (`flint_player::packages::unbuilt` asks that itself).
+/// `flint init` asks it of each standard package (#2189).
+pub fn lacks_package(m: &Package) -> bool {
+    lacks_features(m) || (m.player.is_some() && !flint_player::packages::registry().has(&m.name))
 }
 
 /// The engine's package folder for the working directory's project.
@@ -307,6 +349,7 @@ pub(crate) fn package_json(p: &Package) -> Value {
         "engine": p.engine,
         "api": p.api,
         "requires": p.requires,
+        "recommends": p.recommends,
         "features": p.features,
         "file": shown(&p.file),
         "source": p.source,
@@ -378,6 +421,10 @@ fn text(read: &Packages, game: Option<&Path>) -> String {
                 })
                 .collect();
             rows.push(("requires", reqs.join(", ")));
+        }
+        if !p.recommends.is_empty() {
+            let names: Vec<&str> = p.recommends.keys().map(String::as_str).collect();
+            rows.push(("recommends", names.join(", ")));
         }
         if !p.features.is_empty() {
             rows.push(("features", p.features.join(", ")));

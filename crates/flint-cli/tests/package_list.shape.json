@@ -15,6 +15,7 @@
     "engine": "string|null",
     "api": "string|null",
     "requires": "object",
+    "recommends": "object",
     "features": "array",
     "file": "string",
     "source": "string|null",

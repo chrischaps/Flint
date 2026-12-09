@@ -43,7 +43,7 @@ pub(super) const ASSET_FIELDS: &[(&str, &str, AssetKind)] = &[
 /// The fields of a scene's entities this run asks the resolver about because
 /// their schemas say they name a file, by where each is written: the entity,
 /// the component, and the field's keys joined with dots and no array index.
-pub(super) type Asked = BTreeSet<(String, String, String)>;
+pub(crate) type Asked = BTreeSet<(String, String, String)>;
 
 /// `layers[1].mask` as `layers.mask`: the keys down to a value, as the
 /// bare-string pass walks them.

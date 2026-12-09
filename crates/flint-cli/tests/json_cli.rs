@@ -285,6 +285,11 @@ fn every_command_answers_with_one_json_document() {
     let described = ok(&dir, &["describe"]);
     assert_eq!(described["valid"], true);
     assert!(described["packages"].is_array() && described["script_api"].is_array());
+    // And the project's files (#2185)
+    let files = ok(&dir, &["describe", "--files"]);
+    assert!(files["project"]["files"].is_array(), "{files:#}");
+    let one = ok(&dir, &["describe", "--file", "scenes/main.scene.toml"]);
+    assert_eq!(one["project"]["file"], "scenes/main.scene.toml");
     // What the scaffold uses (#1334): no feature package
     run("package used");
     assert!(ok(&dir, &["package", "used"])["lines"].is_array());
@@ -301,6 +306,30 @@ fn every_command_answers_with_one_json_document() {
     assert!(build["lock"]["file"].is_string(), "{build:#}");
     let locked = ok(&dir, &["build", "--dry-run", "--locked"]);
     assert_eq!(locked["lock"]["written"], false, "{locked:#}");
+
+    // The list's edits and its sources' releases (#2173), offline so the
+    // default source (GitHub) is never asked: a source with no mirror is a
+    // row's `error`, not the command's
+    run("package add");
+    let added = ok(&dir, &["package", "add", "living", "--offline"]);
+    assert!(
+        added["line"].as_str().unwrap().starts_with("living = \"^"),
+        "{added:#}"
+    );
+    run("package remove");
+    let removed = ok(&dir, &["package", "remove", "living", "--offline"]);
+    assert_eq!(removed["line"], Value::Null, "{removed:#}");
+    run("package update");
+    assert_eq!(
+        ok(&dir, &["package", "update", "--offline"])["command"],
+        "update"
+    );
+    run("package outdated");
+    let outdated = ok(&dir, &["package", "outdated", "--offline"]);
+    assert!(outdated["packages"].is_array(), "{outdated:#}");
+    run("package info");
+    let info = ok(&dir, &["package", "info", "sprite", "--offline"]);
+    assert_eq!(info["name"], "sprite", "{info:#}");
 
     // `play` is a window, but `--list-keys` only prints its debug keys,
     // under flint's global --json (#1184: the player's own took it)

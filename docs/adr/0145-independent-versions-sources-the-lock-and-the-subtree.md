@@ -832,6 +832,77 @@ don't resolve). Where it differs from the text above, or says more:
   their JSON; they never refuse on it, and `flint.lock` is in the bundle's
   leave-out list beside `Cargo.lock`.
 
+## As built: the commands (#2173)
+
+Sections 5, 7, 8, 10 and 11's commands, in
+`crates/flint-cli/src/commands/package/` (`game.rs` the game's list, its
+manifests and the pick; `edit.rs` `add`, `remove`, `update`; `releases.rs`
+`outdated`, `info`) over the source reader of #2171 (`build::sources`:
+`releases_in`, `default_source_of`, `meets`) and the plan of `flint build
+--dry-run` (`build::settle_packages`). Where it differs from the text above,
+or says more:
+
+- **Every edit is a `toml_edit` edit of `flint.toml` and then the dry run's
+  plan**, so `.flint/packages/` and `flint.lock` are written by the one path
+  `flint build` takes. A plan that fails puts `flint.toml` back byte for
+  byte, plans again, and returns the error. A CRLF `flint.toml` keeps its
+  endings: toml_edit writes LF, so the lines it kept are given their old
+  endings back (`keep_endings`, matched in order by their longest common
+  run) and a new line takes the one before it.
+- **What `add` writes.** The carried package, when it meets the request,
+  as `name = "^<version>"`; else the newest release in the default source
+  this kernel admits; `--git` the same in that repository (`--tag` that
+  release, `--rev` a `*` line the plan reads the version for); `--path` the
+  folder's manifest's version. A standard package set `false` loses that
+  line instead (its comment moves to the next line), and one not listed is
+  in already, which `add` says and leaves alone. A line already there is
+  refused, naming `update`.
+- **What comes with it.** Each `[requires]` of the new release, in turn: a
+  standard package set `false` loses that line; one whose version the range
+  misses moves to the newest release that meets it, its line rewritten; a
+  folder line that misses it is refused (change it there). Each is said
+  (`brings physics: toy 0.2.0 requires it`).
+- **`remove`** writes `= false` for a standard package and deletes any other
+  line. A package in the build that requires it refuses it, naming the
+  package, when the game lists that package or it isn't a standard one; a
+  standard package the list doesn't name, in only because standard ones are,
+  goes out with it as `= false`, said (`remove physics` in a `flint init`
+  project writes `first-person = false` too, as the 2d template pairs them).
+- **`update` with no name** fetches each git source's mirror and picks every
+  git package again inside its line, taking its table out of the lock's
+  steer: only `flint.lock` moves. A bare line the carried package meets
+  stays the carried package's (section 5): `outdated` names a newer release
+  in the default source, and `update <name>` takes it, writing the range on
+  it so the carried one no longer wins.
+- **`update <name>`** moves to the newest release its line admits for this
+  kernel, `name@<req>` to the newest that range admits (rewriting a table's
+  `version` only when a requirement is given, a tag pin's `tag` too). A
+  folder line, a `rev` pin and `= false` refuse, each naming what to do.
+  When no release fits the kernel but one fits the range, it is refused
+  with section 11's move: on a subtree, `git subtree pull --prefix engine
+  <default source> engine-v<api> --squash`, the newest `engine-v` tag the
+  release's range admits; else the engine to move to it.
+- **Recommendations** are printed for the packages the build leaves out,
+  not every package the list doesn't name: flipbook is a standard package,
+  in already, so a 2d game's `update sprite` prints only `rig-2d`.
+- **`outdated`** is one row a package in the build: the kernel as `engine`
+  (its `api` against the newest `engine-v` tag), the rest against their
+  source (a carried package's is the default source); a game or folder
+  package isn't compared. A source with no mirror under `--offline`, or one
+  git can't reach, is that row's `error`, said once a source, and the rest
+  still compare. The text shows only what is newer; the JSON has every row.
+- **`info`** reads the tags' messages alone (no tree fetched), newest first,
+  each release's engine range and whether this kernel admits it, its
+  requirements, recommendations and notes; `info engine` lists the
+  `engine-v` tags. The release record gained `recommends` and `notes` (the
+  message past its TOML head) for it.
+- **`--build`** runs `flint build` after the edit and adds its document as
+  `build`; without it, each edit ends saying `flint build` is needed, since
+  the `flint` and player running are built from the old list.
+- **The 2d template** lists sprite as `sprite = "^<carried version>"` (the
+  `--engine path` checkout's manifest, else the one compiled in), so `update
+  sprite` has a range to move.
+
 ## As built: rhythm leaves (#2175)
 
 Section 12, done. The package is [chrischaps/flint-rhythm](https://github.com/chrischaps/flint-rhythm),

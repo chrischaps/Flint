@@ -19,13 +19,22 @@ const MANIFESTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/package_m
 
 /// The manifests compiled in, read. One that doesn't read is left out
 /// (`flint package list` names its problems).
-fn manifests() -> Vec<flint_core::package::Package> {
+pub(crate) fn manifests() -> Vec<flint_core::package::Package> {
     MANIFESTS
         .iter()
         .filter_map(|(file, text)| {
             flint_core::package::parse(text, std::path::Path::new(file)).ok()
         })
         .collect()
+}
+
+/// The version of the package `name` in the tree this binary was built
+/// from (`flint init`'s 2d template lists sprite by it, #2173).
+pub(crate) fn carried_version(name: &str) -> Option<String> {
+    manifests()
+        .into_iter()
+        .find(|p| p.name == name)
+        .map(|p| p.version)
 }
 
 /// A command line `parser` refused with an unknown subcommand, when the
