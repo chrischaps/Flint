@@ -46,11 +46,23 @@ use std::path::{Path, PathBuf};
 /// its load and its unload radius.
 pub const FRAME_BUDGET_MS: f64 = 0.5;
 
-/// Trees spawned a frame while a tile comes in: a 1,500-tree tile in about
-/// 24 frames. What they cost is mostly the next frame's (the renderer's
-/// first look at each entity, physics' new bodies), which the budget's
-/// clock doesn't see.
+/// Trees despawned a frame while a tile goes: physics removes their bodies
+/// on the same frame.
 pub const TREES_PER_FRAME: usize = 64;
+
+/// What a spawned tree costs after the stream's stage is done with it,
+/// which the budget's clock never sees: the renderer's first look at it
+/// (its binds, its draws, its instance slot) and physics making its body
+/// and capsule and the broad phase taking them in, the step that follows.
+/// Measured on the streaming bench (#1949, release): 64 trees cost the
+/// frame about 2 ms past their 0.3 ms of spawning (extraction 0.7-0.9,
+/// `sync_in` 0.3-0.4, the step 0.5-0.6). So each tree is charged this
+/// against [`FRAME_BUDGET_MS`] as it is spawned, and a tile's trees come
+/// in about a dozen a frame.
+pub const TREE_AFTER_MS: f64 = 0.03;
+
+/// Trees spawned between two looks at the clock.
+const TREE_BATCH: usize = 4;
 
 /// A tile streams this way: where it lies, how near it must be, and where
 /// it is in coming and going.
@@ -415,12 +427,22 @@ impl Streamer {
                 .spec;
             let placements = &scattered.placements;
             flint_core::scope!("terrain::stream::trees");
-            while arrival.next_tree < placements.len() {
-                // A row of trees a frame: what the frame after pays for them
-                // (the renderer's first look at each, physics' new bodies)
-                // is past the budget's clock
-                let end = (arrival.next_tree + TREES_PER_FRAME).min(placements.len());
-                let spawned = crate::scatter::spawn(
+            let mut spawned = 0;
+            loop {
+                // What the frame pays for them after this stage (the
+                // renderer's first look at each, physics' new bodies) is
+                // charged against the budget beside the clock
+                let batch = tree_batch(
+                    placements.len() - arrival.next_tree,
+                    budget_ms,
+                    elapsed_ms(&start),
+                    spawned,
+                );
+                if batch == 0 {
+                    break;
+                }
+                let end = arrival.next_tree + batch;
+                let made = crate::scatter::spawn(
                     ctx.world,
                     tile.entity,
                     &tile.name,
@@ -428,11 +450,12 @@ impl Streamer {
                     &placements[arrival.next_tree..end],
                     models,
                 );
-                arrival.trees.extend(spawned.ids);
+                arrival.trees.extend(made.ids);
                 arrival.next_tree = end;
-                if budget_ms.is_some() && arrival.next_tree < placements.len() {
-                    return;
-                }
+                spawned += batch;
+            }
+            if arrival.next_tree < placements.len() {
+                return;
             }
         }
         let trees = std::mem::take(&mut arrival.trees);
@@ -445,10 +468,65 @@ impl Streamer {
         self.retire.send(arrival);
     }
 
+    /// Whether `entity` is one of the streamed tiles, and in now: `None`
+    /// for a terrain that doesn't stream.
+    pub(super) fn is_in(&self, entity: EntityId) -> Option<bool> {
+        self.tiles
+            .iter()
+            .find(|t| t.entity == entity)
+            .map(|t| matches!(t.state, State::In { .. }))
+    }
+
+    /// The recipe of `entities` was saved and baked again (#1950): each of
+    /// them whose work is under way starts over from it (its thread's
+    /// work runs on and is dropped; one arriving is taken out as it would
+    /// leave), and one that failed is tried again. Each is wanted again
+    /// while it is within its radius, and its work reads the recipe as it
+    /// is now. Whether the ground moved.
+    pub(super) fn start_over(&mut self, entities: &[EntityId], ctx: &mut StageCtx) -> bool {
+        let mut moved = false;
+        for i in 0..self.tiles.len() {
+            if !entities.contains(&self.tiles[i].entity) {
+                continue;
+            }
+            match self.tiles[i].state {
+                State::Baking(_) | State::Arriving(_) => {
+                    moved |= self.take_out(i, ctx);
+                    let tile = &mut self.tiles[i];
+                    tile.state = State::Wanted;
+                    tracing::info!("Terrain '{}' starts over from its saved recipe", tile.name);
+                }
+                State::Failed => self.tiles[i].state = State::Out,
+                State::Out | State::Wanted | State::In { .. } => {}
+            }
+        }
+        moved
+    }
+
+    /// `entity`, a tile that is in, was built again by the watch (#1950):
+    /// its trees are the ones spawned then, which it despawns when it goes.
+    pub(super) fn rebuilt(&mut self, entity: EntityId, world: &flint_ecs::FlintWorld) {
+        if let Some(tile) = self.tiles.iter_mut().find(|t| t.entity == entity) {
+            if let State::In { trees } = &mut tile.state {
+                *trees = crate::scatter::scattered_children(world, entity, &tile.name);
+            }
+        }
+    }
+
     /// Tile `i` goes: out of the renderer, off the ground, its trees to
     /// despawn. Whether the ground moved.
     fn leave(&mut self, i: usize, ctx: &mut StageCtx) -> bool {
         flint_core::scope!("terrain::stream::leave");
+        let moved = self.take_out(i, ctx);
+        if moved {
+            tracing::info!("Terrain '{}' streamed out", self.tiles[i].name);
+        }
+        moved
+    }
+
+    /// Whatever of tile `i` is in taken out, its state `Out`. Whether the
+    /// ground moved.
+    fn take_out(&mut self, i: usize, ctx: &mut StageCtx) -> bool {
         let tile = &mut self.tiles[i];
         let state = std::mem::replace(&mut tile.state, State::Out);
         let trees = match state {
@@ -485,7 +563,6 @@ impl Streamer {
         surfaces.grids.retain(|g| g.entity != tile.entity);
         surfaces.gone.push(tile.entity);
         self.leaving.extend(trees);
-        tracing::info!("Terrain '{}' streamed out", tile.name);
         true
     }
 
@@ -677,6 +754,57 @@ impl Retire {
     }
 }
 
+/// How many trees to spawn next, of `left`, within `budget_ms` (`None`:
+/// every one) with `spent_ms` of it gone and `spawned` trees already
+/// spawned this frame, each owing [`TREE_AFTER_MS`]. 0: the frame is
+/// full. The frame's first batch always goes, so a tile comes in.
+fn tree_batch(left: usize, budget_ms: Option<f64>, spent_ms: f64, spawned: usize) -> usize {
+    let Some(budget) = budget_ms else {
+        return left;
+    };
+    let batch = TREE_BATCH.min(left);
+    let owed = (spawned + batch) as f64 * TREE_AFTER_MS;
+    if spawned > 0 && spent_ms + owed > budget {
+        return 0;
+    }
+    batch
+}
+
 fn elapsed_ms(start: &web_time::Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    /// The trees one frame spawns when each takes `each_ms` to spawn.
+    fn a_frame(left: usize, budget: Option<f64>, each_ms: f64) -> usize {
+        let mut spawned = 0;
+        loop {
+            let batch = tree_batch(left - spawned, budget, spawned as f64 * each_ms, spawned);
+            if batch == 0 {
+                return spawned;
+            }
+            spawned += batch;
+        }
+    }
+
+    #[test]
+    fn a_frame_spawns_the_trees_whose_cost_after_it_fits_the_budget() {
+        // Spawning a tree takes about 6 us on the bench: a dozen a frame
+        let n = a_frame(1000, Some(FRAME_BUDGET_MS), 0.006);
+        assert_eq!(n, 12);
+        assert!(n as f64 * (TREE_AFTER_MS + 0.006) <= FRAME_BUDGET_MS);
+        // Spawning free, the charge alone holds it
+        assert_eq!(a_frame(1000, Some(FRAME_BUDGET_MS), 0.0), 16);
+    }
+
+    #[test]
+    fn a_frame_with_no_budget_spawns_every_tree_and_a_spent_one_still_spawns_a_batch() {
+        assert_eq!(a_frame(1000, None, 0.006), 1000);
+        assert_eq!(a_frame(1000, Some(0.01), 0.0), TREE_BATCH);
+        assert_eq!(a_frame(3, Some(FRAME_BUDGET_MS), 0.0), 3);
+        assert_eq!(a_frame(0, Some(FRAME_BUDGET_MS), 0.0), 0);
+    }
 }

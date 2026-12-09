@@ -19,5 +19,6 @@ disallowed-methods = [
     { path = "wgpu::util::DeviceExt::create_buffer_init", reason = "use gpu_counts::CountedDevice::create_buffer_init_counted, so F2 and --perf count it (#1091)" },
     { path = "wgpu::util::DeviceExt::create_texture_with_data", reason = "use gpu_counts::CountedDevice::create_texture_with_data_counted, so F2 and --perf count it (#1091)" },
     { path = "wgpu::Queue::write_buffer", reason = "use gpu_counts::CountedQueue::write_buffer_counted, so F2 and --perf count it (#1091)" },
+    { path = "wgpu::Queue::write_buffer_with", reason = "use gpu_counts::CountedQueue::write_buffer_with_counted, so F2 and --perf count it (#1948)" },
     { path = "wgpu::Queue::write_texture", reason = "use gpu_counts::CountedQueue::write_texture_counted, so F2 and --perf count it (#1091)" },
 ]

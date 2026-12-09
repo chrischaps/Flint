@@ -10,7 +10,7 @@ mod shared_gpu;
 
 use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
-use flint_render::{Camera, QualitySettings, RendererConfig, SceneRenderer, Vertex};
+use flint_render::{Camera, MsaaResolve, QualitySettings, RendererConfig, SceneRenderer, Vertex};
 
 const SIZE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -778,4 +778,47 @@ fn msaa_switches_with_every_draw_kind_on_screen() {
             );
         }
     }
+}
+
+/// DX12's own resolve of the 4x HDR target wasn't the same twice (#1941),
+/// so the colour is resolved there by a pass of Flint's own. On any
+/// backend that pass draws what the render pass's resolve draws, to a
+/// level, still smooths the edges, and draws the same frame every time;
+/// and switching between the two remakes what it must with no validation
+/// error.
+#[test]
+fn the_shader_resolve_draws_the_render_passes_and_the_same_every_frame() {
+    let gpu = gpu_or_skip!();
+    let (mut renderer, world) = scene(&gpu);
+    let one = gpu.frame(&mut renderer, &world);
+    renderer.set_quality(
+        gpu.device,
+        &QualitySettings {
+            msaa: 4,
+            ..QualitySettings::default()
+        },
+    );
+    renderer.set_msaa_resolve(MsaaResolve::Hardware);
+    let hardware = gpu.frame(&mut renderer, &world);
+    renderer.set_msaa_resolve(MsaaResolve::Shader);
+    let shader = gpu.frame(&mut renderer, &world);
+    let again = gpu.frame(&mut renderer, &world);
+    assert!(brightness(&shader) > 0, "the scene drew nothing");
+    assert_eq!(
+        differing(&shader, &again, 0),
+        0,
+        "the shader resolve draws one frame twice"
+    );
+    assert_eq!(
+        differing(&hardware, &shader, 1),
+        0,
+        "the shader resolve draws what the render pass's does"
+    );
+    assert!(
+        differing(&one, &shader, 8) > 0,
+        "the shader resolve averages the samples, so 4x smooths some edge"
+    );
+    renderer.set_msaa_resolve(MsaaResolve::Hardware);
+    let back = gpu.frame(&mut renderer, &world);
+    assert_eq!(differing(&hardware, &back, 1), 0, "and back again");
 }

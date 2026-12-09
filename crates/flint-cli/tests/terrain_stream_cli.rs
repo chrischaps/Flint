@@ -11,6 +11,7 @@
 //! trunks stand.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -168,4 +169,125 @@ fn a_still_draws_the_tiles_it_left_out_as_their_stand_ins() {
             "nothing drawn at ({x}, {y}), a corner tile left out"
         );
     }
+}
+
+/// Stream Flight played in `flint play` (a playtest watches no file) with
+/// `scripts/stream_save.rhai`, from a copy of its recipe in `dir`, in a
+/// small window that never takes the keyboard, at 0.1 s a frame. `save`:
+/// the recipe written over with the taller one when the script asks (its
+/// log line on stderr), which the run reads while it holds; otherwise the
+/// taller one is there from the start. The script's marks by name, and
+/// stderr; `None` without a GPU.
+fn play_with_a_save(dir: &Path, save: bool) -> Option<(BTreeMap<String, Vec<f64>>, String)> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let fixtures = repo().join("tests/fixtures/scenes/terrain");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let scene = std::fs::read_to_string(fixtures.join("stream_flight.scene.toml"))
+        .unwrap()
+        .replace("stream_flight.rhai", "stream_save.rhai");
+    std::fs::write(dir.join("stream_save.scene.toml"), scene).unwrap();
+    let script = std::fs::read_to_string(fixtures.join("scripts/stream_save.rhai")).unwrap();
+    let script = if save {
+        script
+    } else {
+        script.replace("let waits = true;", "let waits = false;")
+    };
+    std::fs::write(dir.join("scripts/stream_save.rhai"), script).unwrap();
+    let recipe = std::fs::read_to_string(fixtures.join("stream.terrain.toml")).unwrap();
+    let taller = recipe.replace("height_scale = 120.0", "height_scale = 180.0");
+    assert_ne!(recipe, taller);
+    let recipe_path = dir.join("stream.terrain.toml");
+    std::fs::write(&recipe_path, if save { &recipe } else { &taller }).unwrap();
+
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to play Stream Flight on");
+        return None;
+    }
+    let mut child = Command::new(FLINT)
+        .current_dir(repo())
+        .env(
+            "RUST_LOG",
+            "warn,script=info,player=info,flint_terrain=info",
+        )
+        .arg("play")
+        .arg(dir.join("stream_save.scene.toml"))
+        .args(["--no-activate", "--width", "320", "--height", "180"])
+        .args(["--frame-step", "0.1", "--exit-after", "600"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run flint");
+    let mut log = String::new();
+    let mut marks = BTreeMap::new();
+    for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line.contains("save the recipe now") {
+            std::fs::write(&recipe_path, &taller).unwrap();
+        } else if let Some(at) = line.find("[stream_save] ") {
+            let (name, values) = line[at + 14..].split_once(' ').unwrap();
+            let values: Vec<f64> = values
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(',')
+                .map(|v| v.trim().parse().unwrap())
+                .collect();
+            marks.insert(name.to_string(), values);
+        }
+        log.push_str(&line);
+        log.push('\n');
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{log}");
+    assert!(
+        marks.contains_key("west"),
+        "the flight never came back: {log}"
+    );
+    Some((marks, log))
+}
+
+/// #1950: saving a streamed range's recipe while it plays rebuilds the
+/// tiles in at the time and no others. The camera starts over the west
+/// tile and flies to the east one, where only that tile is in; the recipe
+/// is saved there, taller. The east tile is built again (its ground, its
+/// heightfield and its trunks), the west tile it started on isn't, and
+/// flying back the west tile streams in from the saved recipe. Every mark
+/// after the save is the run's that had the taller recipe from the start:
+/// the ground, a ray down to the collider and the trunk count, which the
+/// rebuilt tile's new trees leave as they should when it goes.
+#[test]
+fn saving_a_streamed_ranges_recipe_rebuilds_the_tiles_in_and_no_others() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_save");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let Some((saved, log)) = play_with_a_save(&tmp.join("saved"), true) else {
+        return;
+    };
+    let Some((fresh, _)) = play_with_a_save(&tmp.join("fresh"), false) else {
+        return;
+    };
+    let rebuilt: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("' rebuilt from"))
+        .collect();
+    assert_eq!(rebuilt.len(), 1, "{log}");
+    assert!(rebuilt[0].contains("'stream_2_1'"), "{log}");
+    assert!(
+        log.contains("1 of its 9 tiles are in and built again"),
+        "{log}"
+    );
+    // Over the east tile before the save: the recipe as it was
+    assert_ne!(
+        saved["east"][0], fresh["east"][0],
+        "the save made no taller range"
+    );
+    // After it: what the taller recipe makes from the start, a collider
+    // 30 m under the camera
+    assert_eq!(saved["rebuilt"], fresh["rebuilt"], "{log}");
+    assert!((saved["rebuilt"][1] - 30.0).abs() < 0.01, "{log}");
+    // And the west tile, out at the save, streams in from it
+    assert_eq!(saved["west"], fresh["west"], "{log}");
 }

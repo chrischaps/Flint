@@ -134,6 +134,19 @@ pub struct ScatterImpostor {
     /// 1.5 times) to cover the ground they did. 0, the default: never.
     #[serde(default)]
     pub thin: f32,
+    /// Past this many metres from the camera to a tile's centre (#1936) a
+    /// square of ground's trees are one proxy, a canopy laid over their
+    /// crowns, so the far forest costs the same however many trees it
+    /// holds; the cards give way to it a tile at a time over a quarter of
+    /// this again. A far ring grows such a rule's forest as canopy to the
+    /// horizon, from the rule's density with no placement. 0, the default:
+    /// never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tile: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl Default for ScatterImpostor {
@@ -143,6 +156,7 @@ impl Default for ScatterImpostor {
             fade: default_impostor_fade(),
             mesh: true,
             thin: 0.0,
+            tile: 0.0,
         }
     }
 }
@@ -1068,6 +1082,23 @@ fn scatter_issues(rules: &[ScatterRule], issues: &mut Vec<SpecIssue>) {
                     format!(
                         "impostor thin {} starts before the cards have taken over (distance + fade = {}): trees near the handover would thin",
                         imp.thin,
+                        imp.distance + imp.fade.max(0.0)
+                    ),
+                );
+            }
+            if imp.tile < 0.0 || imp.tile.is_nan() {
+                push(
+                    i,
+                    "impostor.tile",
+                    format!("impostor tile {} is under 0", imp.tile),
+                );
+            } else if imp.mesh && imp.tile > 0.0 && imp.tile < imp.distance + imp.fade.max(0.0) {
+                push(
+                    i,
+                    "impostor.tile",
+                    format!(
+                        "impostor tile {} starts before the cards have taken over (distance + fade = {}): a tile's meshes would hand over to its canopy with no cards between",
+                        imp.tile,
                         imp.distance + imp.fade.max(0.0)
                     ),
                 );

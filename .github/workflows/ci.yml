@@ -512,17 +512,21 @@ jobs:
       # is #314's FXC-only `switch` miscompile. Not kuwahara: its WARP
       # variants are DXC's, and FXC's kuwahara sits 1.1% of pixels away
       # (the tolerance is 0.3%). Each case is compared with the WARP golden
-      # DXC was blessed against, so a case here must draw alike under both
-      # (the four are the rig's since #1811: their props draw a skinned YBot)
+      # DXC was blessed against, so a case here must draw alike under both.
+      # No manifest: every list of the engine is read, so a case runs from
+      # whichever list holds it now (#1954: `invert` went to invert's list
+      # in #1915, and naming the rig's then ran the ASCII reveals whose
+      # names contain it, not invert). --exact fails on a name that is no
+      # case's, and --require-packages on a list this build skips
       - name: Goldens on FXC (WGPU_DX12_COMPILER=fxc)
         if: success() || failure()
         env:
           WGPU_DX12_COMPILER: fxc
         shell: bash
         run: >
-          target/debug/flint.exe goldens packages/rig/goldens/rig.goldens.toml
+          target/debug/flint.exe goldens --exact
           --case invert --case edges-view --case pencil-full --case watercolor
-          --require-gpu --out-dir target/tmp/stylize-goldens-fxc
+          --require-gpu --require-packages --out-dir target/tmp/stylize-goldens-fxc
 
       # The global --json (#710) with the real binary: every windowless
       # command answers with one JSON document, a window command refuses it,

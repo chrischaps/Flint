@@ -640,11 +640,13 @@ impl SceneRenderer {
         };
 
         // Scene-pass attachments: MSAA views with a color resolve when
-        // active, the plain single-sample pair otherwise.
+        // active (the render pass's own, or on DX12 a pass of its own after
+        // each scene pass, `resolve_color`, #1941), the plain single-sample
+        // pair otherwise.
         let (pass_color_view, pass_resolve_target, pass_depth_view) = if msaa_active {
             (
                 self.msaa.color_view().unwrap(),
-                Some(scene_target_view),
+                self.msaa.resolve_target(scene_target_view),
                 self.msaa.depth_view().unwrap(),
             )
         } else {
@@ -697,6 +699,10 @@ impl SceneRenderer {
                     },
                 );
                 drop(render_pass);
+                // On DX12 the colour resolve is a pass of its own (#1941),
+                // here and after every scene pass, where the render pass's
+                // would have landed (`resolve_target` is then none)
+                self.msaa.resolve_color_into(encoder, scene_target_view);
                 if fog_veiled {
                     self.copy_fog_veil_behind(encoder);
                     scopes.note("Scene", |p| {
@@ -718,6 +724,8 @@ impl SceneRenderer {
                         camera,
                         RenderPhase::REST,
                     );
+                    drop(render_pass);
+                    self.msaa.resolve_color_into(encoder, scene_target_view);
                 }
                 if msaa_active {
                     self.msaa.resolve_depth_into(device, encoder, depth_view);
@@ -746,6 +754,7 @@ impl SceneRenderer {
                         RenderPhase::BEFORE_GRAB,
                     );
                 }
+                self.msaa.resolve_color_into(encoder, scene_target_view);
 
                 // With MSAA, the grab reads the caller's single-sample
                 // depth view — resolve the opaque depth into it first (ADR 0058).
@@ -791,6 +800,7 @@ impl SceneRenderer {
                         },
                     );
                 }
+                self.msaa.resolve_color_into(encoder, scene_target_view);
                 if fog_veiled {
                     self.copy_fog_veil_behind(encoder);
                     scopes.note("Scene", |p| {
@@ -812,6 +822,8 @@ impl SceneRenderer {
                         camera,
                         RenderPhase::REST,
                     );
+                    drop(pass_c);
+                    self.msaa.resolve_color_into(encoder, scene_target_view);
                 }
 
                 // Final depth resolve so postprocess (SSAO/DoF/fog/volumetric)

@@ -26,6 +26,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub(super) struct MeshView<'a> {
     pub vertex: &'a wgpu::Buffer,
+    /// Where its vertices start in `vertex`, in bytes ([`MeshRef::vertex_offset`](crate::feature::MeshRef::vertex_offset)).
+    pub vertex_offset: wgpu::BufferAddress,
     pub index: &'a wgpu::Buffer,
     pub index_count: u32,
     /// Group 0, the core's transform layout.
@@ -102,6 +104,15 @@ pub(super) struct Asking {
 }
 
 impl Asking {
+    /// Asking with none of the core's woozy pipelines made: a frame's
+    /// answers before its first drifting draw (the selectors' tests).
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self {
+            woozy_meshes: false,
+        }
+    }
+
     /// What `item` answers.
     pub fn of(self, item: &DrawItem) -> Answers<'_> {
         Answers {
@@ -149,8 +160,10 @@ impl<'a> Answers<'a> {
         self.item.entity.as_ref()
     }
 
-    /// It takes its entity's style id: the mask draws it, and the style
-    /// bounds hold it.
+    /// It takes its entity's style id: the mask draws it, the style bounds
+    /// hold it, and the style veil leaves it out over its own style. One
+    /// that doesn't (a feature kind answering `styled: false`) takes no id
+    /// on any entity, so the veil draws it (#1933).
     pub fn styled(&self) -> bool {
         match &self.item.draw {
             Draw::Static(_) | Draw::Billboard(_) => true,
@@ -279,6 +292,7 @@ impl<'a> Answers<'a> {
     fn static_mesh(&self, d: &'a super::DrawCall) -> MeshView<'a> {
         MeshView {
             vertex: &d.vertex_buffer,
+            vertex_offset: 0,
             index: &d.index_buffer,
             index_count: d.index_count,
             transform: &d.transform_bind_group,
@@ -299,6 +313,7 @@ impl<'a> Answers<'a> {
     ) -> MeshView<'a> {
         MeshView {
             vertex: &m.vertex,
+            vertex_offset: m.vertex_offset,
             index: &m.index,
             index_count: m.index_count,
             transform: &m.transform,

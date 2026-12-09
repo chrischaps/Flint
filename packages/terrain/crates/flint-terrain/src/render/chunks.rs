@@ -10,6 +10,7 @@
 //! three, the brush-sculpt `reload_terrain_geometry` too, make the chunk
 //! draws in [`TerrainRenderer::upload_chunks`] (#918).
 
+use super::chunk_buffers::{room_for, ChunkBuffers};
 use super::pipeline::{
     normal_binding, ChunkLevel, TerrainDrawCall, TerrainFrameFlags, TerrainLayerUniforms,
     TerrainPipeline, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR, NORMAL_SAMPLER,
@@ -19,7 +20,7 @@ use flint_core::file_watch::{self, Stamp};
 use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
-use flint_render::feature::{inverse_transpose, TransformUniforms, Vertex};
+use flint_render::feature::{inverse_transpose, TransformUniforms};
 use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::{MapKind, TextureCache};
 use std::path::Path;
@@ -234,9 +235,13 @@ pub(crate) struct TerrainRenderer {
     /// Which of its edges another tile of its range lies beyond (#1888,
     /// `RangeTile::neighbours`): the chunks there hang skirts too.
     pub(crate) beside: u8,
-    /// One draw per chunk, each with its own vertex, index and transform
-    /// buffers. Every loader writes this, through `upload_chunks`.
+    /// One draw per chunk, its vertices and transform in `buffers` and its
+    /// levels' indices in `shapes`. Every loader writes this, through
+    /// `upload_chunks`.
     pub(crate) draws: Vec<TerrainDrawCall>,
+    /// The buffers every chunk's vertices and transform share (#1948), made
+    /// by `begin_chunks` for its grid.
+    pub(crate) buffers: Option<ChunkBuffers>,
     /// The splat and layer textures and the terrain uniforms, bound once
     /// for every chunk. The two full loaders write it, through
     /// `upload_material`; a geometry reload keeps it.
@@ -288,7 +293,8 @@ pub(crate) struct TerrainRenderer {
 pub(crate) struct ChunkShape {
     triangles: Vec<u32>,
     /// A distance-LOD level's key (#1822), and the index buffer every
-    /// chunk drawing the level shares.
+    /// chunk drawing the shape shares (a keyed one's made with it, a
+    /// chunk's own list's by the first chunk that draws it, #1948).
     key: Option<(usize, u8)>,
     buffer: Option<Arc<CountedBuffer>>,
     /// The triangles' edges, each once, as a line list: made the first
@@ -335,7 +341,7 @@ impl TerrainRenderer {
             Take::Unchanged,
         );
         self.total_chunks = chunks.len() as u32;
-        self.upload_chunks(device, transform_layout, chunks, transform);
+        self.upload_chunks(device, queue, transform_layout, chunks, transform);
 
         tracing::info!(
             "Loaded {} terrain chunks ({} draw calls)",
@@ -514,7 +520,7 @@ impl TerrainRenderer {
             spec_dir,
         );
         self.total_chunks = chunks.len() as u32;
-        self.upload_chunks(device, transform_layout, chunks, transform);
+        self.upload_chunks(device, queue, transform_layout, chunks, transform);
     }
 
     /// The layers' colours and normal maps read again from `spec_dir` and
@@ -560,11 +566,12 @@ impl TerrainRenderer {
     pub(crate) fn reload_terrain_geometry(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         transform_layout: &wgpu::BindGroupLayout,
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
     ) {
-        self.upload_chunks(device, transform_layout, chunks, transform);
+        self.upload_chunks(device, queue, transform_layout, chunks, transform);
     }
 
     /// The material every chunk shares: the terrain uniforms and the splat
@@ -708,39 +715,56 @@ impl TerrainRenderer {
         self.layer_roughness.map(|r| r.unwrap_or(roughness))
     }
 
-    /// One draw per chunk, placed by `transform`: its vertex and transform
-    /// buffers, its transform bind group, each level's index buffer (one,
-    /// the chunk's triangles, unless `lod_distance` is set: #1822), and its
-    /// bounds in the world for culling. Replaces every draw; the material
-    /// stays.
+    /// One draw per chunk, placed by `transform`: its vertices and
+    /// transform at its place in the buffers they share (#1948), its
+    /// transform bind group, each level's index buffer (one, the chunk's
+    /// triangles, unless `lod_distance` is set: #1822), and its bounds in
+    /// the world for culling. Replaces every draw; the material stays.
     pub(crate) fn upload_chunks(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         transform_layout: &wgpu::BindGroupLayout,
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
         transform: &Transform,
     ) {
-        let grid = self.begin_chunks(chunks);
+        let grid = self.begin_chunks(device, chunks);
         let lod = self.lod_distance > 0.0;
         for chunk in chunks {
             // With distance LOD, the chunk's levels and the skirts under
             // its inner edges (#1822); without, its own mesh, as before
             let levels = lod.then(|| crate::chunk::chunk_levels_beside(chunk, grid, self.beside));
-            self.upload_chunk(device, transform_layout, chunk, levels.as_ref(), transform);
+            self.upload_chunk(
+                device,
+                queue,
+                transform_layout,
+                chunk,
+                levels.as_ref(),
+                transform,
+            );
         }
         self.end_chunks();
     }
 
-    /// The draws emptied for `chunks`' grid, which it hands back: the first
-    /// of [`upload_chunks`](Self::upload_chunks)' three parts, which a
+    /// The draws emptied for `chunks`' grid, which it hands back, and the
+    /// buffers its chunks share made (room for each chunk's levels: read
+    /// `lod_distance` first): the first of
+    /// [`upload_chunks`](Self::upload_chunks)' three parts, which a
     /// streamed tile (#1889) runs a share a frame.
     pub(crate) fn begin_chunks(
         &mut self,
+        device: &wgpu::Device,
         chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
     ) -> (u32, u32) {
         // The old chunks' buffers go before the new ones are made.
         self.draws.clear();
         self.shapes.clear();
+        self.buffers = None;
+        let lod = self.lod_distance > 0.0;
+        self.buffers = Some(ChunkBuffers::new(
+            device,
+            chunks.iter().map(|c| room_for(c.positions.len(), lod)),
+        ));
         let extent = |axis: fn(&(u32, u32)) -> u32| {
             chunks
                 .iter()
@@ -753,11 +777,14 @@ impl TerrainRenderer {
         grid
     }
 
-    /// One chunk's draw, placed by `transform`, its `levels` made already
-    /// (with distance LOD; `None` without): the second part.
+    /// The next chunk's draw, placed by `transform`, its `levels` made
+    /// already (with distance LOD; `None` without): the second part. Its
+    /// vertices go straight into the queue's staging memory at the chunk's
+    /// place (#1948): no buffer of its own and no list to free.
     pub(crate) fn upload_chunk(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         transform_layout: &wgpu::BindGroupLayout,
         chunk: &flint_geometry::terrain_chunk::TerrainChunk,
         levels: Option<&crate::chunk::ChunkLevels>,
@@ -770,26 +797,40 @@ impl TerrainRenderer {
             Some(l) => (&l.positions, &l.normals, &l.uvs),
             None => (&chunk.positions, &chunk.normals, &chunk.uvs),
         };
-        let skirt = skirt_vertices(chunk, positions.len());
-        let vertices: Vec<Vertex> = {
-            flint_core::scope!("terrain::chunk::vertices");
-            (0..positions.len())
-                .map(|i| Vertex {
-                    position: positions[i],
-                    normal: normals[i],
-                    color: [1.0, 1.0, 1.0, if skirt[i] { SKIRT_ALPHA } else { 1.0 }],
-                    uv: uvs[i],
-                })
-                .collect()
+        let uniforms = TransformUniforms {
+            view_proj: [[0.0; 4]; 4], // Updated per frame
+            model,
+            model_inv_transpose,
+            camera_pos: [0.0; 3],
+            _pad: 0.0,
+        };
+        let buffers = self
+            .buffers
+            .as_ref()
+            .expect("begin_chunks made the chunks' buffers");
+        let written = {
+            flint_core::scope!("terrain::chunk::write");
+            buffers.write(
+                device,
+                queue,
+                transform_layout,
+                self.draws.len(),
+                positions,
+                normals,
+                uvs,
+                // A skirt's vertices marked (#1922)
+                |i| {
+                    if is_skirt(chunk, i) {
+                        SKIRT_ALPHA
+                    } else {
+                        1.0
+                    }
+                },
+                &uniforms,
+            )
         };
 
         flint_core::scope!("terrain::chunk::buffers");
-        let vertex_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-            label: Some("Terrain Chunk Vertex Buffer"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
         let levels = match levels {
             // A level's triangles are shared by every chunk with the
             // same inner edges, so its buffer is made once a terrain
@@ -809,50 +850,23 @@ impl TerrainRenderer {
                     }
                 })
                 .collect(),
+            // Without, its own triangles, which every chunk of a grid
+            // shares: one index buffer a distinct list (#1948)
             None => {
-                let index_buffer =
-                    device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Terrain Chunk Index Buffer"),
-                        contents: bytemuck::cast_slice(&chunk.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
+                let shape = self.shape_of(&chunk.indices);
                 vec![ChunkLevel {
-                    index_buffer: Arc::new(index_buffer),
+                    index_buffer: self.shape_buffer(device, shape),
                     index_count: chunk.indices.len() as u32,
-                    shape: self.shape_of(&chunk.indices),
+                    shape,
                 }]
             }
         };
 
-        let transform_uniforms = TransformUniforms {
-            view_proj: [[0.0; 4]; 4], // Updated per frame
-            model,
-            model_inv_transpose,
-            camera_pos: [0.0; 3],
-            _pad: 0.0,
-        };
-
-        let transform_buffer =
-            device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                label: Some("Terrain Chunk Transform Buffer"),
-                contents: bytemuck::cast_slice(&[transform_uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-
-        let transform_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout: transform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: transform_buffer.as_entire_binding(),
-            }],
-            label: Some("Terrain Chunk Transform Bind Group"),
-        });
-
         self.draws.push(TerrainDrawCall {
-            vertex_buffer: Arc::new(vertex_buffer),
+            vertex_buffer: written.vertex_buffer,
+            vertex_offset: written.vertex_offset,
             levels,
-            transform_buffer,
-            transform_bind_group: Arc::new(transform_bind_group),
+            transform_bind_group: Arc::new(written.transform_bind_group),
             model,
             model_inv_transpose,
             aabb_min: std::array::from_fn(|k| chunk.aabb_min[k] + offset[k]),
@@ -880,6 +894,23 @@ impl TerrainRenderer {
             buffer: None,
         });
         self.shapes.len() - 1
+    }
+
+    /// Shape `n`'s index buffer, made the first time a chunk draws it.
+    fn shape_buffer(&mut self, device: &wgpu::Device, n: usize) -> Arc<CountedBuffer> {
+        let shape = &mut self.shapes[n];
+        shape
+            .buffer
+            .get_or_insert_with(|| {
+                Arc::new(
+                    device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Terrain Chunk Index Buffer"),
+                        contents: bytemuck::cast_slice(&shape.triangles),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+                )
+            })
+            .clone()
     }
 
     /// The shape of a level's triangles by its key (the level, the chunk's
@@ -930,13 +961,20 @@ impl TerrainRenderer {
 /// Which of the `count` vertices drawn for `chunk` hang in a skirt
 /// (#1922), which `upload_chunk` marks with [`SKIRT_ALPHA`]: the chunk's own
 /// `skirts`, and every vertex past the chunk's (its levels' skirts).
+#[cfg(test)]
 fn skirt_vertices(chunk: &flint_geometry::terrain_chunk::TerrainChunk, count: usize) -> Vec<bool> {
-    let mut skirt = vec![false; count];
-    for run in &chunk.skirts {
-        skirt[run.start as usize..run.end as usize].fill(true);
-    }
-    skirt[chunk.positions.len().min(count)..].fill(true);
-    skirt
+    (0..count).map(|i| is_skirt(chunk, i)).collect()
+}
+
+/// Whether vertex `i` of `chunk`'s list (its levels' when it has them) is
+/// a skirt's: [`skirt_vertices`]'s answer a vertex at a time, so a chunk's
+/// upload makes no list of its own (#1948).
+fn is_skirt(chunk: &flint_geometry::terrain_chunk::TerrainChunk, i: usize) -> bool {
+    i >= chunk.positions.len()
+        || chunk
+            .skirts
+            .iter()
+            .any(|run| (run.start as usize..run.end as usize).contains(&i))
 }
 
 #[cfg(test)]

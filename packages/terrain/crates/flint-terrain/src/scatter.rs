@@ -154,15 +154,249 @@ impl FarGround<'_> {
     /// ground, so never nearer than `d`, and past it the shader keeps a
     /// card while its rank is under `(1 + THIN_SHRINK) * thin / distance`;
     /// over the last half of `reach` the forest thins away by the same rank.
-    fn shown(&self, rank: f32, thin: f32, d: f32) -> bool {
+    /// A rule whose canopy takes over (#1936) has its cards out to `cut`
+    /// ([`far_cut`]) and none past it, unthinned by the reach: its canopy is
+    /// the forest there.
+    fn shown(&self, rank: f32, thin: f32, d: f32, cut: f32) -> bool {
         // The shader's sum, so a card past its rank is the one it hides
         let kept = if thin > 0.0 {
             (1.0 + THIN_SHRINK) * (thin / d.max(1e-3)).min(1.0)
         } else {
             1.0 + THIN_SHRINK
         };
+        if cut > 0.0 {
+            return d <= cut && rank < kept;
+        }
         let t = ((d - 0.5 * self.reach) / (0.5 * self.reach).max(1e-3)).clamp(0.0, 1.0);
         rank < kept * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+
+    /// How far off the playable ground a rule's darts are thrown: to its
+    /// [`far_cut`] when it has a canopy, within the reach.
+    fn reach_of(&self, rule: &ScatterRule) -> f32 {
+        match far_cut(rule) {
+            c if c > 0.0 => c.min(self.reach),
+            _ => self.reach,
+        }
+    }
+}
+
+/// A far ring's tile side (#1944): its cards stand kilometres off, where a
+/// 128 m square is a few pixels. Its canopy's tiles too (#1936).
+pub const FAR_TILE: f32 = 512.0;
+
+/// A canopy's handover band past a rule's `impostor.tile` (#1936), as a
+/// share of it: the cards give way from 1,200 m to 1,500 m for 1,200.
+pub const CANOPY_FADE_SHARE: f32 = 0.25;
+
+/// A rule's canopy handover band (#1936): `[tile, tile * 1.25]` metres
+/// from the camera to a tile's centre; `[0, 0]` (none) with no `tile`.
+pub fn canopy_band(rule: &ScatterRule) -> [f32; 2] {
+    band_of(rule.impostor.map_or(0.0, |i| i.tile))
+}
+
+/// The canopy band of a `tile` distance (0: none).
+pub fn band_of(tile: f32) -> [f32; 2] {
+    if tile > 0.0 {
+        [tile, tile * (1.0 + CANOPY_FADE_SHARE)]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// How far off the playable ground a far ring still needs a rule's cards
+/// (#1936): a card in a tile whose centre is past the band's end is the
+/// canopy's, and a tree is at most a tile's side from its tile's centre.
+/// 0 with no canopy.
+pub fn far_cut(rule: &ScatterRule) -> f32 {
+    match canopy_band(rule)[1] {
+        e if e > 0.0 => e + FAR_TILE,
+        _ => 0.0,
+    }
+}
+
+/// The share of a dart grid's cells that keep a placement when each dart
+/// is kept with the chance `p` before the spacing test (cells `spacing /
+/// sqrt(2)` a side, as [`place_rule`] throws them): measured once over a
+/// grid of darts thrown as a rule throws them, at every twentieth of `p`,
+/// and read between. The far canopy's expected density (#1936).
+pub fn kept_share(p: f32) -> f32 {
+    static TABLE: std::sync::OnceLock<[f32; 21]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        const SIDE: usize = 96;
+        let mut table = [0.0; 21];
+        for (k, share) in table.iter_mut().enumerate() {
+            let p = k as f32 / 20.0;
+            let mut taken: Vec<Option<[f32; 2]>> = vec![None; SIDE * SIDE];
+            let mut kept = 0;
+            for row in 0..SIDE {
+                for column in 0..SIDE {
+                    let mut draws = cell_draws(0x1936, column as u32, row as u32);
+                    let x = column as f32 + draws.unit();
+                    let z = row as f32 + draws.unit();
+                    if draws.unit() >= p {
+                        continue;
+                    }
+                    // A cell is spacing / sqrt(2): the spacing is sqrt(2)
+                    let crowded = (row.saturating_sub(2)..=(row + 2).min(SIDE - 1)).any(|r| {
+                        (column.saturating_sub(2)..=(column + 2).min(SIDE - 1)).any(|c| {
+                            taken[r * SIDE + c].is_some_and(|[px, pz]| {
+                                (px - x) * (px - x) + (pz - z) * (pz - z) < 2.0
+                            })
+                        })
+                    });
+                    if !crowded {
+                        taken[row * SIDE + column] = Some([x, z]);
+                        kept += 1;
+                    }
+                }
+            }
+            *share = kept as f32 / (SIDE * SIDE) as f32;
+        }
+        table
+    });
+    let at = p.clamp(0.0, 1.0) * 20.0;
+    let i = (at.floor() as usize).min(19);
+    let f = at - i as f32;
+    table[i] * (1.0 - f) + table[i + 1] * f
+}
+
+/// The forest a far ring's rules grow, as a density rather than darts
+/// (#1936): what the ring's canopy reads where no placement was made. Each
+/// rule as [`place_rule`] tests a dart (its height band and slope on the
+/// ring's drawn surface, its layer, its noise), and the chance it would
+/// keep one turned into trees a square metre by [`kept_share`].
+pub struct FarForest<'a> {
+    maps: &'a TerrainMaps,
+    config: &'a TerrainConfig,
+    far: &'a FarGround<'a>,
+    rules: Vec<FarRule<'a>>,
+}
+
+/// One rule's share of a [`FarForest`].
+struct FarRule<'a> {
+    rule: &'a ScatterRule,
+    bands: Bands,
+    noise: Perlin,
+    /// The keep chance at full weight, and the dart cell's area
+    chance: f32,
+    area: f32,
+    /// The share of its trees that are the kind's, and their mean scale
+    /// and mean squared scale
+    share: f32,
+    scale: f32,
+    square: f32,
+}
+
+/// What a [`FarForest`] grows at a point.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grown {
+    /// The drawn ground's height over the ring's origin
+    pub ground: f32,
+    /// Trees a square metre, their scales summed a square metre, and their
+    /// squared scales (the canopy's area density)
+    pub trees: f32,
+    pub scales: f32,
+    pub squares: f32,
+    /// Their sink below the ground, scaled, summed a square metre
+    pub sunk: f32,
+}
+
+impl<'a> FarForest<'a> {
+    /// The forest of the rules of `spec` that `pick` names, each by the
+    /// share of its trees it gives (a rule picking among several models
+    /// gives each model its weight's share; 0 leaves the rule out).
+    pub fn new(
+        spec: &'a TerrainSpec,
+        maps: &'a TerrainMaps,
+        config: &'a TerrainConfig,
+        seed: u64,
+        far: &'a FarGround<'a>,
+        pick: impl Fn(&ScatterRule) -> f32,
+    ) -> Self {
+        let rules = spec
+            .scatter
+            .iter()
+            .filter_map(|rule| {
+                let share = pick(rule);
+                if share <= 0.0 || !(rule.spacing > 0.0 && rule.density > 0.0) {
+                    return None;
+                }
+                let cell = rule.spacing / std::f32::consts::SQRT_2;
+                let rule_seed = seed ^ name_hash(&rule.name);
+                let [lo, hi] = rule.scale;
+                Some(FarRule {
+                    rule,
+                    bands: Bands {
+                        height_min: rule.height_min,
+                        height_max: rule.height_max,
+                        height_fade: rule.height_fade.clamp(0.0, 1.0),
+                        slope_min: rule.slope_min,
+                        slope_max: rule.slope_max,
+                    },
+                    noise: Perlin::new((rule_seed & 0xFFFF_FFFF) as u32),
+                    chance: rule.density * cell * cell,
+                    area: cell * cell,
+                    share,
+                    scale: 0.5 * (lo + hi),
+                    square: (lo * lo + lo * hi + hi * hi) / 3.0,
+                })
+            })
+            .collect();
+        Self {
+            maps,
+            config,
+            far,
+            rules,
+        }
+    }
+
+    /// Whether any rule grows here at all.
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// What grows at `(x, z)` in the ring's frame: `None` off the ring's
+    /// drawn surface; no trees on the playable ground.
+    pub fn at(&self, x: f32, z: f32) -> Option<Grown> {
+        let (width, depth) = (self.config.width, self.config.depth);
+        if !(0.0..=width).contains(&x) || !(0.0..=depth).contains(&z) {
+            return None;
+        }
+        let ground = self.far.surface.height(x, z)?;
+        let mut grown = Grown {
+            ground,
+            ..Default::default()
+        };
+        if self.far.footprint.distance(x, z) <= 0.0 {
+            return Some(grown);
+        }
+        let Some(slope) = self.far.surface.slope(x, z) else {
+            return Some(grown);
+        };
+        let h = ground / self.config.height_scale.max(f32::EPSILON);
+        let (u, v) = (x / width, z / depth);
+        for r in &self.rules {
+            let Some(mut weight) = r.bands.weight(h, slope) else {
+                continue;
+            };
+            if let Some(layer) = r.rule.layer.filter(|&l| l <= 3) {
+                if splat_share(self.maps, u, v, layer) < r.rule.layer_min {
+                    continue;
+                }
+            }
+            weight *= noise_factor(r.rule.noise_amount, r.rule.noise_scale, u, v, &r.noise);
+            let p = (r.chance * weight).min(1.0);
+            if p <= 0.0 {
+                continue;
+            }
+            let trees = kept_share(p) / r.area * r.share;
+            grown.trees += trees;
+            grown.scales += trees * r.scale;
+            grown.squares += trees * r.square;
+            grown.sunk += trees * r.rule.sink * r.scale;
+        }
+        Some(grown)
     }
 }
 
@@ -397,9 +631,10 @@ fn place_rule(
         None => (0..columns, 0..rows),
         Some(far) => {
             let fp = far.footprint;
+            let reach = far.reach_of(rule);
             let span = |lo: f32, hi: f32, n: u32| {
-                let a = ((lo - far.reach) / cell).floor().max(0.0) as u32;
-                let b = (((hi + far.reach) / cell).ceil().max(0.0) as u32).min(n);
+                let a = ((lo - reach) / cell).floor().max(0.0) as u32;
+                let b = (((hi + reach) / cell).ceil().max(0.0) as u32).min(n);
                 a.min(b)..b
             };
             (
@@ -439,7 +674,7 @@ fn place_rule(
                 ),
                 Some(far) => {
                     let off = far.footprint.distance(x, z);
-                    if off <= 0.0 || off > far.reach {
+                    if off <= 0.0 || off > far.reach_of(rule) {
                         continue;
                     }
                     let (Some(h), Some(slope)) =
@@ -484,7 +719,7 @@ fn place_rule(
             // On a far ring, a card no camera on the playable ground draws
             // isn't placed; it still keeps its neighbours off, as it does
             // for a camera beside it, so the forest is the same forest
-            if far.is_some_and(|far| !far.shown(rank_of(&name), thin, off)) {
+            if far.is_some_and(|far| !far.shown(rank_of(&name), thin, off, far_cut(rule))) {
                 continue;
             }
 
@@ -964,6 +1199,7 @@ mod tests {
             fade: 40.0,
             mesh: true,
             thin: 0.0,
+            tile: 0.0,
         });
         let mut far = pines(0.05);
         far.name = "far".into();
