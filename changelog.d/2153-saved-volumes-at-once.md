@@ -1,0 +1,4 @@
+### The player's saved volumes (`set_user_bus_volume`) are in force from a run's first sound (#2153)
+**Package.** audio
+**What changed.** The volumes a player set with `set_user_bus_volume`, read from their settings file at a run's start, used to reach the mixer over a 16 ms fade from full volume. Whatever played in the first frame was heard at full volume: a click at a scene's start for a player with master or effects at 0. They now land at once, the main track and every bus. A fade a game started with `set_bus_volume` still runs as it was asked. In a `--frame-step` run the first 128 samples still carry the change, because kira spreads every change across the chunk it lands in and a stepped run renders nothing before the first frame. The rest of that first frame is #2153's open part.
+**What to do.** Nothing.
