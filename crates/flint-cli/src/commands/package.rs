@@ -460,11 +460,14 @@ mod tests {
 
     #[test]
     fn the_text_lists_each_package_and_what_it_owns() {
-        let text = text(&repo(), None);
+        let packages = repo();
+        let text = text(&packages, None);
+        // The version is the manifest's: a release moves it (#2151)
+        let living = &packages.get("living").expect("living's manifest").version;
         assert!(
-            text.contains(
-                "living         feature   0.1.0  Props that hold and glide, and the wooze field\n"
-            ),
+            text.contains(&format!(
+                "living         feature   {living}  Props that hold and glide, and the wooze field\n"
+            )),
             "{text}"
         );
         assert!(
