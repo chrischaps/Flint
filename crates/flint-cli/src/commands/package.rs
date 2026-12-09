@@ -219,14 +219,27 @@ pub fn unbuilt_at(at: &Path, flags: &[String]) -> Option<flint_player::packages:
 pub fn unbuilt_in(
     dirs: &flint_core::project::SchemaDirs,
 ) -> Option<flint_player::packages::Unbuilt> {
+    flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), lacks_features)
+}
+
+/// Whether one of `m`'s `[build] features` is compiled out of this flint,
+/// or is one it never heard of: [`unbuilt_in`]'s question of a manifest.
+fn lacks_features(m: &Package) -> bool {
     let known = |f: &str| crate::commands::absent::built_features().any(|(k, _)| *k == f);
-    flint_player::packages::unbuilt(dirs, &flint_player::packages::this_binary(), |m| {
-        // A package from a source is the launcher's, not a feature (#2171)
-        if m.source.is_some() {
-            return m.player.is_some() && !flint_player::packages::registry().has(&m.name);
-        }
-        m.features.iter().any(|f| lacks(f) || !known(f))
-    })
+    // A package from a source is the launcher's, not a feature (#2171)
+    if m.source.is_some() {
+        return m.player.is_some() && !flint_player::packages::registry().has(&m.name);
+    }
+    m.features.iter().any(|f| lacks(f) || !known(f))
+}
+
+/// Whether this flint lacks the package `m`, so a project that lists it
+/// is refused by [`unbuilt_in`] (`flint check`, `flint render`): its
+/// features are out ([`lacks_features`]), or its player part isn't in the
+/// run's registry (`flint_player::packages::unbuilt` asks that itself).
+/// `flint init` asks it of each standard package (#2189).
+pub fn lacks_package(m: &Package) -> bool {
+    lacks_features(m) || (m.player.is_some() && !flint_player::packages::registry().has(&m.name))
 }
 
 /// The engine's package folder for the working directory's project.

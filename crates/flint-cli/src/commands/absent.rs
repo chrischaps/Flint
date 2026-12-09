@@ -19,7 +19,7 @@ const MANIFESTS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/package_m
 
 /// The manifests compiled in, read. One that doesn't read is left out
 /// (`flint package list` names its problems).
-fn manifests() -> Vec<flint_core::package::Package> {
+pub(crate) fn manifests() -> Vec<flint_core::package::Package> {
     MANIFESTS
         .iter()
         .filter_map(|(file, text)| {
