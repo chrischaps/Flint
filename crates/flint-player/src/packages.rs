@@ -308,6 +308,17 @@ pub fn built_without() -> Vec<flint_core::package::BuiltWithout> {
         .collect()
 }
 
+/// The run's debug-key groups before any scene, each with the package it
+/// is the key of (#2184): the player's own under the kernel's name
+/// ([`ENGINE`]), then each package's, in the order they registered. What
+/// `flint describe` lists; `--list-keys` builds its table from the same
+/// groups, with the scene's subsystems and its input config.
+pub fn debug_key_groups() -> Vec<(&'static str, flint_runtime::DebugKeyGroup)> {
+    std::iter::once((ENGINE.name, crate::player_app::player_keys()))
+        .chain(registry().debug_key_groups_by_package())
+        .collect()
+}
+
 /// Tell `registry`, which this player loads scenes with, the packages it
 /// [`lacks`] (#1601). Their schemas aren't read ([`built_schema_dirs`]),
 /// so a scene's `living_prop` would be an `unknown-component` in the load's

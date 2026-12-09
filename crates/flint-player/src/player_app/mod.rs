@@ -37,6 +37,7 @@ mod console;
 #[cfg(test)]
 mod debug_key_tests;
 mod debug_keys;
+pub(crate) use debug_keys::player_keys;
 mod debug_panels;
 mod egui_input;
 #[cfg(test)]

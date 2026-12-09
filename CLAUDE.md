@@ -42,7 +42,7 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 55-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
-flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, validate,
+flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, describe, validate,
   │                 examples, asset, render, style, gen, prefab, bundle, export, music, goldens, dxc, package, build
   ├── flint-asset-gen AI assets: Flux, Meshy, ElevenLabs
   ├── flint-procgen   Procgen: generators, specs, GLB

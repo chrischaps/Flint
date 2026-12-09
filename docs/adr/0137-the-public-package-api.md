@@ -317,6 +317,11 @@ grows no further, and a game that needs more writes a game package
 
 - **What the binary was built with:** `Registry::built_with() -> &[&str]`,
   the names of the packages whose `register` ran.
+  Read-only, for `flint describe` (#2184): `Registry::debug_key_groups_by_package()`
+  (each debug-key group with the package that registered it) and
+  `Stage::ALL` (the 17 stages in frame order); with `builders()` and
+  `render_features()` they are what the describe document lists a run's
+  parts from. Neither changes what a package registers.
 - **What the project lists:** `flint_core::package::InUse`, as today.
   `GameCore::packages` holds it for the player, and
   `SchemaRegistry::packages()` holds the one the schemas were read under.

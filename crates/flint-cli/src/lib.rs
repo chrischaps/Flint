@@ -31,9 +31,10 @@ pub use extension::CliExtension;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use commands::{
-    asset, build, bundle, capture, check as check_cmd, dxc, edit_router, entity, env, examples,
-    export, frame, gen, init, package, play, playtest, prefab, preview, profile, query, render,
-    render_goldens, scene, schema, script, spec_edit, spline_edit, style, terrain_edit, validate,
+    asset, build, bundle, capture, check as check_cmd, describe, dxc, edit_router, entity, env,
+    examples, export, frame, gen, init, package, play, playtest, prefab, preview, profile, query,
+    render, render_goldens, scene, schema, script, spec_edit, spline_edit, style, terrain_edit,
+    validate,
 };
 use std::ffi::OsString;
 
@@ -133,6 +134,11 @@ enum Commands {
     /// flint-examples checkout's): list them by topic, or --check that every
     /// one is indexed and validates
     Examples(Box<examples::ExamplesArgs>),
+
+    /// The engine as one document (--json): its packages, crates, frame
+    /// stages, subsystems, render features, script API, environment
+    /// switches and debug keys, each naming its package
+    Describe(Box<describe::DescribeArgs>),
 
     /// Every FLINT_* environment switch: what it accepts, what unset
     /// means and its value now (--json); exits 1 on a value it can't take
@@ -544,6 +550,7 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Frame(args) => frame::run(*args),
         Commands::Profile(args) => profile::run(*args),
         Commands::Examples(args) => examples::run(*args),
+        Commands::Describe(args) => describe::run(*args),
         Commands::Env(args) => env::run(*args),
         Commands::Bundle(args) => bundle::run(*args),
         Commands::Export(cmd) => export::run(*cmd),

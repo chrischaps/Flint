@@ -1,0 +1,674 @@
+//! `flint describe` (#2184): the engine as one document, every name in it
+//! a join key.
+//!
+//! ```bash
+//! flint describe            # a line a section: how many of each, and what's left out
+//! flint describe --json     # the document
+//! ```
+//!
+//! Someone learning the engine, or a tool drawing it, would otherwise run
+//! six commands and join their output by guesswork. Here each part names
+//! its owner by the name its owner's own entry carries: a crate, a script
+//! module, a subsystem, a render feature, a debug key, an environment
+//! switch and a callback each say `package`, which is a `packages[]`
+//! entry's `name`; a script function says `module`, a `script_modules[]`
+//! entry's `name`; a step stage says `within`, a `stages[]` entry's
+//! `label`. Modules and public items of a crate stay
+//! `tools/arch-analyzer`'s, joined by crate name.
+//!
+//! **The older commands are views of this one.** Each section is built by
+//! the function its command calls, so the two can't drift:
+//!
+//! | Section | Also printed by |
+//! |---|---|
+//! | `packages[]` | `flint package list --json` (each entry is its entry, and more) |
+//! | `script_modules[]`, `script_api[]`, `callbacks[]` | `flint script api --json` |
+//! | `env[]` | `flint env --json`, less the shell's values |
+//! | `debug_keys[]` | `flint play --list-keys --json`, before any scene or input config |
+//!
+//! **The packages are the project's** (the engine's manifests its schemas
+//! come from, then the game's own `packages/`), as `[packages]` is held
+//! to, so a package from outside the engine is listed like any other.
+//! Each says whether this binary was built with it (`built`), whether the
+//! project lets it in (`in_project`, and `left_out`: `off` for a standard
+//! package set to `false`, `unlisted` for a feature it doesn't list), and
+//! what a build without it still knows (`without`, its manifest's
+//! `[without]`). The sections after it are this binary's: what was built
+//! in, whatever the project lists.
+//!
+//! **`version`** is the document's shape: a section or field taken away
+//! or changed in meaning moves it; one added doesn't.
+//!
+//! What it can't say yet: a scene subsystem is named only once it is built
+//! for a scene, so `subsystems[]` is each registered builder by package
+//! and order; which stages a subsystem hears is the stages ticket's
+//! (#2183).
+
+use crate::output::{self, Answer};
+use anyhow::Result;
+use flint_core::package::{InUse, Kind, Package, Packages, Tier};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// The document's shape: see the module docs.
+pub const VERSION: u32 = 1;
+
+#[derive(clap::Args)]
+pub struct DescribeArgs {}
+
+pub fn run(_args: DescribeArgs) -> Result<()> {
+    let project = flint_core::project::Project::current()?;
+    let read = super::package::project_packages(&project)?;
+    let in_use = super::package::project_in_use()?;
+    let doc = document(&read, in_use.as_ref());
+    let text = text(&doc);
+    output::emit(&Answer::new(text, doc).failed_if(read.failed()))
+}
+
+/// The whole document, of the project's packages `read` and its
+/// `[packages]` (`in_use`; `None`: every package is in).
+pub(crate) fn document(read: &Packages, in_use: Option<&InUse>) -> Value {
+    let kernel = read
+        .packages
+        .iter()
+        .find(|p| p.tier == Tier::Kernel)
+        .map(|p| p.name.as_str())
+        .unwrap_or("engine");
+    let listing = flint_player::script_system().api_listing();
+    json!({
+        "version": VERSION,
+        "engine": engine(read, kernel),
+        "project": project(read, in_use),
+        "valid": !read.failed(),
+        "problems": read.problems.iter().map(super::package::problem_json).collect::<Vec<_>>(),
+        "packages": read.packages.iter().map(|p| package_entry(p, in_use)).collect::<Vec<_>>(),
+        "crates": crates(read),
+        "stages": stages(),
+        "step_stages": step_stages(),
+        "render_passes": render_passes(),
+        "subsystems": subsystems(),
+        "render_features": render_features(),
+        "script_modules": script_modules(&listing, read),
+        "script_api": script_api(&listing),
+        "callbacks": callbacks(&listing, kernel),
+        "env": env(kernel),
+        "debug_keys": debug_keys(),
+    })
+}
+
+/// The engine this is: the commit its sources were built from, and the
+/// kernel's API version as the project's engine states it.
+fn engine(read: &Packages, kernel: &str) -> Value {
+    let manifest = read.get(kernel);
+    json!({
+        "package": kernel,
+        "commit": flint_player::provenance::BUILD_COMMIT,
+        "api": manifest.and_then(|p| p.api.clone()),
+        "version": manifest.map(|p| p.version.clone()),
+        "cli": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Where the packages were read, and the `[packages]` that holds them.
+fn project(read: &Packages, in_use: Option<&InUse>) -> Value {
+    json!({
+        "packages_dir": super::package::shown(&read.dir),
+        "manifest": in_use.map(|u| super::package::shown(&u.manifest)),
+        "lists_packages": in_use.is_some(),
+    })
+}
+
+/// One package: `flint package list --json`'s entry, then whether this
+/// binary has it, whether the project lets it in, and its `[without]`.
+fn package_entry(p: &Package, in_use: Option<&InUse>) -> Value {
+    let mut v = super::package::package_json(p);
+    let left_out = in_use.and_then(|u| {
+        if u.off.contains(&p.name) {
+            Some("off")
+        } else if !u.is_on(&p.name) {
+            Some("unlisted")
+        } else {
+            None
+        }
+    });
+    v["built"] = json!(super::package::is_built(p));
+    v["in_project"] = json!(left_out.is_none());
+    v["left_out"] = json!(left_out);
+    v["without"] = json!({
+        "does": p.without.does,
+        "policies": p.without.policies,
+    });
+    v
+}
+
+/// Every crate a manifest's `[provides] crates` names, with its package.
+fn crates(read: &Packages) -> Vec<Value> {
+    read.packages
+        .iter()
+        .flat_map(|p| {
+            p.provides
+                .of(Kind::Crate)
+                .iter()
+                .map(move |c| json!({ "name": c, "package": p.name }))
+        })
+        .collect()
+}
+
+/// The frame's stages in order, each with how a subsystem hears it.
+fn stages() -> Vec<Value> {
+    use flint_package::Stage;
+    Stage::ALL
+        .iter()
+        .enumerate()
+        .map(|(order, stage)| {
+            let (kind, heard_by) = match stage {
+                Stage::FixedStep => ("fixed_step", "Subsystem::step, each step stage in turn"),
+                Stage::PreRender => ("render", "Subsystem::frame_inputs and post_encode"),
+                _ => ("update", "Subsystem::update"),
+            };
+            json!({
+                "label": stage.label(),
+                "order": order,
+                "kind": kind,
+                "heard_by": heard_by,
+                // The host runs it, not the core's step (a capture skips it)
+                "host": *stage == Stage::Clock,
+            })
+        })
+        .collect()
+}
+
+/// The stages of each fixed step, in order, all within `fixed_step`.
+fn step_stages() -> Vec<Value> {
+    flint_package::StepStage::ALL
+        .iter()
+        .enumerate()
+        .map(|(order, stage)| {
+            json!({
+                "label": stage.label(),
+                "order": order,
+                "kind": "step",
+                "within": flint_package::Stage::FixedStep.label(),
+            })
+        })
+        .collect()
+}
+
+/// The kernel's passes a frame capture names and a replay can step, in
+/// frame order. Each effect's and style's pass is named by its effect or
+/// style (`flint render --list-effects`, `--list-styles`).
+fn render_passes() -> Vec<Value> {
+    use flint_render::SteppedPass;
+    SteppedPass::all()
+        .enumerate()
+        .map(|(order, pass)| {
+            let kind = match pass {
+                SteppedPass::Scene => "scene",
+                SteppedPass::Shadow(_) => "shadow",
+                _ => "style",
+            };
+            json!({ "label": pass.name(), "order": order, "kind": kind })
+        })
+        .collect()
+}
+
+/// Each scene subsystem builder the run's packages registered, by package
+/// and the order the player asks them at a scene's entry.
+fn subsystems() -> Vec<Value> {
+    flint_player::packages::registry()
+        .builders()
+        .enumerate()
+        .map(|(order, (package, _))| json!({ "package": package, "order": order }))
+        .collect()
+}
+
+/// Each render feature the run's packages registered, made (no device:
+/// a maker makes no GPU object) to be named, then the view composer.
+fn render_features() -> Vec<Value> {
+    let features = flint_player::packages::registry().render_features();
+    let made = features.make("describe", None);
+    let mut out: Vec<Value> = features
+        .packages()
+        .zip(made.iter())
+        .map(|(package, f)| json!({ "name": f.name(), "package": package, "kind": "feature" }))
+        .collect();
+    if let (Some(package), Some(composer)) = (
+        features.composer_package(),
+        features.composer("describe", None),
+    ) {
+        out.push(json!({ "name": composer.name(), "package": package, "kind": "view_composer" }));
+    }
+    out
+}
+
+/// Each script module the listing declares functions in, with the package
+/// whose manifest provides it and when it is enabled.
+fn script_modules(
+    listing: &flint_script::api::registry::ApiListing,
+    read: &Packages,
+) -> Vec<Value> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for e in &listing.declared {
+        let n = counts.entry(e.module).or_insert(0);
+        if *n == 0 {
+            order.push(e.module);
+        }
+        *n += 1;
+    }
+    order
+        .into_iter()
+        .map(|module| {
+            json!({
+                "name": module,
+                "package": read.owner(Kind::ScriptModule, module).map(|p| p.name.as_str()),
+                "enabled_when": listing.enabled_when(module),
+                "functions": counts[module],
+            })
+        })
+        .collect()
+}
+
+/// Every function a script can call: `flint script api --json`'s entries.
+fn script_api(listing: &flint_script::api::registry::ApiListing) -> Vec<Value> {
+    listing
+        .declared
+        .iter()
+        .map(|e| super::script::declared_json(e, listing))
+        .chain(
+            listing
+                .undeclared
+                .iter()
+                .map(super::script::undeclared_json),
+        )
+        .collect()
+}
+
+/// The callbacks the engine calls on a script: the kernel's.
+fn callbacks(listing: &flint_script::api::registry::ApiListing, kernel: &str) -> Vec<Value> {
+    listing
+        .callbacks
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "params": c.params,
+                "required": c.required,
+                "doc": c.doc,
+                "package": kernel,
+            })
+        })
+        .collect()
+}
+
+/// Every `FLINT_*` switch and the wgpu variables `flint env` shows, without
+/// their values in this shell (the document is what the engine is, the
+/// same in every shell): the kernel's table (`flint_core::env`).
+fn env(kernel: &str) -> Vec<Value> {
+    let entry = |mut v: Value, source: &str| {
+        if let Some(m) = v.as_object_mut() {
+            m.remove("value");
+            m.remove("problem");
+            m.insert("source".into(), json!(source));
+            m.insert("package".into(), json!(kernel));
+        }
+        v
+    };
+    let flint = flint_core::env::statuses()
+        .into_iter()
+        .map(|s| entry(serde_json::to_value(s).unwrap_or(Value::Null), "flint"));
+    let wgpu = flint_core::env::wgpu_statuses()
+        .into_iter()
+        .map(|s| entry(serde_json::to_value(s).unwrap_or(Value::Null), "wgpu"));
+    flint.chain(wgpu).collect()
+}
+
+/// The debug keys before any scene, on their defaults: `--list-keys`'
+/// table with no input config, each row with its package.
+fn debug_keys() -> Vec<Value> {
+    let groups = flint_player::packages::debug_key_groups();
+    // The player's own are live in every scene; a package's only where its
+    // subsystem is, and no scene is up
+    let player = |_: &str| true;
+    let scene = |_: &str| false;
+    let table = flint_runtime::DebugKeyTable::build(
+        groups.iter().enumerate().map(|(i, (_, g))| {
+            let live: &dyn Fn(&str) -> bool = if i == 0 { &player } else { &scene };
+            (*g, live)
+        }),
+        &flint_runtime::InputConfig::default(),
+    );
+    // Each row's package: its group's, the groups' rows in order
+    let packages = groups
+        .iter()
+        .flat_map(|(package, g)| std::iter::repeat_n(*package, g.keys.len()));
+    table
+        .entries
+        .iter()
+        .zip(packages)
+        .map(|(e, package)| {
+            let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
+            v["key"] = json!(e.key_label());
+            v["package"] = json!(package);
+            v
+        })
+        .collect()
+}
+
+/// The sections that list things, in the document's order.
+const SECTIONS: &[&str] = &[
+    "packages",
+    "crates",
+    "stages",
+    "step_stages",
+    "render_passes",
+    "subsystems",
+    "render_features",
+    "script_modules",
+    "script_api",
+    "callbacks",
+    "env",
+    "debug_keys",
+];
+
+/// The document in a few lines: a section a line, then the packages this
+/// binary or the project leaves out.
+fn text(doc: &Value) -> String {
+    let mut out = String::new();
+    let engine = &doc["engine"];
+    out.push_str(&format!(
+        "engine api {} at {}\n",
+        engine["api"].as_str().unwrap_or("?"),
+        engine["commit"]
+            .as_str()
+            .map(|c| &c[..c.len().min(12)])
+            .unwrap_or("an unknown commit")
+    ));
+    for section in SECTIONS {
+        let n = doc[*section].as_array().map_or(0, Vec::len);
+        out.push_str(&format!("{section:16} {n}\n"));
+    }
+    let named = |pred: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        doc["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| pred(p))
+            .map(|p| p["name"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    let unbuilt = named(&|p| p["built"] == false);
+    if !unbuilt.is_empty() {
+        out.push_str(&format!(
+            "not built into this flint: {}\n",
+            unbuilt.join(", ")
+        ));
+    }
+    let off = named(&|p| p["in_project"] == false);
+    if !off.is_empty() {
+        out.push_str(&format!("left out by the project: {}\n", off.join(", ")));
+    }
+    out.push_str("(--json for the document)\n");
+    out
+}
+
+/// Each reference in `doc` whose target has no entry: `crates[3].package:
+/// no package `x``. What the join test holds to empty (#2184), and holds
+/// to catch a planted break.
+#[cfg(test)]
+pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
+    let names = |section: &str, key: &str| -> std::collections::BTreeSet<String> {
+        doc[section]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e[key].as_str().map(str::to_string))
+            .collect()
+    };
+    let packages = names("packages", "name");
+    let modules = names("script_modules", "name");
+    let functions = names("script_api", "name");
+    let crates = names("crates", "name");
+    let stages = names("stages", "label");
+    let mut out = Vec::new();
+    let mut each =
+        |section: &str, key: &str, targets: &std::collections::BTreeSet<String>, what| {
+            for (i, e) in doc[section].as_array().into_iter().flatten().enumerate() {
+                match &e[key] {
+                    Value::String(s) if !targets.contains(s) => {
+                        out.push(format!("{section}[{i}].{key}: no {what} `{s}`"))
+                    }
+                    Value::Null if section != "script_api" => {
+                        out.push(format!("{section}[{i}].{key}: none"))
+                    }
+                    _ => {}
+                }
+            }
+        };
+    each("crates", "package", &packages, "package");
+    each("subsystems", "package", &packages, "package");
+    each("render_features", "package", &packages, "package");
+    each("script_modules", "package", &packages, "package");
+    each("callbacks", "package", &packages, "package");
+    each("env", "package", &packages, "package");
+    each("debug_keys", "package", &packages, "package");
+    each("script_api", "module", &modules, "script module");
+    each("step_stages", "within", &stages, "stage");
+    // A package's own lists: what it requires, and of a package this flint
+    // has, the crates, modules and functions it says it provides
+    for (i, p) in doc["packages"].as_array().into_iter().flatten().enumerate() {
+        let name = p["name"].as_str().unwrap_or("");
+        for req in p["requires"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::keys)
+        {
+            if !packages.contains(req) {
+                out.push(format!(
+                    "packages[{i}] ({name}).requires: no package `{req}`"
+                ));
+            }
+        }
+        let list = |key: &str| -> Vec<String> {
+            p[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+        for c in list(Kind::Crate.key()) {
+            if !crates.contains(&c) {
+                out.push(format!("packages[{i}] ({name}).crates: no crate `{c}`"));
+            }
+        }
+        if p["built"] != true {
+            continue;
+        }
+        for m in list(Kind::ScriptModule.key()) {
+            if !modules.contains(&m) {
+                out.push(format!(
+                    "packages[{i}] ({name}).script_modules: no script module `{m}`"
+                ));
+            }
+        }
+        for f in list(Kind::ScriptFunction.key()) {
+            if !functions.contains(&f) {
+                out.push(format!(
+                    "packages[{i}] ({name}).script_functions: no function `{f}`"
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flint_core::package;
+
+    fn repo() -> Packages {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        Packages::read(&root.join(package::PACKAGES_DIR))
+    }
+
+    fn doc() -> Value {
+        document(&repo(), None)
+    }
+
+    #[test]
+    fn every_name_a_section_points_at_has_an_entry() {
+        let doc = doc();
+        assert_eq!(unresolved(&doc), Vec::<String>::new());
+        for section in SECTIONS {
+            assert!(
+                doc[*section].as_array().is_some_and(|a| !a.is_empty())
+                    || (*section == "subsystems" || *section == "render_features"),
+                "{section} is empty"
+            );
+        }
+        assert_eq!(doc["version"], VERSION);
+        assert_eq!(doc["stages"].as_array().unwrap().len(), 17);
+    }
+
+    /// The join test fails on a name with no entry: one planted in each
+    /// kind of reference.
+    #[test]
+    fn a_name_with_no_entry_is_unresolved() {
+        let clean = doc();
+        let planted = |edit: &dyn Fn(&mut Value), says: &str| {
+            let mut doc = clean.clone();
+            edit(&mut doc);
+            let found = unresolved(&doc);
+            assert!(found.iter().any(|f| f.contains(says)), "{says}: {found:?}");
+        };
+        planted(
+            &|d| d["crates"][0]["package"] = json!("nowhere"),
+            "no package `nowhere`",
+        );
+        planted(
+            &|d| d["script_api"][0]["module"] = json!("nomodule"),
+            "no script module `nomodule`",
+        );
+        planted(
+            &|d| d["step_stages"][0]["within"] = json!("nostage"),
+            "no stage `nostage`",
+        );
+        planted(
+            &|d| d["env"][0]["package"] = Value::Null,
+            "env[0].package: none",
+        );
+        planted(
+            &|d| {
+                let name = d["script_modules"][0]["name"].clone();
+                d["script_modules"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|m| m["name"] != name);
+            },
+            "no script module",
+        );
+        planted(
+            &|d| {
+                d["packages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|p| p["name"] != "procgen");
+            },
+            "no package `procgen`",
+        );
+    }
+
+    /// Each section is the command's own: the script functions are `flint
+    /// script api --json`'s entries, the packages `flint package list
+    /// --json`'s with fields added.
+    #[test]
+    fn sections_are_the_older_commands_entries() {
+        let doc = doc();
+        let listing = flint_player::script_system().api_listing();
+        let api = super::super::script::to_json(&listing);
+        assert_eq!(doc["script_api"], api["functions"]);
+        let read = repo();
+        let living = read.get("living").unwrap();
+        let listed = super::super::package::package_json(living);
+        let entry = doc["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "living")
+            .unwrap();
+        for (k, v) in listed.as_object().unwrap() {
+            assert_eq!(&entry[k], v, "{k}");
+        }
+        assert_eq!(entry["without"]["does"], "stand still");
+    }
+
+    /// #2184's done-when: a game whose flint.toml sets a standard package
+    /// to `false` gets that package marked left out, with its `[without]`.
+    #[test]
+    fn a_standard_package_set_to_false_is_left_out_with_its_without_line() {
+        let read = repo();
+        // The ocean: standard, with a `does` line, and no package requires
+        // it (the 2d template sets it to false)
+        let with_does = read.get("ocean").expect("the ocean's manifest");
+        assert_eq!(with_does.tier, Tier::Standard);
+        assert!(with_does.without.does.is_some());
+        let dir = std::env::temp_dir().join(format!("flint-describe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("flint.toml");
+        let toml: toml::Value = toml::from_str(&format!("{} = false", with_does.name)).unwrap();
+        let list = package::PackageList::read(&toml, &file).unwrap();
+        let in_use = InUse::resolve(&list, &read).unwrap();
+        let doc = document(&read, Some(&in_use));
+        let entry = doc["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == with_does.name.as_str())
+            .unwrap();
+        assert_eq!(entry["in_project"], false);
+        assert_eq!(entry["left_out"], "off");
+        assert_eq!(entry["without"]["does"], json!(with_does.without.does));
+        assert_eq!(doc["project"]["lists_packages"], true);
+        // A feature package it doesn't list is left out too, as unlisted
+        let living = doc["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "living")
+            .unwrap();
+        assert_eq!(living["left_out"], "unlisted");
+        let engine = doc["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "engine")
+            .unwrap();
+        assert_eq!(engine["in_project"], true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_stages_are_the_frames_in_order_with_the_step_inside_fixed_step() {
+        let doc = doc();
+        let labels: Vec<&str> = doc["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels.first(), Some(&"clock"));
+        assert_eq!(labels.last(), Some(&"pre_render"));
+        let fixed = labels.iter().position(|l| *l == "fixed_step").unwrap();
+        assert_eq!(labels[fixed - 1], "scripts");
+        let steps: Vec<&str> = doc["step_stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(steps, ["control", "sync_in", "forces", "integrate"]);
+        assert_eq!(doc["render_passes"][0]["label"], "Scene");
+    }
+}

@@ -89,7 +89,7 @@ fn list(args: ListArgs) -> Result<()> {
 /// builds it with is on (#1333), and a game's own package with Rust for the
 /// player is in the run's launcher (#1608): a game package has no feature,
 /// so only the game's `flint build` brings it in.
-fn is_built(p: &Package) -> bool {
+pub(crate) fn is_built(p: &Package) -> bool {
     let features = p
         .features
         .iter()
@@ -261,7 +261,7 @@ fn built_from() -> PathBuf {
 }
 
 /// A path as the user would type it from here, with forward slashes.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let cwd = std::env::current_dir().ok();
     let rel = cwd
         .as_deref()
@@ -278,7 +278,7 @@ fn answer(read: &Packages, game: Option<&Path>) -> Answer {
 }
 
 /// One package as the JSON lists it.
-fn package_json(p: &Package) -> Value {
+pub(crate) fn package_json(p: &Package) -> Value {
     let mut v = json!({
         "name": p.name,
         "tier": p.tier.as_str(),
@@ -296,7 +296,7 @@ fn package_json(p: &Package) -> Value {
     v
 }
 
-fn problem_json(d: &Diagnostic) -> Value {
+pub(crate) fn problem_json(d: &Diagnostic) -> Value {
     let mut v = serde_json::to_value(d).unwrap_or(Value::Null);
     if let Some(file) = &d.file {
         v["file"] = json!(shown(file));

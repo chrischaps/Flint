@@ -102,6 +102,30 @@ impl Stage {
         }
     }
 
+    /// Every stage, in the order the player's frame runs them: the
+    /// [`UPDATES`](Self::UPDATES) with [`Stage::FixedStep`] after
+    /// [`Stage::Scripts`] and [`Stage::PreRender`] last. What `flint
+    /// describe` lists (#2184).
+    pub const ALL: [Stage; 17] = [
+        Stage::Clock,
+        Stage::Input,
+        Stage::PreScripts,
+        Stage::Scripts,
+        Stage::FixedStep,
+        Stage::View,
+        Stage::Physics,
+        Stage::Tweens,
+        Stage::PostPhysics,
+        Stage::ScriptUi,
+        Stage::Sound,
+        Stage::Animate,
+        Stage::Pose,
+        Stage::Animation,
+        Stage::MadeAssets,
+        Stage::Sync,
+        Stage::PreRender,
+    ];
+
     /// Every stage `update` hears in the player's frame, in order: the
     /// host's [`Stage::Clock`], then the core's.
     pub const UPDATES: [Stage; 15] = [
@@ -178,5 +202,24 @@ mod tests {
         assert!(!Stage::UPDATES.contains(&Stage::PreRender));
         assert!(!Stage::UPDATES.contains(&Stage::FixedStep));
         assert_ne!(Stage::FixedStep.label(), Stage::PreRender.label());
+    }
+
+    /// `ALL` is `UPDATES` in its order, with the two stages `update`
+    /// doesn't hear where the frame runs them, each once.
+    #[test]
+    fn all_is_the_updates_with_the_fixed_step_and_pre_render_in_place() {
+        let updates: Vec<_> = Stage::ALL
+            .iter()
+            .filter(|s| !matches!(s, Stage::FixedStep | Stage::PreRender))
+            .copied()
+            .collect();
+        assert_eq!(updates, Stage::UPDATES);
+        let at = |s| Stage::ALL.iter().position(|x| *x == s).unwrap();
+        assert_eq!(at(Stage::FixedStep), at(Stage::Scripts) + 1);
+        assert_eq!(at(Stage::PreRender), Stage::ALL.len() - 1);
+        let mut labels: Vec<_> = Stage::ALL.iter().map(|s| s.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), Stage::ALL.len());
     }
 }
