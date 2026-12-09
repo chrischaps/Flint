@@ -18,4 +18,10 @@ pub struct TerrainChunk {
     pub aabb_min: [f32; 3],
     /// AABB maximum corner
     pub aabb_max: [f32; 3],
+    /// The vertices that hang in skirts (#1922), each range of them in
+    /// `positions`' order: none of the ground's triangles uses one, so the
+    /// renderer may draw them a few depth steps deeper than the ground
+    /// they hang from, and a skirt never wins a depth tie with the ground
+    /// beside it. Empty for a chunk with no skirt.
+    pub skirts: Vec<std::ops::Range<u32>>,
 }

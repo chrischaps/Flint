@@ -161,3 +161,34 @@ fn a_mixer_started_later_opens_muted_and_at_the_games_master() {
         "{sent:?}"
     );
 }
+
+/// FlintKart#78: the player's saved volumes, read at a run's start with the
+/// mixer already open, land at once. A fade from unity let the first
+/// frame's sounds through at full volume: a click with master at 0.
+#[test]
+fn saved_volumes_land_at_once_on_an_open_mixer() {
+    let mut e = AudioEngine::silent();
+    let link = Link::default();
+    e.start_remote(link.clone());
+    link.take();
+    e.load_user_bus_volumes([("master".to_string(), 0.0), ("music".to_string(), 0.25)]);
+    let sent: Vec<Command> = Reader::new(&link.take().batch).collect();
+    assert!(
+        sent.contains(&Command::BusVolume {
+            bus: BUS_MAIN,
+            db: -60.0,
+            tween: 0.0,
+        }),
+        "{sent:?}"
+    );
+    let music: Vec<f64> = sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::BusVolume { bus, tween, .. } if *bus == Bus::MUSIC.index() as u8 => {
+                Some(f64::from(*tween))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(music, [0.0], "{sent:?}");
+}

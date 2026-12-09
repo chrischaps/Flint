@@ -107,6 +107,9 @@ pub struct TerrainFeature {
     lod_distance: f32,
     /// Whether the next terrain put is a far ring (#1890, `set_far`).
     far: bool,
+    /// What the scene's far rings stand round (#1945, `keep_rim`): the
+    /// bind's, which a ring rebuilt in play stands round again.
+    rim: Option<crate::far::Rim>,
     /// The debug view this camera draws in, from `camera`.
     view: DebugMode,
 }
@@ -308,6 +311,7 @@ impl TerrainFeature {
                 indices: Vec::new(),
                 aabb_min: chunk.aabb_min,
                 aabb_max: chunk.aabb_max,
+                skirts: Vec::new(),
             };
             spent(std::mem::replace(chunk, empty), level.map(std::mem::take));
             next += 1;
@@ -737,6 +741,19 @@ impl TerrainFeature {
         self.far = far;
     }
 
+    /// Keep what the scene's far rings were built round (#1945): the whole
+    /// range's box and border as the bind saw it, tiles in or not, which a
+    /// ring rebuilt when its recipe is saved stands round again (the tiles
+    /// in by then aren't the range). Kept until `clear`.
+    pub fn keep_rim(&mut self, rim: Option<crate::far::Rim>) {
+        self.rim = rim;
+    }
+
+    /// What [`keep_rim`](Self::keep_rim) kept.
+    pub fn rim(&self) -> Option<&crate::far::Rim> {
+        self.rim.as_ref()
+    }
+
     /// Forget every loaded terrain and its maps (a scene's teardown, or the
     /// next bind).
     pub fn clear(&mut self) {
@@ -758,6 +775,7 @@ impl TerrainFeature {
         self.stand_ins.clear();
         self.named = 0;
         self.lod_distance = 0.0;
+        self.rim = None;
     }
 
     /// The chunks the last full loads made, every terrain's.

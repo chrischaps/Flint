@@ -729,7 +729,7 @@ lod_distance = 160.0   # every vertex within 160 m, every second to 320 m, every
 
 The coarse levels take every second or fourth vertex of the same grid, with its own height and normal, so the light on a far slope stays the light of its full mesh. A level needs a `chunk_resolution` it divides: 64 gives all three, an odd number only the full one.
 
-**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none.
+**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none. A skirt is drawn a few steps of the depth buffer behind the ground (Flint#1922): where it meets the ground the two are one depth, and a kilometre off one step of depth is metres, so without that a skirt could win a pixel there, and an upright face picks its texture's detail unlike the slope beside it.
 
 **The shadows cast the level the camera sees.** The level is picked once for each camera, before the shadow cascades are drawn, so a slope's shadow comes from the same triangles as the slope. The quality key `lod_scale` multiplies the switch distances, as it does a model's levels: `--quality lod_scale=0.5` drops to the coarse levels sooner, `lod_scale=1000` draws every chunk in view whole.
 
@@ -782,7 +782,7 @@ tile = [1, 0]
 
 ![Four terrain tiles meeting at the middle of the frame, ridges and shadows running across both borders](../images/terrain-range.jpg)
 
-*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain, 103 pixels of a 1280 x 720 frame differ by more than two levels of 255: single pixels, each alone, on the borders where they cross the far ridges, and only with distance LOD on. The depth there is the whole range's to the bit, so it is shading, not a gap (Flint#1922). From a skier's height no pixel differs by more than one level.*
+*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain at 1280 x 720, no pixel differs by more than one level of 255, from the air or from a skier's height. Until Flint#1922, 103 single pixels on the borders differed by up to 34: skirts winning depth ties with the ground at the far ridges, which the tiles and the whole range broke differently.*
 
 **The range is baked whole, then cut.** The recipe bakes once, as a recipe of one terrain would (through the same cache), so its falloffs, its erosion and its splat rules see the whole range: water that runs across a border carries its sediment with it, and a falloff's island is the range's island. Each tile is then its share of the bake:
 
@@ -791,14 +791,13 @@ tile = [1, 0]
 - **Snow:** each tile reads the window of the range's splat map it covers, with a texel or two of its neighbours' past the edge, so the blend runs on over the border.
 - **Levels of detail:** with `lod_distance`, a chunk on a border with another tile hangs its skirts there too, so either side may draw any level.
 - **What grows on it:** a recipe's `[[scatter]]` is placed over the whole range and each tile spawns what stands on its own area, so no tree stands twice on a seam and none is missing from one.
+- **Grass:** a scene grows one grass field, and over a range's tiles it is the whole range's (Flint#1923): the tiles' heights and splat windows laid back together into the range's own maps, so the tufts run on over a border as if it weren't there. Every tile whose grass is on grows; one with `"grass.enabled" = false` is left bare, and the field's other settings are the first growing tile's (a tile whose `grass.*` differ is told so at the load).
 
 **What the whole bake costs.** Time and memory grow with the range's texels, not the tiles in view. The package's Range (6 km at 2 m texels, 3073 x 3073) bakes in about 5 s in a release build and holds 72 MB of heights and splat; the disk cache answers in 50 ms after that, so the cost is paid once for each recipe and machine. The same 6 km at 1 m (6145 x 6145) bakes in about 20 s and holds 288 MB, and each tile's own load grows with it (its chunks are four times as many). A bake can't be split by tile and give the same ground: a falloff's `sink` and the final normalization read the whole range, and erosion carries material across borders. The measurements are in Flint's `docs/design/range-bake-1925.md` (Flint#1925).
 
 A tile stands where its entity's transform puts the range's corner, plus its column's widths and its row's depths. A recipe with `tiles` named by a terrain with no `tile` draws the whole range as one terrain. A tile takes no `heightmap` or `splat_map` of its own (it is cut from its recipe), and `flint check` names a tile outside its range or a resolution that can't be cut.
 
-**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
-
-**Not yet:** grass, one field a scene, grows on the first tile.
+**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame. The grass is the range's too: a 2 x 2 meadow with `[grass]` on its recipe, looked at across the corner, draws within one level of 255 of the same recipe drawn whole, in all but 51 pixels of 960 x 540 (`tests/fixtures/scenes/terrain/meadow_range.scene.toml`).
 
 ## Tiles That Stream
 
@@ -853,7 +852,9 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 
 **Saving the recipe while the game runs (Flint#1950).** Every tile of the range is watched, in or out. When the saved recipe has been baked again, the tiles in at that moment are built again over it (their chunks, ground, colliders and trees, in that frame), a tile still on its way in starts over from it, and a tile that is out reads it when it next streams in. The tiles that were in when the scene loaded but have since gone out are left alone.
 
-**Not yet:** grass grows on the first tile the scene's load built. Saving a far ring's recipe while the game runs doesn't rebake it (Flint#1945), and a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
+**Grass comes with its tile.** The range's grass field is laid at the load with the tiles that are in, and the rest of it left bare; a tile that streams in is written into the field the frame it arrives, so its grass is there before the camera is (Flint#1923). One that streams out leaves its part of the field as it was, which is the range's, and grows nothing out of the camera's reach anyway.
+
+**Not yet:** a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
 
 ## A Far Ring
 
@@ -871,20 +872,29 @@ position = [-16000, -150, -16000]   # centred on the playable ground
 spec = "peaks.terrain.toml"         # 2049 x 2049 over 32 km: 15.6 m texels
 far = true
 far_blend = 1000.0                  # metres to rise from the ground's border to its own heights
+far_reach = 3000.0                  # its recipe's forest, as cards, out to this far from the ground
 lod_distance = 2000.0               # here, measured from the playable ground
 ```
 
 ![From the top of the Mountain, its forest below and a valley running on down the fall line to a snowy range on the horizon](../images/terrain-far-ring.jpg)
 
-*The terrain package's golden `terrain-far-ring`, from the Mountain example's headwall. Everything past the forest's edge is the far ring: one draw.*
+*The terrain package's golden `terrain-far-ring`, from the Mountain example's headwall. Everything past the Mountain's own snow is the far ring: one draw, and the stands of pines in the valley its cards.*
 
-**It is only seen.** It has no collider and isn't part of the scene's ground: `terrain_height` and the other ground calls, grass, physics and the playtest's ground never see it. It places none of its recipe's `[[scatter]]` and casts no shadow (it lies past the last cascade). Its colour comes from its recipe's splat rules and layers, as any terrain's does, and the scene's fog fades it into the sky with distance.
+**It is only seen.** It has no collider and isn't part of the scene's ground: `terrain_height` and the other ground calls, grass, physics and the playtest's ground never see it. It casts no shadow (it lies past the last cascade). Its colour comes from its recipe's splat rules and layers, as any terrain's does, and the scene's fog fades it into the sky with distance.
+
+**Its forest runs on** (Flint#1944). Where the playable ground's trees stop at its border, the ring's own `[[scatter]]` carries them on: its rules are placed off the playable ground and out to `far_reach` metres from it (default 3000; 0 places none), thinning to none over the last half, and every tree is an [impostor](#trees-past-a-distance) card alone, whatever the rule's `impostor` says: no entity, no collider, no shadow. A rule's tests read the heights the ring draws, as the ring's own share of its recipe's height (so a treeline written in the recipe's terms holds where the ring leans on the border), and each card stands on the triangle drawn under it. A rule's `impostor.thin` thins the cards with distance as it does anywhere, and a card that no camera on the playable ground would draw is never placed. The Mountain's `peaks.terrain.toml` ends with one rule, the same pine as the slope's, a little sparser and in clumps (`noise_amount = 1.8`) so the valley reads as stands and openings, thinned past 500 m. From the headwall at 1080p its 22,445 cards add 0.085 ms of GPU time on an RTX 5070 laptop (the ring with them, 0.475), and they are placed in about 0.2 s of the load.
+
+![From the Mountain's glade looking east: its own pines run to its edge and the far ring's carry the forest on up the valley side](../images/terrain-far-forest.jpg)
+
+*The terrain package's golden `terrain-far-forest`. Past the slope's edge, 900 m off, every tree is the far ring's card.*
 
 **One mesh, coarser with distance.** The ring is cut into chunks of its `chunk_resolution`, and each chunk takes one step through its samples for good, by how far it lies from the playable ground: every sample within `lod_distance`, every second out to twice that, every fourth to four times, every eighth past. A cell then covers about the same share of the screen near and far. Where two steps meet, each side hangs a skirt as deep as the slit can open. The player never leaves the playable ground, so the steps are fixed when the scene loads, and the whole ring is one mesh: the Mountain's is 628,536 triangles, 7% of what its 2049 x 2049 grid makes whole, built in about 90 ms at the load.
 
 **A hole where the ground is.** The ring leaves out every cell over the other terrains of the scene (the box around them all, a streamed range's tiles not yet in among them), so the two never draw over each other and nothing fights in depth. A strip stitches the ring's inner edge to the ground's own border vertices, at their heights, so the two surfaces meet along one line with no slit.
 
 **Its heights lean on the border.** At the ground's border the ring takes the border's height, and it rises (or falls) to its recipe's heights over `far_blend` metres. What it leans on is the border's height averaged along it over as far as the point is from it, so the ground's ridges run on into the ring and soften, rather than every bump of the edge drawing a streak out across the valley. Shape the recipe as the land past the ground should lie: the Mountain's presses a valley down its fall line out of ridged noise, and lays a high range across the valley's end, 9 to 17 km from the top.
+
+**Saved while the game runs, it is made again (Flint#1945).** Save the ring's recipe during `flint play` and it bakes again off the frame, then is rebuilt in place of the one drawn, as a terrain's recipe is. It stands round the same border it was loaded round: the whole range's, tiles in or not, which the load keeps (the box and the border's vertices, not the tiles), so streaming never moves its hole or its stitch. Nothing else moves with it, since it is nobody's ground.
 
 **What it costs.** From the Mountain's headwall at 1080p, the ring adds 0.25 ms of GPU time a frame on a laptop RTX 5070: 0.20 in the scene pass and 0.03 in SSAO. Out there SSAO finds nothing (its half-metre radius is a third of a pixel at 2 km) but would still run its whole kernel on every pixel the ring puts where the sky was: 0.8 ms more, and the ring 1.06 ms in all. So the scene stops it at 2 km with `[post_process] ssao_max_distance = 2000`, past which a pixel is treated as the sky's. Set it in any scene with a far ring, and the camera's `far` past the ring's edge.
 
@@ -934,9 +944,9 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with (every tile of a streamed range, in or not), and saving its recipe while the game runs doesn't rebake it (Flint#1945)
+- **A far ring stands round the ground the scene starts with** --- its steps, hole and stitch are made for every tile of the range, in or not, and kept: saving the range's own recipe while the game runs doesn't move the ring's border to the new heights (Flint#1950)
 - **A body needs its tile in** --- physics stands a body only on ground that is in, which is ground within a tile's load radius of the camera: a dynamic body the camera leaves behind falls through once its tile streams out (Flint#1975)
-- **One grass field a scene** --- of several terrains, grass grows on the first
+- **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation

@@ -1,0 +1,36 @@
+# `meadow_range.scene.toml`'s range drawn whole (#1923): one terrain naming
+# the recipe with no `tile`, at the same corner, under the same camera and
+# sun. Its grass is the field the four tiles grow.
+
+[scene]
+name = "Meadow Range, Whole"
+version = "1.0"
+description = "The meadow range as one terrain, to hold its tiles' grass to (#1923)"
+
+[camera]
+position = [10.0, 13.0, 16.0]
+target = [0.0, 4.0, 0.0]
+fov = 55.0
+
+[post_process]
+exposure = 1.0
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.30, 0.58, 1.0]
+horizon_color = [0.86, 0.72, 0.52, 1.0]
+haze_color = [0.95, 0.80, 0.60, 0.7]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.6, 0.7, 0.35]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.meadow]
+archetype = "terrain"
+[entities.meadow.transform]
+position = [-64, 0, -64]
+[entities.meadow.terrain]
+spec = "meadow_range.terrain.toml"

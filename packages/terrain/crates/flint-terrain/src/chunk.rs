@@ -127,6 +127,7 @@ pub fn generate_tile_chunk(
         indices,
         aabb_min,
         aabb_max,
+        skirts: Vec::new(),
     }
 }
 
@@ -150,11 +151,22 @@ pub const LOD_STEPS: [u32; 3] = [1, 2, 4];
 /// whatever level its neighbour draws. A skirt lies under the ground, out
 /// of sight, wherever there is no slit to fill. The terrain's own border
 /// has none: nothing is beside it to part from.
+///
+/// **A skirt has vertices of its own** (#1922), its top edge too: each
+/// edge's vertices again where it meets the ground, then again `skirt`
+/// lower. No ground triangle uses them, so the renderer draws them a few
+/// depth steps deeper (`terrain_shader.wgsl`'s `SKIRT_DEPTH`). Where a skirt
+/// meets the ground beside it the two are one depth, and far off one
+/// depth step is metres (1.3 at 1.5 km), so without that the first drawn
+/// won the pixel, and a skirt, upright, picks its layers' mips unlike the
+/// ground: 103 single pixels of a range's tiles shaded unlike the range
+/// drawn whole.
 #[derive(Default)]
 pub struct ChunkLevels {
-    /// The chunk's vertices, then the skirts' (each edge vertex again,
-    /// `skirt` lower, with its normal and uv, so a slit's face shades as
-    /// the ground beside it).
+    /// The chunk's vertices, then the skirts' (each inner edge's vertices
+    /// again, then again `skirt` lower, all with the edge vertex's normal
+    /// and uv, so a slit's face shades as the ground beside it): every
+    /// vertex past the chunk's own hangs in a skirt.
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
@@ -258,7 +270,7 @@ pub fn chunk_levels_beside(chunk: &TerrainChunk, grid: (u32, u32), beside: u8) -
     let cell = (chunk.positions[1][0] - chunk.positions[0][0]).abs();
     out.skirt = 2.0 * parted + cell;
 
-    // Each inner edge's skirt vertices, below its own
+    // Each inner edge's skirt vertices: its own again, then below them
     let mut below: Vec<Option<u32>> = Vec::with_capacity(4);
     for (verts, inner) in &edges {
         if !inner {
@@ -266,11 +278,13 @@ pub fn chunk_levels_beside(chunk: &TerrainChunk, grid: (u32, u32), beside: u8) -
             continue;
         }
         below.push(Some(out.positions.len() as u32));
-        for &v in verts {
-            let [x, y, z] = chunk.positions[v as usize];
-            out.positions.push([x, y - out.skirt, z]);
-            out.normals.push(chunk.normals[v as usize]);
-            out.uvs.push(chunk.uvs[v as usize]);
+        for drop in [0.0, out.skirt] {
+            for &v in verts {
+                let [x, y, z] = chunk.positions[v as usize];
+                out.positions.push([x, y - drop, z]);
+                out.normals.push(chunk.normals[v as usize]);
+                out.uvs.push(chunk.uvs[v as usize]);
+            }
         }
     }
 
@@ -291,16 +305,13 @@ pub fn chunk_levels_beside(chunk: &TerrainChunk, grid: (u32, u32), beside: u8) -
                 }
             }
         }
-        for ((verts, _), first) in edges.iter().zip(&below) {
-            let Some(first) = *first else {
-                continue;
-            };
+        for first in below.iter().flatten().copied() {
             for k in (0..last).step_by(s as usize) {
-                let (a, b) = (k as usize, (k + s) as usize);
-                let (a2, b2) = (first + k, first + k + s);
+                let (a, b) = (first + k, first + k + s);
+                let (a2, b2) = (a + edge, b + edge);
                 // Faces (b - a) x down: out of the chunk, as the edge's
                 // order was chosen for
-                tris.extend_from_slice(&[verts[a], verts[b], a2, verts[b], b2, a2]);
+                tris.extend_from_slice(&[a, b, a2, b, b2, a2]);
             }
         }
         out.levels.push(tris);
@@ -394,9 +405,9 @@ mod tests {
         }
     }
 
-    /// A skirt hangs straight down from an edge with its vertex's normal,
-    /// and faces out of the chunk (its winding's normal points away from
-    /// the chunk's middle).
+    /// A skirt hangs straight down from an edge with its vertex's normal
+    /// and uv, and faces out of the chunk (its winding's normal points away
+    /// from the chunk's middle).
     #[test]
     fn a_skirt_hangs_straight_down_and_faces_out() {
         let (chunks, grid) = bumpy_chunks();
@@ -425,14 +436,50 @@ mod tests {
                 assert!(n[0] * out[0] + n[1] * out[1] > 0.0, "{t:?} faces in");
             }
         }
+        let mut hung = 0;
         for (i, q) in p.iter().enumerate().skip(first_skirt) {
             let above = chunk
                 .positions
                 .iter()
                 .position(|v| v[0] == q[0] && v[2] == q[2])
                 .unwrap();
-            assert_eq!(q[1], chunk.positions[above][1] - levels.skirt, "vertex {i}");
+            // Its top edge the edge's height, its bottom `skirt` below
+            let ground = chunk.positions[above][1];
+            assert!(
+                q[1] == ground || q[1] == ground - levels.skirt,
+                "vertex {i}"
+            );
+            hung += usize::from(q[1] != ground);
             assert_eq!(levels.normals[i], chunk.normals[above]);
+            assert_eq!(levels.uvs[i], chunk.uvs[above]);
+        }
+        assert_eq!(
+            hung * 2,
+            p.len() - first_skirt,
+            "a top and a bottom row each"
+        );
+    }
+
+    /// A skirt's vertices are its own (#1922): no triangle of the ground
+    /// uses one, and a skirt's triangles use nothing else, so the renderer
+    /// can draw every skirt a few depth steps deeper (every vertex past the
+    /// chunk's own, which `upload_chunk` marks) and leave the ground as it
+    /// was, at every level.
+    #[test]
+    fn a_skirt_shares_no_vertex_with_the_ground() {
+        let (chunks, grid) = bumpy_chunks();
+        for chunk in &chunks {
+            let levels = chunk_levels(chunk, grid);
+            let own = chunk.positions.len() as u32;
+            for (l, tris) in levels.levels.iter().enumerate() {
+                let mut skirts = 0;
+                for t in tris.chunks(3) {
+                    let hung = t.iter().filter(|&&i| i >= own).count();
+                    assert!(hung == 0 || hung == 3, "level {l}: {t:?} mixes");
+                    skirts += usize::from(hung == 3);
+                }
+                assert!(skirts > 0, "level {l} hangs its skirts");
+            }
         }
     }
 
