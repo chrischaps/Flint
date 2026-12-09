@@ -1,1 +1,1 @@
-Every function a script can call is described at https://docs.chaps.dev/flint/concepts/scripting.html. No command lists them yet.
+`flint script api` lists every function a script can call: its parameters and their kinds, what it returns and a line on what it does, then the callbacks. `--filter <text>` keeps the functions whose name or module holds the text (`flint script api --filter draw_`), and `--json` prints the same list as data. The book's scripting chapter, https://docs.chaps.dev/flint/concepts/scripting.html, shows them at work.

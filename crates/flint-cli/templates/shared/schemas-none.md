@@ -1,1 +1,1 @@
-This project names no engine schemas (see "The engine" below), so `flint schema <name>` finds only what the game defines, and an `archetype` from the engine resolves to nothing.
+This project names no engine schemas (see "The engine" below), so `flint schema --list` names only what the game defines, as does `flint schema <name>`, and an `archetype` from the engine resolves to nothing.
