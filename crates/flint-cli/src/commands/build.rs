@@ -82,6 +82,8 @@ use std::process::{Command, Stdio};
 
 #[path = "build_launch.rs"]
 mod launch;
+#[path = "build_lock.rs"]
+pub(crate) mod lock;
 #[path = "build_source.rs"]
 mod sources;
 #[path = "build_tree.rs"]
@@ -132,6 +134,12 @@ pub struct BuildArgs {
     /// error naming the package (#2171)
     #[arg(long)]
     pub offline: bool,
+
+    /// Build only what flint.lock names: refuse a missing lock, a
+    /// requirement it doesn't meet, a tag whose commit moved or files that
+    /// differ, naming the package and both values (#2172)
+    #[arg(long, conflicts_with = "web")]
+    pub locked: bool,
 }
 
 /// A package in the build, and why.
@@ -230,6 +238,9 @@ struct Plan {
     /// engine's target folder: two games built from one checkout at once
     /// take turns at `launch/` and `Cargo.lock`.
     lock: PathBuf,
+    /// What the plan did with `flint.lock` (#2172): none for a game with
+    /// no `[packages]` table.
+    package_lock: Option<lock::Settled>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -397,7 +408,18 @@ fn plan(
     }
     // Then what the list takes from a source, fetched and written out for
     // this engine (#2171): a game that names none reads as before
-    let sources = sources::resolve(project, &engine, &carried, args.offline)?;
+    let old_lock = match project.packages {
+        Some(_) => lock::read(project, args.locked)?,
+        None => None,
+    };
+    let sources = sources::resolve(
+        project,
+        &engine,
+        &carried,
+        args.offline,
+        old_lock.as_ref(),
+        args.locked,
+    )?;
     let packages = if sources.any() {
         Packages::read_for(&packages_dir, game_packages.as_deref(), Some(&project.root))
     } else {
@@ -666,8 +688,27 @@ fn plan(
         }
     }
 
+    // What resolved, beside flint.toml (#2172): written when it moved, or
+    // held by --locked
+    let package_lock = match &project.packages {
+        Some(list) => {
+            let api = packages
+                .packages
+                .iter()
+                .find(|p| p.tier == Tier::Kernel)
+                .and_then(|p| p.api.clone())
+                .unwrap_or_default();
+            let entry = lock::engine_entry(project, &engine, &api, old_lock.as_ref());
+            let on = |name: &str| included.iter().any(|i| i.name == name);
+            let now = lock::lock_of(list, &packages, on, &sources.fetched, entry);
+            Some(lock::settle(project, &now, old_lock.as_ref(), args.locked)?)
+        }
+        None => None,
+    };
+
     Ok(Plan {
         project: project.root.clone(),
+        package_lock,
         launch_dir: launch::dir_for(project, &engine),
         parked: launch::parked_in(&engine_target, project),
         lock: engine_target.join(LOCK_FILE),
@@ -1455,6 +1496,19 @@ fn plan_text(plan: &Plan) -> String {
     if !plan.left_out.is_empty() {
         out.push_str(&format!("left out  {}\n", plan.left_out.join(", ")));
     }
+    if let Some(l) = &plan.package_lock {
+        if l.written {
+            out.push_str(&format!("lock      {} written\n", project::shown(&l.file)));
+            for change in &l.changes {
+                out.push_str(&format!("          {change}\n"));
+            }
+        } else {
+            out.push_str(&format!(
+                "lock      {} holds what this build takes\n",
+                project::shown(&l.file)
+            ));
+        }
+    }
     match &plan.launch {
         Some(launch) => {
             out.push_str(&format!(
@@ -1580,6 +1634,11 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
             "folder": project::shown(&plan.project.join(flint_core::package::source::FETCHED_DIR).join(&f.folder)),
         })).collect::<Vec<_>>(),
         "source_lines": plan.sources.lines,
+        "lock": plan.package_lock.as_ref().map(|l| json!({
+            "file": project::shown(&l.file),
+            "written": l.written,
+            "changes": l.changes,
+        })),
         "left_out": plan.left_out,
         "launcher": match &plan.launch {
             Some(launch) => json!({
@@ -1682,6 +1741,7 @@ mod tests {
             without: Vec::new(),
             web: false,
             offline: false,
+            locked: false,
         }
     }
 

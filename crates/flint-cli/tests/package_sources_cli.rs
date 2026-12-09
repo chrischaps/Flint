@@ -722,3 +722,336 @@ fn a_tag_whose_manifest_disagrees_is_refused_naming_both() {
         "{text}"
     );
 }
+
+// ── flint.lock (#2172) ───────────────────────────────────────────────
+
+fn lock_text(game: &Path) -> Vec<u8> {
+    std::fs::read(game.join("flint.lock")).expect("flint build wrote flint.lock")
+}
+
+fn lock_toml(game: &Path) -> toml::Table {
+    String::from_utf8(lock_text(game)).unwrap().parse().unwrap()
+}
+
+/// Everything a failed run said: its error document and its stderr.
+fn refusal(o: &Output, doc: &serde_json::Value) -> String {
+    assert!(!o.status.success(), "{}", said(o));
+    format!(
+        "{}\n{}",
+        doc["error"]["message"].as_str().unwrap_or(""),
+        said(o)
+    )
+}
+
+/// The commit a tag of `dir` names.
+fn tag_commit(dir: &Path, tag: &str) -> String {
+    let o = Command::new("git")
+        .args(["rev-parse", &format!("{tag}^{{commit}}")])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A copy of the engine's physics package one patch past the carried
+/// version, at `into`; returns that version.
+fn physics_bumped(into: &Path) -> String {
+    copy_dir(&repo().join("packages/physics"), into);
+    let file = into.join("package.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let t: toml::Table = text.parse().unwrap();
+    let v = t["package"]["version"].as_str().unwrap().to_string();
+    let mut b = semver::Version::parse(&v).unwrap();
+    b.patch += 1;
+    std::fs::write(
+        &file,
+        text.replacen(
+            &format!("version = \"{v}\""),
+            &format!("version = \"{b}\""),
+            1,
+        ),
+    )
+    .unwrap();
+    b.to_string()
+}
+
+/// The done-when's first box: two builds of an unchanged project leave
+/// `flint.lock` byte-identical (CI runs this on Linux too). The lock holds
+/// a git package (source, tag, commit, files), a path package (its folder
+/// as written, files) and the carried ones (a version each), sorted, LF.
+#[test]
+fn two_builds_of_an_unchanged_project_leave_the_lock_byte_identical() {
+    let dir = scratch("lock_identical");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}"),
+    );
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["lock"]["written"], true, "{doc:#}");
+    let first = lock_text(&game);
+    assert!(!first.contains(&b'\r'), "LF on every platform");
+    let t = lock_toml(&game);
+    let toy = t["packages"]["toy"].as_table().unwrap();
+    assert_eq!(toy["version"].as_str(), Some("0.2.0"));
+    assert_eq!(toy["source"].as_str(), Some(url.as_str()));
+    assert_eq!(toy["tag"].as_str(), Some("toy-v0.2.0"));
+    assert_eq!(
+        toy["commit"].as_str(),
+        Some(tag_commit(&remote, "toy-v0.2.0").as_str())
+    );
+    assert!(toy["files"].as_str().unwrap().starts_with("sha256:"));
+    let physics = t["packages"]["physics"].as_table().unwrap();
+    assert_eq!(physics["source"].as_str(), Some("engine"));
+    assert_eq!(physics.len(), 2, "a carried package is its version alone");
+    assert!(t["engine"]["api"].is_str());
+
+    let modified = std::fs::metadata(game.join("flint.lock"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let (o, again) = plan(&game, &cache, &["--offline"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(again["lock"]["written"], false, "{again:#}");
+    assert_eq!(lock_text(&game), first, "byte-identical");
+    let after = std::fs::metadata(game.join("flint.lock"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(modified, after, "a no-op build writes nothing");
+    let (o, _) = plan(&game, &cache, &["--locked"]);
+    assert!(o.status.success(), "{}", said(&o));
+
+    // A path package too: its folder as written, and the tables sorted
+    let bumped = physics_bumped(&dir.join("physics-copy"));
+    set_packages(
+        &game,
+        &format!(
+            "toy = {{ version = \"*\", git = \"{url}\" }}\n\
+             physics = {{ version = \"*\", path = \"../physics-copy\" }}"
+        ),
+    );
+    let (o, doc) = plan(&game, &cache, &["--offline"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["lock"]["written"], true);
+    let text = String::from_utf8(lock_text(&game)).unwrap();
+    let t: toml::Table = text.parse().unwrap();
+    let p = t["packages"]["physics"].as_table().unwrap();
+    assert_eq!(p["source"].as_str(), Some("path"));
+    assert_eq!(p["path"].as_str(), Some("../physics-copy"));
+    assert_eq!(p["version"].as_str(), Some(bumped.as_str()));
+    assert!(p["files"].as_str().unwrap().starts_with("sha256:"));
+    let names: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("[packages.")?.strip_suffix(']'))
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "{text}");
+    let written = lock_text(&game);
+    let (o, _) = plan(&game, &cache, &["--offline"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(lock_text(&game), written);
+}
+
+/// The done-when's second box: with the tag moved on the remote, `flint
+/// build --locked` fails naming the package and both commits, and a plain
+/// `flint build` still builds the locked commit, saying the tag moved.
+/// The lock also keeps a release the line still admits over a newer one.
+#[test]
+fn a_moved_tag_fails_locked_and_a_plain_build_keeps_the_locked_commit() {
+    let dir = scratch("lock_moved_tag");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        &format!("toy = {{ version = \"*\", git = \"{url}\", tag = \"toy-v0.1.0\" }}"),
+    );
+    let (o, _) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+
+    // The pin gone, the line still admits the locked 0.1.0: kept, not 0.2.0
+    set_packages(
+        &game,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}"),
+    );
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["sources"][0]["version"], "0.1.0", "{doc:#}");
+    assert_eq!(doc["lock"]["written"], false, "{doc:#}");
+
+    // A range the lock misses: --locked refuses, a build takes the newest
+    set_packages(
+        &game,
+        &format!("toy = {{ version = \"^0.2\", git = \"{url}\" }}"),
+    );
+    let (o, doc) = plan(&game, &cache, &["--locked"]);
+    let text = refusal(&o, &doc);
+    assert!(
+        text.contains("toy: flint.lock names 0.1.0") && text.contains("0.2.0"),
+        "{text}"
+    );
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["sources"][0]["version"], "0.2.0");
+    let a = tag_commit(&remote, "toy-v0.2.0");
+    let locked = lock_text(&game);
+
+    // The tag moved on the remote: a new commit, toy-v0.2.0 forced onto it
+    std::fs::write(remote.join("packages/toy/RELEASE"), "0.2.0, again\n").unwrap();
+    git(&remote, &["commit", "-q", "-am", "toy 0.2.0 retagged"]);
+    let message = format!(
+        "[package]\nname = \"toy\"\nversion = \"0.2.0\"\nengine = \"{}\"\n",
+        engine_range()
+    );
+    git(&remote, &["tag", "-f", "-a", "toy-v0.2.0", "-m", &message]);
+    let b = tag_commit(&remote, "toy-v0.2.0");
+    assert_ne!(a, b);
+
+    let (o, doc) = plan(&game, &cache, &["--locked"]);
+    let text = refusal(&o, &doc);
+    assert!(
+        text.contains("toy") && text.contains(&a) && text.contains(&b),
+        "names the package and both commits: {text}"
+    );
+    assert_eq!(lock_text(&game), locked, "--locked writes nothing");
+
+    // The mirror knows the moved tag now; a plain build builds the lock's
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["sources"][0]["commit"].as_str(), Some(a.as_str()));
+    let said_lines = lines(&doc);
+    assert!(said_lines.contains("now names commit"), "{said_lines}");
+    assert_eq!(
+        std::fs::read_to_string(game.join(".flint/packages/toy-0.2.0/RELEASE")).unwrap(),
+        "0.2.0\n",
+        "the locked commit's files"
+    );
+    assert_eq!(lock_text(&game), locked, "the lock as it was");
+}
+
+/// The done-when's fifth box: a `path` package's file edited without a
+/// bump makes `flint build --locked` fail naming the package and both
+/// hashes; `flint check` warns; a plain build writes the new hash.
+#[test]
+fn a_path_package_edited_without_a_bump_fails_locked_naming_both_hashes() {
+    let dir = scratch("lock_path_edit");
+    let local = dir.join("physics-local");
+    physics_bumped(&local);
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        "physics = { version = \"*\", path = \"../physics-local\" }",
+    );
+    let (o, _) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    let was = lock_toml(&game)["packages"]["physics"]["files"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    std::fs::write(local.join("NOTES"), "an edit with no bump\n").unwrap();
+    let o = flint(&game, &cache, &["--json", "check"]);
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let stale: Vec<&serde_json::Value> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "stale-lock")
+        .collect();
+    assert_eq!(stale.len(), 1, "{report:#}");
+    assert_eq!(stale[0]["severity"], "warning");
+    assert!(stale[0]["message"].as_str().unwrap().contains(&was));
+
+    let (o, doc) = plan(&game, &cache, &["--locked"]);
+    let text = refusal(&o, &doc);
+    let is = text
+        .split(", now ")
+        .nth(1)
+        .and_then(|t| t.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        text.contains("physics") && text.contains(&was) && is.starts_with("sha256:") && is != was,
+        "names the package and both hashes: {text}"
+    );
+    assert!(text.contains("without a version bump"), "{text}");
+
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["lock"]["written"], true);
+    assert_eq!(
+        lock_toml(&game)["packages"]["physics"]["files"].as_str(),
+        Some(is.as_str())
+    );
+    let o = flint(&game, &cache, &["--json", "check"]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("stale-lock"));
+}
+
+/// The done-when's third box: editing a requirement makes `flint check
+/// --json` carry the new warning, and `flint build` clears it. A missing
+/// lock is refused by `--locked`.
+#[test]
+fn a_requirement_edit_warns_in_check_and_build_clears_it() {
+    let dir = scratch("lock_requirement");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}"),
+    );
+    let (o, doc) = plan(&game, &cache, &["--locked"]);
+    let text = refusal(&o, &doc);
+    assert!(text.contains("no flint.lock"), "{text}");
+    assert!(!game.join("flint.lock").exists());
+    let (o, _) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    let stale_of = |game: &Path| -> Vec<String> {
+        let o = flint(game, &cache, &["--json", "check"]);
+        let report: serde_json::Value =
+            serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(&o)));
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["code"] == "stale-lock")
+            .map(|d| d["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(stale_of(&game).is_empty());
+
+    // A carried package set to false: the lock names it, the build doesn't
+    set_packages(
+        &game,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}\nparticles = false"),
+    );
+    let warned = stale_of(&game);
+    assert!(
+        warned.iter().any(|w| w.starts_with("particles:")),
+        "{warned:?}"
+    );
+    // A git line's range the lock misses
+    set_packages(
+        &game,
+        &format!("toy = {{ version = \"^0.1\", git = \"{url}\" }}\nparticles = false"),
+    );
+    let warned = stale_of(&game);
+    assert!(warned.iter().any(|w| w.starts_with("toy:")), "{warned:?}");
+
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    let changes = doc["lock"]["changes"].to_string();
+    assert!(
+        changes.contains("particles") && changes.contains("toy"),
+        "{changes}"
+    );
+    assert!(stale_of(&game).is_empty(), "flint build clears it");
+}

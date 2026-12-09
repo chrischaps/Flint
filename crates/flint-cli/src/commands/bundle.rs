@@ -139,6 +139,8 @@ const DEFAULT_EXCLUDE: &[&str] = &[
     "engine/**",
     "Cargo.toml",
     "Cargo.lock",
+    // What `flint build` resolved (#2172): the build's, never the player's
+    "flint.lock",
     "LICENSE*",
     "bundle.toml",
     "**/*.md",
@@ -696,6 +698,30 @@ pub struct Packed {
     /// no list, which is every package. `flint export web` builds the web
     /// player from it (#1537).
     pub packages: Option<BTreeSet<String>>,
+    /// Where the project's `flint.lock` and a build of what is on disk
+    /// disagree (#2172), a line each: said as a warning, never refused (the
+    /// bundle packs `.flint/packages/` as it is).
+    pub stale_lock: Vec<String>,
+}
+
+/// `stale-lock`'s lines for the project `game` (a folder or a scene) is
+/// in, each said as a warning on stderr.
+fn stale_lock_of(game: &Path) -> Vec<String> {
+    let Ok(project) = Project::for_path(game) else {
+        return Vec::new();
+    };
+    let Some((file, lines)) = super::build::lock::stale(&project) else {
+        return Vec::new();
+    };
+    for line in &lines {
+        crate::output::progress!(
+            "warning[{}] {}: {line}",
+            flint_core::diagnostic::codes::STALE_LOCK,
+            flint_core::project::shown(&file)
+        );
+    }
+    crate::output::progress!("  hint: run `flint build`, which writes flint.lock again");
+    lines
 }
 
 pub fn run(args: BundleArgs) -> Result<()> {
@@ -710,6 +736,7 @@ pub fn run(args: BundleArgs) -> Result<()> {
             "out_dir": packed.out_dir.display().to_string().replace('\\', "/"),
             "dry_run": dry_run,
             "allowed": packed.allowed,
+            "stale_lock": packed.stale_lock,
             "files": packed.files.iter().map(|(file, bytes)| {
                 serde_json::json!({ "file": file, "bytes": bytes })
             }).collect::<Vec<_>>(),
@@ -739,7 +766,10 @@ pub fn pack(args: BundleArgs) -> Result<Packed> {
     } else {
         gather_game(&args)?
     };
-    write(gathered, args.list, args.dry_run)
+    let stale_lock = stale_lock_of(&args.game);
+    let mut packed = write(gathered, args.list, args.dry_run)?;
+    packed.stale_lock = stale_lock;
+    Ok(packed)
 }
 
 /// Whether `flint bundle` was handed one scene rather than a game folder.
@@ -1420,6 +1450,7 @@ fn write(gathered: Gathered, list: bool, dry_run: bool) -> Result<Packed> {
         out_dir: out_dir.clone(),
         allowed: report.allowed,
         packages: packages.map(|u| u.on),
+        stale_lock: Vec::new(),
     };
     if dry_run {
         crate::output::say!("(dry run: nothing written)");

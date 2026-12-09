@@ -302,6 +302,11 @@ fn every_command_answers_with_one_json_document() {
         .as_str()
         .unwrap()
         .starts_with("cargo build"));
+    // The scaffold has a `[packages]` table, so the plan wrote flint.lock,
+    // which `--locked` then holds (#2172)
+    assert!(build["lock"]["file"].is_string(), "{build:#}");
+    let locked = ok(&dir, &["build", "--dry-run", "--locked"]);
+    assert_eq!(locked["lock"]["written"], false, "{locked:#}");
 
     // `play` is a window, but `--list-keys` only prints its debug keys,
     // under flint's global --json (#1184: the player's own took it)
