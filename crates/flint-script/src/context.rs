@@ -79,6 +79,8 @@ pub struct InputSnapshot {
     pub mouse_buttons_down: Vec<i64>,
     /// Mouse buttons pressed this frame
     pub mouse_buttons_just_pressed: Vec<i64>,
+    /// Mouse buttons released this frame (#2188)
+    pub mouse_buttons_just_released: Vec<i64>,
     /// Active touches: (id, norm_x, norm_y)
     pub touches: Vec<(i64, f64, f64)>,
     /// Touches that just started this frame: (id, norm_x, norm_y)

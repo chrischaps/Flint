@@ -250,6 +250,19 @@ pub(crate) fn register(api: &mut ScriptApi) {
             .contains(&button)
     });
 
+    m.func(
+        "is_mouse_just_released",
+        "Whether a mouse button came up this frame: 0 left, 1 right, 2 middle.",
+    )
+    .arg("button", Int)
+    .returns(Bool, "")
+    .run(|call, (button,)| {
+        call.ctx_ref()
+            .input
+            .mouse_buttons_just_released
+            .contains(&button)
+    });
+
     // ── Cursor ──
     m.func(
         "set_cursor_captured",
