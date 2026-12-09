@@ -184,3 +184,28 @@ fn a_handover_keeps_the_near_trees_meshes_and_draws_the_far_ones_as_cards() {
         "handover against meshes: mean {mean:.2}, {far:.4} past 48"
     );
 }
+
+/// The cards drawn depth first and then lit at `Equal`, each tree culled on
+/// the GPU (#1935), are the cards drawn and lit in one draw with no cull,
+/// to the byte: the pre-pass changes no pixel's owner. With it a kind lists
+/// its depth draw before its lit one.
+#[test]
+fn the_depth_prepass_and_the_gpu_cull_draw_the_one_draws_frame() {
+    let dir = game("prepass", "{ mesh = false }");
+    let Some((plain, one)) = render(
+        &dir,
+        &["--quality", "impostors.prepass=off,impostors.occlusion=off"],
+    ) else {
+        return;
+    };
+    let (culled, two) = render(&dir, &[]).unwrap();
+    assert!(
+        plain == culled,
+        "the pre-pass moved pixels: {:?}",
+        difference(&plain, &culled)
+    );
+    assert_eq!(draws_of(&one, "Impostor depth").len(), 0);
+    assert_eq!(draws_of(&two, "Impostor depth").len(), 1);
+    assert_eq!(draws_of(&two, "Impostors").len(), 1);
+    assert_eq!(draws_of(&two, "Impostors")[0]["instances"], 391);
+}

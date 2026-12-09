@@ -91,11 +91,14 @@ pub const NORMAL_SAMPLER: u32 = 15;
 /// `MeshRef` (the shadows, the style mask, the selection) with no buffer
 /// of their own (ADR 0118's rule).
 pub struct TerrainDrawCall {
+    /// The vertex block its vertices are in, from `vertex_offset` bytes
+    /// on (#1948: a terrain's chunks share a few, `ChunkBuffers`).
     pub vertex_buffer: std::sync::Arc<flint_render::gpu_counts::CountedBuffer>,
+    pub vertex_offset: wgpu::BufferAddress,
     /// Its levels of detail, finest first (#1822): one, the chunk's own
     /// triangles, unless the terrain has a `lod_distance`.
     pub levels: Vec<ChunkLevel>,
-    pub transform_buffer: flint_render::gpu_counts::CountedBuffer,
+    /// Its slot of the terrain's transform buffer, which `camera` writes.
     pub transform_bind_group: std::sync::Arc<wgpu::BindGroup>,
     pub model: [[f32; 4]; 4],
     pub model_inv_transpose: [[f32; 4]; 4],

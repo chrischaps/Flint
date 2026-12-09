@@ -20,7 +20,7 @@
 //! no GPU; this file uploads them ([`build_terrain`]), at the bind and again
 //! when the player's subsystem sees the recipe saved.
 
-use crate::far::{far_mesh, FarMesh, FarRing};
+use crate::far::{far_mesh_around, FarMesh, FarRing, Rim};
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
 use crate::{Terrain, TerrainConfig};
@@ -252,6 +252,12 @@ pub fn scatter(
 /// A far ring's (`far`, #1944, [`crate::scatter::far_placed`]) are every
 /// rule's trees as cards alone, whatever its `impostor` says, casting no
 /// shadow, as the ring casts none.
+///
+/// **Forest tiles** (#1936): a rule whose `impostor.tile` is over 0 gives
+/// its kind a canopy past that distance ([`crate::render::impostor::canopy`]):
+/// on a ground from its own trees, on a far ring from the forest its recipe
+/// would grow (`far`'s [`FarCanopy`]), so the ring's hillsides need no
+/// placement past its cards' cut ([`crate::scatter::far_cut`]).
 #[allow(clippy::too_many_arguments)]
 pub fn impostors(
     renderer: &mut SceneRenderer,
@@ -263,18 +269,19 @@ pub fn impostors(
     made: &MadeTerrain,
     placed: Option<&crate::scatter::Scattered>,
     scope: &flint_core::project::AssetScope,
-    far: bool,
+    far: Option<&FarCanopy>,
 ) {
     use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
     let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
         return;
     };
     feature.forget(entity);
-    let (Some(recipe), Some(placed)) = (&made.recipe, placed) else {
+    let Some(recipe) = &made.recipe else {
         return;
     };
+    let ring = far.is_some();
     let spec = &recipe.source.spec;
-    if !far && spec.scatter.iter().all(|r| r.impostor.is_none()) {
+    if !ring && (placed.is_none() || spec.scatter.iter().all(|r| r.impostor.is_none())) {
         return;
     }
     flint_core::scope!("terrain::impostors");
@@ -283,18 +290,31 @@ pub fn impostors(
         .view(entity, comp::TRANSFORM)
         .vec3("position", [0.0; 3]);
     let models = crate::scatter::ModelAssets::of(spec, &recipe.source.path, &scope.scene_dir);
-    // Each model's trees, in the placements' order
-    let mut kinds: Vec<(String, Vec<ImpostorInstance>, Vec<String>)> = Vec::new();
-    for p in &placed.placements {
+    // Each model's trees, by its forest tiles' distance and the thinning
+    // its canopy follows, in the placements' order
+    let mut kinds: Vec<KindGroup> = Vec::new();
+    // A ring's canopy needs its kind whether or not a card stands
+    if ring {
+        for rule in spec
+            .scatter
+            .iter()
+            .filter(|r| r.impostor.is_some_and(|i| i.tile > 0.0))
+        {
+            for (model, _) in rule.choices() {
+                KindGroup::of(&mut kinds, models.get(model), rule);
+            }
+        }
+    }
+    for p in placed.map_or(&[][..], |p| &p.placements[..]) {
         let Some(rule) = spec.scatter.get(p.rule) else {
             continue;
         };
         let imp = match rule.impostor {
             Some(imp) => imp,
-            None if far => crate::spec::ScatterImpostor::default(),
+            None if ring => crate::spec::ScatterImpostor::default(),
             None => continue,
         };
-        let band = if imp.mesh && !far {
+        let band = if imp.mesh && !ring {
             // A fade of 0 is a cut at `distance` (the mesh's draw distance):
             // a band a millimetre wide, since one of no width hands nothing
             // over (lod_fade.wgsl)
@@ -311,15 +331,9 @@ pub fn impostors(
         // round it changes
         let rank = crate::scatter::rank_of(&p.name);
         let tree = ImpostorInstance::new(origin, p.scale, p.yaw, band).thinned(rank, imp.thin);
-        let asset = models.get(&p.model).to_string();
-        let named = format!("{name}__{}", p.name);
-        match kinds.iter_mut().find(|k| k.0 == asset) {
-            Some(kind) => {
-                kind.1.push(tree);
-                kind.2.push(named);
-            }
-            None => kinds.push((asset, vec![tree], vec![named])),
-        }
+        let i = KindGroup::of(&mut kinds, models.get(&p.model), rule);
+        kinds[i].trees.push(tree);
+        kinds[i].names.push(format!("{name}__{}", p.name));
     }
     let config = flint_render::model_loader::ModelLoadConfig {
         project: scope.project.clone(),
@@ -328,36 +342,49 @@ pub fn impostors(
         asked_first: Vec::new(),
     };
     let cache = crate::source::cache_dir(&scope.project, &scope.scene_dir);
+    // Each model baked once, whatever kinds it makes
+    let mut atlases: Vec<(String, Result<impostor::bake::Atlas, String>)> = Vec::new();
     let mut ready = Vec::new();
-    for (asset, trees, names) in kinds {
-        let atlas = flint_render::model_loader::resolve_model_path(&config, &asset)
-            .map_err(|missing| config.not_found_text(&missing))
-            .and_then(|path| impostor::bake::atlas_of(&path, cache.as_deref()));
+    for kind in kinds {
+        let asset = kind.asset.clone();
+        if !atlases.iter().any(|(a, _)| *a == asset) {
+            let atlas = flint_render::model_loader::resolve_model_path(&config, &asset)
+                .map_err(|missing| config.not_found_text(&missing))
+                .and_then(|path| impostor::bake::atlas_of(&path, cache.as_deref()));
+            atlases.push((asset.clone(), atlas));
+        }
+        let Some((_, atlas)) = atlases.iter().find(|(a, _)| *a == asset) else {
+            continue;
+        };
         match atlas {
             Ok(atlas) => {
-                if far {
+                let canopy = kind_canopy(&kind, atlas, made, &models, far);
+                if ring {
                     tracing::info!(
-                        "Far ring '{name}': {} trees of '{asset}' drawn as cards",
-                        trees.len()
+                        "Far ring '{name}': {} trees of '{asset}' drawn as cards{}",
+                        kind.trees.len(),
+                        tiles_words(&canopy)
                     );
                 } else {
                     tracing::info!(
-                        "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance",
-                        trees.len()
+                        "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance{}",
+                        kind.trees.len(),
+                        tiles_words(&canopy)
                     );
                 }
                 ready.push(ImpostorKind {
                     model: asset,
-                    atlas,
-                    trees,
-                    far,
+                    atlas: atlas.clone(),
+                    trees: kind.trees,
+                    far: ring,
+                    canopy,
                 });
             }
             Err(why) => {
                 tracing::warn!(
                     "Terrain '{name}': '{asset}' has no impostor ({why}); its trees are meshes at every distance"
                 );
-                for n in &names {
+                for n in &kind.names {
                     if let Some(id) = world.get_id(n) {
                         let _ = world.remove_component(id, "lod");
                     }
@@ -373,6 +400,145 @@ pub fn impostors(
         "Terrain '{name}': impostors ready in {:.0} ms",
         start.elapsed().as_secs_f64() * 1000.0
     );
+}
+
+/// One kind of [`impostors`] gathered: a model's trees of one forest-tile
+/// distance and thinning, the spacing its first rule throws them at, and
+/// the trees' entity names.
+struct KindGroup {
+    asset: String,
+    tile: f32,
+    thin: f32,
+    spacing: f32,
+    trees: Vec<crate::render::impostor::ImpostorInstance>,
+    names: Vec<String>,
+}
+
+impl KindGroup {
+    /// The index in `kinds` of `asset`'s kind under `rule`, added if new.
+    fn of(kinds: &mut Vec<KindGroup>, asset: &str, rule: &crate::spec::ScatterRule) -> usize {
+        let imp = rule.impostor.unwrap_or_default();
+        let tile = imp.tile.max(0.0);
+        if let Some(i) = kinds
+            .iter()
+            .position(|k| k.asset == asset && k.tile == tile && k.thin == imp.thin)
+        {
+            return i;
+        }
+        kinds.push(KindGroup {
+            asset: asset.to_string(),
+            tile,
+            thin: imp.thin,
+            spacing: rule.spacing,
+            trees: Vec::new(),
+            names: Vec::new(),
+        });
+        kinds.len() - 1
+    }
+}
+
+/// What a far ring's canopy reads (#1936): the ground it stands round, as
+/// its forest was placed on, and the ring's corner in the world.
+pub struct FarCanopy<'a> {
+    pub ground: Option<&'a crate::scatter::FarGround<'a>>,
+    pub pos: [f32; 3],
+}
+
+fn tiles_words(canopy: &Option<crate::render::impostor::KindCanopy>) -> String {
+    match canopy {
+        Some(c) => format!(", {} forest tiles past {:.0} m", c.tiles.len(), c.band[0]),
+        None => String::new(),
+    }
+}
+
+/// A kind's canopy (#1936): none without a `tile`; from its trees on a
+/// ground, from the forest its recipe grows on a far ring.
+fn kind_canopy(
+    kind: &KindGroup,
+    atlas: &crate::render::impostor::bake::Atlas,
+    made: &MadeTerrain,
+    models: &crate::scatter::ModelAssets,
+    far: Option<&FarCanopy>,
+) -> Option<crate::render::impostor::KindCanopy> {
+    use crate::render::impostor::{canopy, KindCanopy, FAR_TILE, TILE};
+    if kind.tile <= 0.0 {
+        return None;
+    }
+    let crown = canopy::crown_height(&atlas.images);
+    // The crowns' pattern is the model's own, the same on every terrain
+    let seed = (crate::scatter::rank_of(&kind.asset) * 65_536.0).floor();
+    let band = crate::scatter::band_of(kind.tile);
+    let look = canopy::look_of(&atlas.images, kind.spacing, seed, kind.thin, band[1]);
+    let tiles = match far {
+        None => canopy::of_trees(&kind.trees, TILE, crown),
+        Some(fc) => {
+            let recipe = made.recipe.as_ref()?;
+            let spec = &recipe.source.spec;
+            // A rule grows this kind by its model's share of its weights
+            let pick = |rule: &crate::spec::ScatterRule| -> f32 {
+                let Some(imp) = rule.impostor else {
+                    return 0.0;
+                };
+                if imp.tile.max(0.0) != kind.tile || imp.thin != kind.thin {
+                    return 0.0;
+                }
+                let choices = rule.choices();
+                let total: f32 = choices.iter().map(|c| c.1).sum();
+                let mine: f32 = choices
+                    .iter()
+                    .filter(|c| models.get(c.0) == kind.asset)
+                    .map(|c| c.1)
+                    .sum();
+                if total > 0.0 {
+                    mine / total
+                } else {
+                    0.0
+                }
+            };
+            let typical = spec
+                .scatter
+                .iter()
+                .find(|r| pick(r) > 0.0)
+                .map_or(1.0, |r| 0.5 * (r.scale[0] + r.scale[1]));
+            let forest = crate::scatter::FarForest::new(
+                spec,
+                &recipe.maps,
+                &made.config,
+                recipe.seed,
+                fc.ground?,
+                pick,
+            );
+            if forest.is_empty() {
+                return None;
+            }
+            let pos = fc.pos;
+            let keys = canopy::keys_over(
+                [pos[0], pos[2]],
+                [pos[0] + made.config.width, pos[2] + made.config.depth],
+                FAR_TILE,
+            );
+            let step = FAR_TILE / canopy::CELLS as f32;
+            // A point is read once though four tiles' rings reach it
+            let mut memo: std::collections::HashMap<(i64, i64), canopy::Point> =
+                std::collections::HashMap::new();
+            canopy::build(keys, FAR_TILE, |ix, iz| {
+                *memo.entry((ix, iz)).or_insert_with(|| {
+                    let g = forest.at(ix as f32 * step - pos[0], iz as f32 * step - pos[2])?;
+                    let base = pos[1] + g.ground;
+                    if g.trees > 0.0 {
+                        Some((
+                            base + (crown * g.scales - g.sunk) / g.trees,
+                            g.squares,
+                            g.trees,
+                        ))
+                    } else {
+                        Some((base + crown * typical, 0.0, 0.0))
+                    }
+                })
+            })
+        }
+    };
+    (!tiles.is_empty()).then_some(KindCanopy { band, tiles, look })
 }
 
 /// Load every `terrain` entity of `world` into `renderer`: each one's
@@ -421,7 +587,7 @@ pub fn bind_terrain(
             &made,
             report.as_ref().map(|r| &r.scattered),
             &scope,
-            false,
+            None,
         );
         // A tile that streams keeps its stand-in for when it goes (#1893)
         if streams(world, entity) {
@@ -444,8 +610,12 @@ pub fn bind_terrain(
         !rings.is_empty(),
     );
     // The far rings, around the ground just built and the tiles to come
-    // (#1890)
+    // (#1890), its rim kept for a ring rebuilt in play (#1945)
+    if rings.is_empty() {
+        return loaded;
+    }
     let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
+    let rim = ground.as_ref().and_then(Rim::of);
     for (entity, name, made, far) in rings {
         build_far(
             renderer,
@@ -456,8 +626,11 @@ pub fn bind_terrain(
             &name,
             made,
             far,
-            ground.as_ref(),
+            rim.as_ref(),
         );
+    }
+    if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
+        feature.keep_rim(rim);
     }
     loaded
 }
@@ -595,7 +768,7 @@ fn streamed_out(
             &made,
             share.as_ref(),
             scope,
-            false,
+            None,
         );
         if rims {
             let origin = position_of(world, *entity, &made);
@@ -622,7 +795,9 @@ fn streamed_out(
 }
 
 /// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`
-/// for `entity`, around the playable `ground`: one mesh, one draw, a hole
+/// for `entity`, around the playable ground's `rim` (the bind's, which the
+/// feature keeps: the player's recipe watch rebuilds a ring round it again,
+/// #1945): one mesh, one draw (in place of the one `entity` drew), a hole
 /// where the ground is and a stitch to its border, casting no shadow. It
 /// has no collider; its recipe's `[[scatter]]` is placed off the playable
 /// ground out to the ring's reach and drawn as cards alone (#1944,
@@ -638,7 +813,7 @@ pub fn build_far(
     name: &str,
     made: MadeTerrain,
     far: FarRing,
-    ground: Option<&SceneGround>,
+    rim: Option<&Rim>,
 ) -> Option<FarMesh> {
     if made.tile.is_some() {
         tracing::warn!(
@@ -648,9 +823,15 @@ pub fn build_far(
     }
     let scope = renderer.asset_scope();
     let pos = position_of(world, entity, &made);
-    let mesh = far_mesh(&made.heightmap, &made.config, pos, ground, far);
-    // Its forest, on the heights just made (#1944)
-    let trees = far_trees(name, &made, &mesh, pos, far, ground);
+    let mesh = far_mesh_around(&made.heightmap, &made.config, pos, rim, far);
+    // Its forest, on the heights just made (#1944): cards near the ground,
+    // forest tiles past them (#1936)
+    let ground = far_ground(&made, &mesh, pos, far, rim);
+    let trees = ground.as_ref().and_then(|g| far_trees(name, &made, g));
+    let canopy = FarCanopy {
+        ground: ground.as_ref(),
+        pos,
+    };
     impostors(
         renderer,
         device,
@@ -661,7 +842,7 @@ pub fn build_far(
         &made,
         trees.as_ref(),
         &scope,
-        true,
+        Some(&canopy),
     );
     let scene_dir = scope.scene_dir.as_path();
     let MadeTerrain {
@@ -671,7 +852,7 @@ pub fn build_far(
         recipe,
         ..
     } = made;
-    if ground.is_none() {
+    if rim.is_none() {
         tracing::warn!(
             "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
         );
@@ -722,41 +903,53 @@ pub fn build_far(
     Some(mesh)
 }
 
-/// What a far ring's `[[scatter]]` places (#1944,
-/// [`crate::scatter::far_placed`]): off the playable `ground` and within
-/// the ring's reach of it, on the heights its `mesh` draws, the ring's
-/// corner at world `pos`. `None` with no recipe, no rule, no reach or no
-/// ground to stand round (a ring drawn whole has nowhere its forest
+/// The ground a far ring's forest stands round (#1944, #1945): its
+/// `rim`'s footprint in the ring's frame (its corner at world `pos`), the
+/// heights its `mesh` draws, and its reach. `None` with no recipe, no rule
+/// or no ground to stand round (a ring drawn whole has nowhere its forest
 /// would run on from).
+fn far_ground<'a>(
+    made: &MadeTerrain,
+    mesh: &'a FarMesh,
+    pos: [f32; 3],
+    far: FarRing,
+    rim: Option<&Rim>,
+) -> Option<crate::scatter::FarGround<'a>> {
+    let recipe = made.recipe.as_ref()?;
+    if recipe.source.spec.scatter.is_empty() {
+        return None;
+    }
+    let world = rim?.footprint();
+    Some(crate::scatter::FarGround {
+        surface: &mesh.surface,
+        footprint: crate::far::Footprint {
+            min: [world.min[0] - pos[0], world.min[1] - pos[2]],
+            max: [world.max[0] - pos[0], world.max[1] - pos[2]],
+        },
+        reach: far.reach,
+    })
+}
+
+/// What a far ring's `[[scatter]]` places on its `ground` (#1944,
+/// [`crate::scatter::far_placed`]): off the playable ground and within the
+/// ring's reach of it (a rule with forest tiles, to its cards' cut, #1936).
+/// `None` with no reach.
 fn far_trees(
     name: &str,
     made: &MadeTerrain,
-    mesh: &FarMesh,
-    pos: [f32; 3],
-    far: FarRing,
-    ground: Option<&SceneGround>,
+    ground: &crate::scatter::FarGround,
 ) -> Option<crate::scatter::Scattered> {
     let recipe = made.recipe.as_ref()?;
-    let spec = &recipe.source.spec;
-    if spec.scatter.is_empty() || far.reach <= 0.0 {
+    if ground.reach <= 0.0 {
         return None;
     }
-    let world = crate::far::Footprint::of(ground?)?;
-    let footprint = crate::far::Footprint {
-        min: [world.min[0] - pos[0], world.min[1] - pos[2]],
-        max: [world.max[0] - pos[0], world.max[1] - pos[2]],
-    };
     let start = web_time::Instant::now();
     let placed = crate::scatter::far_placed(
-        spec,
+        &recipe.source.spec,
         &recipe.maps,
         &made.config,
         recipe.seed,
-        &crate::scatter::FarGround {
-            surface: &mesh.surface,
-            footprint,
-            reach: far.reach,
-        },
+        ground,
     );
     for capped in placed.capped.iter().filter(|c| c.by_limit) {
         tracing::warn!(
@@ -769,13 +962,13 @@ fn far_trees(
     tracing::info!(
         "Far ring '{name}': {} trees placed within {:.0} m of the playable ground in {:.0} ms",
         placed.placements.len(),
-        far.reach,
+        ground.reach,
         start.elapsed().as_secs_f64() * 1000.0
     );
     Some(placed)
 }
 
-/// The splat map as the feature takes it: none, a file, or pixels.
+// The splat map as the feature takes it: none, a file, or pixels.
 pub(crate) fn splat_arg(splat: &SplatMap) -> TerrainSplat<'_> {
     match splat {
         SplatMap::None => TerrainSplat::None,

@@ -1,16 +1,17 @@
 //! What each draw answers the style frame (ADR 0141 section 3, #1911).
 //!
-//! The style mask, the style albedo, the style bounds and both veils (the
-//! style veil and the fog veil) redraw other kinds' draws. They ask each
-//! item four questions, `styled`, `geometry`, `albedo` and `coverage`,
-//! here and nowhere else: a feature's item answers from its kind's
+//! The style mask, the style albedo, the style bounds, both veils (the
+//! style veil and the fog veil) and the selection mask (#1934) redraw other
+//! kinds' draws. They ask each item `styled`, `selectable`, `geometry`,
+//! `lines`, `bounds`, `albedo` and `coverage`, here and nowhere else: a
+//! feature's item answers from its kind's
 //! [`KindAnswers`](crate::feature::KindAnswers) and its
 //! [`MeshRef`](crate::feature::MeshRef), and the core's own kinds (a static
 //! mesh, a billboard) answer the same questions from their draws. What
 //! comes back is borrowed handles ([`MeshView`], [`Geometry`]), so a pass
 //! draws them through its own pipelines and reaches into no kind's
 //! payload, pipeline or buffers. `scripts/package-names-check.py` holds
-//! the style passes' files to that (`STYLE_PASSES`).
+//! those passes' files to that (`REDRAW_PASSES`).
 //!
 //! The questions describe the draw, not the pass that asks (section 3), so
 //! the style frame can stay the kernel's while the styles leave it
@@ -25,6 +26,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub(super) struct MeshView<'a> {
     pub vertex: &'a wgpu::Buffer,
+    /// Where its vertices start in `vertex`, in bytes ([`MeshRef::vertex_offset`](crate::feature::MeshRef::vertex_offset)).
+    pub vertex_offset: wgpu::BufferAddress,
     pub index: &'a wgpu::Buffer,
     pub index_count: u32,
     /// Group 0, the core's transform layout.
@@ -101,6 +104,15 @@ pub(super) struct Asking {
 }
 
 impl Asking {
+    /// Asking with none of the core's woozy pipelines made: a frame's
+    /// answers before its first drifting draw (the selectors' tests).
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self {
+            woozy_meshes: false,
+        }
+    }
+
     /// What `item` answers.
     pub fn of(self, item: &DrawItem) -> Answers<'_> {
         Answers {
@@ -148,8 +160,10 @@ impl<'a> Answers<'a> {
         self.item.entity.as_ref()
     }
 
-    /// It takes its entity's style id: the mask draws it, and the style
-    /// bounds hold it.
+    /// It takes its entity's style id: the mask draws it, the style bounds
+    /// hold it, and the style veil leaves it out over its own style. One
+    /// that doesn't (a feature kind answering `styled: false`) takes no id
+    /// on any entity, so the veil draws it (#1933).
     pub fn styled(&self) -> bool {
         match &self.item.draw {
             Draw::Static(_) | Draw::Billboard(_) => true,
@@ -157,9 +171,34 @@ impl<'a> Answers<'a> {
         }
     }
 
+    /// The selection outline goes round it when its entity is selected
+    /// (#602): every core draw, and a feature's when its kind answers
+    /// `selectable` (a translucent copy or a particle isn't the thing
+    /// picked).
+    pub fn selectable(&self) -> bool {
+        match &self.item.draw {
+            Draw::Static(_) | Draw::Billboard(_) => true,
+            Draw::Feature(d) => d.answers.selectable,
+        }
+    }
+
+    /// The lines it draws, if it is a wireframe box: no surface, so it has
+    /// no [`geometry`](Self::geometry), but its edges are where it is drawn
+    /// (the selection mask outlines them, #1934). Its vertices go through
+    /// the plain stage: a box doesn't drift.
+    pub fn lines(&self) -> Option<MeshView<'a>> {
+        match &self.item.draw {
+            Draw::Static(d) if d.is_wireframe => Some(MeshView {
+                woozy: false,
+                ..self.static_mesh(d)
+            }),
+            Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => None,
+        }
+    }
+
     /// What the depth-matched passes draw it as, if anything: a mesh (a
-    /// wireframe box is no surface), posed when its kind answers
-    /// `AsSkinned`, or a billboard's quad.
+    /// wireframe box is no surface: its [`lines`](Self::lines)), posed when
+    /// its kind answers `AsSkinned`, or a billboard's quad.
     pub fn geometry(&self) -> Option<Geometry<'a>> {
         Some(match &self.item.draw {
             Draw::Static(d) if !d.is_wireframe => Geometry::Mesh(self.static_mesh(d)),
@@ -253,6 +292,7 @@ impl<'a> Answers<'a> {
     fn static_mesh(&self, d: &'a super::DrawCall) -> MeshView<'a> {
         MeshView {
             vertex: &d.vertex_buffer,
+            vertex_offset: 0,
             index: &d.index_buffer,
             index_count: d.index_count,
             transform: &d.transform_bind_group,
@@ -273,6 +313,7 @@ impl<'a> Answers<'a> {
     ) -> MeshView<'a> {
         MeshView {
             vertex: &m.vertex,
+            vertex_offset: m.vertex_offset,
             index: &m.index,
             index_count: m.index_count,
             transform: &m.transform,

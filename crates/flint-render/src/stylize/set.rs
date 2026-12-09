@@ -242,6 +242,26 @@ pub struct ViewStyles {
     /// By style: what the view holds of it, with the install it was
     /// taken from, so a pass built again starts the view over.
     passes: std::collections::HashMap<&'static str, (Style, ViewState)>,
+    /// History taken from a capture for this view (#1938) that no style
+    /// has taken yet: [`StyleSet::pending_history`] while the view draws.
+    pending_history: Vec<history::ImportedHistory>,
+}
+
+impl ViewStyles {
+    /// Keep `histories` (this view's, from a capture, #1938) for its styles
+    /// to take at the view's next draw, each in place of any it held.
+    pub(crate) fn import_history(&mut self, histories: Vec<history::ImportedHistory>) {
+        for h in histories {
+            self.pending_history
+                .retain(|p| p.state.style != h.state.style);
+            self.pending_history.push(h);
+        }
+    }
+
+    /// The styles of the history kept for this view that no style took.
+    pub(crate) fn waiting_history(&self) -> impl Iterator<Item = &str> {
+        self.pending_history.iter().map(|h| h.state.style.as_str())
+    }
 }
 
 impl StyleSet {
@@ -275,10 +295,13 @@ impl StyleSet {
 
     /// Trade what the styles keep for the view drawing now with `view`'s
     /// (#1913): the frame count, and each built style's state from frame to
-    /// frame. Called around a view's draw, twice, so the frame's own view
-    /// gets its own back.
+    /// frame, and the history a capture handed it that no style has taken
+    /// (#1938; a style keeps what it was handed in its own state, so a view
+    /// it isn't drawn in never takes another's). Called around a view's
+    /// draw, twice, so the frame's own view gets its own back.
     pub(crate) fn swap_view(&mut self, view: &mut ViewStyles) {
         std::mem::swap(self.frame_serial.get_mut(), &mut view.frame_serial);
+        std::mem::swap(&mut self.pending_history, &mut view.pending_history);
         for (name, slot) in &mut self.slots {
             let Some(pass) = slot.built.as_deref_mut() else {
                 continue;
@@ -294,7 +317,6 @@ impl StyleSet {
         }
     }
 
-    /// The glyph atlases the built styles hold, bytes (#1091).
     /// The glyph atlases the built styles hold, bytes (#1091).
     pub fn glyph_atlas_bytes(&self) -> u64 {
         self.slots
@@ -456,11 +478,13 @@ impl StyleSet {
 
     /// Each built style's frame-to-frame history after the frame numbered
     /// `frame` (#1136, [`history`]), in name order: their states, and the
-    /// copies staged in `encoder`.
+    /// copies staged in `encoder`. `view` names the view swapped in
+    /// (#1938), `None` the frame's own.
     pub(crate) fn export_history(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        view: Option<&str>,
         frame: u64,
     ) -> (Vec<history::StyleHistoryState>, Vec<history::StagedHistory>) {
         let mut names: Vec<&&'static str> = self.slots.keys().collect();
@@ -470,7 +494,7 @@ impl StyleSet {
             let Some(pass) = self.slots[*name].built.as_deref() else {
                 continue;
             };
-            let mut out = history::HistoryExport::new(device, encoder, name, frame);
+            let mut out = history::HistoryExport::new(device, encoder, name, view, frame);
             pass.export_history(&mut out);
             let (state, copies) = out.finish();
             states.extend(state);
@@ -483,13 +507,21 @@ impl StyleSet {
     /// keeps its own until the next frame it draws. A style not built yet
     /// gets its own when it is.
     pub(crate) fn import_history(&mut self, histories: Vec<history::ImportedHistory>) {
-        for mut h in histories {
-            h.notes = self.history_notes.clone();
+        for h in histories {
+            let h = self.noted(h);
             self.pending_history
                 .retain(|p| p.state.style != h.state.style);
             self.pending_history.push(h);
         }
         self.hand_over_history();
+    }
+
+    /// `history` saying what its style does with it where
+    /// [`take_history_notes`](Self::take_history_notes) reads, for a view
+    /// to keep (#1938, [`ViewStyles::import_history`]).
+    pub(crate) fn noted(&self, mut history: history::ImportedHistory) -> history::ImportedHistory {
+        history.notes = self.history_notes.clone();
+        history
     }
 
     fn hand_over_history(&mut self) {

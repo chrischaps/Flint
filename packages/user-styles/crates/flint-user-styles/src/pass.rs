@@ -115,6 +115,15 @@ pub(super) struct History {
     pub(super) last: Option<LastFrame>,
 }
 
+/// What a user style keeps for one view of the frame
+/// ([`StylePass::swap_view`], #1913).
+#[derive(Default)]
+pub(super) struct CustomView {
+    history: History,
+    /// History a capture handed this view (#1938), until its next draw.
+    imported: flint_render::stylize::history::PendingHistory,
+}
+
 pub(super) struct LastFrame {
     pub(super) frame: u64,
     pub(super) epoch: u64,
@@ -994,13 +1003,15 @@ impl StylePass for CustomPass {
     }
 
     /// Each view keeps its own history targets' parity and last frame
-    /// (#1913); the targets themselves are the view's already
+    /// (#1913), and the history a capture handed it (#1938); the targets
+    /// themselves are the view's already
     fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
-        flint_render::stylize::swap_view_state(view, |theirs: &mut History| {
+        flint_render::stylize::swap_view_state(view, |theirs: &mut CustomView| {
             std::mem::swap(
-                theirs,
+                &mut theirs.history,
                 self.history.get_mut().unwrap_or_else(|e| e.into_inner()),
-            )
+            );
+            std::mem::swap(&mut theirs.imported, &mut self.imported);
         });
     }
 

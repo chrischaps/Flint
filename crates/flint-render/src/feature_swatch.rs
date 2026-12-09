@@ -169,6 +169,7 @@ impl RenderFeature for Swatch {
             self.mesh = Some((
                 MeshRef {
                     vertex: Arc::new(vertex),
+                    vertex_offset: 0,
                     index: Arc::new(index),
                     index_count: indices.len() as u32,
                     model: TransformUniforms::new().model,
@@ -278,7 +279,8 @@ impl RenderFeature for Swatch {
         for item in items {
             let Some(m) = &item.mesh else { continue };
             cx.pass.set_bind_group(0, &*m.transform, &[]);
-            cx.pass.set_vertex_buffer(0, m.vertex.slice(..));
+            cx.pass
+                .set_vertex_buffer(0, m.vertex.slice(m.vertex_offset..));
             cx.pass
                 .set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
             cx.pass.draw_indexed(0..m.index_count, 0, 0..1);

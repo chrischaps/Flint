@@ -18,9 +18,11 @@
 //! itself) and hot-reload ([`super::dev_shader`]).
 //!
 //! These are the only definitions of what they declare: a style never
-//! pastes `flint_luma` or `flint_mask_load`, which
-//! `shared_wgsl_tests.rs` holds over this crate and every package crate's
-//! WGSL.
+//! pastes `flint_luma`, `flint_mask_load`, the tear's `hash2` or `fbm`,
+//! an `img_*` or a `pal_*`, which `shared_wgsl_tests.rs` holds over this
+//! crate and every package crate's WGSL, every function of every piece
+//! but its entry points (#1939). The invert package's
+//! `tests/invert.rs` is a style package's GPU test drawing such a shader.
 
 /// One file of a shader: its name (as hot reload reads it) and its text.
 #[derive(Clone, Copy, Debug)]

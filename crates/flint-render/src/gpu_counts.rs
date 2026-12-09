@@ -443,6 +443,16 @@ impl CountedDevice for wgpu::Device {
 /// The queue's uploads, counted (#1091).
 pub trait CountedQueue {
     fn write_buffer_counted(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]);
+    /// `size` bytes of `buffer` from `offset`, written through the view the
+    /// queue hands back: wgpu's staging memory, in place, so the caller
+    /// makes no copy of its own (#1948, a terrain chunk's vertices). `None`
+    /// where wgpu refuses the write. Counted as one write of `size` bytes.
+    fn write_buffer_with_counted(
+        &self,
+        buffer: &wgpu::Buffer,
+        offset: wgpu::BufferAddress,
+        size: wgpu::BufferSize,
+    ) -> Option<wgpu::QueueWriteBufferView>;
     fn write_texture_counted(
         &self,
         texture: wgpu::TexelCopyTextureInfo<'_>,
@@ -464,6 +474,19 @@ impl CountedQueue for wgpu::Queue {
         add(WRITES, 1);
         add(WRITE_BYTES, data.len() as u64);
         self.write_buffer(buffer, offset, data);
+    }
+
+    #[inline]
+    #[allow(clippy::disallowed_methods)] // the counted call
+    fn write_buffer_with_counted(
+        &self,
+        buffer: &wgpu::Buffer,
+        offset: wgpu::BufferAddress,
+        size: wgpu::BufferSize,
+    ) -> Option<wgpu::QueueWriteBufferView> {
+        add(WRITES, 1);
+        add(WRITE_BYTES, size.get());
+        self.write_buffer_with(buffer, offset, size)
     }
 
     #[inline]

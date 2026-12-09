@@ -128,9 +128,12 @@ pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
     load_scene_splines, load_scene_splines_holding, sweep_held_spline, BoundScene, DrawControls,
     DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers,
-    LoadedSplines, LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider,
-    SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    LoadedSplines, LodSettings, MsaaResolve, RendererConfig, SceneBinding, SceneRenderer,
+    SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
 };
+/// The sun's cascades: a feature's `casts_into` layer index runs below it,
+/// the farthest last (#1936).
+pub use shadow::CASCADE_COUNT;
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
 pub use style_albedo::ALBEDO_FORMAT;

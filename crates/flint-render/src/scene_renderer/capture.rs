@@ -347,9 +347,11 @@ impl SceneRenderer {
     /// (#1086): copy every bone, shadow and echo palette into staging in
     /// `encoder` (after the frame's last draw, so they hold what it drew
     /// with), and take the rest from the CPU. `world` names the entities.
-    /// Map it once the frame is submitted; see the module docs.
+    /// Map it once the frame is submitted; see the module docs. A frame of
+    /// several views holds each view's style history (#1938), which is why
+    /// it takes the renderer mutably: each view's is swapped in to be read.
     pub fn capture_replay_state(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         world: &FlintWorld,
@@ -436,12 +438,10 @@ impl SceneRenderer {
             capture.stage_exposure(device, encoder, before, settled);
         }
         // Each style's frame-to-frame history (#1136): the textures it read
-        // as last frame's, which the frame left as they were
-        {
-            let frame = self.style_frame.set.last_frame();
-            let (states, staged) = self.style_frame.set.export_history(device, encoder, frame);
-            capture.stage_history(states, staged);
-        }
+        // as last frame's, which the frame left as they were; each view's
+        // under its name when the frame was several (#1938)
+        let (states, staged) = self.export_style_history(device, encoder);
+        capture.stage_history(states, staged);
         capture
     }
 }
@@ -455,17 +455,29 @@ impl SceneRenderer {
     /// [`reset_style_history`](Self::reset_style_history), which a taken
     /// history overrides. What the styles did with it is
     /// [`take_style_history_notes`](Self::take_style_history_notes)'s.
+    /// A history of a view (a comic panel's, #1938) is kept for the view
+    /// of that name and handed to its styles at its next draw.
     pub fn import_style_history(
         &mut self,
         histories: Vec<crate::stylize::history::ImportedHistory>,
     ) {
-        self.style_frame.set.import_history(histories);
+        let mut own = Vec::new();
+        for history in histories {
+            match history.state.view.clone() {
+                Some(view) => self.import_view_history(view, history),
+                None => own.push(history),
+            }
+        }
+        self.style_frame.set.import_history(own);
     }
 
     /// What the styles said of the history handed to them since the last
-    /// call, a line each: taken, or why it was drawn fresh.
+    /// call, a line each: taken, or why it was drawn fresh; and a line for
+    /// each still waiting, the frame's own and each view's.
     pub fn take_style_history_notes(&mut self) -> Vec<String> {
-        self.style_frame.set.take_history_notes()
+        let mut said = self.style_frame.set.take_history_notes();
+        said.extend(self.waiting_view_history());
+        said
     }
 }
 

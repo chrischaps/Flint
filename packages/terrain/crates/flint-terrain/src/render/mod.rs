@@ -20,6 +20,7 @@
 //! terrain editor's uploads). It binds the core's groups 0 (a chunk's
 //! transform) and 2 (the lights) and its own group 1 (the material).
 
+mod chunk_buffers;
 mod chunks;
 pub mod impostor;
 mod pipeline;
@@ -107,8 +108,15 @@ pub struct TerrainFeature {
     lod_distance: f32,
     /// Whether the next terrain put is a far ring (#1890, `set_far`).
     far: bool,
+    /// What the scene's far rings stand round (#1945, `keep_rim`): the
+    /// bind's, which a ring rebuilt in play stands round again.
+    rim: Option<crate::far::Rim>,
     /// The debug view this camera draws in, from `camera`.
     view: DebugMode,
+    /// The queue the last put, stage or load wrote through, kept for the
+    /// calls that are handed none: a staged tile's chunks and the editor's
+    /// geometry write their vertices through it (#1948).
+    queue: Option<wgpu::Queue>,
 }
 
 impl TerrainFeature {
@@ -149,6 +157,7 @@ impl TerrainFeature {
         surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
     ) {
+        self.queue = Some(queue.clone());
         let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
             return;
         };
@@ -221,6 +230,7 @@ impl TerrainFeature {
         surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
     ) -> bool {
+        self.queue = Some(queue.clone());
         let Some(tp) = &self.pipeline else {
             return false;
         };
@@ -262,7 +272,7 @@ impl TerrainFeature {
             Take::Kept,
         );
         terrain.total_chunks = chunks.len() as u32;
-        terrain.begin_chunks(chunks);
+        terrain.begin_chunks(device, chunks);
         self.staging.push(terrain);
         true
     }
@@ -287,8 +297,9 @@ impl TerrainFeature {
         budget_ms: Option<f64>,
         spent: &mut dyn FnMut(TerrainChunk, Option<crate::chunk::ChunkLevels>),
     ) -> usize {
-        let (Some(layout), Some(terrain)) = (
+        let (Some(layout), Some(queue), Some(terrain)) = (
             &self.transform_layout,
+            &self.queue,
             self.staging.iter_mut().find(|t| t.entity == Some(entity)),
         ) else {
             return from;
@@ -297,7 +308,14 @@ impl TerrainFeature {
         let mut next = from;
         while next < chunks.len() {
             let level = levels.as_deref_mut().and_then(|l| l.get_mut(next));
-            terrain.upload_chunk(device, layout, &chunks[next], level.as_deref(), transform);
+            terrain.upload_chunk(
+                device,
+                queue,
+                layout,
+                &chunks[next],
+                level.as_deref(),
+                transform,
+            );
             // Up: the GPU's now, and the caller's to free
             let chunk = &mut chunks[next];
             let empty = TerrainChunk {
@@ -384,6 +402,7 @@ impl TerrainFeature {
         surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
     ) {
+        self.queue = Some(queue.clone());
         let (Some(tp), Some(layout)) = (&self.pipeline, &self.transform_layout) else {
             return;
         };
@@ -419,7 +438,13 @@ impl TerrainFeature {
             Take::Kept,
         );
         terrain.total_chunks = 1;
-        terrain.upload_chunks(device, layout, std::slice::from_ref(chunk), transform);
+        terrain.upload_chunks(
+            device,
+            queue,
+            layout,
+            std::slice::from_ref(chunk),
+            transform,
+        );
         self.stand_ins.push(terrain);
     }
 
@@ -522,6 +547,7 @@ impl TerrainFeature {
         surfaces: &[LayerSurface; 4],
         spec_dir: &Path,
     ) {
+        self.queue = Some(queue.clone());
         if self.pipeline.is_none() || self.transform_layout.is_none() {
             return;
         }
@@ -613,8 +639,12 @@ impl TerrainFeature {
         chunks: &[TerrainChunk],
         transform: &Transform,
     ) {
-        if let (Some(layout), Some(terrain)) = (&self.transform_layout, self.terrains.first_mut()) {
-            terrain.reload_terrain_geometry(device, layout, chunks, transform);
+        if let (Some(layout), Some(queue), Some(terrain)) = (
+            &self.transform_layout,
+            &self.queue,
+            self.terrains.first_mut(),
+        ) {
+            terrain.reload_terrain_geometry(device, queue, layout, chunks, transform);
         }
     }
 
@@ -738,6 +768,19 @@ impl TerrainFeature {
         self.far = far;
     }
 
+    /// Keep what the scene's far rings were built round (#1945): the whole
+    /// range's box and border as the bind saw it, tiles in or not, which a
+    /// ring rebuilt when its recipe is saved stands round again (the tiles
+    /// in by then aren't the range). Kept until `clear`.
+    pub fn keep_rim(&mut self, rim: Option<crate::far::Rim>) {
+        self.rim = rim;
+    }
+
+    /// What [`keep_rim`](Self::keep_rim) kept.
+    pub fn rim(&self) -> Option<&crate::far::Rim> {
+        self.rim.as_ref()
+    }
+
     /// Forget every loaded terrain and its maps (a scene's teardown, or the
     /// next bind).
     pub fn clear(&mut self) {
@@ -759,6 +802,7 @@ impl TerrainFeature {
         self.stand_ins.clear();
         self.named = 0;
         self.lod_distance = 0.0;
+        self.rim = None;
     }
 
     /// The chunks the last full loads made, every terrain's.
@@ -902,18 +946,18 @@ impl TerrainRenderer {
     /// the material's frame flags (tonemapping, the debug view and the
     /// chunk grid, #1692, after texture_tile, metallic, roughness).
     fn write_camera(&self, cx: &CameraCx<'_>) {
-        for chunk in &self.draws {
-            let uniforms = TransformUniforms {
-                view_proj: cx.view_proj,
-                model: chunk.model,
-                model_inv_transpose: chunk.model_inv_transpose,
-                camera_pos: cx.camera_pos,
-                _pad: 0.0,
-            };
-            cx.queue.write_buffer_counted(
-                &chunk.transform_buffer,
-                0,
-                bytemuck::cast_slice(&[uniforms]),
+        if let Some(buffers) = &self.buffers {
+            // Every chunk's in one write, each into its slot (#1948)
+            buffers.write_transforms(
+                cx.queue,
+                self.draws.len(),
+                self.draws.iter().map(|chunk| TransformUniforms {
+                    view_proj: cx.view_proj,
+                    model: chunk.model,
+                    model_inv_transpose: chunk.model_inv_transpose,
+                    camera_pos: cx.camera_pos,
+                    _pad: 0.0,
+                }),
             );
         }
         if let Some(buf) = &self.material_buffer {
@@ -1037,6 +1081,7 @@ impl RenderFeature for TerrainFeature {
                             index: (base + n as u32) * stride + l as u32,
                             mesh: Some(MeshRef {
                                 vertex: d.vertex_buffer.clone(),
+                                vertex_offset: d.vertex_offset,
                                 index: level.index_buffer.clone(),
                                 index_count: level.index_count,
                                 model: d.model,
@@ -1075,6 +1120,7 @@ impl RenderFeature for TerrainFeature {
                         index: (base + n as u32) * stride,
                         mesh: Some(MeshRef {
                             vertex: d.vertex_buffer.clone(),
+                            vertex_offset: d.vertex_offset,
                             index: level.index_buffer.clone(),
                             index_count: level.index_count,
                             model: d.model,
@@ -1229,7 +1275,8 @@ impl RenderFeature for TerrainFeature {
                         bound = Some(terrain);
                     }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                    cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    cx.pass
+                        .set_vertex_buffer(0, draw.vertex_buffer.slice(draw.vertex_offset..));
                     cx.pass
                         .set_index_buffer(level.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     cx.pass.draw_indexed(0..level.index_count, 0, 0..1);
@@ -1255,7 +1302,8 @@ impl RenderFeature for TerrainFeature {
                             bound = Some(terrain);
                         }
                         cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                        cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                        cx.pass
+                            .set_vertex_buffer(0, draw.vertex_buffer.slice(draw.vertex_offset..));
                         cx.pass.set_index_buffer(
                             level.index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
@@ -1277,7 +1325,8 @@ impl RenderFeature for TerrainFeature {
                         bound = Some(terrain);
                     }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                    cx.pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
+                    cx.pass
+                        .set_vertex_buffer(0, draw.vertex_buffer.slice(draw.vertex_offset..));
                     cx.pass
                         .set_index_buffer(wire.slice(..), wgpu::IndexFormat::Uint32);
                     cx.pass.draw_indexed(0..count, 0, 0..1);

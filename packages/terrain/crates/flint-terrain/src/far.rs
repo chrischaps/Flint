@@ -252,15 +252,55 @@ impl FarSurface {
     }
 }
 
+/// What a far ring stands round (#1945): the playable ground's box and its
+/// border's vertices (their heights and normals), all the ring reads of the
+/// ground. The bind takes it once from the whole range, tiles in or not, so
+/// a ring rebuilt later (its recipe saved in play) meets the same border
+/// whatever has streamed in by then, and holds no tile's grid to do it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rim {
+    footprint: Footprint,
+    border: Border,
+}
+
+impl Rim {
+    /// The rim of `ground`; `None` with no tile in it.
+    pub fn of(ground: &SceneGround) -> Option<Self> {
+        let footprint = Footprint::of(ground)?;
+        Some(Self {
+            footprint,
+            border: Border::of(ground, footprint),
+        })
+    }
+
+    /// The box the ring leaves its hole over.
+    pub fn footprint(&self) -> Footprint {
+        self.footprint
+    }
+}
+
 /// The ring's mesh (what the module's doc says): `heightmap` drawn as
 /// `config` sizes it, its first corner at world `origin`, around the
 /// playable `near` ground (`None`: a ring with no hole, every step measured
-/// from its own middle).
+/// from its own middle). [`far_mesh_around`] its [`Rim`].
 pub fn far_mesh(
     heightmap: &Heightmap,
     config: &TerrainConfig,
     origin: [f32; 3],
     near: Option<&SceneGround>,
+    ring: FarRing,
+) -> FarMesh {
+    let rim = near.and_then(Rim::of);
+    far_mesh_around(heightmap, config, origin, rim.as_ref(), ring)
+}
+
+/// The ring's mesh around `rim`, the playable ground as the ring sees it
+/// (`None`: no hole): [`far_mesh`]'s, to the bit, for the rim of its ground.
+pub fn far_mesh_around(
+    heightmap: &Heightmap,
+    config: &TerrainConfig,
+    origin: [f32; 3],
+    rim: Option<&Rim>,
     ring: FarRing,
 ) -> FarMesh {
     flint_core::scope!("terrain::far_mesh");
@@ -269,12 +309,8 @@ pub fn far_mesh(
     let (dx, dz) = (config.width / cells_x as f32, config.depth / cells_z as f32);
     let cell = dx.max(dz);
     let world = |i: usize, j: usize| (origin[0] + i as f32 * dx, origin[2] + j as f32 * dz);
-    let footprint = near.and_then(Footprint::of);
-
-    let border = match (footprint, near) {
-        (Some(fp), Some(ground)) => Some(Border::of(ground, fp)),
-        _ => None,
-    };
+    let footprint = rim.map(|r| r.footprint);
+    let border = rim.map(|r| &r.border);
 
     // The heights: the recipe's, leaning on the border near it. What it
     // leans on is the border's height averaged along it over as far as the
@@ -474,9 +510,7 @@ pub fn far_mesh(
     let ring_triangles = out.indices.len() / 3;
 
     // The stitch: the ring's inner edge to the playable ground's border
-    if let (Some(fp), Some(ground), Some(border), Some([x0, x1, z0, z1])) =
-        (footprint, near, &border, hole)
-    {
+    if let (Some(fp), Some(border), Some([x0, x1, z0, z1])) = (footprint, border, hole) {
         let ring_point = |i: usize, j: usize| {
             let (x, z) = world(i, j);
             (
@@ -485,12 +519,8 @@ pub fn far_mesh(
                 uv(x, z),
             )
         };
-        let ground_point = |x: f32, z: f32, y: f32| {
-            (
-                [x - origin[0], y - origin[1], z - origin[2]],
-                ground.normal(x, z),
-                uv(x, z),
-            )
+        let ground_point = |x: f32, z: f32, y: f32, n: [f32; 3]| {
+            ([x - origin[0], y - origin[1], z - origin[2]], n, uv(x, z))
         };
         // Each side, corner to corner, where the ring has an edge there
         let sides = [
@@ -527,8 +557,9 @@ pub fn far_mesh(
                 .collect();
             let ground_ids: Vec<u32> = ground_line
                 .iter()
-                .map(|&(x, z, y)| {
-                    let (p, n, u) = ground_point(x, z, y);
+                .zip(border.normals(side))
+                .map(|(&(x, z, y), &n)| {
+                    let (p, n, u) = ground_point(x, z, y, n);
                     out.vertex(p, n, u)
                 })
                 .collect();
@@ -626,9 +657,12 @@ impl Side {
 /// The playable ground's border vertices, side by side: every tile's edge
 /// vertex that lies on the footprint's edge, at its drawn height (the tile's
 /// own vertex grid, so the stitch meets the tile's mesh exactly), and the
-/// footprint's corners.
+/// footprint's corners; and the ground's normal at each, which the stitch's
+/// vertices take.
+#[derive(Debug, Clone, PartialEq)]
 struct Border {
     sides: [Vec<(f32, f32, f32)>; 4],
+    normals: [Vec<[f32; 3]>; 4],
 }
 
 impl Border {
@@ -696,11 +730,19 @@ impl Border {
                 side.push(last);
             }
         }
-        Self { sides }
+        let normals = sides
+            .each_ref()
+            .map(|side| side.iter().map(|p| ground.normal(p.0, p.1)).collect());
+        Self { sides, normals }
     }
 
     fn side(&self, side: Side) -> &[(f32, f32, f32)] {
         &self.sides[side as usize]
+    }
+
+    /// The ground's normal at each of `side`'s points.
+    fn normals(&self, side: Side) -> &[[f32; 3]] {
+        &self.normals[side as usize]
     }
 
     /// The mean height of `side`'s points whose place along it is within
@@ -1220,6 +1262,31 @@ mod tests {
         assert_eq!(far.hole, [0; 4]);
         assert_eq!(far.stitched, 0);
         assert_eq!(far.triangles, far.full_triangles);
+    }
+
+    /// A ring rebuilt round the rim the bind kept (#1945: its recipe saved
+    /// in play), the ground gone by then, is the bind's ring to the bit:
+    /// the rim holds all the ring reads of the ground.
+    #[test]
+    fn a_ring_built_round_its_kept_rim_is_the_one_built_round_the_ground() {
+        let (hm, config, origin) = ring(100.0);
+        let blend = FarRing::blending(200.0);
+        let (bound, rim) = {
+            let near = ground();
+            (
+                far_mesh(&hm, &config, origin, Some(&near), blend),
+                Rim::of(&near).expect("a tile"),
+            )
+        };
+        let again = far_mesh_around(&hm, &config, origin, Some(&rim), blend);
+        assert_eq!(again.chunk.positions, bound.chunk.positions);
+        assert_eq!(again.chunk.normals, bound.chunk.normals);
+        assert_eq!(again.chunk.uvs, bound.chunk.uvs);
+        assert_eq!(again.chunk.indices, bound.chunk.indices);
+        assert_eq!(again.stitched, bound.stitched);
+        assert!(bound.stitched > 0);
+        assert_eq!(rim.footprint().min, [-80.0, -80.0]);
+        assert_eq!(Rim::of(&SceneGround { tiles: Vec::new() }), None);
     }
 
     #[test]

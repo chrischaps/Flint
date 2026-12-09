@@ -1996,9 +1996,13 @@ name = "flint-invert"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flint-core",
+ "flint-ecs",
  "flint-package",
  "flint-render",
  "naga",
+ "pollster",
+ "toml",
  "wgpu",
 ]
 

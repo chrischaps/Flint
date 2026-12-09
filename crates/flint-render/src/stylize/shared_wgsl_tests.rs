@@ -224,10 +224,73 @@ fn package_wgsl_files() -> Vec<(String, String)> {
     out
 }
 
-/// #1939's "written once", over the packages too: every `flint_*` function
-/// of the frame's public prelude (`stylize::prelude`) is declared in its
-/// piece alone, never pasted into a built-in style or a package's shader,
-/// which composes the piece instead (`kit::Wgsl::compose`).
+/// The functions a file declares that are no entry point (`@vertex`,
+/// `@fragment` or `@compute` on the line before): what a piece gives the
+/// shader it is composed into. A piece's entry points (the blit's
+/// `vs_main` / `fs_main`) are every pass's own names, not the piece's.
+fn helpers(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut entry = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("fn ") {
+            if !entry {
+                out.push(rest.split('(').next().unwrap_or("").trim().to_string());
+            }
+        }
+        if !t.is_empty() {
+            entry = ["@vertex", "@fragment", "@compute"]
+                .iter()
+                .any(|a| t.starts_with(a));
+        }
+    }
+    out
+}
+
+/// A function in a package that has a piece's name but is not a pasted
+/// piece, and why: each a render feature's own noise, in a module that
+/// composes no style piece (`stylize::prelude` is the style frame's; a
+/// render feature composes `wgsl::`, ADR 0141 section 7). An entry that no
+/// longer declares its name fails, so the list can't outlive what it
+/// excuses.
+const OWN_NAMES: &[(&str, &str, &str)] = &[
+    (
+        "packages/ocean/crates/flint-ocean/src/render/ocean_shader.wgsl",
+        "hash2",
+        "the ocean's foam noise, which the tear's was ported from (tear_mask.wgsl \
+         says so): the same text, kept with the water rather than composing the \
+         tear's mask into a render feature",
+    ),
+    (
+        "packages/ocean/crates/flint-ocean/src/render/ocean_shader.wgsl",
+        "value_noise",
+        "the ocean's foam noise, as hash2",
+    ),
+    (
+        "packages/ocean/crates/flint-ocean/src/render/ocean_shader.wgsl",
+        "fbm",
+        "the ocean's foam noise, as hash2",
+    ),
+    (
+        "packages/grass/crates/flint-grass/src/render/grass_compute.wgsl",
+        "value_noise",
+        "the grass's patches: its own value noise over its own `hash21`, another \
+         function under the tear's name",
+    ),
+    (
+        "packages/grass/crates/flint-grass/src/render/grass_render.wgsl",
+        "value_noise",
+        "the grass's patches, as in grass_compute.wgsl",
+    ),
+];
+
+/// #1939's "written once", over the packages too: every function of the
+/// frame's public prelude (`stylize::prelude`) is declared in its piece
+/// alone, never pasted into a built-in style or a package's shader, which
+/// composes the piece instead (`kit::Wgsl::compose`). Every name is held,
+/// not only the `flint_*` ones: the tear's `tear_mask_at`, `hash2`,
+/// `value_noise` and `fbm`, the style images' `img_*`, the palette's
+/// `pal_*`. A piece's entry points are not its names ([`helpers`]).
 #[test]
 fn the_frame_prelude_is_written_once_in_the_kernel_and_every_package() {
     let mut files = wgsl_files();
@@ -238,24 +301,64 @@ fn the_frame_prelude_is_written_once_in_the_kernel_and_every_package() {
             .any(|(name, _)| name.starts_with("packages/invert/")),
         "the invert package's shader is read"
     );
-    for piece in super::prelude::ALL {
-        let own = piece.file.trim_start_matches("../");
-        for (name, _) in functions(piece.text) {
-            if !name.starts_with("flint_") {
+    let held: Vec<(&str, String)> = super::prelude::ALL
+        .iter()
+        .flat_map(|piece| helpers(piece.text).into_iter().map(|n| (piece.file, n)))
+        .collect();
+    // Each kind of name is held, so a piece that stops being read fails here
+    for name in [
+        "flint_luma",
+        "tear_mask_at",
+        "hash2",
+        "fbm",
+        "img_read",
+        "pal_pick",
+    ] {
+        assert!(
+            held.iter().any(|(_, n)| n == name),
+            "`{name}` is no prelude piece's"
+        );
+    }
+    assert!(!held.iter().any(|(_, n)| n == "fs_main" || n == "vs_main"));
+    for (piece, name) in &held {
+        for (file, text) in &files {
+            // The piece's own file (a kernel `stylize/` file by its name;
+            // the `../` pieces live outside what is read)
+            if file == piece {
                 continue;
             }
-            for (file, text) in &files {
-                if file.ends_with(own) {
-                    continue;
-                }
-                let pasted = functions(text).iter().any(|(n, _)| *n == name);
-                assert!(
-                    !pasted,
-                    "{file}: `fn {name}` is the frame's ({}); compose `stylize::prelude` \
-                     rather than copy it",
-                    piece.file
-                );
+            if !functions(text).iter().any(|(n, _)| n == name) {
+                continue;
             }
+            if OWN_NAMES.iter().any(|(f, n, _)| f == file && n == name) {
+                continue;
+            }
+            panic!(
+                "{file}: `fn {name}` is the frame's ({piece}); compose `stylize::prelude` \
+                 rather than copy it (or add it to OWN_NAMES with the reason it is \
+                 another function)"
+            );
         }
     }
+    for (file, name, _) in OWN_NAMES {
+        let declared = files
+            .iter()
+            .any(|(f, text)| f == file && functions(text).iter().any(|(n, _)| n == name));
+        assert!(
+            declared,
+            "OWN_NAMES excuses `fn {name}` in {file}, which no longer declares it"
+        );
+        assert!(
+            held.iter().any(|(_, n)| n == name),
+            "OWN_NAMES excuses `{name}`, which is no prelude piece's"
+        );
+    }
+}
+
+/// [`helpers`] leaves out entry points, whatever their attributes' form.
+#[test]
+fn a_pieces_entry_points_are_not_its_names() {
+    let text = "fn a() {}\n@vertex\nfn vs_main() {}\n\n@fragment\n\nfn fs_main() {}\n\
+                @compute @workgroup_size(8)\nfn cs() {}\nfn b() {}\n";
+    assert_eq!(helpers(text), ["a", "b"]);
 }

@@ -51,6 +51,7 @@ pub use splines::{
 };
 
 pub use lights::LightingLevers;
+pub use msaa::MsaaResolve;
 
 use crate::bind_cache::{ArenaSlot, TransformArena};
 use crate::bitmap_font::BitmapFont;
@@ -802,7 +803,7 @@ impl SceneRenderer {
             world_line_px_per_point: 1.0,
             world_line_pipeline: None,
             clear_color: DEFAULT_CLEAR_COLOR,
-            msaa: Default::default(),
+            msaa: msaa::MsaaTargets::new(device),
             postprocess_pipeline: Some(postprocess_pipeline),
             postprocess_resources: Some(postprocess_resources),
             authored_postprocess: postprocess_config.clone(),
