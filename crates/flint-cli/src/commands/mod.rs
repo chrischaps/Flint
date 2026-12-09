@@ -17,6 +17,7 @@ mod capture_disk;
 mod capture_sound;
 pub mod check;
 pub mod common_args;
+pub mod describe;
 pub mod dxc;
 pub mod edit_router;
 pub mod entity;

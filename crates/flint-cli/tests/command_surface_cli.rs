@@ -33,9 +33,9 @@ fn top_level_help_lists_the_general_tools_plus_music_and_goldens() {
         listed,
         [
             "init", "entity", "scene", "query", "schema", "script", "edit", "validate", "check",
-            "frame", "profile", "examples", "env", "bundle", "export", "goldens", "prefab",
-            "asset", "package", "build", "play", "playtest", "capture", "gen", "render", "dxc",
-            "style", "music",
+            "frame", "profile", "examples", "describe", "env", "bundle", "export", "goldens",
+            "prefab", "asset", "package", "build", "play", "playtest", "capture", "gen", "render",
+            "dxc", "style", "music",
         ],
         "a new top-level command belongs here only if it is a general tool"
     );

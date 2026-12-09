@@ -67,7 +67,7 @@ script_modules = [
 ]
 commands = [
     "init", "entity", "scene", "query", "schema", "script", "edit",
-    "validate", "check", "frame", "profile", "examples", "env", "bundle",
+    "validate", "check", "frame", "profile", "examples", "env", "describe", "bundle",
     "export", "goldens", "prefab", "play", "playtest", "capture", "render",
     # `style list`: the kernel's (ADR 0143 decision 6, #1917); `style new`,
     # `check` and `prelude` the user-styles package's (#1929)

@@ -374,7 +374,7 @@ fn filtered(mut listing: ApiListing, filter: Option<&str>) -> ApiListing {
     listing
 }
 
-fn declared_json(e: &ApiEntry, listing: &ApiListing) -> Value {
+pub(crate) fn declared_json(e: &ApiEntry, listing: &ApiListing) -> Value {
     json!({
         "module": e.module,
         "enabled_when": listing.enabled_when(e.module),
@@ -389,7 +389,7 @@ fn declared_json(e: &ApiEntry, listing: &ApiListing) -> Value {
     })
 }
 
-fn undeclared_json(u: &UndeclaredFn) -> Value {
+pub(crate) fn undeclared_json(u: &UndeclaredFn) -> Value {
     json!({
         "module": null,
         "name": u.name,
@@ -401,7 +401,7 @@ fn undeclared_json(u: &UndeclaredFn) -> Value {
     })
 }
 
-fn to_json(listing: &ApiListing) -> Value {
+pub(crate) fn to_json(listing: &ApiListing) -> Value {
     let mut functions: Vec<Value> = listing
         .declared
         .iter()

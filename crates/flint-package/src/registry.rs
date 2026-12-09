@@ -483,6 +483,15 @@ impl Registry {
         self.debug_keys.iter().map(|(_, g)| *g)
     }
 
+    /// [`debug_key_groups`](Self::debug_key_groups), each with the package
+    /// that registered it: what `flint describe` names a key's owner by
+    /// (#2184).
+    pub fn debug_key_groups_by_package(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, DebugKeyGroup)> + '_ {
+        self.debug_keys.iter().copied()
+    }
+
     /// Put every package's run resources in `resources`, in order.
     pub fn make_resources(&self, resources: &mut Resources) {
         for (_, put) in &self.run_resources {

@@ -291,6 +291,12 @@ fn every_command_answers_with_one_json_document() {
     // shape is held by `package_list_has_the_shape_kept_in_the_repo`
     run("package list");
     assert_eq!(ok(&dir, &["package", "list"])["valid"], true);
+    // The engine as one document (#2184): every section the older commands
+    // print, each entry naming its package
+    run("describe");
+    let described = ok(&dir, &["describe"]);
+    assert_eq!(described["valid"], true);
+    assert!(described["packages"].is_array() && described["script_api"].is_array());
     // What the scaffold uses (#1334): no feature package
     run("package used");
     assert!(ok(&dir, &["package", "used"])["lines"].is_array());
