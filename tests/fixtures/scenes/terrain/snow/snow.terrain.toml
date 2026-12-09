@@ -1,0 +1,82 @@
+# Snow from a recipe (#1855): the snow golden's maps and textures on a
+# baked slope, each surface kind once, for the terrain editor's still to be
+# held to `flint render` of a scene naming it (flint-cli
+# tests/edit_render_cli.rs). Powder rippled by a normal map, ice with a
+# roughness of its own, rock drawn triplanar on the steeps.
+
+[meta]
+name = "snow"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1855
+
+[geometry]
+width = 120.0
+depth = 120.0
+height_scale = 40.0
+resolution = 129
+chunk_resolution = 32
+
+[textures]
+texture_tile = 12.0
+roughness = 0.9
+
+# Powder: rough, rippled
+[textures.layers.layer0]
+path = "powder.png"
+normal = "ripples_normal.png"
+roughness = 0.95
+
+# Ice: glossy, it takes the sun's sheen
+[textures.layers.layer1]
+path = "ice.png"
+roughness = 0.18
+
+# Rock: triplanar, so its strata stand up a steep face
+[textures.layers.layer2]
+path = "strata.png"
+triplanar = true
+
+# A slope rising along +z, steepest in its middle, with ridges on it
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.2]
+direction = [0.0, 1.0]
+width = 0.7
+curve = 1.6
+blend = "add"
+amplitude = 0.8
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 4
+frequency = 3.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.2
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.6
+
+[[splat_rules]]
+layer = 1
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.5
+slope_max = 1.0
+noise_amount = 0.5
+noise_scale = 5.0
+
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.9

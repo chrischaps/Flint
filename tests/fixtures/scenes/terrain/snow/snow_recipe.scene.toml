@@ -1,0 +1,14 @@
+# The snow recipe as a scene names it (#1855): nothing else in it, so
+# `flint render` of it draws what `flint edit snow.terrain.toml --render`
+# draws, from the same camera (flint-cli tests/edit_render_cli.rs).
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/terrain/snow/snow_recipe.scene.toml --output snow.png --no-grid
+
+[scene]
+name = "Snow From A Recipe"
+version = "1.0"
+
+[entities.slope]
+archetype = "terrain"
+[entities.slope.terrain]
+spec = "snow.terrain.toml"

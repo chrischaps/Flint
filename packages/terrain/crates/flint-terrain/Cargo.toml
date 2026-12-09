@@ -23,7 +23,7 @@ player = ["render", "dep:flint-package", "dep:flint-script", "dep:rhai"]
 # on the kernel's `TerrainEditors` point. flint-cli's `terrain` turns it on.
 cli = [
     "render", "dep:flint-package", "dep:flint-viewer", "dep:anyhow", "dep:clap",
-    "dep:winit", "dep:egui", "dep:flint-schema",
+    "dep:winit", "dep:egui", "dep:flint-schema", "dep:toml_edit",
 ]
 
 # The kernel only (#1624's rule): flint-package is the Package API.
@@ -62,10 +62,14 @@ egui = { workspace = true, optional = true }
 # `flint check` holds a recipe's `[grass]` to the schema's `grass.*` fields
 # (#1863), which flint-package's check already links
 flint-schema = { workspace = true, optional = true }
+# The editor's save writes only what it changed into the recipe (#1855)
+toml_edit = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The render half's WGSL against its Rust structs (#1740)
 naga = { version = "30.0.2", features = ["wgsl-in"] }
+# The editor's surface edits drawn on a headless device (#1855)
+pollster = { workspace = true }
 
 [lints]
 workspace = true

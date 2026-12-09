@@ -19,7 +19,7 @@ use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
 use flint_render::feature::{inverse_transpose, TransformUniforms, Vertex};
-use flint_render::gpu_counts::{CountedBuffer, CountedDevice};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::{MapKind, TextureCache};
 use std::path::Path;
 use std::sync::Arc;
@@ -420,9 +420,39 @@ impl TerrainRenderer {
             splat_data,
             MapKind::Weights,
         );
+        self.reload_material_from_data(
+            device,
+            queue,
+            tp,
+            tc,
+            [texture_tile, metallic, roughness],
+            layer_paths,
+            surfaces,
+            spec_dir,
+        );
+        self.total_chunks = chunks.len() as u32;
+        self.upload_chunks(device, transform_layout, chunks, transform);
+    }
+
+    /// The layers' colours and normal maps read again from `spec_dir` and
+    /// the material rebuilt (#1855), the splat map and the chunks kept: the
+    /// terrain editor's edit of a layer's file. `pbr` is the terrain's
+    /// `texture_tile`, `metallic` and `roughness`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reload_material_from_data(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tp: &TerrainPipeline,
+        tc: &mut TextureCache,
+        pbr: [f32; 3],
+        layer_paths: &[String; 4],
+        surfaces: &[LayerSurface; 4],
+        spec_dir: &Path,
+    ) {
         for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
+            tc.remove_texture(name);
             if !layer_path.is_empty() {
-                tc.remove_texture(name);
                 let path = spec_dir.join(layer_path);
                 if vfs::exists(&path) {
                     let _ = tc.load_file(device, queue, name, &path);
@@ -438,10 +468,8 @@ impl TerrainRenderer {
                 }
             }
         }
-
+        let [texture_tile, metallic, roughness] = pbr;
         self.upload_material(device, tp, tc, texture_tile, metallic, roughness, surfaces);
-        self.total_chunks = chunks.len() as u32;
-        self.upload_chunks(device, transform_layout, chunks, transform);
     }
 
     /// Reload only the terrain geometry (vertex/index buffers) without rebuilding
@@ -471,28 +499,7 @@ impl TerrainRenderer {
         roughness: f32,
         surfaces: &[LayerSurface; 4],
     ) {
-        self.layered = surfaces.iter().any(|s| !s.is_plain());
-        self.layer_roughness = surfaces.each_ref().map(|s| s.roughness);
-        let flags = std::array::from_fn(|i| {
-            let normal = textures.get(&self.names.normals[i]).is_some();
-            (if normal { LAYER_NORMAL } else { 0 })
-                | (if surfaces[i].triplanar {
-                    LAYER_TRIPLANAR
-                } else {
-                    0
-                })
-        });
-        let uniforms = TerrainUniforms {
-            texture_tile,
-            metallic,
-            roughness,
-            // Tonemapping, the debug view and the chunk grid: written each frame
-            frame: TerrainFrameFlags::default(),
-            layers: TerrainLayerUniforms {
-                roughness: self.layer_roughness(roughness),
-                flags,
-            },
-        };
+        let uniforms = self.uniforms(textures, texture_tile, metallic, roughness, surfaces);
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Terrain Uniform Buffer"),
             contents: bytemuck::cast_slice(&[uniforms]),
@@ -548,6 +555,68 @@ impl TerrainRenderer {
 
         self.material_buffer = Some(buffer);
         self.material_bind_group = Some(bind_group);
+    }
+
+    /// The uniforms of `surfaces` over the terrain's `texture_tile`,
+    /// `metallic` and `roughness`, a layer's normal flag set where its map
+    /// is in `textures`; whether the terrain is layered and its layers'
+    /// own roughness are taken from them.
+    fn uniforms(
+        &mut self,
+        textures: &TextureCache,
+        texture_tile: f32,
+        metallic: f32,
+        roughness: f32,
+        surfaces: &[LayerSurface; 4],
+    ) -> TerrainUniforms {
+        self.layered = surfaces.iter().any(|s| !s.is_plain());
+        self.layer_roughness = surfaces.each_ref().map(|s| s.roughness);
+        let flags = std::array::from_fn(|i| {
+            let normal = textures.get(&self.names.normals[i]).is_some();
+            (if normal { LAYER_NORMAL } else { 0 })
+                | (if surfaces[i].triplanar {
+                    LAYER_TRIPLANAR
+                } else {
+                    0
+                })
+        });
+        TerrainUniforms {
+            texture_tile,
+            metallic,
+            roughness,
+            // Tonemapping, the debug view and the chunk grid: written each frame
+            frame: TerrainFrameFlags::default(),
+            layers: TerrainLayerUniforms {
+                roughness: self.layer_roughness(roughness),
+                flags,
+            },
+        }
+    }
+
+    /// `surfaces` and the terrain's `texture_tile`, `metallic` and
+    /// `roughness` (`pbr`) written into the material's uniforms in place
+    /// (#1855): a roughness or a triplanar edit, no texture read and no new
+    /// buffer or bind group. A normal map's flag follows whether its map is
+    /// loaded, so a path edit is [`Self::reload_material_from_data`]'s. The
+    /// per-frame flags are left as they are. Nothing before a load.
+    pub(crate) fn write_surfaces(
+        &mut self,
+        queue: &wgpu::Queue,
+        textures: &TextureCache,
+        pbr: [f32; 3],
+        surfaces: &[LayerSurface; 4],
+    ) {
+        let [texture_tile, metallic, roughness] = pbr;
+        let uniforms = self.uniforms(textures, texture_tile, metallic, roughness, surfaces);
+        let Some(buf) = &self.material_buffer else {
+            return;
+        };
+        queue.write_buffer_counted(buf, 0, bytemuck::cast_slice(&pbr));
+        queue.write_buffer_counted(
+            buf,
+            std::mem::offset_of!(TerrainUniforms, layers) as u64,
+            bytemuck::bytes_of(&uniforms.layers),
+        );
     }
 
     /// Each layer's roughness with the terrain's at `roughness`: a layer's
