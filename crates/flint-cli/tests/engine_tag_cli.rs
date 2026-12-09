@@ -333,6 +333,32 @@ fn a_game_on_an_engine_tag_builds_in_a_cached_checkout() {
         &["build", "--dry-run", "--offline", "--locked"],
     );
     assert_eq!(again["engine"], plan["engine"]);
+
+    // A bundle packs the release's schemas, not those of the tree the
+    // running flint was built from
+    let o = flint(&game, &cache, &["bundle", "."]);
+    assert!(o.status.success(), "{}", said(&o));
+    let words = said(&o);
+    assert!(
+        words.contains(&format!("engine/schemas from engine-v{v}")),
+        "{words}"
+    );
+    let shown = engine.to_string_lossy().replace('\\', "/");
+    assert!(words.contains(&shown), "the checkout's schemas: {words}");
+}
+
+/// A bundle of a tagged game with no checkout yet is refused, naming
+/// `flint build`, rather than packing another engine's schemas.
+#[test]
+fn a_bundle_before_the_build_names_flint_build() {
+    let dir = scratch("bundle");
+    let url = engine_remote(&dir.join("remote"));
+    let cache = dir.join("cache");
+    let game = game_on_tag(&dir, &url, &api());
+    let o = flint(&game, &cache, &["bundle", "."]);
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(said(&o).contains("run `flint build`"), "{}", said(&o));
+    assert!(!game.join("dist").exists());
 }
 
 /// The second box: `flint package update engine@^<next>` moves `[engine]
