@@ -10,6 +10,7 @@ use super::{Checks, SceneSchemas};
 use flint_asset::HeldAssets;
 use flint_constraint::{ConstraintEvaluator, BAD_CONSTRAINT};
 use flint_core::diagnostic::{self, codes, Diagnostic, Severity};
+use flint_core::package::{InUse, Kind};
 use flint_core::project::{shown, AssetKind, Project};
 use flint_core::vfs::{self, normalize};
 use flint_ecs::FlintWorld;
@@ -424,6 +425,14 @@ fn check_all(
     // They are the living package's tables, which its CLI part reads
     // (`TableChecks`, #1558): a flint without it reads neither, as its
     // player doesn't, so nothing is refused (#1543, #1557)
+    // A model whose part a left-out package draws (#1885: a skinned model
+    // and `rig = false`): it loads nothing, so it is the package's line,
+    // in every kind of check, as a component of the package is
+    if let Some(in_use) = &schemas.dirs.packages {
+        timing::timed(Pass::Assets, || {
+            unlisted_model_parts(scene, scene_dir, &file, project, in_use, memo, &mut out)
+        });
+    }
     let tables = crate::points().get::<flint_package::cli::TableChecks>();
     if let Some(tables) = tables {
         let _span = timing::span(Pass::Tables);
@@ -622,6 +631,114 @@ fn spec_params(
                 )));
             }
         }
+    }
+}
+
+/// Each model the scene's entities draw whose part a package `[packages]`
+/// leaves out draws (#1885, `[provides] model_parts`): a model with skins
+/// in a game with `rig = false`. The player warns once and loads nothing
+/// (#1843), so the character is an empty spot; here it is the
+/// `unlisted-package` error a component of the package gets, on the
+/// entity's `model.asset`, naming the model's file and the line to change.
+/// One error a model and package, the other entities counted in it.
+///
+/// The model is found as its loader finds it, through the vfs: the asset
+/// catalog and a procgen spec of that name are asked first (neither is a
+/// file to read here), and a model code uploads at run time has none.
+fn unlisted_model_parts(
+    scene: &Path,
+    scene_dir: &Path,
+    file: &SceneFile,
+    project: &Project,
+    in_use: &InUse,
+    memo: &mut Memo,
+    out: &mut SceneFound,
+) {
+    // Nothing to ask when no left-out package draws a part
+    if !in_use
+        .left_out
+        .iter()
+        .any(|p| !p.provides.of(Kind::ModelPart).is_empty())
+    {
+        return;
+    }
+    let catalog = memo
+        .catalogs
+        .entry(project.root.clone())
+        .or_insert_with(|| HeldAssets::of(project));
+    let in_catalog = |name: &str| catalog.as_ref().is_some_and(|c| c.holds(name));
+    let to_be_made = flint_scene::declared_assets(file);
+    let specs: BTreeSet<String> = project
+        .list(AssetKind::Specs, scene_dir)
+        .into_iter()
+        .map(|listed| listed.name)
+        .collect();
+
+    let mut names: Vec<&String> = file.entities.keys().collect();
+    names.sort_unstable();
+    // (model file, package): the first entity's diagnostic, the others
+    let mut said: Vec<((PathBuf, String), Diagnostic, Vec<String>)> = Vec::new();
+    let mut parts_of: BTreeMap<PathBuf, Vec<&'static str>> = BTreeMap::new();
+    for entity in names {
+        let Some(data) = file.entities[entity].components.get("model") else {
+            continue;
+        };
+        if flint_render::model_loader::is_runtime_model(data) {
+            continue;
+        }
+        let Some(name) = data.get("asset").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name.is_empty() || to_be_made.contains(name) || in_catalog(name) || specs.contains(name)
+        {
+            continue;
+        }
+        let Some(path) = project.explain(AssetKind::Models, name, scene_dir).found else {
+            continue;
+        };
+        let parts = parts_of
+            .entry(path.clone())
+            .or_insert_with(|| crate::commands::package::used::model_parts(&path));
+        for part in parts.iter() {
+            let Some(package) = in_use.left_out_owner(Kind::ModelPart, part) else {
+                continue;
+            };
+            let key = (path.clone(), package.name.clone());
+            if let Some((_, _, others)) = said.iter_mut().find(|(k, _, _)| *k == key) {
+                others.push(entity.clone());
+                continue;
+            }
+            let has = match *part {
+                "skin" => "has skins".to_string(),
+                other => format!("has a {other}"),
+            };
+            let why = if in_use.off.contains(&package.name) {
+                format!("`{} = false` leaves it out", package.name)
+            } else {
+                "[packages] doesn't list it".to_string()
+            };
+            let d = Diagnostic::error(
+                codes::UNLISTED_PACKAGE,
+                format!(
+                    "the model `{}` {has}, which the `{}` package draws, and {why}: \
+                     the model draws nothing",
+                    shown(&path),
+                    package.name
+                ),
+            )
+            .file(scene)
+            .entity(entity.clone())
+            .component("model")
+            .field("asset")
+            .hint(in_use.hint_for(&package.name));
+            said.push((key, d, Vec::new()));
+        }
+    }
+    for (_, mut d, others) in said {
+        if !others.is_empty() {
+            d.message = format!("{} (also named by {})", d.message, list_of(&others));
+        }
+        out.diagnostics.push(d);
     }
 }
 

@@ -1392,3 +1392,94 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
         "{message}"
     );
 }
+
+/// #1885's done-when: a skinned model (the frozen fixtures' YBot) in a game
+/// with `rig = false` draws nothing, so `flint check` fails naming the model
+/// and the line to delete; with rig listed, or the line gone, it passes. A
+/// box beside it has no skins and is never named. The bundle's check reads
+/// the packed model through the vfs and refuses it too.
+#[test]
+fn a_skinned_model_in_a_game_that_leaves_the_rig_out_names_rig() {
+    let dir = scratch("skinned_without_rig");
+    let o = flint(&dir, &["init", "game"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("game");
+    let models = game.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    for model in ["YBotWithIdle.glb", "Box.glb"] {
+        std::fs::copy(
+            repo().join("tests/fixtures/scenes/models").join(model),
+            models.join(model),
+        )
+        .unwrap();
+    }
+    let entity = |name: &str, asset: &str| {
+        format!(
+            "[entities.{name}.transform]\nposition = [0.0, 0.0, 0.0]\n\n\
+             [entities.{name}.model]\nasset = \"{asset}\"\n\n"
+        )
+    };
+    std::fs::write(
+        game.join("scenes/hero.scene.toml"),
+        format!(
+            "[scene]\nname = \"hero\"\n\n{}{}{}",
+            entity("hero", "YBotWithIdle"),
+            entity("twin", "YBotWithIdle"),
+            entity("crate", "Box"),
+        ),
+    )
+    .unwrap();
+    let scene = "scenes/hero.scene.toml";
+
+    set_packages(&game, "rig = false\n");
+    let o = flint(&game, &["check", scene]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let text = stdout(&o);
+    assert!(text.contains("error[unlisted-package]"), "{text}");
+    assert!(text.contains("YBotWithIdle.glb"), "{text}");
+    assert!(text.contains("remove `rig = false`"), "{text}");
+
+    let doc = json(&flint(&game, &["check", scene, "--json"]));
+    let unlisted = with_code(&doc, "unlisted-package");
+    assert_eq!(unlisted.len(), 1, "one error a model: {doc:#}");
+    let d = unlisted[0];
+    assert_eq!(d["severity"], "error");
+    assert_eq!(d["file"], scene);
+    assert_eq!(d["entity"], "hero");
+    assert_eq!(d["component"], "model");
+    assert_eq!(d["field"], "asset");
+    let message = d["message"].as_str().unwrap();
+    assert!(
+        message.contains("models/YBotWithIdle.glb")
+            && message.contains("has skins")
+            && message.contains("`rig` package")
+            && message.contains("`rig = false` leaves it out")
+            && message.contains("also named by 'twin'"),
+        "{message}"
+    );
+    assert!(
+        d["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("remove `rig = false` from [packages] in "),
+        "{d:#}"
+    );
+    assert!(!message.contains("Box"), "{message}");
+
+    // `flint validate` and the bundle's check are the same pass
+    let o = flint(&game, &["validate", scene]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    assert!(said(&o).contains("unlisted-package"), "{}", said(&o));
+    let o = flint(&game, &["bundle", scene]);
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(said(&o).contains("unlisted-package"), "{}", said(&o));
+    assert!(said(&o).contains("YBotWithIdle.glb"), "{}", said(&o));
+
+    // Listed, or the line gone: the rig draws it, and the check passes
+    set_packages(&game, "rig = \"*\"\n");
+    let o = flint(&game, &["check", scene]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+    remove_packages(&game);
+    let o = flint(&game, &["check", scene]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
+}

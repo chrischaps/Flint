@@ -346,10 +346,14 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
 /// `path` has, read from its JSON (a `.glb`'s first chunk, or the whole
 /// `.gltf`): `skin` when it has skins. Nothing for any other file, or one
 /// that isn't a model.
+///
+/// Read through the vfs, so `flint check` asks it of a bundle's model as of
+/// one on the disk (#1885: a skinned model in a game that leaves the rig
+/// out is `unlisted-package`).
 pub(crate) fn model_parts(path: &Path) -> Vec<&'static str> {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let json: Option<Value> = if name.ends_with(".glb") {
-        std::fs::read(path).ok().and_then(|bytes| {
+        flint_core::vfs::read(path).ok().and_then(|bytes| {
             // The header (magic, version, length), then the JSON chunk's
             // length and type
             let word = |at: usize| -> Option<u32> {
@@ -360,7 +364,7 @@ pub(crate) fn model_parts(path: &Path) -> Vec<&'static str> {
             serde_json::from_slice(bytes.get(20..20 + len)?).ok()
         })
     } else if name.ends_with(".gltf") {
-        std::fs::read(path)
+        flint_core::vfs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
     } else {
