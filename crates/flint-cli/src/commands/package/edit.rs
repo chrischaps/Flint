@@ -132,8 +132,13 @@ impl Doc {
             .with_context(|| format!("{file}: `packages` is not a table"))
     }
 
-    /// `name = <value>` as the list writes it now, its comment left off.
+    /// `name = <value>` as the list writes it now, its comment left off;
+    /// for `engine`, `[engine] tag = ".."` when the game has one (#2176).
     fn line(&self, name: &str) -> Option<String> {
+        if name == "engine" {
+            let tag = self.doc.get("engine")?.get("tag")?.as_str()?;
+            return Some(format!("[engine] tag = {tag:?}"));
+        }
         let item = self.doc.get("packages")?.as_table()?.get(name)?;
         let mut value = item.as_value()?.clone();
         value.decor_mut().clear();
@@ -174,6 +179,25 @@ impl Doc {
             }
             _ => {
                 line.insert(key, toml_edit::value(value));
+            }
+        }
+        Ok(())
+    }
+
+    /// `[engine] tag`, its comment and spacing kept (#2176).
+    fn set_engine_tag(&mut self, tag: &str) -> Result<()> {
+        let file = shown(&self.file);
+        let table = self.doc["engine"]
+            .as_table_like_mut()
+            .with_context(|| format!("{file}: `engine` is not a table"))?;
+        match table.get_mut("tag") {
+            Some(toml_edit::Item::Value(v)) => {
+                let decor = v.decor().clone();
+                *v = toml_edit::Value::from(tag);
+                *v.decor_mut() = decor;
+            }
+            _ => {
+                table.insert("tag", toml_edit::value(tag));
             }
         }
         Ok(())
@@ -534,7 +558,7 @@ fn pick_or_refuse(
         return Ok(r.clone());
     }
     if let Some(r) = newest_any(all, req) {
-        let engine_source = sources::default_source_of(&game.project)?;
+        let engine_source = game.engine_source()?;
         let (_, words) = engine_move(game, releases, &engine_source, r);
         bail!(
             "refused: {name} {} needs engine {}, and this game's engine is {}{}. {}",
@@ -778,8 +802,13 @@ pub(super) fn update(args: UpdateArgs) -> Result<()> {
     let was = edit.doc.line(&name);
     let p = game.packages.get(&name);
     let line = game.line(&name).map(|l| l.wanted.clone());
+    if game.project.engine.is_some()
+        && (p.is_some_and(|p| p.tier == Tier::Kernel) || name == "engine")
+    {
+        return update_engine(&game, edit, &mut releases, req, was);
+    }
     if p.is_some_and(|p| p.tier == Tier::Kernel) || name == "engine" {
-        let url = sources::default_source_of(&game.project)?;
+        let url = game.engine_source()?;
         let engines = releases.named(&url, "engine").unwrap_or_default();
         let newest = super::game::newest_stable(&engines);
         bail!(
@@ -850,7 +879,7 @@ pub(super) fn update(args: UpdateArgs) -> Result<()> {
     if let Some(n) = super::game::newest_stable(&all)
         .filter(|n| n.version > t.version && !admits(&n.engine, &game.api))
     {
-        let engine_source = sources::default_source_of(&game.project)?;
+        let engine_source = game.engine_source()?;
         let (_, words) = engine_move(&game, &mut releases, &engine_source, n);
         edit.said.push(format!(
             "{} is newer and needs engine {} (this game's is {}): {words}",
@@ -858,6 +887,91 @@ pub(super) fn update(args: UpdateArgs) -> Result<()> {
         ));
     }
     finish(&game, edit, was)
+}
+
+/// `flint package update engine[@req]` on a game whose `[engine] tag` names
+/// a release (#2176, ADR 0145 section 11): the newest `engine-v*` tag in its
+/// repository that `req` admits (without one, the caret on the tag now, so
+/// a plain update never crosses a breaking kernel), written into `[engine]
+/// tag`, the engine checked out again and the lock rewritten by the plan.
+/// Each release's notes from the old tag to the new are said: what the
+/// game's scenes and scripts may need, which stays by hand.
+fn update_engine(
+    game: &Game,
+    mut edit: Edit,
+    releases: &mut Releases,
+    req: Option<String>,
+    was: Option<String>,
+) -> Result<()> {
+    let tagged = game.project.engine.as_ref().context("an [engine] tag")?;
+    let url = tagged.url(game.project.package_source.as_deref());
+    let now = tagged
+        .api()
+        .with_context(|| format!("[engine] tag = {:?} is no engine release", tagged.tag))?;
+    let want = req.clone().unwrap_or_else(|| range_on(&now.to_string()));
+    let all = releases.named(&url, "engine")?;
+    let Some(t) = newest_any(&all, &want) else {
+        let newest = super::game::newest_stable(&all)
+            .map(|r| format!(" (the newest is {}, {})", r.version, r.tag))
+            .unwrap_or_else(|| " (it has no `engine-v*` release tag)".into());
+        bail!("no engine release in {url} meets {want:?}{newest}");
+    };
+    if t.tag == tagged.tag {
+        edit.said.push(format!(
+            "engine {} ({}) is the newest release {want:?} admits",
+            t.version, t.tag
+        ));
+        if let Some(n) = super::game::newest_stable(&all).filter(|n| n.version > t.version) {
+            edit.said.push(format!(
+                "{} is newer, past {want:?}: `flint package update engine@^{}` takes it, and \
+                 its notes say what the game's scenes and scripts need",
+                n.version,
+                caret_of(&n.version)
+            ));
+        }
+    } else {
+        edit.doc.set_engine_tag(&t.tag)?;
+        edit.said.push(format!(
+            "the engine moves from {} to {} ({})",
+            now, t.version, t.tag
+        ));
+        // The notes between, oldest first: what migrating the game takes
+        let (lo, hi) = if t.version > now {
+            (&now, &t.version)
+        } else {
+            (&t.version, &now)
+        };
+        let mut between: Vec<&Release> = all
+            .iter()
+            .filter(|r| &r.version > lo && &r.version <= hi && r.version.pre.is_empty())
+            .collect();
+        between.sort_by(|a, b| a.version.cmp(&b.version));
+        for r in between {
+            let notes = r.notes.trim();
+            edit.said.push(if notes.is_empty() {
+                format!("{}: no notes", r.tag)
+            } else {
+                format!("{}: {}", r.tag, notes.replace('\n', "\n    "))
+            });
+        }
+        edit.said.push(
+            "migrating the game's scenes and scripts across those notes is by hand \
+             (`flint package info engine` lists every release)"
+                .into(),
+        );
+    }
+    // The tag's commit is taken again, not the lock's
+    edit.retake.push("engine".into());
+    finish(game, edit, was)
+}
+
+/// `0.3` for 0.3.x, `1` for 1.x: the caret a range is written with.
+fn caret_of(v: &semver::Version) -> String {
+    if v.major > 0 {
+        v.major.to_string()
+    } else {
+        format!("0.{}", v.minor)
+    }
 }
 
 // ── The plan, the lock and the answer ────────────────────────────────
@@ -940,7 +1054,25 @@ fn finish(game: &Game, edit: Edit, was: Option<String>) -> Result<()> {
             }
         }
     }
+    let tagged = game
+        .project
+        .engine
+        .is_some()
+        .then(|| flint_core::package::Lock::read_in(&project.root))
+        .flatten()
+        .and_then(Result::ok)
+        .map(|l| l.engine)
+        .filter(|e| e.tag.is_some());
     match (&name, &resolved) {
+        (Some(n), Some(_)) if n == "engine" && tagged.is_some() => {
+            let e = tagged.as_ref().expect("checked");
+            text.push_str(&format!(
+                "the engine is {} (api {}), checked out from {}\n",
+                e.tag.as_deref().unwrap_or_default(),
+                e.api,
+                e.source
+            ));
+        }
         (Some(n), Some((_, v, from))) => text.push_str(&format!(
             "{n} {v} is in the build{}\n",
             from.as_deref()

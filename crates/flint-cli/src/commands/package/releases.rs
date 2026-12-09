@@ -66,7 +66,7 @@ pub(super) fn outdated(args: OutdatedArgs) -> Result<()> {
     let game = Game::open()?;
     let mut releases = Releases::new(args.offline);
     let on = game.in_build();
-    let engine_source = sources::default_source_of(&game.project)?;
+    let engine_source = game.engine_source()?;
     let mut rows: Vec<Value> = Vec::new();
     for p in game
         .packages
@@ -246,7 +246,13 @@ fn engine_row(game: &Game, releases: &mut Releases, url: &str) -> Value {
     let mut row = json!({
         "name": "engine",
         "version": game.api,
-        "how": if game.subtree { "subtree" } else { "path" },
+        "how": if game.tagged() {
+            "tag"
+        } else if game.subtree {
+            "subtree"
+        } else {
+            "path"
+        },
         "source": url,
         "newest": Value::Null,
         "newer": Value::Null,
@@ -261,7 +267,16 @@ fn engine_row(game: &Game, releases: &mut Releases, url: &str) -> Value {
                     json!({ "version": n.version.to_string(), "tag": n.tag, "engine": n.engine });
                 let newer = semver::Version::parse(&game.api).is_ok_and(|a| n.version > a);
                 row["outdated"] = json!(newer);
-                if newer && game.subtree {
+                if newer && game.tagged() {
+                    row["command"] = json!(format!(
+                        "flint package update engine@^{}",
+                        if n.version.major > 0 {
+                            n.version.major.to_string()
+                        } else {
+                            format!("0.{}", n.version.minor)
+                        }
+                    ));
+                } else if newer && game.subtree {
                     row["command"] = json!(format!(
                         "git subtree pull --prefix engine {url} {} --squash",
                         n.tag
@@ -283,7 +298,7 @@ pub(super) fn info(args: InfoArgs) -> Result<()> {
     let manifest = game.packages.get(&name).cloned();
     let is_engine = name == "engine" || manifest.as_ref().is_some_and(|p| p.tier == Tier::Kernel);
     let url = if is_engine {
-        Some(sources::default_source_of(&game.project)?)
+        Some(game.engine_source()?)
     } else {
         game.source_of(&name)?
     };
@@ -355,10 +370,12 @@ pub(super) fn info(args: InfoArgs) -> Result<()> {
             if is_engine {
                 format!(
                     " ({})",
-                    if game.subtree {
-                        "the game's engine/ subtree"
+                    if let Some(e) = &game.project.engine {
+                        format!("{}, from the [engine] tag", e.tag)
+                    } else if game.subtree {
+                        "the game's engine/ subtree".into()
                     } else {
-                        "this game's engine"
+                        "this game's engine".into()
                     }
                 )
             } else if on.contains(&name) {

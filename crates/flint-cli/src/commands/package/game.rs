@@ -66,6 +66,20 @@ impl Game {
         })
     }
 
+    /// The repository the engine's `engine-v*` tags are read from: the
+    /// `[engine]` table's (#2176), else the default source (section 5).
+    pub fn engine_source(&self) -> Result<String> {
+        match &self.project.engine {
+            Some(e) => Ok(e.url(self.project.package_source.as_deref())),
+            None => sources::default_source_of(&self.project),
+        }
+    }
+
+    /// Whether the engine is the release an `[engine] tag` names (#2176).
+    pub fn tagged(&self) -> bool {
+        self.project.engine.is_some()
+    }
+
     /// The `[packages]` line of `name`, if the list has one.
     pub fn line(&self, name: &str) -> Option<&Listed> {
         self.project.packages.as_ref().and_then(|l| l.get(name))
@@ -228,6 +242,16 @@ pub(super) fn newest_stable(releases: &[Release]) -> Option<&Release> {
         .max_by(|a, b| a.version.cmp(&b.version))
 }
 
+/// `0.3` of `engine-v0.3.1`, `1` of `engine-v1.2.0`: the caret a tag's
+/// release is reached by.
+fn admits_version(tag: &str) -> String {
+    match flint_core::package::engine::api_of(tag) {
+        Some(v) if v.major > 0 => v.major.to_string(),
+        Some(v) => format!("0.{}", v.minor),
+        None => tag.to_string(),
+    }
+}
+
 /// What moving to `r`, which needs another kernel, takes (section 11): on
 /// a subtree, the pull of the newest `engine-v*` tag `r`'s range admits,
 /// found by the same pick over the engine's own tags in `engine_source`;
@@ -254,7 +278,10 @@ pub(super) fn engine_move(
             ),
         );
     };
-    let words = if game.subtree {
+    let words = if game.tagged() {
+        let v = admits_version(&tag);
+        format!("flint package update engine@^{v}")
+    } else if game.subtree {
         format!("git subtree pull --prefix engine {engine_source} {tag} --squash")
     } else {
         let at = game

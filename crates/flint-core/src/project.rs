@@ -68,7 +68,7 @@
 //! are walked as given, up to the source's root.
 
 use crate::vfs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
 
@@ -190,6 +190,30 @@ pub enum ProjectError {
         message: String,
     },
 
+    /// `[engine]` that can't be read (#2176): not a table, an unknown key,
+    /// a tag that is no `engine-v<api>`, or a `git` that is no URL.
+    #[error("{}: `{key}`: {message}", file.display())]
+    BadEngine {
+        file: PathBuf,
+        key: String,
+        message: String,
+    },
+
+    /// `[engine]` beside an `engine/` subtree (#2176): a game builds on one
+    /// engine.
+    #[error(
+        "{}: `[engine] tag = \"{tag}\"` and the subtree {} both name this game's engine: \
+         keep one (delete the subtree's folder to build on the tag, or the `[engine]` table to \
+         build on the subtree)",
+        file.display(),
+        subtree.display()
+    )]
+    TwoEngines {
+        file: PathBuf,
+        tag: String,
+        subtree: PathBuf,
+    },
+
     /// `[build]` that can't be read (#1531): a key other than `without`, or
     /// a `without` that is no list of names.
     #[error("{}: `{key}`: {message}", file.display())]
@@ -268,6 +292,11 @@ pub struct Project {
     /// engine doesn't. `None`: `FLINT_PACKAGE_SOURCE`, else the engine
     /// repository.
     pub package_source: Option<String>,
+    /// `[engine]` (ADR 0145 section 11, #2176): the engine release the game
+    /// builds on, checked out in the user cache in place of an `engine/`
+    /// subtree, and where this machine keeps it. `None`: the subtree (or an
+    /// engine found another way), as before the key existed.
+    pub engine: Option<crate::package::engine::TaggedEngine>,
 }
 
 /// A world's gravity, metres a second a second (`[project.physics] gravity`,
@@ -398,6 +427,7 @@ impl Project {
             physics_gravity: None,
             build_without: Vec::new(),
             package_source: None,
+            engine: None,
         }
     }
 
@@ -447,6 +477,9 @@ impl Project {
                         message,
                     }
                 })?;
+        }
+        if let Some(value) = doc.get("engine") {
+            self.engine = Some(self.read_engine(file, value)?);
         }
         let Some(section) = doc.get("project") else {
             return Ok(());
@@ -536,6 +569,60 @@ impl Project {
         Ok(())
     }
 
+    /// `[engine]` read, refused beside an `engine/` subtree, and its
+    /// checkout looked up in the record `flint build` wrote (#2176).
+    fn read_engine(
+        &self,
+        file: &Path,
+        value: &toml::Value,
+    ) -> Result<crate::package::engine::TaggedEngine, ProjectError> {
+        use crate::package::engine;
+        let (tag, git) =
+            engine::read_engine(value).map_err(|(key, message)| ProjectError::BadEngine {
+                file: file.to_path_buf(),
+                key,
+                message,
+            })?;
+        let subtree = self.root.join("engine");
+        if is_engine_checkout(&subtree) {
+            return Err(ProjectError::TwoEngines {
+                file: file.to_path_buf(),
+                tag,
+                subtree,
+            });
+        }
+        let mut tagged = engine::TaggedEngine {
+            tag,
+            git,
+            checkout: None,
+        };
+        let url = tagged.url(self.package_source.as_deref());
+        tagged.checkout = engine::checkout_for(&self.root, &tagged.tag, &url);
+        Ok(tagged)
+    }
+
+    /// The engine folder `engine/` stands for: the tagged engine's checkout
+    /// when `[engine]` names one and `flint build` has made it (#2176), else
+    /// `<root>/engine`, the subtree, which may not be there.
+    pub fn engine_dir(&self) -> PathBuf {
+        self.engine
+            .as_ref()
+            .and_then(|e| e.checkout.clone())
+            .unwrap_or_else(|| self.root.join("engine"))
+    }
+
+    /// A path from the root with its leading `engine/` read through
+    /// [`engine_dir`](Self::engine_dir): `engine/schemas` names the tagged
+    /// engine's `schemas/`. Any other path is under the root.
+    pub fn under_root(&self, path: &Path) -> PathBuf {
+        if self.engine.is_some() && starts_with_engine(path) {
+            let mut parts = path.components();
+            parts.next();
+            return self.engine_dir().join(parts.as_path());
+        }
+        self.root.join(path)
+    }
+
     /// Where this project's manifest is, or would be: `<root>/flint.toml`.
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join(MANIFEST_FILE)
@@ -543,8 +630,9 @@ impl Project {
 
     /// The manifest's schema directories under the root, in override order.
     /// Empty when the manifest names none.
+    /// A leading `engine/` names a tagged engine's checkout (#2176).
     pub fn schema_dirs(&self) -> Vec<PathBuf> {
-        self.schemas.iter().map(|s| self.root.join(s)).collect()
+        self.schemas.iter().map(|s| self.under_root(s)).collect()
     }
 
     /// The manifest's default scene under the root.
@@ -711,6 +799,14 @@ pub enum SchemaDirsError {
     /// The project's manifest could not be read.
     #[error(transparent)]
     Project(#[from] ProjectError),
+    /// `[engine] tag` names an engine this machine has no checkout of yet,
+    /// and the schema list names `engine/` (#2176).
+    #[error(
+        "{}: `[engine] tag = \"{tag}\"` has no checkout on this machine yet, and \
+         `[project] schemas` names engine/: run `flint build`, which fetches it",
+        file.display()
+    )]
+    EngineNotCheckedOut { file: PathBuf, tag: String },
     /// `[packages]` names a package the engine doesn't have, or leaves out
     /// one that can't be (#1334): each line's `bad-manifest`.
     #[error("{}: [packages]: {}", file.display(), problems.iter().map(|d| d.one_line()).collect::<Vec<_>>().join("; "))]
@@ -768,6 +864,14 @@ pub fn schema_dirs(
         None => Project::current()?,
     };
     if !project.schemas.is_empty() {
+        if let Some(e) = project.engine.as_ref().filter(|e| e.checkout.is_none()) {
+            if project.schemas.iter().any(|s| starts_with_engine(s)) {
+                return Err(SchemaDirsError::EngineNotCheckedOut {
+                    file: project.manifest_path(),
+                    tag: e.tag.clone(),
+                });
+            }
+        }
         let source = SchemaSource::Manifest(project.manifest_path());
         return named(project.schema_dirs(), source, project.packages.as_ref());
     }
@@ -1208,6 +1312,11 @@ fn package_of_schema_dir(dir: &Path) -> Option<(PathBuf, String)> {
     let packages = package.parent()?;
     (packages.file_name()? == crate::package::PACKAGES_DIR && is_engine_packages(packages))
         .then(|| (packages.to_path_buf(), name))
+}
+
+/// Whether `path`, from a project's root, starts with `engine/`.
+fn starts_with_engine(path: &Path) -> bool {
+    path.components().next() == Some(Component::Normal("engine".as_ref()))
 }
 
 /// Whether `dir` is the root of a Flint engine checkout: the one marker
@@ -2921,5 +3030,91 @@ gravity = [0, nan, 0]
             ["engine/schemas", "engine/packages/music/schemas", "schemas"]
         );
         assert_eq!(dirs.clone().without_packages(|_| false), dirs);
+    }
+
+    /// #2176: `[engine] tag` puts the checkout `flint build` recorded where
+    /// `engine/` was, for the schema list and the engine's packages; with
+    /// no record (or one for another tag) the list names `flint build`; and
+    /// a game with a subtree too is refused, naming both.
+    #[test]
+    fn a_tagged_engine_stands_where_the_subtree_was() {
+        const TAGGED: &str = "[project]\nschemas = [\"engine/schemas\", \"schemas\"]\n\n\
+                              [engine]\ntag = \"engine-v0.3.0\"\ngit = \"file:///remote\"\n";
+        let record = |tag: &str| {
+            format!(
+                "tag = \"{tag}\"\nsource = \"file:///remote\"\ncommit = \"{}\"\n\
+                 dir = \"cache/engines/engine-v0.3.0\"\n",
+                "a".repeat(40)
+            )
+        };
+        let checked_out = record("engine-v0.3.0");
+        let engine = [
+            (
+                "cache/engines/engine-v0.3.0/crates/flint-core/Cargo.toml",
+                "",
+            ),
+            ("cache/engines/engine-v0.3.0/schemas/", ""),
+            (
+                "cache/engines/engine-v0.3.0/packages/engine/package.toml",
+                "[package]\nname = \"engine\"\n",
+            ),
+            ("schemas/", ""),
+        ];
+        let mut files = vec![("flint.toml", TAGGED), (".flint/engine.toml", &checked_out)];
+        files.extend(engine);
+        with_files(&files, || {
+            let p = Project::current().unwrap();
+            let checkout = PathBuf::from("cache/engines/engine-v0.3.0");
+            assert_eq!(p.engine_dir(), checkout);
+            assert_eq!(
+                p.schema_dirs(),
+                [checkout.join("schemas"), p.root.join("schemas")]
+            );
+            assert_eq!(p.under_root(Path::new("scenes")), p.root.join("scenes"));
+            let dirs = schema_dirs(None, NO_FLAGS).unwrap();
+            assert_eq!(dirs.dirs[0], checkout.join("schemas"));
+            assert_eq!(
+                crate::package::engine_packages_dir(Path::new("")),
+                Some(checkout.join("packages"))
+            );
+        });
+
+        // No checkout yet, or one for another tag: run flint build
+        let other = record("engine-v0.2.0");
+        for record in [None, Some(other.as_str())] {
+            let mut files = vec![("flint.toml", TAGGED)];
+            files.extend(record.map(|r| (".flint/engine.toml", r)));
+            files.extend(engine);
+            with_files(&files, || {
+                let p = Project::current().unwrap();
+                assert_eq!(p.engine.as_ref().unwrap().checkout, None);
+                let e = schema_dirs(None, NO_FLAGS).unwrap_err();
+                assert!(
+                    matches!(e, SchemaDirsError::EngineNotCheckedOut { ref tag, .. } if tag == "engine-v0.3.0"),
+                    "{e}"
+                );
+                assert!(e.to_string().contains("run `flint build`"), "{e}");
+            });
+        }
+
+        // A subtree and a tag: refused, naming both
+        let mut files = vec![
+            ("flint.toml", TAGGED),
+            ("engine/crates/flint-core/Cargo.toml", ""),
+        ];
+        files.extend(engine);
+        with_files(&files, || {
+            let e = Project::current().unwrap_err();
+            assert!(matches!(e, ProjectError::TwoEngines { .. }), "{e}");
+            let said = e.to_string();
+            assert!(said.contains("engine-v0.3.0"), "{said}");
+            assert!(said.contains("engine"), "{said}");
+        });
+
+        // A tag that is no engine release names the key
+        with_files(&[("flint.toml", "[engine]\ntag = \"v0.3.0\"\n")], || {
+            let e = Project::current().unwrap_err();
+            assert!(e.to_string().contains("`engine.tag`"), "{e}");
+        });
     }
 }
