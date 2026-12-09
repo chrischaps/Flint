@@ -472,7 +472,8 @@ pub fn unbuilt(
         .dirs
         .iter()
         .find_map(|d| flint_core::project::game_packages_beside(d));
-    let manifests = Packages::read_with_game(&folder, game.as_deref());
+    // The packages `flint build` fetched for the game too (#2171)
+    let manifests = Packages::read_for(&folder, game.as_deref(), in_use.manifest.parent());
     let packages: Vec<String> = in_use
         .on
         .iter()

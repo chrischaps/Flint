@@ -17,6 +17,7 @@
     "requires": "object",
     "features": "array",
     "file": "string",
+    "source": "string|null",
     "crates": "array",
     "components": "array",
     "archetypes": "array",

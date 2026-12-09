@@ -180,6 +180,16 @@ pub enum ProjectError {
         message: String,
     },
 
+    /// `[sources]` that can't be read (#2171): a key other than `default`,
+    /// or a `default` that is no repository URL git may be handed.
+    #[error("{}: `{key}`: {message}", file.display())]
+    BadSources {
+        file: PathBuf,
+        /// `sources`, `sources.default`, or the unknown key.
+        key: String,
+        message: String,
+    },
+
     /// `[build]` that can't be read (#1531): a key other than `without`, or
     /// a `without` that is no list of names.
     #[error("{}: `{key}`: {message}", file.display())]
@@ -253,6 +263,11 @@ pub struct Project {
     /// the engine's crates, which only it reads. Empty when the manifest
     /// doesn't say: every option is kept.
     pub build_without: Vec<String>,
+    /// `[sources] default` (ADR 0145 section 5, #2171): the git repository
+    /// whose release tags meet a bare `[packages]` requirement the carried
+    /// engine doesn't. `None`: `FLINT_PACKAGE_SOURCE`, else the engine
+    /// repository.
+    pub package_source: Option<String>,
 }
 
 /// A world's gravity, metres a second a second (`[project.physics] gravity`,
@@ -382,6 +397,7 @@ impl Project {
             physics_layers: Vec::new(),
             physics_gravity: None,
             build_without: Vec::new(),
+            package_source: None,
         }
     }
 
@@ -421,6 +437,16 @@ impl Project {
         }
         if let Some(value) = doc.get("build") {
             self.build_without = read_build_without(file, value)?;
+        }
+        if let Some(value) = doc.get("sources") {
+            self.package_source =
+                crate::package::source::read_sources(value).map_err(|(key, message)| {
+                    ProjectError::BadSources {
+                        file: file.to_path_buf(),
+                        key,
+                        message,
+                    }
+                })?;
         }
         let Some(section) = doc.get("project") else {
             return Ok(());
@@ -916,6 +942,21 @@ pub fn package_schema_dirs(dir: &Path) -> Vec<(String, PathBuf)> {
     schemas_in(&packages)
 }
 
+/// Each package `flint build` fetched for the game at `root` that has a
+/// schema directory (#2171), by name.
+fn fetched_schemas(root: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    crate::package::source::fetched_manifests(root)
+        .into_iter()
+        .filter_map(|(row, file)| {
+            let schemas = file.parent()?.join(PACKAGE_SCHEMAS_DIR);
+            vfs::is_dir(&schemas).then_some((row.name, schemas))
+        })
+        .collect()
+}
+
 /// Each package's schema directory in a package folder, by name.
 fn schemas_in(packages: &Path) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = vfs::read_dir(packages)
@@ -944,6 +985,17 @@ pub fn game_packages_beside(dir: &Path) -> Option<PathBuf> {
         && !is_engine_packages(&packages)
         && !is_engine_checkout(root))
     .then_some(packages)
+}
+
+/// The root of the game whose schema directory is among `dirs`: the
+/// folder above one that holds a `flint.toml` and is no engine checkout.
+/// Where `flint build` wrote the packages it fetched (#2171).
+pub fn game_root_of(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().find_map(|d| {
+        let root = d.parent()?;
+        (vfs::is_file(root.join(MANIFEST_FILE)) && !is_engine_checkout(root))
+            .then(|| root.to_path_buf())
+    })
 }
 
 /// The kernel's package, whose manifest marks an engine tree.
@@ -1039,6 +1091,9 @@ fn with_packages(
 ) -> Result<(Vec<PathBuf>, Option<crate::package::InUse>), SchemaDirsError> {
     let game = dirs.iter().find_map(|d| game_packages_beside(d));
     let in_use = packages_in_use(list, &dirs)?;
+    // What `flint build` fetched for the game (#2171): each in place of the
+    // engine's package of its name
+    let fetched = fetched_schemas(list.and_then(|l| l.file.parent()));
     let wanted = |name: &str| in_use.as_ref().is_none_or(|u| u.is_on(name));
     let dirs: Vec<PathBuf> = dirs
         .into_iter()
@@ -1052,6 +1107,11 @@ fn with_packages(
     }
     for dir in dirs {
         let mut brings = package_schema_dirs(&dir);
+        if !brings.is_empty() && !fetched.is_empty() {
+            brings.retain(|(name, _)| !fetched.iter().any(|(f, _)| f == name));
+            brings.extend(fetched.iter().cloned());
+            brings.sort();
+        }
         if let Some(own) = game_packages_beside(&dir).filter(|own| Some(own) == game.as_ref()) {
             brings.extend(schemas_in(&own));
         }
@@ -1084,7 +1144,8 @@ pub fn packages_in_use(
     };
     // The engine's packages, then the game's own (#1562)
     let game = dirs.iter().find_map(|d| game_packages_beside(d));
-    let packages = crate::package::Packages::read_with_game(&packages_dir, game.as_deref());
+    let packages =
+        crate::package::Packages::read_for(&packages_dir, game.as_deref(), list.file.parent());
     crate::package::InUse::resolve(list, &packages)
         .map(Some)
         .map_err(|problems| SchemaDirsError::Packages {

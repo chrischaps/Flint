@@ -207,7 +207,12 @@ fn a_line_that_cannot_be_one_is_refused_when_read() {
          parsing major version number); write `\"*\"` for any"
     );
     assert!(error("[packages]\nliving = true\n").contains("`living = \"*\"`, not `true`"));
-    assert!(error("[packages]\nliving = { path = \"x\" }\n").contains("(Phase 2)"));
+    // A table is a source since #2171: one that names none, or a registry, is refused
+    assert!(error("[packages]\nliving = { version = \"*\" }\n").contains("`git = \"<url>\"`"));
+    assert!(
+        error("[packages]\nliving = { version = \"*\", registry = \"x\" }\n")
+            .contains("no registry: name a git repository")
+    );
     assert!(error("[packages]\nLiving = \"*\"\n").contains("no package name"));
     assert!(error("packages = 3\n").starts_with("packages: must be a table"));
 }
@@ -385,7 +390,8 @@ fn a_requirement_the_version_on_disk_misses_is_named_by_its_line() {
         [
             "packages.music: `music = \"^0.9\"` asks for a version the engine doesn't have: \
           `music` is 0.1.0 (packages/music/package.toml) (write `music = \"^0.1\"` (the \
-          version on disk) or `music = \"*\"`)"
+          version on disk) or `music = \"*\"`; or run `flint build`, which fetches one the \
+          line admits from the engine repository's release tags (ADR 0145 section 5))"
         ]
     );
     // One a line, and a met one says nothing

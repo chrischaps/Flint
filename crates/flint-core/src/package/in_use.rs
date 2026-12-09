@@ -45,6 +45,46 @@ pub enum Wanted {
     Version(String),
     /// `false`: a standard package left out.
     Off,
+    /// A table naming where it comes from (ADR 0145 section 4, #2171): a
+    /// git repository's tags or a folder. `flint build` fetches it into
+    /// `.flint/packages/`, where every other reader finds it.
+    Source(super::Source),
+}
+
+impl Wanted {
+    /// The line's value as one canonical line: `"^0.2"`, `false`, or
+    /// `{ version = "^0.2", git = "<url>", tag = "<t>" }`. What `flint
+    /// build` records a fetch for, so a reader can tell the line moved.
+    pub fn spelled(&self) -> String {
+        use super::source::{From, Pin};
+        match self {
+            Wanted::Version(req) => format!("{req:?}"),
+            Wanted::Off => "false".into(),
+            Wanted::Source(src) => {
+                let from = match &src.from {
+                    From::Git { url, pin } => {
+                        let pin = match pin {
+                            Some(Pin::Tag(t)) => format!(", tag = {t:?}"),
+                            Some(Pin::Rev(r)) => format!(", rev = {r:?}"),
+                            None => String::new(),
+                        };
+                        format!("git = {url:?}{pin}")
+                    }
+                    From::Path(p) => format!("path = {:?}", p.to_string_lossy().replace('\\', "/")),
+                };
+                format!("{{ version = {:?}, {from} }}", src.version)
+            }
+        }
+    }
+
+    /// The version requirement the line holds the package to, if any.
+    pub fn requirement(&self) -> Option<&str> {
+        match self {
+            Wanted::Version(req) => Some(req),
+            Wanted::Source(src) => Some(&src.version),
+            Wanted::Off => None,
+        }
+    }
 }
 
 /// One line of `[packages]`.
@@ -71,8 +111,8 @@ pub struct ListError {
 
 impl PackageList {
     /// Read the `[packages]` value of `file`: a table of names to a version
-    /// requirement or `false`. A table value (`{ version, path }`) is
-    /// refused with the phase that brings it.
+    /// requirement, `false`, or a source's table (`{ version, git }`,
+    /// `{ version, path }`; [`super::Source::read`], #2171).
     pub fn read(value: &toml::Value, file: &Path) -> Result<PackageList, ListError> {
         let Some(table) = value.as_table() else {
             return Err(ListError {
@@ -116,15 +156,10 @@ impl PackageList {
                         ),
                     })
                 }
-                toml::Value::Table(_) => {
-                    return Err(ListError {
-                        key,
-                        message: "a table (`{ version, path }`) is for a game's own packages \
-                                  (Phase 2) and package sources (Phase 5); Phase 1 takes a \
-                                  version requirement (`\"*\"`) or `false`"
-                            .into(),
-                    })
-                }
+                toml::Value::Table(t) => match super::Source::read(t) {
+                    Ok(src) => Wanted::Source(src),
+                    Err(message) => return Err(ListError { key, message }),
+                },
                 other => {
                     return Err(ListError {
                         key,
@@ -189,8 +224,26 @@ impl InUse {
                 on.insert(p.name.clone());
             }
         }
+        let unfetched = |name: &str, src: &super::Source, why: &str| {
+            problem(
+                name,
+                format!(
+                    "`{name}` comes from {}, and {why}: run `flint build`",
+                    src.spelled()
+                ),
+            )
+            .hint(format!(
+                "`flint build` fetches it into {}/ (ADR 0145 section 4); no other command \
+                 fetches",
+                super::source::FETCHED_DIR
+            ))
+        };
         for entry in &list.entries {
             let Some(package) = packages.get(&entry.name) else {
+                if let Wanted::Source(src) = &entry.wanted {
+                    problems.push(unfetched(&entry.name, src, "it isn't fetched"));
+                    continue;
+                }
                 let all: Vec<&str> = names().collect();
                 problems.push(
                     problem(
@@ -206,9 +259,40 @@ impl InUse {
                 continue;
             };
             match (&entry.wanted, package.tier) {
+                (Wanted::Source(src), _) => {
+                    match &package.source {
+                        None => problems.push(unfetched(&entry.name, src, "it isn't fetched")),
+                        Some(from)
+                            if package.fetched_for.as_deref()
+                                != Some(entry.wanted.spelled().as_str()) =>
+                        {
+                            problems.push(unfetched(
+                                &entry.name,
+                                src,
+                                &format!(
+                                    "the copy fetched is from {from}, for the line {}",
+                                    package.fetched_for.as_deref().unwrap_or("?")
+                                ),
+                            ))
+                        }
+                        Some(_) if !super::admits(&src.version, &package.version) => {
+                            problems.push(unfetched(
+                                &entry.name,
+                                src,
+                                &format!(
+                                    "the copy fetched is {}, outside `{}`",
+                                    package.version, src.version
+                                ),
+                            ))
+                        }
+                        Some(_) => {}
+                    }
+                    on.insert(package.name.clone());
+                }
                 (Wanted::Version(req), _) => {
-                    // Held to the version on disk (#2116); the package is
-                    // still in, so what it requires is checked too
+                    // Held to the version on disk (#2116), or the copy the
+                    // default source gave (#2171); the package is still in,
+                    // so what it requires is checked too
                     if !super::admits(req, &package.version) {
                         problems.push(
                             problem(
@@ -223,7 +307,9 @@ impl InUse {
                                 ),
                             )
                             .hint(format!(
-                                "write `{} = \"{}\"` (the version on disk) or `{} = \"*\"`",
+                                "write `{} = \"{}\"` (the version on disk) or `{} = \"*\"`; \
+                                 or run `flint build`, which fetches one the line admits from \
+                                 the engine repository's release tags (ADR 0145 section 5)",
                                 entry.name,
                                 super::caret(&package.version),
                                 entry.name

@@ -263,6 +263,39 @@ pub(crate) fn trunk_line(args: &[String]) -> String {
     command_line(args).replacen("cargo", "trunk", 1)
 }
 
+/// Refuse a game whose list takes a package from a source (#2171): its
+/// crates build only into the desktop launcher `flint build` writes, and
+/// the web player's page has no launcher yet, so a web build would play the
+/// carried copy (or none) in its place.
+pub(crate) fn refuse_sources(
+    root: &Path,
+    list: Option<&flint_core::package::PackageList>,
+) -> Result<()> {
+    use flint_core::package::Wanted;
+    let mut named: Vec<String> = list
+        .map(|l| {
+            l.entries
+                .iter()
+                .filter(|e| matches!(e.wanted, Wanted::Source(_)))
+                .map(|e| e.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for p in flint_core::package::source::fetched_in(root).packages {
+        if !named.contains(&p.name) {
+            named.push(p.name);
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = named.iter().map(|n| format!("`{n}`")).collect();
+    bail!(
+        "{} comes from a package source, which builds only into the desktop launcher `flint          build` writes (#2171): the web player has no launcher for it yet. Build the desktop          binaries, or list the engine's copy",
+        names.join(", ")
+    )
+}
+
 // ── `flint build --web` ──────────────────────────────────────────────
 
 pub(super) fn run(
@@ -283,6 +316,7 @@ pub(super) fn run(
         })?),
         None => None,
     };
+    refuse_sources(&project.root, project.packages.as_ref())?;
     let without = without(project, args);
     let web = plan_without(
         &engine,
