@@ -347,6 +347,19 @@ item only when the mask draws it. All 144 goldens' 308 outputs were
 byte-identical before and after (every package on), and the kernel's with
 no package.
 
+**As built (#1933): `styled` is the kind's answer in the style veil too.**
+#1911 kept one selector as it was: the style veil left out every item whose
+entity had a style id, whatever its kind answered. A kind answering
+`styled: false` (rig's echoes) takes no id, so on a styled entity it was
+neither in the mask nor in the veil, and the styles behind it drew straight
+through it. The veil now leaves out only an item that is `styled` on an
+entity with an id (`in_style_veil`), so the mask and the veil split the
+items between them as the answer's doc says. A styled prop's echoes now veil
+its own glyphs where they hang in front of it, as anything unstyled in front
+does; styling the echoes themselves would be a new answer (`geometry` and
+`styled` for the echo kind), not a selector's exception. Golden
+`style-veil-styled-echo` (the living package's) holds it.
+
 ### 4. Vertex stages are the core's; pipelines and draws are the features'
 
 A depth-matched pass has to put every vertex where the scene put it, so it

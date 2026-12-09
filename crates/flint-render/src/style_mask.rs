@@ -88,7 +88,10 @@
 //! `flint_style_blend`) shows the fire as fire and the stone through any
 //! uncovered share; a fully covered pixel keeps its id at blend 0. A
 //! transparent that is itself styled is left out of the veil: it is in
-//! the mask itself, as a lens (below).
+//! the mask itself, as a lens (below). Styled is the kind's answer, not
+//! the entity's (#1933): a styled living prop's echoes take no id, so they
+//! veil like any unstyled draw, the stone behind them and the prop's own
+//! glyphs where one hangs in front of it.
 //!
 //! ## Terrain and transparents (#310)
 //!
