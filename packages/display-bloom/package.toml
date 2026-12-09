@@ -22,10 +22,10 @@
 
 [package]
 name = "display-bloom"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The display bloom style: a glow over the displayed picture that crosses glyph cells"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["display-bloom"]

@@ -1,7 +1,7 @@
-# The public surface of `panels` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# The public surface of `panels` at its release 0.1.1 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record panels`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.0
+version	0.1.1
 fn	panels::clear_panels/0	()
 fn	panels::remove_panel/1	(str)
 fn	panels::set_panel/2	(str, map)

@@ -16,10 +16,10 @@
 
 [package]
 name = "grass"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Compute grass: tufts scattered for each camera over a ground, drawn indirect, bent and swaying"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["grass"]

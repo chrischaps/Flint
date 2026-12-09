@@ -13,10 +13,10 @@
 
 [package]
 name = "first-person"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "A first-person walker on Rapier's character controller, and the eye the camera and listener follow"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 # It sweeps its capsule through physics' world, and its body is physics'
 [requires]

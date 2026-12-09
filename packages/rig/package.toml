@@ -22,10 +22,10 @@
 
 [package]
 name = "rig"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Skeletons, node clips, blending, two-bone IK and bone probes on animation's clock, and the model previewer"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [requires]
 animation = "*"

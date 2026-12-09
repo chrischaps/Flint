@@ -5,10 +5,10 @@
 
 [package]
 name = "procgen"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Models and textures made from procgen specs, at load and with flint gen"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["procgen"]

@@ -14,10 +14,10 @@
 
 [package]
 name = "flipbook"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Sprite-sheet clips played on animation's clock, with its sequences and cues"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [requires]
 animation = "*"

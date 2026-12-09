@@ -13,10 +13,10 @@
 
 [package]
 name = "audio"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Sound: the mixer and its buses, audio sources and triggers, script sounds, the web's AudioWorklet"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["audio"]

@@ -18,10 +18,10 @@
 
 [package]
 name = "invert"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The invert style: the finished picture's negative, strength of the way"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["invert"]

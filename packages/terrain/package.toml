@@ -25,10 +25,10 @@
 
 [package]
 name = "terrain"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Heightmap ground: chunks, splat-map layers, grass, a heightfield and terrain_height"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["terrain"]

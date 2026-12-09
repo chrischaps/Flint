@@ -18,10 +18,10 @@
 
 [package]
 name = "particles"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Particle emitters and reusable effects, simulated on a fixed seeded step"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["particles"]

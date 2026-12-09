@@ -16,10 +16,10 @@
 
 [package]
 name = "physics"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Rapier bodies, colliders and joints on the fixed step; rays, pushes, velocities and paths for scripts"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["physics"]
