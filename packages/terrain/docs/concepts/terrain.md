@@ -729,7 +729,7 @@ lod_distance = 160.0   # every vertex within 160 m, every second to 320 m, every
 
 The coarse levels take every second or fourth vertex of the same grid, with its own height and normal, so the light on a far slope stays the light of its full mesh. A level needs a `chunk_resolution` it divides: 64 gives all three, an odd number only the full one.
 
-**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none.
+**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none. A skirt is drawn a few steps of the depth buffer behind the ground (Flint#1922): where it meets the ground the two are one depth, and a kilometre off one step of depth is metres, so without that a skirt could win a pixel there, and an upright face picks its texture's detail unlike the slope beside it.
 
 **The shadows cast the level the camera sees.** The level is picked once for each camera, before the shadow cascades are drawn, so a slope's shadow comes from the same triangles as the slope. The quality key `lod_scale` multiplies the switch distances, as it does a model's levels: `--quality lod_scale=0.5` drops to the coarse levels sooner, `lod_scale=1000` draws every chunk in view whole.
 
@@ -782,7 +782,7 @@ tile = [1, 0]
 
 ![Four terrain tiles meeting at the middle of the frame, ridges and shadows running across both borders](../images/terrain-range.jpg)
 
-*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain, 103 pixels of a 1280 x 720 frame differ by more than two levels of 255: single pixels, each alone, on the borders where they cross the far ridges, and only with distance LOD on. The depth there is the whole range's to the bit, so it is shading, not a gap (Flint#1922). From a skier's height no pixel differs by more than one level.*
+*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain at 1280 x 720, no pixel differs by more than one level of 255, from the air or from a skier's height. Until Flint#1922, 103 single pixels on the borders differed by up to 34: skirts winning depth ties with the ground at the far ridges, which the tiles and the whole range broke differently.*
 
 **The range is baked whole, then cut.** The recipe bakes once, as a recipe of one terrain would (through the same cache), so its falloffs, its erosion and its splat rules see the whole range: water that runs across a border carries its sediment with it, and a falloff's island is the range's island. Each tile is then its share of the bake:
 

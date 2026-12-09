@@ -307,6 +307,7 @@ impl TerrainFeature {
                 indices: Vec::new(),
                 aabb_min: chunk.aabb_min,
                 aabb_max: chunk.aabb_max,
+                skirts: Vec::new(),
             };
             spent(std::mem::replace(chunk, empty), level.map(std::mem::take));
             next += 1;

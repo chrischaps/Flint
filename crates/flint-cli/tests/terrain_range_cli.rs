@@ -291,6 +291,96 @@ fn a_ball_rolled_across_the_corner_of_four_tiles_reads_one_ground_and_rolls_the_
     }
 }
 
+/// The golden range's four tiles draw what the range drawn whole draws
+/// (#1922), from the golden `terrain-range-above`'s camera at 1280 x 720
+/// with distance LOD on, lit and in the unlit view (the splat's albedo):
+/// no pixel more than 2 levels apart. A skirt hung under a tile's border
+/// met the ground beside it at one depth, and 1.5 km off one depth step is
+/// metres, so the first drawn won the pixel: 103 single pixels on the
+/// borders, a skirt's upright face picking its layers' mips unlike the
+/// ground's. Skirts draw a few depth steps deeper now. Skips without a GPU.
+#[test]
+fn the_tiles_draw_the_range_drawn_whole_within_two_levels() {
+    let golden = repo().join("packages/terrain/goldens/scenes");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("terrain_range_cli")
+        .join("draw");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The golden scene, its recipe named where it lies (its layers are
+    // paths from there), and the same scene with the range as one terrain
+    let recipe = golden.join("range.terrain.toml");
+    let recipe = recipe.to_string_lossy().replace('\\', "/");
+    let tiles = std::fs::read_to_string(golden.join("range.scene.toml"))
+        .unwrap()
+        .replace(
+            "spec = \"range.terrain.toml\"",
+            &format!("spec = \"{recipe}\""),
+        );
+    let head = tiles.split("[entities.range_sw]").next().unwrap();
+    let whole = format!(
+        "{head}[entities.range]\narchetype = \"terrain\"\n\
+         [entities.range.transform]\nposition = [{CORNER}, 0, {CORNER}]\n\
+         [entities.range.terrain]\nspec = \"{recipe}\"\nlod_distance = 160.0\n"
+    );
+    assert_eq!(tiles.matches("lod_distance = 160.0").count(), 4);
+    std::fs::write(dir.join("tiles.scene.toml"), &tiles).unwrap();
+    std::fs::write(dir.join("whole.scene.toml"), &whole).unwrap();
+
+    let schemas = repo().join("schemas").to_string_lossy().into_owned();
+    let draw = |scene: &str, view: &[&str]| -> Option<image::RgbImage> {
+        let png = dir.join(scene.replace(".scene.toml", &format!("{}.png", view.len())));
+        let mut args = vec![
+            "render",
+            scene,
+            "--schemas",
+            &schemas,
+            "--no-grid",
+            "--width",
+            "1280",
+            "--height",
+            "720",
+        ];
+        args.extend_from_slice(view);
+        let png_arg = png.to_string_lossy().into_owned();
+        args.extend_from_slice(&["--output", &png_arg]);
+        let o = Command::new(FLINT)
+            .current_dir(&dir)
+            .args(&args)
+            .output()
+            .expect("run flint");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        if !o.status.success() && stderr.contains("headless render context") {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        }
+        assert!(o.status.success(), "{stderr}");
+        Some(image::open(&png).unwrap().to_rgb8())
+    };
+    for view in [&[][..], &["--debug-mode", "unlit"][..]] {
+        let (Some(a), Some(b)) = (
+            draw("tiles.scene.toml", view),
+            draw("whole.scene.toml", view),
+        ) else {
+            return;
+        };
+        let apart: Vec<(u32, u32, u8)> = a
+            .enumerate_pixels()
+            .filter_map(|(x, y, p)| {
+                let q = b.get_pixel(x, y);
+                let d = (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap();
+                (d > 2).then_some((x, y, d))
+            })
+            .collect();
+        assert!(
+            apart.is_empty(),
+            "{view:?}: {} pixels more than 2 levels from the whole range's, the first {:?}",
+            apart.len(),
+            &apart[..apart.len().min(8)]
+        );
+    }
+}
+
 /// `flint check` names a tile its range can't cut, with no bake: one
 /// outside the range, and one with no recipe. The good tiles say nothing.
 #[test]
