@@ -9,7 +9,7 @@
 //! so colours blend in display space as egui's are authored (#428), on a
 //! clock of 0 (egui's own animations never move a still).
 
-use super::fonts::{font_definitions, script_families, text_measurer, ProjectFonts};
+use super::fonts::{font_definitions, install_fonts, script_families, text_measurer, ProjectFonts};
 use super::hud_render::{render_draw_commands, sprite_image};
 use super::text_halo::TextHalos;
 use flint_core::project::{AssetKind, AssetScope};
@@ -69,7 +69,7 @@ impl HeadlessHud {
         ctx.input_mut(|i| i.max_texture_side = max_texture_side);
         let defs = font_definitions(&ProjectFonts::find(&scope.project, &scope.scene_dir));
         let fonts = script_families(&defs);
-        ctx.set_fonts(defs);
+        install_fonts(&ctx, defs);
         let renderer = egui_wgpu::Renderer::new(
             device,
             format,
