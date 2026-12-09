@@ -25,6 +25,13 @@ flint-package = { workspace = true, optional = true }
 
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }
+# The GPU test (tests/invert.rs, #1939) draws a box on the renderer's
+# shared test device (#598), which it includes from flint-render's tests
+# by path
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+pollster = { workspace = true }
+toml = { workspace = true }
 
 [lints]
 workspace = true
