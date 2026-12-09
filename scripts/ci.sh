@@ -41,8 +41,10 @@
 #   Both run the package gate's quick half: the generated Cargo blocks match
 #   the manifests (scripts/package-sync.py --check), no package is named
 #   in the kernel's source (scripts/package-names-check.py, #1560; every
-#   crate the engine manifest lists since #1591), and the crate graph holds
-#   the one dependency rule (scripts/package-deps-check.py, #1624).
+#   crate the engine manifest lists since #1591), the crate graph holds
+#   the one dependency rule (scripts/package-deps-check.py, #1624), and a
+#   release changes only its folder (scripts/package-releases.py
+#   --self-test, #2117).
 #
 # Formatting is rustfmt's defaults at edition 2021 (rustfmt.toml). Fix a failure
 # with `cargo fmt --all`; one file alone is `rustfmt <file>`.
@@ -155,6 +157,13 @@ echo "ci: scripts/package-deps-check.py"
 "$py" scripts/package-deps-check.py
 echo "ci: scripts/package-deps-check.py --self-test"
 "$py" scripts/package-deps-check.py --self-test
+
+# A release changes only its package's folder (#2117, ADR 0145 section 13):
+# releases, refusals, the workflow's tags, the data form and the book's
+# table, in a scratch repository with a bare origin (git and bash, no cargo;
+# about 20 s on Windows, where each git process costs ~0.3 s)
+echo "ci: scripts/package-releases.py --self-test"
+"$py" scripts/package-releases.py --self-test
 
 # The book is its own repository (#1753), cloned at docs/book; its CI checks
 # out Flint main and runs the book's checks. With a clone here they run too,

@@ -1,0 +1,1052 @@
+#!/usr/bin/env python3
+"""A package's release: the change in its folder, the tag that marks it, and
+the table of what works with what (ADR 0145 sections 1, 7 and 13, #2117).
+
+A release is two steps, because this repository squash-merges and a tag made
+on a branch would point at a commit `main` never has:
+
+  1. On a branch, `scripts/package-release.sh <name> <version>` (this
+     script's `release`) sets the version in `packages/<name>/package.toml`
+     and changes nothing outside that folder. The PR is that one change.
+  2. After the merge, `.github/workflows/package-release.yml` runs `tag` on
+     the push: each `package.toml` whose version moved gets an annotated tag
+     `<name>-v<version>` (`sprite-v0.2.7`; the kernel's is `engine-v<api>`)
+     on that commit, pushed to origin. Git takes only the first push of a
+     tag, so of two sessions releasing one version, the second is told the
+     version is taken.
+
+The tag's message is the release's data: the manifest's head as TOML (its
+`[package]` name, version and `engine` range, the kernel's `api`, then its
+`[requires]` and `[recommends]`), a blank line, and the release notes: the
+package's changelog entries since its previous tag (what `scripts/changelog.sh
+since <that tag's date> --package <name>` prints), less any entry the
+previous tag's notes already hold. The head is every leading
+blank-line-separated chunk that opens with `[`; the notes start at the first
+that doesn't (it opens `Notes:`). No tracked file holds either: the
+`Changelog` workflow owns the month files. `list` reads every release back
+from the tags alone, with `git for-each-ref refs/tags`: a clone made with
+`--filter=tree:0` has every tag object and no trees.
+
+A kernel release (`release engine <api>`) is not one folder: it sets the
+kernel manifest's `version` and `api` and the root `[workspace.package]
+version` together (ADR 0145 section 1), so every crate's Cargo version moves
+and `cargo update --workspace --offline` moves `Cargo.lock`. When the new
+`api` is outside a package's `engine` range (a kernel minor below 1.0), the
+same run re-releases that package in its own folder (section 13): a patch
+with its range widened (`^0.1` becomes `>=0.1, <0.3`) when nothing under its
+folder changed on this branch, else a minor with the new range (`^0.2`).
+The toy fixture's range and `flint init --package`'s template follow the
+kernel too. Its PR runs the package matrix: `bash scripts/package-check.sh
+--build` and each package's tests.
+
+  bash scripts/package-release.sh <name> <version> [--engine <range>] [--dry-run]
+                                            [--base <ref>] [--no-lock]
+      release: refuses a version that isn't ahead of the manifest's, a tag
+      that exists, a dirty tree, a commit on this branch (since its merge
+      base with --base, default origin/main) that changes a file outside
+      packages/<name>/, an --engine range the kernel's api is outside, and a
+      package whose [requires] range wouldn't admit the new version, each
+      naming the file. --dry-run prints the diff and the tag's message and
+      writes nothing. --no-lock leaves Cargo.lock to the next cargo command.
+  python3 scripts/package-releases.py tag --before <sha> --after <sha> [--push <remote>] [--dry-run]
+  python3 scripts/package-releases.py tag --baseline [--push <remote>] [--dry-run]
+      tag every manifest whose version moved between the two commits (the
+      workflow), or every manifest's version that has no tag yet, at HEAD
+  python3 scripts/package-releases.py list [--json] [--package <name>]
+      every release, from the tags: the data form a resolver reads
+  python3 scripts/package-releases.py --book [<book dir>]
+      write <book>/src/reference/package-releases.md (default docs/book)
+  python3 scripts/package-releases.py --check-book [<book dir>]
+      exit 1 when the page isn't what --book writes, or when a manifest's
+      version is ahead of its newest row (moved without the table); the
+      book's CI runs it beside `flint script api --check-book`
+  python3 scripts/package-releases.py --self-test
+      all of the above in a scratch git repository with a bare origin
+      (scripts/ci.sh runs it; needs git and bash, no cargo)
+
+Standard library only (tomllib: Python 3.11).
+"""
+
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+KERNEL = "engine"
+# The version every package began at (ADR 0136): a package with no tag yet
+# is unreleased at it, and moved without the table past it
+FIRST = "0.1.0"
+TEMPLATE = "crates/flint-cli/templates/package/package.toml"
+FIXTURES = "tests/fixtures/packages"
+PAGE = "src/reference/package-releases.md"
+TAG_RE = re.compile(r"^(?P<name>[a-z0-9][a-z0-9-]*?)-v(?P<version>\d+\.\d+\.\d+\S*)$")
+SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
+NO_COMMIT = re.compile(r"^0+$")
+DAY = re.compile(r"^## (\d{4}-\d\d-\d\d)(?: · (\S+))?")
+
+
+class Refused(Exception):
+    """A release or a check that can't go on, with what to do about it."""
+
+
+# --- Versions and ranges (Cargo's rules, as `semver::VersionReq` keeps them) ---
+
+
+def version(s):
+    """`0.2.7` as (0, 2, 7, pre), pre a tuple of identifiers or None."""
+    m = SEMVER.match(s.strip())
+    if not m:
+        raise Refused(f"'{s}' isn't a version (major.minor.patch, as 0.2.0)")
+    pre = tuple(m.group(4).split(".")) if m.group(4) else None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), pre)
+
+
+def order(v):
+    """A sort key: a pre-release before its release, identifiers by semver."""
+    major, minor, patch, pre = v
+    if pre is None:
+        return (major, minor, patch, 1, ())
+    ids = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre)
+    return (major, minor, patch, 0, ids)
+
+
+COMPARATOR = re.compile(
+    r"^(\^|~|=|>=|<=|>|<)?\s*(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(?:-([0-9A-Za-z.-]+))?$"
+)
+
+
+def bounds(c):
+    """One comparator as (lower, lower inclusive, upper, upper inclusive),
+    each a version tuple or None, and its pre-release's (major, minor, patch)."""
+    m = COMPARATOR.match(c.strip())
+    if not m:
+        raise Refused(f"'{c}' isn't a range (as ^0.2, >=0.1, <0.3 or *)")
+    op = m.group(1) or "^"
+    major = int(m.group(2))
+    minor = None if m.group(3) in (None, "*") else int(m.group(3))
+    patch = None if m.group(4) in (None, "*") or minor is None else int(m.group(4))
+    pre = tuple(m.group(5).split(".")) if m.group(5) else None
+    base = (major, minor or 0, patch or 0, pre)
+    pre_at = (major, minor or 0, patch or 0) if pre else None
+
+    def nxt(kind):
+        return {
+            "major": (major + 1, 0, 0, ("0",)),
+            "minor": (major, (minor or 0) + 1, 0, ("0",)),
+            "patch": (major, minor or 0, (patch or 0) + 1, ("0",)),
+        }[kind]
+
+    # An upper bound is exclusive of every pre-release of the next version
+    # too (`<0.3` refuses 0.3.0-rc.1), hence the ("0",) pre on each `nxt`
+    if op == "=" or (m.group(3) == "*" or m.group(4) == "*") and op == "^":
+        if minor is None:
+            return (major, 0, 0, None), True, nxt("major"), False, pre_at
+        if patch is None:
+            return (major, minor, 0, None), True, nxt("minor"), False, pre_at
+        return base, True, base, True, pre_at
+    if op == "^":
+        if major > 0 or minor is None:
+            return base, True, nxt("major"), False, pre_at
+        if minor > 0 or patch is None:
+            return base, True, nxt("minor"), False, pre_at
+        return base, True, nxt("patch"), False, pre_at
+    if op == "~":
+        return base, True, nxt("major" if minor is None else "minor"), False, pre_at
+    if op == ">=":
+        return base, True, None, False, pre_at
+    if op == ">":
+        if minor is None:
+            return (major + 1, 0, 0, None), True, None, False, pre_at
+        if patch is None:
+            return (major, minor + 1, 0, None), True, None, False, pre_at
+        return base, False, None, False, pre_at
+    if op == "<":
+        return None, False, (major, minor or 0, patch or 0, pre or ("0",)), False, pre_at
+    # "<="
+    if minor is None:
+        return None, False, nxt("major"), False, pre_at
+    if patch is None:
+        return None, False, nxt("minor"), False, pre_at
+    return None, False, base, True, pre_at
+
+
+def admits(req, ver):
+    """Whether the range `req` admits the version `ver`, as flint-core's
+    `package::admits` does: Cargo's rule, except that `*` admits a
+    pre-release too (#2116)."""
+    req = req.strip()
+    v = version(ver)
+    if req in ("*", ""):
+        return True
+    pre_ok = v[3] is None
+    for c in req.split(","):
+        lo, lo_in, hi, hi_in, pre_at = bounds(c)
+        if lo is not None and (order(v) < order(lo) or (not lo_in and order(v) == order(lo))):
+            return False
+        if hi is not None and (order(v) > order(hi) or (not hi_in and order(v) == order(hi))):
+            return False
+        pre_ok = pre_ok or pre_at == v[:3]
+    return pre_ok
+
+
+def caret(ver):
+    """`^0.2` for 0.2.0, `^1` for 1.4.0: the range on the breaking number."""
+    major, minor, _, _ = version(ver)
+    return f"^0.{minor}" if major == 0 else f"^{major}"
+
+
+def widened(old, api, where):
+    """`old` with its upper bound moved past `api`, its lower kept: `^0.1`
+    and api 0.2.0 give `>=0.1, <0.3` (ADR 0145 section 13)."""
+    major, minor, _, _ = version(api)
+    upper = f"<0.{minor + 1}" if major == 0 else f"<{major + 1}"
+    m = re.fullmatch(r"\^?\s*(\d+(?:\.\d+){0,2})", old.strip())
+    if m:
+        return f">={m.group(1)}, {upper}"
+    m = re.fullmatch(r"(>=\s*\d+(?:\.\d+){0,2})\s*,\s*<\s*[\d.]+", old.strip())
+    if m:
+        return f"{m.group(1).replace(' ', '')}, {upper}"
+    raise Refused(
+        f"{where}: can't widen engine = \"{old}\" to admit {api}; write its range by hand "
+        f"(`--engine` on its own release) and run the kernel's release again"
+    )
+
+
+# --- The tree ---
+
+
+def run(args, cwd=None, check=True, input=None):
+    p = subprocess.run(
+        args, cwd=cwd or REPO, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", input=input,
+    )
+    if check and p.returncode != 0:
+        raise Refused(f"`{' '.join(args)}` failed: {(p.stderr or p.stdout).strip()}")
+    return p
+
+
+def git(*args, check=True, input=None):
+    return run(["git", *args], check=check, input=input).stdout
+
+
+def bash():
+    """Git's bash: on Windows a bare `bash` may be WSL's."""
+    if os.name == "nt":
+        exec_path = Path(git("--exec-path").strip())
+        for up in (3, 2):
+            candidate = exec_path.parents[up - 1] / "bin" / "bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which("bash") or "bash"
+
+
+def manifest_path(name):
+    return f"packages/{name}/package.toml"
+
+
+def packages():
+    """Every package's name, the kernel's included."""
+    return sorted(p.parent.name for p in (REPO / "packages").glob("*/package.toml"))
+
+
+def read(path):
+    with open(REPO / path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(REPO / path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def number(manifest):
+    """The number a release moves: the kernel's `api`, a package's `version`."""
+    pkg = manifest.get("package", {})
+    return pkg.get("api") if pkg.get("name") == KERNEL else pkg.get("version")
+
+
+def set_key(text, table, key, value, path):
+    """`key = "value"` in `[table]`, every other byte kept (comments, CRLF)."""
+    out, here, done = [], False, False
+    for line in text.splitlines(keepends=True):
+        head = re.match(r"^\s*\[([^\]]+)\]\s*(#.*)?$", line.rstrip("\r\n"))
+        if head:
+            here = head.group(1).strip() == table
+        elif here and not done:
+            m = re.match(rf'^(\s*{re.escape(key)}\s*=\s*)"[^"]*"(.*?)(\r?\n)?$', line)
+            if m:
+                line = f'{m.group(1)}"{value}"{m.group(2)}{m.group(3) or ""}'
+                done = True
+        out.append(line)
+    if not done:
+        raise Refused(f"{path}: no `{key} = \"..\"` line under [{table}] to set")
+    return "".join(out)
+
+
+def tags():
+    """Every tag's name, type, date and message."""
+    fmt = "%(refname:short)%1f%(objecttype)%1f%(taggerdate:short)%1f%(contents)%1e"
+    out = git("for-each-ref", "refs/tags", f"--format={fmt}")
+    rows = []
+    for rec in out.split("\x1e"):
+        rec = rec.lstrip("\n")
+        if rec:
+            name, kind, date, contents = (rec.split("\x1f") + ["", "", ""])[:4]
+            rows.append((name, kind, date, contents))
+    return rows
+
+
+def split_message(message):
+    """A tag message as (its head's TOML, its notes)."""
+    chunks = message.replace("\r\n", "\n").split("\n\n")
+    n = 0
+    while n < len(chunks) and chunks[n].lstrip().startswith("["):
+        n += 1
+    return "\n\n".join(chunks[:n]), "\n\n".join(chunks[n:]).strip("\n")
+
+
+_RELEASES = []  # releases(), read once until a tag is made
+
+
+def releases():
+    if not _RELEASES:
+        _RELEASES.append(read_releases())
+    return _RELEASES[0]
+
+
+def read_releases():
+    """Every release, newest first: what the tags' messages say (the data
+    form, ADR 0145 section 7). A tag whose message doesn't open with its own
+    name and version (`dxc-static-v...`, a light tag) is not a release."""
+    out = []
+    for tag, kind, date, message in tags():
+        m = TAG_RE.match(tag)
+        if not m or kind != "tag":
+            continue
+        head, notes = split_message(message)
+        try:
+            data = tomllib.loads(head)
+        except tomllib.TOMLDecodeError:
+            continue
+        pkg = data.get("package", {})
+        name, ver = m.group("name"), m.group("version")
+        if pkg.get("name") != name or number(data) != ver:
+            continue
+        out.append({
+            "package": name,
+            "version": ver,
+            "engine": pkg.get("api") if name == KERNEL else pkg.get("engine", "*"),
+            "requires": data.get("requires", {}),
+            "recommends": data.get("recommends", {}),
+            "date": date,
+            "tag": tag,
+            "notes": notes,
+        })
+    out.sort(key=lambda r: (r["date"], r["package"], order(version(r["version"]))), reverse=True)
+    return out
+
+
+def tag_name(name, ver):
+    return f"{name}-v{ver}"
+
+
+def toml_str(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+def toml_key(k):
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
+
+
+def head(manifest):
+    """The release's manifest head as TOML (ADR 0145 section 7)."""
+    pkg = manifest["package"]
+    lines = ["[package]", f"name = {toml_str(pkg['name'])}", f"version = {toml_str(pkg['version'])}"]
+    if pkg["name"] == KERNEL:
+        lines.append(f"api = {toml_str(pkg['api'])}")
+    else:
+        lines.append(f"engine = {toml_str(pkg.get('engine', '*'))}")
+    for table in ("requires", "recommends"):
+        if manifest.get(table):
+            lines += ["", f"[{table}]"]
+            lines += [f"{toml_key(k)} = {toml_str(v)}" for k, v in manifest[table].items()]
+    return "\n".join(lines)
+
+
+def previous(name, ver):
+    """The newest release of `name` below `ver`, or None."""
+    older = [r for r in releases() if r["package"] == name and order(version(r["version"])) < order(version(ver))]
+    return max(older, key=lambda r: order(version(r["version"])), default=None)
+
+
+_DAYS = {}  # since date -> changelog.sh's days, read once a run
+
+
+def changelog_days(since):
+    """Every package's changelog days dated `since` or later, as (date,
+    package, heading block, [entry blocks]): one `changelog.sh since --all`
+    a run (it reads the whole history, seconds a call), filtered here."""
+    for read_since, days in _DAYS.items():
+        if read_since <= since:
+            return [d for d in days if d[0] >= since]
+    p = run([bash(), "scripts/changelog.sh", "since", since, "--all"])
+    days = []
+    for block in re.split(r"(?m)^(?=## |### )", p.stdout.replace("\r\n", "\n").strip("\n")):
+        m = DAY.match(block)
+        if m:
+            days.append((m.group(1), m.group(2) or KERNEL, block, []))
+        elif block.startswith("### ") and days:
+            days[-1][3].append(block)
+    _DAYS[since] = days
+    return days
+
+
+def notes(name, ver):
+    """The package's changelog entries since its previous tag, less those
+    that tag's notes already hold (a same-day entry, which `since` repeats)."""
+    prev = previous(name, ver)
+    since = prev["date"] if prev else "1970-01-01"
+    held = set(re.findall(r"^### .*$", prev["notes"], re.M)) if prev else set()
+    # Drop each held entry, then each day heading left with none
+    kept, entries = "", []
+    for _, pkg, day, blocks in changelog_days(since):
+        if pkg != name:
+            continue
+        es = [b for b in blocks if b.splitlines()[0] not in held]
+        entries += es
+        if es:
+            kept += day + "".join(es)
+    kept = kept.strip("\n")
+    if prev:
+        first = f"Notes: {name}'s changelog entries since {prev['tag']} ({since})"
+    else:
+        first = f"Notes: every changelog entry filed under {name} (its first release tag)"
+    if not kept:
+        return f"{first}: none."
+    return f"{first}, {len(entries)} of them.\n\n{kept}"
+
+
+def message(manifest, baseline=False):
+    if baseline:
+        # A version the package has had since before releases were tags: its
+        # history is the changelog's, and the next release's notes start here
+        said = "Notes: the baseline, tagged as it stood when releases became tags (ADR 0145); its history is the changelog's."
+    else:
+        said = notes(manifest["package"]["name"], number(manifest))
+    return f"{head(manifest)}\n\n{said}\n"
+
+
+# --- release ---
+
+
+def dirty():
+    return [line[3:].strip().strip('"') for line in git("status", "--porcelain", "-uall").splitlines() if line.strip()]
+
+
+def kernel_edits(api, base_commit):
+    """The files a kernel release writes, as {path: text}, and a line for
+    each: the kernel's manifest and workspace version, each package whose
+    `engine` range the new api is outside, the toy fixture and the template."""
+    edits, said = {}, []
+    path = manifest_path(KERNEL)
+    text = set_key(read(path), "package", "version", api, path)
+    edits[path] = set_key(text, "package", "api", api, path)
+    edits["Cargo.toml"] = set_key(read("Cargo.toml"), "workspace.package", "version", api, "Cargo.toml")
+    said.append(f"engine {number(tomllib.loads(read(path)))} -> {api}: {path} and the root [workspace.package] version")
+    for name in packages():
+        if name == KERNEL:
+            continue
+        path = manifest_path(name)
+        m = tomllib.loads(read(path))
+        old = m["package"].get("engine", "*")
+        if admits(old, api):
+            continue
+        ver = m["package"]["version"]
+        changed = base_commit and git("diff", "--name-only", base_commit, "HEAD", "--", f"packages/{name}/").strip()
+        major, minor, patch, _ = version(ver)
+        if changed:
+            new_ver = f"{major}.{minor + 1}.0" if major == 0 else f"{major + 1}.0.0"
+            rng = caret(api)
+            why = "its folder changed on this branch: a minor"
+        else:
+            new_ver, rng = f"{major}.{minor}.{patch + 1}", widened(old, api, path)
+            why = "unchanged: a patch, its range widened"
+        text = set_key(read(path), "package", "version", new_ver, path)
+        edits[path] = set_key(text, "package", "engine", rng, path)
+        said.append(f"{name} {ver} -> {new_ver}, engine \"{old}\" -> \"{rng}\" ({why})")
+    for path in sorted(str(p.relative_to(REPO)).replace("\\", "/") for p in (REPO / FIXTURES).glob("*/package.toml")):
+        old = tomllib.loads(read(path))["package"].get("engine")
+        if old and not admits(old, api):
+            edits[path] = set_key(read(path), "package", "engine", widened(old, api, path), path)
+            said.append(f"{path}: the fixture's engine range widened (no tag: it isn't released)")
+    if (REPO / TEMPLATE).is_file():
+        old = tomllib.loads(read(TEMPLATE).replace("{{", "x").replace("}}", "x"))["package"].get("engine")
+        if old and old != caret(api):
+            edits[TEMPLATE] = set_key(read(TEMPLATE), "package", "engine", caret(api), TEMPLATE)
+            said.append(f"{TEMPLATE}: a new game package starts at engine = \"{caret(api)}\"")
+    return edits, said
+
+
+def release(args):
+    name, ver, engine, dry, base, no_lock = (
+        args["name"], args["version"], args.get("engine"), args.get("dry_run"),
+        args.get("base") or "origin/main", args.get("no_lock"),
+    )
+    if name not in packages():
+        raise Refused(f"no package '{name}': the packages are {', '.join(packages())}")
+    path = manifest_path(name)
+    manifest = tomllib.loads(read(path))
+    current = number(manifest)
+    version(ver)
+    if order(version(ver)) <= order(version(current)):
+        raise Refused(f"{name} is {current} in {path}: {ver} isn't ahead of it")
+    tag = tag_name(name, ver)
+    if git("tag", "--list", tag).strip():
+        raise Refused(f"{name} {ver} is taken: the tag {tag} exists; release the next version")
+    files = dirty()
+    if files:
+        raise Refused("the tree is dirty: commit or set aside " + ", ".join(files) + " first")
+    folder = f"packages/{name}/"
+    base_commit = git("merge-base", base, "HEAD", check=False).strip()
+    if not base_commit:
+        print(f"package-release: no merge base with {base}: this branch's commits aren't checked", file=sys.stderr)
+    elif name != KERNEL:
+        outside = [f for f in git("diff", "--name-only", base_commit, "HEAD").splitlines() if f and not f.startswith(folder)]
+        if outside:
+            raise Refused(
+                f"a release of {name} changes nothing outside {folder}, but this branch's commits since "
+                f"{base} change " + ", ".join(outside) + ": release from a branch of its own"
+            )
+    kernel = tomllib.loads(read(manifest_path(KERNEL)))["package"]["api"]
+    if name == KERNEL:
+        if engine:
+            raise Refused("the kernel has no engine range: --engine is a package's")
+        edits, said = kernel_edits(ver, base_commit)
+    else:
+        text = set_key(read(path), "package", "version", ver, path)
+        said = [f"{name} {current} -> {ver}"]
+        if engine:
+            if not admits(engine, kernel):
+                raise Refused(f"engine = \"{engine}\" doesn't admit the kernel's api {kernel} ({manifest_path(KERNEL)})")
+            said.append(f"engine \"{manifest['package'].get('engine')}\" -> \"{engine}\"")
+            text = set_key(text, "package", "engine", engine, path)
+        edits = {path: text}
+        for other in packages():
+            req = tomllib.loads(read(manifest_path(other))).get("requires", {}).get(name)
+            if other != name and isinstance(req, str) and not admits(req, ver):
+                raise Refused(
+                    f"{manifest_path(other)} requires {name} = \"{req}\", which {ver} is outside: "
+                    f"release {other} with a [requires] range that admits it first, in its own PR"
+                )
+    if dry:
+        msg = head(tomllib.loads(edits.get(path, read(path)))) + "\n\n" + notes(name, ver) + "\n"
+        for p, text in edits.items():
+            sys.stdout.writelines(difflib.unified_diff(
+                read(p).replace("\r\n", "\n").splitlines(True), text.replace("\r\n", "\n").splitlines(True),
+                f"a/{p}", f"b/{p}",
+            ))
+        if name == KERNEL and (REPO / "Cargo.lock").is_file() and not no_lock:
+            print("(and Cargo.lock, by `cargo update --workspace --offline`: every crate's version moves)")
+        others = [
+            tag_name(m["package"]["name"], number(m)) for p, t in edits.items()
+            if p.startswith("packages/") and p != path for m in [tomllib.loads(t)]
+        ]
+        if others:
+            print(f"\nThe re-released packages' tags, made after the merge too: {', '.join(others)}")
+        print(f"\nThe tag package-release.yml makes after the merge: {tag}, annotated, its message:\n")
+        print(msg)
+        return 0
+    for p, text in edits.items():
+        write(p, text)
+    if name == KERNEL and (REPO / "Cargo.lock").is_file() and not no_lock:
+        if run(["cargo", "update", "--workspace", "--offline"], check=False).returncode != 0:
+            run(["cargo", "update", "--workspace"])
+    if name != KERNEL:
+        outside = [f for f in dirty() if not f.startswith(folder)]
+        if outside:
+            git("checkout", "--", *edits)
+            raise Refused(f"the release wrote outside {folder} (" + ", ".join(outside) + "): put back, nothing released")
+    for line in said:
+        print(f"package-release: {line}")
+    print(f"package-release: commit it and open a PR; after the merge package-release.yml tags {tag}")
+    if name == KERNEL:
+        print("package-release: a kernel release's PR runs the package matrix: bash scripts/package-check.sh --build, and each package's tests")
+    return 0
+
+
+# --- tag (the workflow) ---
+
+
+def manifests_at(rev):
+    """{name: manifest} of every package.toml in commit `rev`."""
+    paths = [p for p in git("ls-tree", "-r", "--name-only", rev, "--", "packages").splitlines()
+             if len(p.split("/")) == 3 and p.endswith("/package.toml")]
+    # One `cat-file --batch` for them all: a git process costs ~40 ms on Windows
+    raw = subprocess.run(["git", "cat-file", "--batch"], cwd=REPO, capture_output=True,
+                         input="".join(f"{rev}:{p}\n" for p in paths).encode()).stdout
+    out, at = {}, 0
+    for path in paths:
+        eol = raw.index(b"\n", at)
+        size = int(raw[at:eol].split()[2])
+        body = raw[eol + 1:eol + 1 + size].decode("utf-8")
+        at = eol + 1 + size + 1
+        try:
+            out[path.split("/")[1]] = tomllib.loads(body)
+        except tomllib.TOMLDecodeError:
+            pass
+    return out
+
+
+def tag(args):
+    before, after, remote, dry, baseline = (
+        args.get("before"), args.get("after") or "HEAD", args.get("push"), args.get("dry_run"), args.get("baseline"),
+    )
+    after = git("rev-parse", after).strip()
+    now = manifests_at(after)
+    have = set(git("tag", "--list").split())
+    if baseline:
+        moved = {n: m for n, m in now.items() if number(m) and tag_name(n, number(m)) not in have}
+    else:
+        if not before or NO_COMMIT.match(before) or run(["git", "cat-file", "-e", f"{before}^{{commit}}"], check=False).returncode:
+            print("package-release: no commit before this push to compare: nothing tagged (tag --baseline tags what has no tag)")
+            return 0
+        then = manifests_at(before)
+        moved = {}
+        for n, m in now.items():
+            new, old = number(m), number(then.get(n, {}))
+            if new and new != old:
+                if old and order(version(new)) < order(version(old)):
+                    print(f"package-release: {n} went back from {old} to {new}: not a release, not tagged")
+                    continue
+                moved[n] = m
+    if not moved:
+        print("package-release: no package's version moved: nothing to tag")
+        return 0
+    # One read of the changelog for every tag's notes, from the oldest date
+    if not baseline:
+        floor = [previous(n, number(m)) for n, m in moved.items()]
+        changelog_days(min((r["date"] if r else "1970-01-01") for r in floor))
+    taken = []
+    for n, m in sorted(moved.items()):
+        t = tag_name(n, number(m))
+        if t in have:
+            at = git("rev-list", "-n", "1", t).strip()
+            if at != after:
+                taken.append(f"{n} {number(m)} is taken: {t} is on {at[:12]}")
+            continue
+        text = message(m, baseline)
+        if dry:
+            print(f"--- {t} on {after[:12]} ---\n{text}")
+            continue
+        git("tag", "-a", "--cleanup=verbatim", "-F", "-", t, after, input=text)
+        _RELEASES.clear()
+        print(f"package-release: tagged {t} on {after[:12]}")
+        if remote:
+            p = run(["git", "push", remote, f"refs/tags/{t}"], check=False)
+            if p.returncode != 0:
+                git("tag", "-d", t)
+                why = p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "rejected"
+                taken.append(f"{n} {number(m)} is taken: {remote} refused {t} ({why}); another release pushed it first")
+            else:
+                print(f"package-release: pushed {t} to {remote}")
+    for line in taken:
+        print(f"package-release: {line}", file=sys.stderr)
+    return 1 if taken else 0
+
+
+# --- list and the book ---
+
+
+def list_cmd(args):
+    rows = [r for r in releases() if not args.get("package") or r["package"] == args["package"]]
+    if args.get("json"):
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return 0
+    if not rows:
+        print("no release tags here (a shallow clone fetches them with git fetch --depth=1 origin '+refs/tags/*:refs/tags/*')")
+        return 0
+    for r in rows:
+        print(f"{r['package']:<16} {r['version']:<12} engine {r['engine']:<16} {r['date']}  {r['tag']}")
+    return 0
+
+
+def page(rows):
+    lines = [
+        "# Package releases",
+        "",
+        "<!-- Written by `python3 scripts/package-releases.py --book` in a Flint checkout, from its",
+        "     release tags; the book's CI runs its --check-book. Edit the script, not this page. -->",
+        "",
+        "Every release of a package is an annotated tag on Flint's `main`, `<package>-v<version>`",
+        "(the kernel's is `engine-v<api>`), made by `package-release.yml` after the merge that moved",
+        "its version ([ADR 0145](https://github.com/chrischaps/Flint/blob/main/docs/adr/0145-independent-versions-sources-the-lock-and-the-subtree.md),",
+        "section 13). This table is read from them, newest first. **Engine** is the range of the",
+        "kernel's API version the release admits, and for the kernel its API version. A release's",
+        "notes, its `[requires]` and its `[recommends]` are in its tag's message:",
+        "",
+        "```bash",
+        "git tag -l --format='%(contents)' sprite-v0.1.0",
+        "python3 scripts/package-releases.py list --package sprite",
+        "```",
+        "",
+        "A package that isn't listed has never been released past the version it began at, 0.1.0.",
+        "How to release one: [scripts/CLAUDE.md](https://github.com/chrischaps/Flint/blob/main/scripts/CLAUDE.md),",
+        "\"Releasing a package\".",
+        "",
+    ]
+    if not rows:
+        lines.append("No package has a release tag yet.")
+    else:
+        lines += ["| Package | Version | Engine | Date | Tag |", "|---|---|---|---|---|"]
+        lines += [
+            f"| `{r['package']}` | {r['version']} | `{r['engine']}` | {r['date']} | `{r['tag']}` |" for r in rows
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def book(book_dir, check):
+    target = Path(book_dir) / PAGE
+    rows = releases()
+    text = page(rows)
+    if not check:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"package-releases: wrote {target} ({len(rows)} releases)")
+        return 0
+    problems = []
+    on_disk = target.read_text(encoding="utf-8").replace("\r\n", "\n") if target.is_file() else None
+    if on_disk != text:
+        problems.append(f"{target} isn't what the tags say" if on_disk is not None else f"{target} is missing")
+    newest = {}
+    for r in rows:
+        if r["package"] not in newest or order(version(r["version"])) > order(version(newest[r["package"]]["version"])):
+            newest[r["package"]] = r
+    for name in packages():
+        ver = number(tomllib.loads(read(manifest_path(name))))
+        row = newest.get(name)
+        listed = row["version"] if row else FIRST
+        if order(version(ver)) > order(version(listed)):
+            problems.append(
+                f"{manifest_path(name)} says {name} {ver}, but the table's newest {name} is "
+                + (f"{listed} ({row['tag']})" if row else f"none (unreleased at {FIRST})")
+                + ": the version moved without the table"
+            )
+    if not problems:
+        print(f"package-releases: {target} holds the {len(rows)} releases the tags hold")
+        return 0
+    for p in problems:
+        print(f"package-releases: {p}", file=sys.stderr)
+    if git("rev-parse", "--is-shallow-repository").strip() == "true" and not rows:
+        print("package-releases: this clone is shallow and has no release tags: git fetch --depth=1 origin '+refs/tags/*:refs/tags/*'", file=sys.stderr)
+    print("package-releases: run `python3 scripts/package-releases.py --book` once the release's tag is made, and commit the page in the book", file=sys.stderr)
+    return 1
+
+
+# --- the self-test ---
+
+
+FRAGMENT = """### {title} (#{n})
+**Package.** toy
+**What changed.** {what}
+**What to do.** Nothing.
+"""
+
+
+def self_test():
+    """Releases in a scratch repository: a copy of the manifests, the
+    changelog tool and the files a release must not touch, with a bare
+    origin standing for GitHub."""
+    failures = []
+
+    def check(ok, what):
+        if not ok:
+            failures.append(what)
+            print(f"  FAIL {what}", file=sys.stderr)
+
+    tmp = Path(tempfile.mkdtemp(prefix="package-releases-"))
+    try:
+        tree, origin, book_dir = tmp / "tree", tmp / "origin.git", tmp / "book"
+        copies = ["scripts/package-releases.py", "scripts/changelog.sh", "Cargo.toml", "Cargo.lock",
+                  "crates/flint-player/Cargo.toml", "crates/flint-cli/Cargo.toml", "CHANGELOG.md",
+                  "changelog.d/README.md", TEMPLATE, f"{FIXTURES}/toy/package.toml"]
+        copies += [manifest_path(n) for n in packages()]
+        for c in copies:
+            if (REPO / c).is_file():
+                (tree / c).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / c, tree / c)
+        (tree / "changelog").mkdir()
+        (tree / "packages/toy").mkdir()
+        shutil.copyfile(REPO / FIXTURES / "toy/package.toml", tree / "packages/toy/package.toml")
+
+        def sh(*a, check_ok=True, input=None):
+            p = subprocess.run(a, cwd=tree, capture_output=True, text=True, encoding="utf-8", errors="replace", input=input)
+            if check_ok and p.returncode != 0:
+                raise Refused(f"self-test: {' '.join(a)}: {p.stderr.strip() or p.stdout.strip()}")
+            return p
+
+        def g(*a, **k):
+            return sh("git", *a, **k).stdout.strip()
+
+        def tool(*a):
+            return sh(sys.executable, "scripts/package-releases.py", *a, check_ok=False)
+
+        def rel(*a):
+            return tool("release", *a)
+
+        def fragment(n, title, what):
+            (tree / f"changelog.d/{n}-toy.md").write_text(FRAGMENT.format(n=n, title=title, what=what), encoding="utf-8")
+
+        def merge(branch):
+            """Squash-merge `branch` into main and push, as GitHub would:
+            returns (before, after) for the workflow's `tag`."""
+            before = g("rev-parse", "main")
+            g("checkout", "-q", "main")
+            g("merge", "-q", "--squash", branch)
+            g("commit", "-q", "-m", f"Merge {branch}")
+            g("push", "-q", "origin", "main")
+            return before, g("rev-parse", "main")
+
+        def edit(path, old, new):
+            f = tree / path
+            f.write_text(f.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
+        g("init", "-q", "-b", "main")
+        g("config", "user.name", "self-test")
+        g("config", "user.email", "self-test@example.invalid")
+        g("config", "core.autocrlf", "false")
+        g("remote", "add", "origin", str(origin))
+        fragment(9001, "The toy's spring is stiffer", "The spring pulls twice as hard.")
+        g("add", "-A")
+        g("commit", "-q", "-m", "base")
+        g("push", "-q", "origin", "main")
+        g("fetch", "-q", "origin")
+
+        print("package-releases: self-test: the baseline")
+        p = tool("tag", "--baseline", "--push", "origin")
+        made = re.findall(r"tagged (\S+)", p.stdout)
+        check(p.returncode == 0 and len(made) == len(packages()) + 1 and "toy-v0.1.0" in made and "engine-v0.1.0" in made,
+              f"--baseline tags every package's version once: {made} {p.stderr.strip()}")
+        check("Notes: the baseline" in g("tag", "-l", "--format=%(contents)", "toy-v0.1.0"), "a baseline tag's notes say what it is")
+        p = tool("tag", "--baseline")
+        check(p.returncode == 0 and "nothing to tag" in p.stdout, "a second --baseline tags nothing")
+
+        print("package-releases: self-test: refusals")
+        g("checkout", "-q", "-b", "plant")
+        p = rel("toy", "0.1.0")
+        check(p.returncode != 0 and "isn't ahead" in p.stderr, f"0.1.0 over 0.1.0 is refused as not ahead: {p.stderr.strip()}")
+        p = rel("toy", "0.0.9")
+        check(p.returncode != 0 and "isn't ahead" in p.stderr, "0.0.9 is refused as not ahead")
+        p = rel("toy", "0.2")
+        check(p.returncode != 0 and "isn't a version" in p.stderr, "0.2 is refused as no version")
+        p = rel("nope", "1.0.0")
+        check(p.returncode != 0 and "no package 'nope'" in p.stderr, "an unknown package is refused")
+        with open(tree / "crates/flint-cli/Cargo.toml", "a", encoding="utf-8") as f:
+            f.write("# planted\n")
+        p = rel("toy", "0.2.0")
+        check(p.returncode != 0 and "dirty" in p.stderr and "crates/flint-cli/Cargo.toml" in p.stderr,
+              f"a dirty tree is refused, naming the file: {p.stderr.strip()}")
+        g("checkout", "--", ".")
+        with open(tree / "CHANGELOG.md", "a", encoding="utf-8") as f:
+            f.write("\nplanted\n")
+        g("commit", "-q", "-am", "planted edit outside the folder")
+        p = rel("toy", "0.2.0")
+        check(p.returncode != 0 and "CHANGELOG.md" in p.stderr and "outside packages/toy/" in p.stderr,
+              f"a commit outside the folder is refused, naming the file: {p.stderr.strip()}")
+        g("reset", "-q", "--hard", "main")
+        edit(manifest_path("flipbook"), "[requires]\n", '[requires]\ntoy = "^0.1"\n')
+        g("commit", "-q", "-am", "planted: flipbook requires toy ^0.1")
+        p = rel("toy", "0.2.0", "--base", "HEAD")
+        check(p.returncode != 0 and "packages/flipbook/package.toml requires toy" in p.stderr,
+              f"a dependent's range that refuses the new version is named: {p.stderr.strip()}")
+        g("reset", "-q", "--hard", "main")
+        p = rel("toy", "0.2.0", "--engine", "^0.5")
+        check(p.returncode != 0 and "doesn't admit the kernel's api" in p.stderr, "an --engine the kernel is outside is refused")
+
+        print("package-releases: self-test: toy 0.2.0")
+        g("checkout", "-q", "main")
+        g("checkout", "-q", "-b", "release-toy-0.2.0")
+        p = rel("toy", "0.2.0", "--dry-run")
+        check(p.returncode == 0 and '+version = "0.2.0"' in p.stdout and "toy-v0.2.0" in p.stdout
+              and "The toy's spring is stiffer" in p.stdout, f"--dry-run prints the diff, the tag and the notes: {p.stdout}{p.stderr}")
+        check(g("status", "--porcelain") == "", "--dry-run writes nothing")
+        p = rel("toy", "0.2.0")
+        check(p.returncode == 0, f"toy 0.2.0 releases: {p.stderr.strip()}")
+        stat = g("diff", "--stat")
+        changed = g("diff", "--name-only").splitlines()
+        check(changed == ["packages/toy/package.toml"], f"git diff --stat names only the toy's folder: {stat}")
+        for kept in ("Cargo.lock", "crates/flint-player/Cargo.toml", "crates/flint-cli/Cargo.toml", "CHANGELOG.md", "Cargo.toml"):
+            check(kept not in changed, f"a release doesn't edit {kept}")
+        g("commit", "-q", "-am", "Release toy 0.2.0")
+        before, after = merge("release-toy-0.2.0")
+        p = tool("tag", "--before", before, "--after", after, "--push", "origin")
+        check(p.returncode == 0 and "tagged toy-v0.2.0" in p.stdout, f"the workflow's step tags toy-v0.2.0: {p.stdout}{p.stderr}")
+        msg = g("tag", "-l", "--format=%(contents)", "toy-v0.2.0")
+        check(msg.startswith('[package]\nname = "toy"\nversion = "0.2.0"\nengine = "^0.1"'), f"the tag's message opens with the manifest head: {msg[:120]}")
+        check("### The toy's spring is stiffer (#9001)" in msg and "since toy-v0.1.0" in msg, f"the tag carries the toy's changelog entry since its baseline: {msg}")
+        check(g("ls-remote", "--tags", "origin", "toy-v0.2.0") != "", "the tag is pushed to origin")
+        g("tag", "-d", "toy-v0.2.0")
+        p = tool("tag", "--before", before, "--after", after, "--push", "origin")
+        check(p.returncode != 0 and "toy 0.2.0 is taken" in p.stderr, f"a second push of the tag is told it's taken: {p.stderr.strip()}")
+        g("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
+        p = tool("tag", "--before", before, "--after", before)
+        check(p.returncode == 0 and "nothing to tag" in p.stdout, "a push that moves no version tags nothing")
+
+        print("package-releases: self-test: toy 0.3.0")
+        fragment(9002, "The toy's spring has a rest length", "A spring has a rest length.")
+        g("add", "-A")
+        g("commit", "-q", "-m", "toy: a rest length")
+        g("push", "-q", "origin", "main")
+        g("checkout", "-q", "-b", "release-toy-0.3.0")
+        p = rel("toy", "0.2.0")
+        check(p.returncode != 0 and "isn't ahead" in p.stderr, "a released version is refused as not ahead")
+        p = rel("toy", "0.3.0", "--engine", ">=0.1, <0.3")
+        check(p.returncode == 0, f"toy 0.3.0 with a widened range releases: {p.stderr.strip()}")
+        g("commit", "-q", "-am", "Release toy 0.3.0")
+        before, after = merge("release-toy-0.3.0")
+        p = tool("tag", "--before", before, "--after", after, "--push", "origin")
+        check(p.returncode == 0 and "tagged toy-v0.3.0" in p.stdout, f"the second release is tagged: {p.stderr.strip()}")
+        msg = g("tag", "-l", "--format=%(contents)", "toy-v0.3.0")
+        check("(#9002)" in msg and "(#9001)" not in msg, f"its notes hold the new entry, not the last release's: {msg}")
+        rows = json.loads(tool("list", "--json", "--package", "toy").stdout)
+        got = [(r["version"], r["engine"]) for r in rows]
+        check(sorted(got) == [("0.1.0", "^0.1"), ("0.2.0", "^0.1"), ("0.3.0", ">=0.1, <0.3")], f"the data form lists both releases with their ranges: {got}")
+        g("tag", "-a", "-m", "not a release", "dxc-static-v1.9.2609-1")
+        g("tag", "sprite-v9.9.9")
+        check(len(json.loads(tool("list", "--json").stdout)) == len(packages()) + 3, "a tag that isn't a package's, or isn't annotated, is no release")
+        g("tag", "-d", "sprite-v9.9.9")
+
+        print("package-releases: self-test: the book")
+        p = tool("--check-book", str(book_dir))
+        check(p.returncode != 0 and "missing" in p.stderr, "--check-book fails with no page")
+        p = tool("--book", str(book_dir))
+        check(p.returncode == 0, "--book writes the page")
+        text = (book_dir / PAGE).read_text(encoding="utf-8")
+        check("| `toy` | 0.3.0 | `>=0.1, <0.3` |" in text and text.index("| 0.3.0") < text.index("| 0.2.0"), "the page lists toy's releases, newest first")
+        p = tool("--check-book", str(book_dir))
+        check(p.returncode == 0, f"--check-book passes on the page --book wrote: {p.stderr.strip()}")
+        edit("packages/toy/package.toml", 'version = "0.3.0"', 'version = "0.4.0"')
+        p = tool("--check-book", str(book_dir))
+        check(p.returncode != 0 and "toy 0.4.0" in p.stderr and "moved without the table" in p.stderr,
+              f"--check-book fails when a manifest's version moves without the table: {p.stderr.strip()}")
+        g("checkout", "--", ".")
+        g("tag", "-d", "sprite-v0.1.0")
+        tool("--book", str(book_dir))
+        edit(manifest_path("sprite"), 'version = "0.1.0"', 'version = "0.1.1"')
+        p = tool("--check-book", str(book_dir))
+        check(p.returncode != 0 and "none (unreleased at 0.1.0)" in p.stderr, "an untagged package past 0.1.0 fails the check too")
+        g("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
+        g("checkout", "--", ".")
+
+        print("package-releases: self-test: a kernel minor")
+        g("checkout", "-q", "-b", "kernel-0.2.0")
+        edit(manifest_path("sprite"), 'summary = "', 'summary = "Changed: ')
+        g("commit", "-q", "-am", "sprite needed a change for the kernel's 0.2")
+        p = rel("engine", "0.2.0", "--no-lock")
+        check(p.returncode == 0, f"engine 0.2.0 releases: {p.stderr.strip()}")
+        changed = set(g("diff", "--name-only").splitlines())
+
+        def at(path, table="package"):
+            return tomllib.loads((tree / path).read_text(encoding="utf-8").replace("{{", "x").replace("}}", "x"))[table]
+
+        k = at(manifest_path(KERNEL))
+        check((k["api"], k["version"]) == ("0.2.0", "0.2.0"), "the kernel's api and version move together")
+        check(at("Cargo.toml", "workspace")["package"]["version"] == "0.2.0", "so does [workspace.package] version")
+        s, ph, t = at(manifest_path("sprite")), at(manifest_path("physics")), at("packages/toy/package.toml")
+        check((s["version"], s["engine"]) == ("0.2.0", "^0.2"), f"a package that changed gets a minor and the new range: {s['version']} {s['engine']}")
+        check((ph["version"], ph["engine"]) == ("0.1.1", ">=0.1, <0.3"), f"one that didn't gets a patch, widened: {ph['version']} {ph['engine']}")
+        check(t["version"] == "0.3.0" and "packages/toy/package.toml" not in changed, "one whose range admits the new api is left alone")
+        check(at(f"{FIXTURES}/toy/package.toml")["engine"] == ">=0.1, <0.3", "the toy fixture's range widens")
+        check(at(TEMPLATE)["engine"] == "^0.2", "flint init --package's template starts at ^0.2")
+        check("Cargo.lock" not in changed, "--no-lock leaves Cargo.lock")
+        g("commit", "-q", "-am", "Release engine 0.2.0")
+        before, after = merge("kernel-0.2.0")
+        p = tool("tag", "--before", before, "--after", after)
+        made = set(re.findall(r"tagged (\S+)", p.stdout))
+        check({"engine-v0.2.0", "sprite-v0.2.0", "physics-v0.1.1"} <= made and not any(m.startswith("toy-") for m in made),
+              f"the merge tags the kernel and each re-released package: {sorted(made)} {p.stderr.strip()}")
+
+        print("package-releases: self-test: ranges")
+        for req, ver, want in [("^0.1", "0.1.9", True), ("^0.1", "0.2.0", False), (">=0.1, <0.3", "0.2.5", True),
+                               (">=0.1, <0.3", "0.3.0", False), ("*", "0.3.0-rc.1", True), ("^0.3", "0.3.0-rc.1", False),
+                               ("^0.3.0-rc", "0.3.0-rc.1", True), ("~1.2", "1.2.9", True), ("~1.2", "1.3.0", False),
+                               ("=0.2.7", "0.2.7", True), ("0.2", "0.2.4", True), ("<0.3", "0.3.0-rc.1", False)]:
+            check(admits(req, ver) == want, f"admits({req!r}, {ver!r}) is {want}")
+        check(widened("^0.1", "0.2.0", "x") == ">=0.1, <0.3" and widened(">=0.1, <0.3", "0.3.0", "x") == ">=0.1, <0.4", "widened ranges")
+    except Refused as e:
+        failures.append(str(e))
+        print(f"  FAIL {e}", file=sys.stderr)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if failures:
+        print(f"package-releases: self-test: {len(failures)} failed", file=sys.stderr)
+        return 1
+    print("package-releases: self-test passed")
+    return 0
+
+
+# --- the command line ---
+
+
+def parse(argv):
+    """`[cmd, positionals..., --flag [value]]` into a dict."""
+    flags = {"--dry-run", "--no-lock", "--json", "--baseline"}
+    out, pos = {}, []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in flags:
+            out[a[2:].replace("-", "_")] = True
+        elif a.startswith("--") and "=" in a:
+            k, v = a[2:].split("=", 1)
+            out[k.replace("-", "_")] = v
+        elif a.startswith("--"):
+            if i + 1 >= len(argv):
+                raise Refused(f"{a} takes a value")
+            out[a[2:].replace("-", "_")] = argv[i + 1]
+            i += 1
+        else:
+            pos.append(a)
+        i += 1
+    return pos, out
+
+
+def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")  # the changelog's middle dot, on a cp1252 console
+    try:
+        if argv == ["--self-test"]:
+            return self_test()
+        if argv and argv[0] in ("--book", "--check-book"):
+            return book(argv[1] if len(argv) > 1 else REPO / "docs/book", argv[0] == "--check-book")
+        pos, opts = parse(argv)
+        cmd = pos[0] if pos else ""
+        if cmd == "release":
+            if len(pos) != 3:
+                raise Refused("release takes a package and a version: package-release.sh sprite 0.2.0")
+            return release({"name": pos[1], "version": pos[2], **opts})
+        if cmd == "tag":
+            return tag(opts)
+        if cmd == "list":
+            return list_cmd(opts)
+        print(__doc__, file=sys.stderr)
+        return 2
+    except Refused as e:
+        print(f"package-release: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
