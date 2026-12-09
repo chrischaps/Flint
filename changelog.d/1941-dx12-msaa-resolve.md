@@ -1,0 +1,4 @@
+### A 4x frame on DX12 draws the same pixels every time (#1941)
+**Package.** engine
+**What changed.** With `msaa = 4` on DX12, the step that folds each pixel's four samples into one is now a pass of Flint's own. The driver's own fold rounded a pixel whose samples differ, such as a triangle edge inside a textured barrel, one step up or down from frame to frame. So no two DX12 4x frames of a still scene were the same: on an RTX 5070 Laptop eight frames of one barrel gave five different images. Now every frame gives the same image. The new fold sums the samples in one fixed order. It differs from the driver's by at most one half-float step in the HDR picture, and by a level of 8-bit colour at a few edge pixels. Vulkan, Metal and the web keep the render pass's own fold and draw exactly what they drew.
+**What to do.** Nothing. `SceneRenderer::set_msaa_resolve(MsaaResolve::Hardware)` brings the driver's fold back, for comparing the two.

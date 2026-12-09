@@ -128,8 +128,8 @@ pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
     load_scene_splines, load_scene_splines_holding, sweep_held_spline, BoundScene, DrawControls,
     DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers,
-    LoadedSplines, LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider,
-    SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    LoadedSplines, LodSettings, MsaaResolve, RendererConfig, SceneBinding, SceneRenderer,
+    SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
 };
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
