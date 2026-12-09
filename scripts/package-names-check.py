@@ -35,14 +35,16 @@ name. This fails on each way the source can name one:
      named is RENDERER_WORDS, each identifier by its file with the reason,
      and one that matches nothing fails, as for EXCEPTIONS.
 
-  5. in the renderer's style passes (STYLE_PASSES: the style mask, its
-     veil, the style albedo, the style bounds and the fog veil; #1911, epic
-     #1909): a reach past the answers outside test code (STYLE_PASS_REACHES:
-     a `Draw::` variant, a payload type, an item's `.draw`, `.answers`,
+  5. in the renderer's passes that redraw other kinds' draws
+     (REDRAW_PASSES: the style mask, its veil, the style albedo, the style
+     bounds and the fog veil, #1911, epic #1909; the selection mask, #1934):
+     a reach past the answers outside test code (REDRAW_PASS_REACHES: a
+     `Draw::` variant, a payload type, an item's `.draw`, `.answers`,
      `self.pipelines`, `main_pipe`). They redraw every kind's draws, and ask
      each one what it answers (`scene_renderer/answers.rs`, ADR 0141
-     section 3), so the style frame names no kind and the styles can leave
-     it. A listed file that is gone fails too.
+     section 3), so the style frame and the selection outline name no kind
+     and the styles can leave the kernel. A listed file that is gone fails
+     too.
 
   6. in a render feature's shaders (every `.wgsl` under a package crate's
      `src/render/`, the feature's half; #1914, epic #1909): a name of the
@@ -652,19 +654,21 @@ def renderer_failures(names):
     return failures, held
 
 
-# --- rule 5: the style passes read the answers ------------------------------
+# --- rule 5: the passes that redraw other kinds read the answers ------------
 
-# The files of the passes that redraw other kinds' draws (#1911, epic #1909):
-# they ask each item through `SceneRenderer::answers`
-# (`scene_renderer/answers.rs`), never its kind's payload or pipelines.
-STYLE_PASSES = {
+# The files of the passes that redraw other kinds' draws (#1911, epic #1909;
+# the selection mask, #1934): they ask each item through
+# `SceneRenderer::answers` (`scene_renderer/answers.rs`), never its kind's
+# payload or pipelines.
+REDRAW_PASSES = {
     "crates/flint-render/src/scene_renderer/style_mask.rs": "the style mask, its veil, "
     "the style albedo and the style bounds",
     "crates/flint-render/src/scene_renderer/fog_veil.rs": "the fog veil",
+    "crates/flint-render/src/scene_renderer/selection.rs": "the selection mask",
 }
 
 # What reaches past the answers into a kind, and what it is.
-STYLE_PASS_REACHES = [
+REDRAW_PASS_REACHES = [
     (re.compile(r"\bDraw\s*::"), "a `Draw` variant, a kind's payload"),
     (re.compile(r"\b\w*DrawCall\b|\bFeatureDraw\b"), "a kind's payload type"),
     (re.compile(r"\.\s*draw\b(?!\s*\()"), "an item's `draw`, its kind's payload"),
@@ -677,31 +681,31 @@ STYLE_PASS_REACHES = [
 ]
 
 
-def style_pass_failures():
-    """Each reach past the answers in a style pass's file, outside test
+def redraw_pass_failures():
+    """Each reach past the answers in a redrawing pass's file, outside test
     code (comments and strings are not read); and a listed file that is
     gone, so the rule never shrinks in silence."""
     failures = []
-    for shown, what in STYLE_PASSES.items():
+    for shown, what in REDRAW_PASSES.items():
         file = REPO / shown
         if not file.is_file():
             failures.append(
-                f"STYLE_PASSES lists {shown} ({what}), which is gone: list the file its "
+                f"REDRAW_PASSES lists {shown} ({what}), which is gone: list the file its "
                 f"passes moved to in scripts/package-names-check.py"
             )
             continue
         bare = blanked(file, keep_strings=False)
         regions = test_regions(bare)
-        for pattern, reach in STYLE_PASS_REACHES:
+        for pattern, reach in REDRAW_PASS_REACHES:
             for m in pattern.finditer(bare):
                 if any(a <= m.start() < b for a, b in regions):
                     continue
                 line = bare.count("\n", 0, m.start()) + 1
                 failures.append(
-                    f"{shown}:{line} ({what}) reaches past the answers (#1911): "
-                    f"`{m.group(0)}`, {reach}. A style pass asks an item what it "
-                    f"answers (`self.answers(item)`, ADR 0141 section 3); an answer "
-                    f"a pass lacks goes in scene_renderer/answers.rs"
+                    f"{shown}:{line} ({what}) reaches past the answers (#1911, #1934): "
+                    f"`{m.group(0)}`, {reach}. A pass that redraws other kinds' draws "
+                    f"asks an item what it answers (`self.answers(item)`, ADR 0141 "
+                    f"section 3); an answer a pass lacks goes in scene_renderer/answers.rs"
                 )
     return failures
 
@@ -1090,7 +1094,7 @@ def main():
             )
     renderer, renderer_held = renderer_failures(names)
     failures += renderer
-    failures += style_pass_failures()
+    failures += redraw_pass_failures()
     failures += feature_shader_failures()
     style_words, style_held = style_word_failures(styles, names)
     failures += style_words
@@ -1111,7 +1115,7 @@ def main():
         f"({len(features)} features, {len(crates)} crates, {len(names)} names; "
         f"{held} exceptions, each with its reason); {RENDERER} names no feature "
         f"({renderer_held} words excused, each by its file and reason), and its "
-        f"{len(STYLE_PASSES)} style pass files read only the answers; the "
+        f"{len(REDRAW_PASSES)} redrawing pass files read only the answers; the "
         f"{len(feature_shaders())} render feature shaders name no part of the style frame; "
         f"the kernel names none of the {len(styles)} built-in styles, looks and style "
         f"components ({style_held} words excused in {RENDERER}, each by its file and reason) "
