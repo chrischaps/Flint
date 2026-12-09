@@ -463,7 +463,7 @@ mod tests {
         let text = text(&repo(), None);
         assert!(
             text.contains(
-                "living         feature   0.1.0  Props that hold and glide, and the wooze field\n"
+                "living         feature   0.1.1  Props that hold and glide, and the wooze field\n"
             ),
             "{text}"
         );
