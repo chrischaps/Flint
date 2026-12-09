@@ -24,10 +24,10 @@
 
 [package]
 name = "ascii"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The ASCII style: the frame in glyphs, per entity with ascii_style, its edges debug view and two looks"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["ascii"]

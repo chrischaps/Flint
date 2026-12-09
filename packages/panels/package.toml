@@ -16,10 +16,10 @@
 
 [package]
 name = "panels"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Comic panels: the frame laid out as a page of views, each with its own camera and look"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["panels"]

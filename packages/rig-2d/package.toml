@@ -27,10 +27,10 @@
 
 [package]
 name = "rig-2d"
-version = "0.1.0"
+version = "0.1.1"
 tier = "feature"
 summary = "Cutout and mesh-deform 2D rigs: bone clips with events and blending, and skinned sprites"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [requires]
 animation = "*"

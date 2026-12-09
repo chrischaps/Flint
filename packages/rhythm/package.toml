@@ -18,10 +18,10 @@
 
 [package]
 name = "rhythm"
-version = "0.1.0"
+version = "0.1.1"
 tier = "feature"
 summary = "Charts judged against the music, with 1 kHz pad capture"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [requires]
 # Rhythm stamps the pad against the audio clock (ADR 0018) and names

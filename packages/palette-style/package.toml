@@ -25,10 +25,10 @@
 
 [package]
 name = "palette-style"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The palette style: the finished picture in a palette's colours, flat, dithered or in blocks"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["palette-style"]

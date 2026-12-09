@@ -16,10 +16,10 @@
 
 [package]
 name = "user-styles"
-version = "0.1.0"
+version = "0.2.0"
 tier = "standard"
 summary = "A scene's own styles: styles/*.shader.toml and their WGSL, checked, guarded, hot-reloaded and drawn"
-engine = "^0.1"
+engine = "^0.2"
 
 [build]
 features = ["user-styles"]

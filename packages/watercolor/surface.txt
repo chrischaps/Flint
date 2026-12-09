@@ -1,7 +1,7 @@
-# The public surface of `watercolor` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# The public surface of `watercolor` at its release 0.1.1 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record watercolor`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.0
+version	0.1.1
 component	watercolor_style	{"open":false}
 component_field	watercolor_style.bleed	{"required":false,"type":"f32"}
 component_field	watercolor_style.blend	{"required":false,"type":"f32"}

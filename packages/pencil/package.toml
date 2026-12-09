@@ -22,10 +22,10 @@
 
 [package]
 name = "pencil"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The pencil style: hatching and contours on paper, per entity with pencil_style, and five looks"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["pencil"]

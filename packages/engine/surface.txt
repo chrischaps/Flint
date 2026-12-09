@@ -1,7 +1,7 @@
-# The public surface of `engine` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# The public surface of `engine` at its release 0.2.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record engine`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.0
+version	0.2.0
 archetype	character	{"components":["transform"]}
 callback	on_action	(action_name)
 callback	on_animation_end	(clip)
@@ -31,6 +31,7 @@ command	build
 command	bundle
 command	capture
 command	check
+command	describe
 command	dxc
 command	dxc notices
 command	dxc status
@@ -78,10 +79,7 @@ command	script check
 command	serve
 command	spline-edit
 command	style
-command	style check
 command	style list
-command	style new
-command	style prelude
 command	validate
 component	asset_def	{"open":false}
 component	bounds	{"open":false}
@@ -221,6 +219,8 @@ flag	asset resolve --style
 flag	asset where --scene
 flag	build --dry-run
 flag	build --engine-path
+flag	build --locked
+flag	build --offline
 flag	build --release
 flag	build --target
 flag	build --web
@@ -361,6 +361,7 @@ flag	goldens --bless
 flag	goldens --bless-drifted
 flag	goldens --bless-variant
 flag	goldens --case
+flag	goldens --exact
 flag	goldens --fresh-pipelines
 flag	goldens --isolate
 flag	goldens --out-dir
@@ -579,12 +580,6 @@ flag	serve --no-inspector
 flag	serve --schemas
 flag	serve --watch
 flag	spline-edit --schemas
-flag	style new --dir
-flag	style new --force
-flag	style new --inputs
-flag	style new --stage
-flag	style prelude --composed
-flag	style prelude --pass
 flag	validate --allow
 flag	validate --api
 flag	validate --dry-run
@@ -747,6 +742,7 @@ fn	input::is_action_just_released/1	(str) -> bool
 fn	input::is_action_pressed/1	(str) -> bool
 fn	input::is_cursor_captured/0	() -> bool
 fn	input::is_mouse_just_pressed/1	(int) -> bool
+fn	input::is_mouse_just_released/1	(int) -> bool
 fn	input::is_mouse_pressed/1	(int) -> bool
 fn	input::is_touch_device/0	() -> bool
 fn	input::last_input_device/0	() -> str

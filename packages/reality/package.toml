@@ -23,10 +23,10 @@
 
 [package]
 name = "reality"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The reality styles: matrix, blood, drunk, tron and underwater, and the render modes' styles"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["reality"]

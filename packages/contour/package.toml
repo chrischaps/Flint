@@ -28,10 +28,10 @@
 
 [package]
 name = "contour"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The contour style: ink lines from depth and luminance edges, which can boil"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["contour"]
