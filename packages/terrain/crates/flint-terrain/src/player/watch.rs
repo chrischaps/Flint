@@ -2,7 +2,11 @@
 //!
 //! The subsystem keeps a [`SpecWatch`] for each recipe the scene's terrains
 //! name: one for a terrain of its own, one for a range's every tile (#1888),
-//! which a save rebuilds together. At `Stage::PreScripts` it asks
+//! which a save rebuilds together. A range that streams (#1889) is watched
+//! whole, every tile in or out (#1950): when the bake is done, the tiles in
+//! then are built again, those on their way in start over from the new
+//! recipe ([`Streamer::start_over`]), and those out read it when they next
+//! stream in, since their work bakes it again. At `Stage::PreScripts` it asks
 //! `flint_core::file_watch` about the spec every [`POLL_FRAMES`] frames (the
 //! player's watcher thread answers, so a look never waits on the disk,
 //! #633), and on a change reads and bakes it on a thread of its own: the
@@ -18,8 +22,8 @@
 //! were, with a warning.
 //!
 //! A far ring's recipe is watched too (#1945): a ring is nobody's ground,
-//! so it isn't in the `SceneGround` the other watches start from, and is
-//! found by its component (`far = true`). A save rebakes it on the same
+//! so it is kept apart from the terrains (found by its component,
+//! `far = true`, as every terrain is found in the world). A save rebakes it on the same
 //! thread and builds it again through [`build_far`], round the rim the
 //! bind kept in the terrain feature ([`Rim`](crate::far::Rim): the whole
 //! range's border, tiles in or not), in place of the one drawn; the ground,
@@ -27,7 +31,7 @@
 
 use crate::components as comp;
 use crate::far::FarRing;
-use crate::player::TerrainGround;
+use crate::player::{Streamer, TerrainGround};
 use crate::render::TerrainFeature;
 use crate::scene::{build_far, build_terrain};
 use crate::source::{self, made_from, Recipe, SpecSource};
@@ -44,7 +48,8 @@ pub const POLL_FRAMES: u32 = 15;
 
 /// A recipe the scene's terrains are made from, and a bake under way.
 pub struct SpecWatch {
-    /// The terrains made from it, entity and name: one, or a range's tiles.
+    /// The terrains made from it, entity and name: one, or a range's tiles,
+    /// streamed or not.
     terrains: Vec<(EntityId, String)>,
     /// The far rings made from it (#1945), entity and name.
     rings: Vec<(EntityId, String)>,
@@ -55,43 +60,33 @@ pub struct SpecWatch {
 }
 
 impl SpecWatch {
-    /// A watch for each recipe the binder made the scene's terrains and
-    /// far rings from, when the player watches files (not under
-    /// `--no-hot-reload`).
+    /// A watch for each recipe the scene's terrains and far rings are made
+    /// from, when the player watches files (not under `--no-hot-reload`):
+    /// every terrain naming it, not only those the bind built (#1950: a
+    /// streamed tile out at the bind comes in later), and every far ring
+    /// (#1945), kept apart since it stands on no ground.
     pub fn all(ctx: &SceneCtx) -> Vec<Self> {
         if file_watch::mode() == file_watch::Mode::Off {
             return Vec::new();
         }
         let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
-        Self::of(
-            ctx.world,
-            ctx.resources.get::<SceneGround>(),
-            ctx.project,
-            scene_dir,
-        )
+        Self::of(ctx.world, ctx.project, scene_dir)
     }
 
-    /// The watches of `ground`'s terrains and of `world`'s far rings, one
-    /// a recipe, whether or not anything is watching files.
+    /// The watches of `world`'s terrains and far rings, one a recipe,
+    /// whether or not anything is watching files.
     fn of(
         world: &flint_ecs::FlintWorld,
-        ground: Option<&SceneGround>,
         project: &flint_core::project::Project,
         scene_dir: &Path,
     ) -> Vec<Self> {
-        let terrains = ground
-            .into_iter()
-            .flat_map(|g| &g.tiles)
-            .map(|tile| (tile.entity, tile.name.clone(), false));
-        // A far ring is nobody's ground: found by its component
-        let rings = world
-            .all_entities()
-            .into_iter()
-            .filter(|e| FarRing::of(&world.view(e.id, comp::TERRAIN)).is_some())
-            .map(|e| (e.id, e.name, true));
         let mut watches: Vec<Self> = Vec::new();
-        for (entity, name, far) in terrains.chain(rings) {
-            let view = world.view(entity, comp::TERRAIN);
+        for entity in world.all_entities() {
+            let view = world.view(entity.id, comp::TERRAIN);
+            if !view.exists() {
+                continue;
+            }
+            let far = FarRing::of(&view).is_some();
             let Some(Ok(path)) = source::spec_path(&view, project, scene_dir) else {
                 continue;
             };
@@ -111,9 +106,9 @@ impl SpecWatch {
             };
             let watch = &mut watches[at];
             if far {
-                watch.rings.push((entity, name));
+                watch.rings.push((entity.id, entity.name));
             } else {
-                watch.terrains.push((entity, name));
+                watch.terrains.push((entity.id, entity.name));
             }
         }
         watches
@@ -126,14 +121,20 @@ impl SpecWatch {
 
     /// One frame's look: a finished bake built in (handing back the recipe
     /// it was built from, so the live reread takes it as its base), else
-    /// (every [`POLL_FRAMES`]) a changed spec sent to be baked.
-    pub fn poll(&mut self, ctx: &mut StageCtx) -> Option<SpecSource> {
+    /// (every [`POLL_FRAMES`]) a changed spec sent to be baked. `streamer`
+    /// is the scene's streamed tiles, which say which of its terrains are
+    /// in now.
+    pub fn poll(
+        &mut self,
+        ctx: &mut StageCtx,
+        streamer: Option<&mut Streamer>,
+    ) -> Option<SpecSource> {
         if self.job.as_ref().is_some_and(|job| job.is_finished()) {
             let job = self.job.take().expect("checked above");
             let result = job
                 .join()
                 .unwrap_or_else(|_| Err("the bake panicked".to_string()));
-            return self.build(result, ctx);
+            return self.build(result, ctx, streamer);
         }
         self.frames = self.frames.wrapping_add(1);
         if self.job.is_some() || self.frames % POLL_FRAMES != 0 {
@@ -165,8 +166,15 @@ impl SpecWatch {
     }
 
     /// The terrains built again from the new recipe (which it hands back),
-    /// or left as they were.
-    fn build(&self, result: Result<Recipe, String>, ctx: &mut StageCtx) -> Option<SpecSource> {
+    /// or left as they were: each that doesn't stream, and each streamed
+    /// tile that is in now (#1950). A streamed tile on its way in starts
+    /// over from the new recipe, and one out reads it when it comes in.
+    fn build(
+        &self,
+        result: Result<Recipe, String>,
+        ctx: &mut StageCtx,
+        mut streamer: Option<&mut Streamer>,
+    ) -> Option<SpecSource> {
         let shown = flint_core::project::shown(&self.path);
         let recipe = match result {
             Ok(recipe) => recipe,
@@ -181,10 +189,20 @@ impl SpecWatch {
         }
         let words = recipe.words();
         let scene_dir = scene_dir(ctx.scene_path);
+        // Built again now: each terrain that doesn't stream, and each
+        // streamed tile that is in
+        let now: Vec<&(EntityId, String)> = self
+            .terrains
+            .iter()
+            .filter(|(entity, _)| {
+                let is_in = streamer.as_deref().and_then(|s| s.is_in(*entity));
+                is_in.unwrap_or(true)
+            })
+            .collect();
         // Every terrain made first, so a recipe that no longer cuts leaves
         // them all as they were
-        let mut made = Vec::with_capacity(self.terrains.len() + self.rings.len());
-        for (entity, _) in self.terrains.iter().chain(&self.rings) {
+        let mut made = Vec::with_capacity(now.len() + self.rings.len());
+        for (entity, _) in now.iter().copied().chain(&self.rings) {
             let view = ctx.world.view(*entity, comp::TERRAIN);
             match made_from(&view, Some(recipe.clone()), ctx.project, scene_dir) {
                 Ok(terrain) => made.push(terrain),
@@ -194,10 +212,28 @@ impl SpecWatch {
                 }
             }
         }
+        if ctx.renderer.is_none() || ctx.gpu.is_none() {
+            return None;
+        }
+        // A tile's work under way read the recipe before the save: it
+        // starts over (before the ground is read, since one arriving is
+        // taken off it)
+        let entities: Vec<EntityId> = self.terrains.iter().map(|(id, _)| *id).collect();
+        let moved = streamer
+            .as_deref_mut()
+            .is_some_and(|s| s.start_over(&entities, ctx));
+        if now.len() < self.terrains.len() {
+            tracing::info!(
+                target: "player",
+                "[terrain] {shown}: {} of its {} tiles are in and built again; the rest read it as they stream in",
+                now.len(),
+                self.terrains.len()
+            );
+        }
         let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) else {
             return None;
         };
-        let rings = made.split_off(self.terrains.len());
+        let rings = made.split_off(now.len());
         // The far rings (#1945), round the rim the bind kept: drawn, and
         // nobody's ground, so nothing else moves for them
         let rim = renderer
@@ -223,7 +259,13 @@ impl SpecWatch {
                 tracing::info!(target: "player", "[terrain] far ring '{name}' rebuilt from {words}");
             }
         }
-        if self.terrains.is_empty() {
+        // No terrain in to build: the ground moves only if a tile arriving
+        // was taken off it
+        if now.is_empty() {
+            if moved {
+                let ground = ctx.resources.get::<SceneGround>();
+                ctx.script.set_module_state(TerrainGround::of(ground));
+            }
             return Some(source);
         }
         let mut gone = Vec::new();
@@ -233,7 +275,7 @@ impl SpecWatch {
             .get::<SceneGround>()
             .cloned()
             .unwrap_or(SceneGround { tiles: Vec::new() });
-        for ((entity, name), made) in self.terrains.iter().zip(made) {
+        for ((entity, name), made) in now.into_iter().zip(made) {
             // What grows on it, again (#1825): the old placements despawned
             // (their bodies with them, below), the new ones spawned, whose
             // models the player loads this frame as any spawn's and whose
@@ -261,6 +303,10 @@ impl SpecWatch {
             let tile = loaded.ground();
             grids.push(SurfaceGrid::of_ground(&tile));
             ground.put(tile);
+            // A streamed tile's trees are the ones it despawns when it goes
+            if let Some(streamer) = streamer.as_deref_mut() {
+                streamer.rebuilt(*entity, ctx.world);
+            }
             tracing::info!(target: "player", "[terrain] '{name}' rebuilt from {words}");
         }
         ctx.script
@@ -284,13 +330,13 @@ fn scene_dir(scene_path: &str) -> &Path {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Heightmap, Terrain, TerrainConfig};
     use flint_ecs::FlintWorld;
 
     /// A far ring's recipe is watched (#1945), though the ring is nobody's
-    /// ground: found by its component, beside the ground's terrains, one
+    /// ground: found by its component, kept apart from the terrains, one
     /// watch a recipe whichever made what. A terrain that isn't the
-    /// ground's (a tile not in) isn't watched here, as before (#1950).
+    /// ground's (a streamed tile not in) is watched too (#1950), and an
+    /// entity with no spec isn't.
     #[test]
     fn a_far_rings_recipe_is_watched_beside_the_grounds() {
         let dir = std::env::temp_dir().join(format!("flint-watch-far-{}", std::process::id()));
@@ -314,16 +360,10 @@ mod tests {
         let hill = spawn("hill", "spec = \"land/hill.terrain.toml\"");
         let peaks = spawn("peaks", "spec = \"land/peaks.terrain.toml\"\nfar = true");
         let ridge = spawn("ridge", "spec = \"land/hill.terrain.toml\"\nfar = true");
-        let _out = spawn("out", "spec = \"land/hill.terrain.toml\"");
+        let out = spawn("out", "spec = \"land/hill.terrain.toml\"");
         let _bare = spawn("bare", "far = true");
 
-        // The ground: the hill alone
-        let config = TerrainConfig::default();
-        let hm = Heightmap::from_raw(vec![0.0; 9], 3, 3);
-        let tile = Terrain::generate(&hm, &config).ground(hill, "hill", &config, [0.0; 3], None);
-        let ground = SceneGround::one(tile);
-
-        let watches = SpecWatch::of(&world, Some(&ground), &project, &dir);
+        let watches = SpecWatch::of(&world, &project, &dir);
         let of = |file: &str| {
             let watch = watches
                 .iter()
@@ -332,14 +372,8 @@ mod tests {
             (watch.terrains.len(), watch.entities().collect::<Vec<_>>())
         };
         assert_eq!(watches.len(), 2);
-        assert_eq!(of("hill.terrain.toml"), (1, vec![hill, ridge]));
+        assert_eq!(of("hill.terrain.toml"), (2, vec![hill, out, ridge]));
         assert_eq!(of("peaks.terrain.toml"), (0, vec![peaks]));
-
-        // With no ground at all (a scene of a ring alone), the rings still are
-        let alone = SpecWatch::of(&world, None, &project, &dir);
-        let rings: Vec<_> = alone.iter().flat_map(|w| w.entities()).collect();
-        assert_eq!(rings.len(), 2);
-        assert!(rings.contains(&peaks) && rings.contains(&ridge));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

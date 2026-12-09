@@ -850,9 +850,11 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 
 **A tile that isn't in still stands (Flint#1893).** A range is in view from anywhere on it, out to its far edge kilometres off, so every tile that streams keeps a *stand-in* from the scene's load on: the tile as one mesh at its coarsest level of detail (every fourth vertex of a 64-quad chunk, each with the position, normal and uv the tile's own chunk gives it), a skirt hung round its edge, with the tile's own material. It draws, and casts its shadow, whenever the tile isn't in, and goes the frame the tile's chunks are all up. A tile past twice its `lod_distance` draws exactly those triangles, so with a load radius past that (the Range example's 600 m against 320) nothing of the shape changes as a tile comes or goes. The trees a tile's `[[scatter]]` places are handed to the [impostors](#trees-past-a-distance) at the load too, every tile's, so the far forest stands on the stand-ins: a tile that streams in spawns its trees' meshes, which fade in near the camera over cards already there, and one that streams out leaves its cards. A [far ring](#a-far-ring) stands round the whole range, the tiles not in as well, stitched to their border. On the bench the eight stand-ins (and their trees) are made in 90 ms at the load from the bake cache, about 450 ms with the Range example's 66,000 trees to place.
 
+**Saving the recipe while the game runs (Flint#1950).** Every tile of the range is watched, in or out. When the saved recipe has been baked again, the tiles in at that moment are built again over it (their chunks, ground, colliders and trees, in that frame), a tile still on its way in starts over from it, and a tile that is out reads it when it next streams in. The tiles that were in when the scene loaded but have since gone out are left alone.
+
 **Grass comes with its tile.** The range's grass field is laid at the load with the tiles that are in, and the rest of it left bare; a tile that streams in is written into the field the frame it arrives, so its grass is there before the camera is (Flint#1923). One that streams out leaves its part of the field as it was, which is the range's, and grows nothing out of the camera's reach anyway.
 
-**Not yet:** a tile's stand-in keeps the recipe it was loaded with.
+**Not yet:** a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
 
 ## A Far Ring
 
