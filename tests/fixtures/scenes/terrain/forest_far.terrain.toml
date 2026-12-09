@@ -198,7 +198,8 @@ slope_min = 0.95
 
 # Pines over the apron, the glade and the forest, off the cliffs, each past
 # 300 m from the camera a card that its mesh has handed over to by 340 m,
-# thinning past 700 m as a forest seen from far off does
+# thinning past 700 m as a forest seen from far off does, and past 1,200 m
+# a 128 m square's cards one canopy over their crowns (#1936)
 [[scatter]]
 name = "pines"
 model = "../models/pine.glb"
@@ -211,4 +212,4 @@ noise_amount = 0.5
 noise_scale = 2.5
 scale = [2.0, 3.6]
 sink = 0.3
-impostor = { distance = 300.0, fade = 40.0, thin = 700.0 }
+impostor = { distance = 300.0, fade = 40.0, thin = 700.0, tile = 1200.0 }

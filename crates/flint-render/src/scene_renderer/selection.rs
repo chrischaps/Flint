@@ -1,8 +1,15 @@
 //! The selection outline's half that walks the frame's draw lists (#602):
 //! which draws are the selection, and the mask pass over them. The
 //! pipelines, the mask and the outline pass are `crate::selection_outline`.
+//!
+//! The mask redraws other kinds' draws, so it asks each item what it
+//! answers (`scene_renderer/answers.rs`, ADR 0141 section 3, #1934):
+//! `selectable`, then its `geometry` (or a wireframe box's `lines`), and
+//! binds the handles those lend. It names no kind, as the style passes
+//! don't (`scripts/package-names-check.py`, `REDRAW_PASSES`).
 
-use super::{Draw, SceneRenderer};
+use super::answers::{Geometry, MeshView, QuadLayouts};
+use super::SceneRenderer;
 use crate::gpu_counts::CountedDevice;
 use crate::selection_outline::{OutlineLayouts, SelectionOutline};
 use flint_core::EntityId;
@@ -22,7 +29,32 @@ enum SelectionPipe {
     Billboard,
 }
 
+/// What the mask binds for one draw: the handles an item's answers lend.
+#[derive(Clone, Copy)]
+enum Shape<'a> {
+    /// A mesh, or a wireframe box's lines (the pipe says which).
+    Mesh(MeshView<'a>),
+    /// A billboard's quad: its uniforms, its texture and the quad's
+    /// indices.
+    Quad {
+        uniforms: &'a wgpu::BindGroup,
+        texture: &'a wgpu::BindGroup,
+        quad: &'a wgpu::Buffer,
+    },
+}
+
 impl SelectionPipe {
+    /// The mask's pipeline for a mesh: the vertex stage the scene drew it
+    /// with, posed by its bones when it has them.
+    fn of_mesh(m: &MeshView<'_>) -> Self {
+        match (m.bones.is_some(), m.woozy) {
+            (false, false) => SelectionPipe::Tris,
+            (false, true) => SelectionPipe::WoozyTris,
+            (true, false) => SelectionPipe::Skinned,
+            (true, true) => SelectionPipe::WoozySkinned,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             SelectionPipe::Tris => "selection mask",
@@ -95,20 +127,18 @@ impl SceneRenderer {
     ) {
         let surface_format = self.surface_format;
         let size = self.scene_size();
-        let outline =
-            self.selection_outline.get_or_insert_with(|| {
-                SelectionOutline::new(
-                    device,
-                    &OutlineLayouts {
-                        transform: &self.layouts.transform_bind_group_layout,
-                        bones: Some(&self.layouts.bone_bind_group_layout),
-                        billboard: self.pipelines.billboard.as_deref().map(|b| {
-                            (&b.billboard_bind_group_layout, &b.texture_bind_group_layout)
-                        }),
-                    },
-                    surface_format,
-                )
-            });
+        let quads = self.quad_layouts();
+        let outline = self.selection_outline.get_or_insert_with(|| {
+            SelectionOutline::new(
+                device,
+                &OutlineLayouts {
+                    transform: &self.layouts.transform_bind_group_layout,
+                    bones: Some(&self.layouts.bone_bind_group_layout),
+                    billboard: quads.as_ref().map(|q| (q.uniforms(), q.texture())),
+                },
+                surface_format,
+            )
+        });
         outline.last_draws.set(0);
         outline.ensure_mask(device, size);
         let Some(outline) = self.selection_outline.as_ref() else {
@@ -144,53 +174,31 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
             // Every item of the selection this camera draws, through the
-            // mask's pipeline for its kind (`selection_draws`). The mask
-            // keeps the most any draw wrote, so order is free.
-            for (item, _, pipeline) in self.selection_draws(&outline.mask, selection) {
+            // mask's pipeline for what it answers (`selection_draws`). The
+            // mask keeps the most any draw wrote, so order is free.
+            for (_, shape, _, pipeline) in self.selection_draws(&outline.mask, &quads, selection) {
                 pass.set_pipeline(pipeline);
-                match &item.draw {
-                    Draw::Static(draw) => {
-                        pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
+                match shape {
+                    Shape::Mesh(m) => {
+                        pass.set_bind_group(0, m.transform, &[]);
                         pass.set_bind_group(1, &depth_bind, &[]);
-                        pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            draw.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..draw.index_count, 0, 0..1);
-                    }
-                    Draw::Billboard(draw) => {
-                        // selection_draws kept it only with the quad
-                        let Some(bp) = &self.pipelines.billboard else {
-                            continue;
-                        };
-                        pass.set_bind_group(0, &draw.billboard_bind_group, &[]);
-                        pass.set_bind_group(1, &draw.texture_bind_group, &[]);
-                        pass.set_bind_group(2, &depth_bind, &[]);
-                        pass.set_index_buffer(
-                            bp.quad_index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..6, 0, 0..1);
-                    }
-                    // A feature's item, as a mesh, posed when its kind
-                    // answers `AsSkinned` (ADR 0141: its `geometry` answer;
-                    // selection_draws kept it only so)
-                    Draw::Feature(d) => {
-                        let Some(m) = &d.mesh else {
-                            continue;
-                        };
-                        pass.set_bind_group(0, &*m.transform, &[]);
-                        pass.set_bind_group(1, &depth_bind, &[]);
-                        if d.answers.geometry == crate::feature::Redraw::AsSkinned {
-                            let Some(bones) = &m.bones else {
-                                continue;
-                            };
-                            pass.set_bind_group(2, &**bones, &[]);
+                        if let Some(bones) = m.bones {
+                            pass.set_bind_group(2, bones, &[]);
                         }
                         pass.set_vertex_buffer(0, m.vertex.slice(m.vertex_offset..));
                         pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.index_count, 0, 0..1);
+                    }
+                    Shape::Quad {
+                        uniforms,
+                        texture,
+                        quad,
+                    } => {
+                        pass.set_bind_group(0, uniforms, &[]);
+                        pass.set_bind_group(1, texture, &[]);
+                        pass.set_bind_group(2, &depth_bind, &[]);
+                        pass.set_index_buffer(quad.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..6, 0, 0..1);
                     }
                 }
                 draws += 1;
@@ -202,56 +210,48 @@ impl SceneRenderer {
     }
 
     /// The selection mask's draws (#602, #1151): every item of `selection`
-    /// this camera draws, with what it's drawn as and the mask pipeline
-    /// that is: meshes (wireframes as lines, woozy ones through their own
-    /// stage), a feature's meshes in view, skinned meshes as posed, billboards
-    /// cut out by their alpha. A translucent copy or a particle isn't the
-    /// thing picked. The encode and the description both walk this.
+    /// this camera draws and that answers `selectable`, with the shape it
+    /// is drawn as and the mask pipeline that is, from its answers (#1934).
+    /// Its `geometry`: a mesh through the stage the scene drew it with
+    /// (woozy when it drifts, posed when it has bones), or a billboard's
+    /// quad cut out by its alpha (once the scene has the quad); else a
+    /// wireframe box's `lines`. The encode and the description both walk
+    /// this.
     fn selection_draws<'a>(
         &'a self,
         mask: &'a crate::selection_outline::MaskPipelines,
+        quads: &'a Option<QuadLayouts>,
         selection: &'a HashSet<EntityId>,
-    ) -> impl Iterator<Item = (&'a super::DrawItem, SelectionPipe, &'a wgpu::RenderPipeline)> + 'a
-    {
+    ) -> impl Iterator<
+        Item = (
+            &'a super::DrawItem,
+            Shape<'a>,
+            SelectionPipe,
+            &'a wgpu::RenderPipeline,
+        ),
+    > + 'a {
+        let asking = self.asking();
         self.draws
             .drawn()
             .filter(|i| i.entity.is_some_and(|id| selection.contains(&id)))
             .filter_map(move |item| {
-                let pipe = match &item.draw {
-                    Draw::Static(d) if d.is_wireframe => SelectionPipe::Lines,
-                    Draw::Static(_)
-                        if item.wooze().is_some() && self.pipelines.wooze_standard.is_some() =>
-                    {
-                        SelectionPipe::WoozyTris
-                    }
-                    Draw::Static(_) => SelectionPipe::Tris,
-                    Draw::Billboard(_) => {
-                        self.pipelines.billboard.as_ref()?;
-                        SelectionPipe::Billboard
-                    }
-                    // Its kind's answers (ADR 0141): a selectable mesh
-                    Draw::Feature(d)
-                        if d.answers.selectable
-                            && d.answers.geometry == crate::feature::Redraw::AsMesh
-                            && d.mesh.is_some() =>
-                    {
-                        SelectionPipe::Tris
-                    }
-                    // Posed by its bones (#1744: rig's skinned meshes)
-                    Draw::Feature(d)
-                        if d.answers.selectable
-                            && d.answers.geometry == crate::feature::Redraw::AsSkinned
-                            && d.mesh.as_ref().is_some_and(|m| m.bones.is_some()) =>
-                    {
-                        if d.woozy {
-                            SelectionPipe::WoozySkinned
-                        } else {
-                            SelectionPipe::Skinned
-                        }
-                    }
-                    Draw::Feature(_) => return None,
+                let a = asking.of(item);
+                if !a.selectable() {
+                    return None;
+                }
+                let (shape, pipe) = match a.geometry() {
+                    Some(Geometry::Mesh(m)) => (Shape::Mesh(m), SelectionPipe::of_mesh(&m)),
+                    Some(Geometry::Quad { uniforms, texture }) => (
+                        Shape::Quad {
+                            uniforms,
+                            texture,
+                            quad: quads.as_ref()?.quad(),
+                        },
+                        SelectionPipe::Billboard,
+                    ),
+                    None => (Shape::Mesh(a.lines()?), SelectionPipe::Lines),
                 };
-                Some((item, pipe, pipe.pipeline(mask)?))
+                Some((item, shape, pipe, pipe.pipeline(mask)?))
             })
     }
 
@@ -264,7 +264,8 @@ impl SceneRenderer {
         let Some(outline) = &self.selection_outline else {
             return;
         };
-        for (item, pipe, _) in self.selection_draws(&outline.mask, selection) {
+        let quads = self.quad_layouts();
+        for (item, _, pipe, _) in self.selection_draws(&outline.mask, &quads, selection) {
             pass.draws.push(self.logged_draw(item, None, pipe.name()));
         }
     }

@@ -398,6 +398,7 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue) -> (SceneRenderer, FlintWor
             },
             trees,
             far: false,
+            canopy: None,
         }],
     );
     assert!(impostors.drawing(), "the impostors have nothing to draw");

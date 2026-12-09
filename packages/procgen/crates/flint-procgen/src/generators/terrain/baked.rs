@@ -468,7 +468,8 @@ fn scatter_rule() -> Json {
                 "distance": { "type": "number", "exclusiveMinimum": 0.0, "default": 250.0, "description": "Metres from the camera to a tree where its card starts to take over from its mesh (times the draw-distance scale)" },
                 "fade": { "type": "number", "minimum": 0.0, "default": 40.0, "description": "Metres over which mesh and card trade pixels (a dither), so neither pops" },
                 "mesh": { "type": "boolean", "default": true, "description": "false: only ever a card, with no entity, mesh or collider; such trees count toward their own limit of 1,000,000, not the 100,000" },
-                "thin": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres the cards thin out: a tree is kept while its rank is under thin / distance, shrinking away as it goes, the rest widened (up to 1.5 times) to cover. 0: never" }
+                "thin": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres the cards thin out: a tree is kept while its rank is under thin / distance, shrinking away as it goes, the rest widened (up to 1.5 times) to cover. 0: never" },
+                "tile": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres from the camera to a tile's centre a square of ground's trees are one canopy laid over their crowns, so the far forest costs the same however many trees; the cards give way to it over a quarter of this again, a tile at a time. A far ring grows the rule's forest this way to the horizon. 0: never" }
             }))
         }),
     );
