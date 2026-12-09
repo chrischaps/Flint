@@ -145,7 +145,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # Two commits: the bump check (last step) reads the base's records
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -226,6 +229,65 @@ jobs:
         run: python3 packages/terrain/examples/range/playtests/roll_check.py --flint target/debug/flint
       - name: terrain examples index
         run: target/debug/flint examples --dir packages/terrain/examples --check
+
+      # A breaking change needs its bump (#2118, ADR 0145 section 3), the
+      # data half: the kernel's and each package's surface as this binary
+      # answers it (script functions and their parameter kinds, components'
+      # fields with types and defaults, archetypes, commands and flags,
+      # styles' keys, looks, specs, model parts) against the
+      # packages/<name>/surface.txt its last release recorded: at its newest
+      # <name>-v<version> tag, else at the base side of the PR's merge
+      # (HEAD^1, which fetch-depth 2 brings). A removed or narrowed item
+      # fails unless the version is a minor (a major from 1.0) past that
+      # release, naming the item and the bump. Same binary: every package.
+      # Run it locally with `python3 scripts/package-api-check.py`.
+      - name: package api (data)
+        run: |
+          git fetch --no-tags --depth=1 origin '+refs/tags/*:refs/tags/*'
+          python3 scripts/package-api-check.py --flint target/debug/flint --base HEAD^1
+
+  # A breaking change needs its bump (#2118, ADR 0145 section 3), the Rust
+  # half: flint-package for the kernel, and each package crate another
+  # package's crate depends on (flint-physics for vehicle, flint-music for
+  # rhythm, ...: `cargo metadata` and the manifests say which), held to the
+  # package's newest release tag, else the PR's base: rustdoc JSON of each
+  # side built inside the workspace (the base in a git worktree), then `cargo
+  # semver-checks check-release --baseline-rustdoc .. --current-rustdoc ..
+  # --release-type minor`. A change that would
+  # need a major in Cargo's terms needs the package's minor below 1.0 (the
+  # kernel's `api`); the run names the crate, the item, the package and the
+  # bump. Only a crate the branch touched is built (its baseline and itself,
+  # each a rustdoc build of its dependencies), and none when the package is
+  # already a minor ahead. Every feature but the unstable ones, so the device
+  # headers go in first. Full history: the baseline commit is checked out
+  # from it. `cargo install` is refused on the machine most agents work on,
+  # so locally `python3 scripts/package-api-check.py --rust` says it skipped.
+  package-api-rust:
+    name: package api (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-api
+          cache-on-failure: true
+
+      - name: Build headers
+        timeout-minutes: 15
+        run: bash scripts/linux-build-deps.sh
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: scripts/package-api-check.py --rust
+        run: python3 scripts/package-api-check.py --rust --base HEAD^1
 
   # The package matrix (#1336, epic #1328): flint-player and flint-cli built
   # with no package, the standard set alone (what a game listing none of the

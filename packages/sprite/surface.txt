@@ -1,0 +1,52 @@
+# The public surface of `sprite` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record sprite`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+archetype	sprite	{"components":["sprite","transform"]}
+component	parallax	{"open":false}
+component	screen_anchor	{"open":false}
+component	sprite	{"open":false}
+component	ui_fill	{"open":false}
+component	ui_text	{"open":false}
+component_field	parallax.repeat_x	{"default":false,"required":false,"type":"bool"}
+component_field	parallax.repeat_y	{"default":false,"required":false,"type":"bool"}
+component_field	parallax.scroll_rate	{"default":1,"required":false,"type":"f32"}
+component_field	screen_anchor.anchor	{"default":"center","required":false,"type":"enum","values":["top-left","top-center","top-right","center-left","center","center-right","bottom-left","bottom-center","bottom-right"]}
+component_field	screen_anchor.offset_x	{"default":0,"required":false,"type":"f32"}
+component_field	screen_anchor.offset_y	{"default":0,"required":false,"type":"f32"}
+component_field	sprite.anchor_y	{"default":0,"required":false,"type":"f32"}
+component_field	sprite.flip_x	{"default":false,"required":false,"type":"bool"}
+component_field	sprite.flip_y	{"default":false,"required":false,"type":"bool"}
+component_field	sprite.frame	{"default":0,"required":false,"type":"i32"}
+component_field	sprite.frames_x	{"default":1,"required":false,"type":"i32"}
+component_field	sprite.frames_y	{"default":1,"required":false,"type":"i32"}
+component_field	sprite.fullbright	{"default":true,"required":false,"type":"bool"}
+component_field	sprite.height	{"default":1,"required":false,"type":"f32"}
+component_field	sprite.layer	{"default":0,"required":false,"type":"i32"}
+component_field	sprite.mode	{"default":"billboard","required":false,"type":"enum","values":["billboard","sprite2d"]}
+component_field	sprite.source_rect	{"default":[0,0,0,0],"required":false,"type":"vec4"}
+component_field	sprite.texture	{"default":"","kinds":["textures","specs"],"required":false,"type":"asset"}
+component_field	sprite.tint	{"default":[1,1,1,1],"required":false,"type":"vec4"}
+component_field	sprite.visible	{"default":true,"required":false,"type":"bool"}
+component_field	sprite.width	{"default":1,"required":false,"type":"f32"}
+component_field	ui_fill.direction	{"default":"left_to_right","required":false,"type":"enum","values":["left_to_right","right_to_left","bottom_to_top","top_to_bottom"]}
+component_field	ui_fill.value	{"default":1,"required":false,"type":"f32"}
+component_field	ui_text.align	{"default":"left","required":false,"type":"enum","values":["left","center","right"]}
+component_field	ui_text.color	{"default":[1,1,1,1],"required":false,"type":"vec4"}
+component_field	ui_text.font	{"default":"","kinds":["glyph-sets","fonts"],"required":false,"type":"asset"}
+component_field	ui_text.layer	{"default":0,"required":false,"type":"i32"}
+component_field	ui_text.size	{"default":1,"required":false,"type":"f32"}
+component_field	ui_text.text	{"default":"","required":false,"type":"string"}
+default	sprite.sprite.mode	"sprite2d"
+fn	screen_ui::set_anchor/2	(entity, str)
+fn	screen_ui::set_anchor_offset/3	(entity, num, num)
+fn	screen_ui::set_fill/2	(entity, num)
+fn	screen_ui::set_text/2	(entity, str)
+fn	screen_ui::set_text_color/5	(entity, num, num, num, num)
+fn	screen_ui::ui_set_value/2	(entity, num)
+fn	sprite::get_sprite_layer/1	(entity) -> int
+fn	sprite::set_sprite_flip/3	(entity, bool, bool)
+fn	sprite::set_sprite_layer/2	(entity, int)
+fn	sprite::set_sprite_source_rect/5	(entity, num, num, num, num)
+fn	sprite::set_sprite_tint/5	(entity, num, num, num, num)
+fn	sprite::set_sprite_visible/2	(entity, bool)

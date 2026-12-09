@@ -167,7 +167,8 @@ pub struct TextureCache {
     /// ([`texture_with_data`]): never written in place.
     kept: HashSet<String>,
     /// The names [`alias`](Self::alias) made: another name's texture again,
-    /// which [`bytes`](Self::bytes) doesn't count twice.
+    /// which [`bytes`](Self::bytes) doesn't count twice (nor not at all,
+    /// once the name it was made from is gone, #1924).
     aliases: HashSet<String>,
     /// 1x1 white texture (default base color)
     pub default_white: GpuTexture,
@@ -183,13 +184,32 @@ pub struct TextureCache {
 impl TextureCache {
     /// Every texture held, bytes, mips included (#1091). One kept with
     /// other renderers on the device ([`texture_with_data`]) counts in each.
+    /// One held under several names ([`alias`](Self::alias)) counts once,
+    /// whichever of them are left (#1924: a terrain's layer, held by the
+    /// feature's kept name after the tile that loaded it was put again).
+    /// No allocation: an alias is looked for among the names before it.
     pub fn bytes(&self) -> u64 {
         use crate::gpu_counts::bytes_of;
-        self.textures
-            .iter()
+        let held = || self.textures.iter();
+        let own: u64 = held()
             .filter(|(name, _)| !self.aliases.contains(*name))
             .map(|(_, t)| bytes_of(&t.texture))
-            .sum::<u64>()
+            .sum();
+        // An alias counts when no other name, own or an alias seen before
+        // it, holds its texture
+        let aliased: u64 = held()
+            .enumerate()
+            .filter(|(_, (name, _))| self.aliases.contains(*name))
+            .filter(|(at, (_, t))| {
+                !held().enumerate().any(|(other, (name, o))| {
+                    o.texture == t.texture
+                        && (other < *at || !self.aliases.contains(name))
+                        && other != *at
+                })
+            })
+            .map(|(_, (_, t))| bytes_of(&t.texture))
+            .sum();
+        own + aliased
             + bytes_of(&self.default_white.texture)
             + bytes_of(&self.default_normal.texture)
             + bytes_of(&self.default_metallic_roughness.texture)
@@ -745,5 +765,37 @@ impl TextureCache {
         self.textures.clear();
         self.kept.clear();
         self.aliases.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A texture held under several names counts once in `bytes`, however
+    /// many of them are left, and not at all once none is (#1924).
+    #[test]
+    fn an_aliased_texture_counts_once_whichever_names_hold_it() {
+        let Some(gpu) = crate::shared_gpu::lease() else {
+            crate::gpu_select::skip_without_gpu("no GPU adapter");
+            return;
+        };
+        let (device, queue) = (&gpu.gpu.device, &gpu.gpu.queue);
+        let mut tc = TextureCache::new(device, queue);
+        let none = tc.bytes();
+        let pixels = vec![200u8; 8 * 8 * 4];
+        tc.upload_rgba(device, queue, "a", 8, 8, &pixels, MapKind::Weights)
+            .unwrap();
+        let one = tc.bytes();
+        assert_eq!(one - none, 8 * 8 * 4);
+
+        assert!(tc.alias("b", "a") && tc.alias("c", "b"));
+        assert_eq!(tc.bytes(), one, "three names, one texture");
+        tc.remove_texture("a");
+        assert_eq!(tc.bytes(), one, "held by its aliases alone");
+        tc.remove_texture("c");
+        assert_eq!(tc.bytes(), one, "held by one alias");
+        tc.remove_texture("b");
+        assert_eq!(tc.bytes(), none, "held by none");
     }
 }

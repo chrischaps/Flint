@@ -326,6 +326,10 @@ impl RenderFeature for GrassFeature {
         Vec::new()
     }
 
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     fn entity_components(&self) -> &'static [&'static str] {
         &[]
     }

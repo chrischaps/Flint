@@ -1,0 +1,9 @@
+# The public surface of `palette-style` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record palette-style`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+style	palette
+style_key	palette.chroma	{"default":1,"integer":false}
+style_key	palette.dither	{"default":0,"integer":false}
+style_key	palette.palette	{"default":"cga","open":true,"values":["cga","cga-warm","cga16","phosphor","amber","mono","paper"]}
+style_key	palette.pixel	{"default":1,"integer":true}

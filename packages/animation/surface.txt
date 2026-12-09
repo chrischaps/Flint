@@ -1,0 +1,34 @@
+# The public surface of `animation` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record animation`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	animator	{"open":false}
+component_field	animator.autoplay	{"default":false,"required":false,"type":"bool"}
+component_field	animator.blend_duration	{"default":0.3,"required":false,"type":"f32"}
+component_field	animator.blend_easing	{"required":false,"type":"enum","values":["linear","smooth","ease_in","ease_out","ease_in_out"]}
+component_field	animator.blend_target	{"default":"","required":false,"type":"string"}
+component_field	animator.clip	{"default":"","required":false,"type":"string"}
+component_field	animator.layer_clip	{"default":"","required":false,"type":"string"}
+component_field	animator.layer_weight	{"default":1,"required":false,"type":"f32"}
+component_field	animator.layers	{"default":[],"element":{"type":"table"},"required":false,"type":"array"}
+component_field	animator.loop	{"default":true,"required":false,"type":"bool"}
+component_field	animator.playing	{"default":false,"required":false,"type":"bool"}
+component_field	animator.sequence	{"default":"","kinds":["sequences"],"required":false,"type":"asset"}
+component_field	animator.speed	{"default":1,"required":false,"type":"f32"}
+flag	render --anim-time
+fn	animation::blend_to/3	(entity, str, num)
+fn	animation::blend_to/4	(entity, str, num, str)
+fn	animation::clear_anim_layer/2	(entity, int)
+fn	animation::fade_anim_layer/4	(entity, int, num, num)
+fn	animation::fade_anim_layer/5	(entity, int, num, num, str)
+fn	animation::play_clip/2	(entity, str)
+fn	animation::play_sequence/2	(entity, str)
+fn	animation::set_anim_layer/4	(entity, int, str, num)
+fn	animation::set_anim_layer/5	(entity, int, str, num, map)
+fn	animation::set_anim_layer_ex/6	(entity, int, str, num, str, str)
+fn	animation::set_anim_layer_weight/3	(entity, int, num)
+fn	animation::set_anim_speed/2	(entity, num)
+fn	animation::stop_clip/1	(entity)
+fn	animation::stop_sequence/1	(entity)
+fn	tween::tween/4	(entity, str, any, num)
+fn	tween::tween/5	(entity, str, any, num, str)

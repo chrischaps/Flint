@@ -1,0 +1,44 @@
+# The public surface of `rig` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record rig`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+command	preview
+component	bone	{"open":false}
+component	bone_probe	{"open":false}
+component	ik_two_bone	{"open":false}
+component	skeleton	{"open":false}
+component_field	bone.name	{"default":"","required":false,"type":"string"}
+component_field	bone_probe.joint	{"default":"","required":false,"type":"string"}
+component_field	bone_probe.x	{"default":0,"required":false,"type":"f32"}
+component_field	bone_probe.y	{"default":0,"required":false,"type":"f32"}
+component_field	bone_probe.z	{"default":0,"required":false,"type":"f32"}
+component_field	ik_two_bone.enabled	{"default":true,"required":false,"type":"bool"}
+component_field	ik_two_bone.pole	{"default":"","required":false,"type":"entity"}
+component_field	ik_two_bone.target	{"default":"","required":false,"type":"entity"}
+component_field	ik_two_bone.tip	{"default":"","required":false,"type":"entity"}
+component_field	ik_two_bone.weight	{"default":1,"required":false,"type":"f32"}
+component_field	skeleton.skin	{"default":"","required":false,"type":"string"}
+flag	preview --anim-speed
+flag	preview --anim-time
+flag	preview --auto-orbit
+flag	preview --clip
+flag	preview --distance
+flag	preview --fov
+flag	preview --height
+flag	preview --layer
+flag	preview --motion-hold
+flag	preview --no-animate
+flag	preview --no-grid
+flag	preview --pitch
+flag	preview --pose-bone
+flag	preview --render
+flag	preview --sequence
+flag	preview --sequence-loop
+flag	preview --show-skeleton
+flag	preview --style
+flag	preview --style-time
+flag	preview --target
+flag	preview --watch
+flag	preview --width
+flag	preview --yaw
+model_part	skin

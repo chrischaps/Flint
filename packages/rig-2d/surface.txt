@@ -1,0 +1,19 @@
+# The public surface of `rig-2d` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record rig-2d`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	cutout	{"open":false}
+component	sprite_mesh	{"open":false}
+component_field	cutout.clips	{"default":"","required":false,"type":"string"}
+component_field	sprite_mesh.anchor_x	{"default":0,"required":false,"type":"f32"}
+component_field	sprite_mesh.anchor_y	{"default":0.5,"required":false,"type":"f32"}
+component_field	sprite_mesh.blend	{"default":0.15,"required":false,"type":"f32"}
+component_field	sprite_mesh.bones	{"default":[],"element":{"type":"string"},"required":false,"type":"array"}
+component_field	sprite_mesh.columns	{"default":16,"required":false,"type":"i32"}
+component_field	sprite_mesh.height	{"default":1,"required":false,"type":"f32"}
+component_field	sprite_mesh.joints	{"default":[],"element":{"type":"f32"},"required":false,"type":"array"}
+component_field	sprite_mesh.layer	{"default":0,"required":false,"type":"i32"}
+component_field	sprite_mesh.rows	{"default":2,"required":false,"type":"i32"}
+component_field	sprite_mesh.texture	{"default":"","kinds":["textures"],"required":false,"type":"asset"}
+component_field	sprite_mesh.tint	{"default":[1,1,1,1],"required":false,"type":"vec4"}
+component_field	sprite_mesh.width	{"default":1,"required":false,"type":"f32"}

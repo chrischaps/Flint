@@ -98,6 +98,11 @@ pub struct RenderDebugPanel {
     /// section a feature, mirrored and written back by
     /// [`sync_features`](Self::sync_features).
     features: Vec<FeatureRows>,
+    /// What auto exposure adapted to and is heading for (#1920), as the
+    /// renderer last read it back, in `auto_exposure::reading_words`'
+    /// words; asked for by [`sync_features`](Self::sync_features) while
+    /// the panel is open.
+    exposure_reading: Option<String>,
     flags: RenderPanelFlags,
     open: bool,
     dirty: bool,
@@ -141,6 +146,7 @@ impl RenderDebugPanel {
             fades_looks: false,
             flags: RenderPanelFlags::default(),
             features: Vec::new(),
+            exposure_reading: None,
             open: false,
             dirty: false,
         }
@@ -178,6 +184,23 @@ impl RenderDebugPanel {
                 edited: vec![false; knobs.len()],
             })
             .collect();
+        // The Exposure section's readout (#1920): asked for while the
+        // panel shows, read back a frame or two late, never waited on
+        if self.open && renderer.effective_post_process_config().auto_exposure {
+            renderer.ask_exposure_reading();
+            self.exposure_reading = renderer
+                .exposure_reading()
+                .as_ref()
+                .map(flint_render::auto_exposure::reading_words);
+        } else {
+            self.exposure_reading = None;
+        }
+    }
+
+    /// The Exposure section's readout line (#1920), `None` while auto
+    /// exposure is off, the panel closed, or before a reading came.
+    pub fn exposure_reading(&self) -> Option<&str> {
+        self.exposure_reading.as_deref()
     }
 
     /// The features' sections, as the panel draws them: each feature's
@@ -434,6 +457,17 @@ impl RenderDebugPanel {
                     f.pp_changed |= param_widget(ui, &mut self.pp, param);
                 }
                 match effect.name {
+                    "exposure" => {
+                        // What the meter adapted to, under its widgets
+                        if self.pp.auto_exposure {
+                            ui.separator();
+                            ui.label(
+                                self.exposure_reading
+                                    .as_deref()
+                                    .unwrap_or("exposure: metering..."),
+                            );
+                        }
+                    }
                     "fog" => {
                         // Ground fog (ADR 0106): shows where the game has set a map
                         ui.separator();

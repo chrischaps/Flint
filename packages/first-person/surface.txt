@@ -1,0 +1,28 @@
+# The public surface of `first-person` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record first-person`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+archetype	player	{"components":["character_controller","collider","rigidbody","transform"]}
+component	character_controller	{"open":false}
+component_field	character_controller.gravity_scale	{"default":1,"required":false,"type":"f32"}
+component_field	character_controller.height	{"required":false,"type":"f32"}
+component_field	character_controller.jump_force	{"default":6,"required":false,"type":"f32"}
+component_field	character_controller.look_sensitivity	{"default":0.172,"required":false,"type":"f32"}
+component_field	character_controller.move_speed	{"default":5,"required":false,"type":"f32"}
+component_field	character_controller.pitch_limit	{"default":80,"required":false,"type":"f32"}
+component_field	character_controller.push_force	{"default":400,"required":false,"type":"f32"}
+component_field	character_controller.snap_to_ground	{"default":0.2,"required":false,"type":"f32"}
+component_field	character_controller.sprint_multiplier	{"default":1.6,"required":false,"type":"f32"}
+component_field	character_controller.start_yaw	{"default":0,"required":false,"type":"f32"}
+component_field	character_controller.step_height	{"default":0.5,"required":false,"type":"f32"}
+default	player.character_controller.height	1.8
+default	player.character_controller.jump_force	6
+default	player.character_controller.move_speed	5
+default	player.collider.friction	0
+default	player.collider.restitution	0
+default	player.collider.shape	"capsule"
+default	player.collider.size	[0.6,1.8,0.6]
+default	player.rigidbody.body_type	"kinematic"
+default	player.rigidbody.gravity_scale	0
+default	player.rigidbody.mass	80
+default	player.transform.position	[0,1,0]
