@@ -187,9 +187,11 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
             // so once, with the line to add (its `when_left_out`)
             Some((package, _)) if ctx.leaves_out(package).is_some() => {}
             Some((_, judge)) => return Some(judge(base, comp, ctx)),
+            // Rhythm judges charts, and lives outside the engine (#2175):
+            // a game lists it by source (music's `[recommends]`)
             None => tracing::warn!(target: "music",
-                "this player is built without the `rhythm` package: the suite plays, \
-                 its chart isn't judged"
+                "this player has no chart judge (the `rhythm` package, from \
+                 chrischaps/flint-rhythm): the suite plays, its chart isn't judged"
             ),
         }
     }
@@ -490,3 +492,49 @@ file = "pad.wav"
 #[cfg(test)]
 #[path = "left_out_tests.rs"]
 mod left_out_tests;
+
+/// Music's chart-judge point as an outside package meets it (#2175):
+/// rhythm judges charts from chrischaps/flint-rhythm, so the engine's own
+/// tests fill the point with a toy judge, registered after music as a
+/// game's `[packages]` would put it, and hold what `for_scene` reads.
+#[cfg(test)]
+mod chart_judge_tests {
+    use super::*;
+    use flint_package::{Package, Registry};
+
+    struct Toy;
+
+    fn toy_judge(_: PathBuf, _: toml::Value, _: &mut SceneCtx) -> Box<dyn Subsystem> {
+        unreachable!("the point is read, not run, here")
+    }
+
+    impl Package for Toy {
+        fn name(&self) -> &'static str {
+            "toy-judge"
+        }
+        fn register(&self, registry: &mut Registry) {
+            registry
+                .point_mut::<ChartJudge>()
+                .expect("music registers its point before a later package")
+                .fill("toy-judge", toy_judge);
+        }
+    }
+
+    #[test]
+    fn music_alone_has_an_empty_point() {
+        let registry = Registry::of(&[&PACKAGE]);
+        let point = registry.point::<ChartJudge>().expect("music's point");
+        assert!(point.judge().is_none());
+    }
+
+    #[test]
+    fn a_later_package_fills_the_point_with_its_name_and_judge() {
+        let registry = Registry::of(&[&PACKAGE, &Toy]);
+        let (package, judge) = registry
+            .point::<ChartJudge>()
+            .and_then(ChartJudge::judge)
+            .expect("the toy filled it");
+        assert_eq!(package, "toy-judge");
+        assert_eq!(judge as usize, toy_judge as JudgeChart as usize);
+    }
+}

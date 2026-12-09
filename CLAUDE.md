@@ -39,7 +39,7 @@ Flint uses an **edit -> validate -> play** loop (examples and flags: `crates/fli
 
 ## Architecture
 
-56-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
+53-crate Cargo workspace (plus `tools/arch-analyzer`); a package's crates are in `packages/<name>/crates/` (#1554):
 
 ```
 flint-cli           CLI binary. Commands: init, entity, scene, query, schema, script, edit, play, playtest, capture, check, frame, profile, env, describe, validate,
@@ -51,9 +51,7 @@ flint-cli           CLI binary. Commands: init, entity, scene, query, schema, sc
   └── flint-ai-core   Paid AI calls: retries, prices, ledger
 flint-android       Android entry point (GameActivity)
 flint-player        Player: game loop, subsystems, egui HUD
-  ├── flint-rhythm-game Rhythm's subsystem; flint-rhythm: charts, judging
-  ├── flint-music    Suites, buses, tempo maps, conductor
-  ├── flint-input-capture 1 kHz pad capture
+  ├── flint-music    Suites, buses, tempo maps, conductor (rhythm, its charts, lives in chrischaps/flint-rhythm, #2175)
   ├── flint-debug-ui F3/F4 debug panels
   ├── flint-vehicle  Vehicles: raycast wheels, arcade assists
   ├── flint-first-person Walker, eye

@@ -1786,7 +1786,6 @@ dependencies = [
  "flint-procgen-cli",
  "flint-query",
  "flint-render",
- "flint-rhythm-game",
  "flint-rig",
  "flint-runtime",
  "flint-scene",
@@ -1978,20 +1977,6 @@ dependencies = [
  "thiserror 2.0.18",
  "toml",
  "tracing",
-]
-
-[[package]]
-name = "flint-input-capture"
-version = "0.2.0"
-dependencies = [
- "flint-core",
- "flint-music",
- "flint-rhythm",
- "flint-runtime",
- "gilrs-core",
- "rusty-xinput",
- "tracing",
- "web-time",
 ]
 
 [[package]]
@@ -2287,7 +2272,6 @@ dependencies = [
  "flint-query",
  "flint-reality",
  "flint-render",
- "flint-rhythm-game",
  "flint-rig",
  "flint-rig-2d",
  "flint-runtime",
@@ -2464,48 +2448,6 @@ dependencies = [
  "toml",
  "tracing",
  "vello_cpu",
- "web-time",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "flint-rhythm"
-version = "0.2.0"
-dependencies = [
- "flint-core",
- "flint-music",
- "kira",
- "serde_json",
- "toml",
- "tracing",
- "web-time",
-]
-
-[[package]]
-name = "flint-rhythm-game"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clap",
- "flint-audio",
- "flint-core",
- "flint-debug-ui",
- "flint-ecs",
- "flint-input-capture",
- "flint-music",
- "flint-package",
- "flint-render",
- "flint-rhythm",
- "flint-runtime",
- "flint-scene",
- "flint-script",
- "naga",
- "pollster",
- "serde_json",
- "toml",
- "tracing",
  "web-time",
  "wgpu",
  "winit",

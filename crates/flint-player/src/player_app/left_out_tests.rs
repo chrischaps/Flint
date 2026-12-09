@@ -55,10 +55,6 @@ pub(in crate::player_app) const MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../../../packages/procgen/package.toml"),
     ),
     (
-        "rhythm",
-        include_str!("../../../../packages/rhythm/package.toml"),
-    ),
-    (
         "terrain",
         include_str!("../../../../packages/terrain/package.toml"),
     ),
@@ -447,81 +443,35 @@ fn stem() -> Vec<u8> {
     bytes.into_inner()
 }
 
-/// Whether the run's launcher has music and rhythm both: a charted session
-/// is judged only there.
-fn judges_charts() -> bool {
-    let registry = crate::packages::registry();
-    registry.has("music") && registry.has("rhythm")
-}
-
-/// #1634's first box: a project that lists music and not rhythm plays the
-/// charted session as music, judges nothing, and says once which line to
-/// add, beside the load summary's `unlisted-package` (as `flint check`).
+/// #2175: rhythm, which judges a chart, lives outside the engine, and the
+/// stock player has no judge. A charted session plays as music, and the
+/// load summary names the package that reads the chart and where it lives,
+/// as `flint check` does, with a `[packages]` list and without one. (The
+/// tests of a chart judged, #1634's, are the rhythm package's, in
+/// chrischaps/flint-rhythm.)
 #[test]
-fn a_chart_the_project_leaves_rhythm_out_of_plays_as_music() {
-    if !judges_charts() {
+fn a_chart_plays_as_music_and_names_where_rhythm_lives() {
+    if !crate::packages::registry().has("music") {
         return;
     }
-    vfs::scoped(game("music = \"*\"\n"), || {
-        let (app, log) = warned(|| play_scene(BAND_SCENE));
-        let names = app.core.subsystems.names();
-        assert!(names.contains(&"music"), "{names:?} {log}");
-        assert!(!names.contains(&"rhythm"), "{names:?} {log}");
-        let said: Vec<&str> = log
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.starts_with("[rhythm] "))
-            .collect();
-        assert_eq!(
-            said,
-            [
-                "[rhythm] [packages] in flint.toml leaves out `rhythm`: the scene's \
-                 music_session.chart isn't judged, and the suite plays as music (add `rhythm = \
-                 \"*\"` under [packages] in game/flint.toml)"
-            ],
-            "{log}"
-        );
-        assert!(
-            log.lines().any(|l| l.contains("error[unlisted-package]")
-                && l.contains("`music_session.chart` is the `rhythm` package's")),
-            "{log}"
-        );
-        // Not the build's line: this build has rhythm
-        assert!(!log.contains("built without"), "{log}");
-    });
-}
-
-/// #1634's second box: with rhythm listed the chart is judged, and nothing
-/// is said of it.
-#[test]
-fn listing_rhythm_judges_the_chart() {
-    if !judges_charts() {
-        return;
-    }
-    vfs::scoped(game("music = \"*\"\nrhythm = \"*\"\n"), || {
-        let (app, log) = warned(|| play_scene(BAND_SCENE));
-        assert!(app.core.subsystems.names().contains(&"rhythm"), "{log}");
-        assert!(!log.contains("[rhythm]"), "{log}");
-        assert!(!log.contains("unlisted-package"), "{log}");
-    });
-}
-
-/// ...and with no `[packages]` table, every package in, as before the key.
-#[test]
-fn with_no_packages_table_the_chart_is_judged() {
-    if !judges_charts() {
-        return;
-    }
-    let mut files = (*game("")).clone();
-    files.insert(
+    let mut bare = (*game("")).clone();
+    bare.insert(
         "game/flint.toml",
         "[project]\nschemas = [\"engine/schemas\"]\n",
     );
-    vfs::scoped(Arc::new(files), || {
-        let (app, log) = warned(|| play_scene(BAND_SCENE));
-        assert!(app.core.subsystems.names().contains(&"rhythm"), "{log}");
-        assert!(!log.contains("[rhythm]"), "{log}");
-    });
+    for files in [game("music = \"*\"\n"), Arc::new(bare)] {
+        vfs::scoped(files, || {
+            let (app, log) = warned(|| play_scene(BAND_SCENE));
+            let names = app.core.subsystems.names();
+            assert!(names.contains(&"music"), "{names:?} {log}");
+            assert!(
+                log.lines().any(|l| l.contains("error[unlisted-package]")
+                    && l.contains("`music_session.chart` is read by the `rhythm` package")
+                    && l.contains("https://github.com/chrischaps/flint-rhythm")),
+                "{log}"
+            );
+        });
+    }
 }
 
 /// A bay with a sea (#1837).

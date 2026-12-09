@@ -41,19 +41,16 @@ fn top_level_help_lists_the_general_tools_plus_music_and_goldens() {
     );
 }
 
+/// Music's own three. `calibrate` and `chart play|replay` are the rhythm
+/// package's, which lives in chrischaps/flint-rhythm (#2175): a game that
+/// lists it builds a flint with them under `music`, and its tests hold them.
 #[test]
-fn music_holds_the_six_rhythm_tools() {
+fn music_holds_its_three_tools() {
     let music = flint(&["music", "--help"]);
     assert!(music.status.success());
     assert_eq!(
         commands(&String::from_utf8_lossy(&music.stdout)),
-        ["validate", "play", "render", "calibrate", "chart"]
-    );
-    let chart = flint(&["music", "chart", "--help"]);
-    assert!(chart.status.success());
-    assert_eq!(
-        commands(&String::from_utf8_lossy(&chart.stdout)),
-        ["play", "replay"]
+        ["validate", "play", "render"]
     );
 }
 
@@ -80,10 +77,6 @@ fn the_old_names_are_unknown_commands() {
             "{old:?}: {err}"
         );
     }
-    // The spike lives on as an example program
-    let example = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/rhythm/crates/flint-input-capture/examples/spike_rumble.rs"
-    );
-    assert!(std::path::Path::new(example).is_file(), "{example}");
+    // The spike lives on as an example program of flint-input-capture,
+    // in chrischaps/flint-rhythm since #2175
 }

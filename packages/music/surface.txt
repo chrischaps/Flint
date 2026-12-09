@@ -6,8 +6,19 @@ command	music play
 command	music render
 command	music validate
 component	music_session	{"open":false}
+component_field	music_session.bars	{"required":false,"type":"i32"}
+component_field	music_session.bindings	{"required":false,"type":"string"}
+component_field	music_session.chart	{"required":false,"type":"string"}
+component_field	music_session.coherence_config	{"required":false,"type":"string"}
 component_field	music_session.events	{"required":false,"type":"string"}
+component_field	music_session.gradient_config	{"required":false,"type":"string"}
+component_field	music_session.haptics_config	{"required":false,"type":"string"}
+component_field	music_session.input_map	{"required":false,"type":"enum","values":["prototype","full"]}
+component_field	music_session.ladder_config	{"required":false,"type":"string"}
+component_field	music_session.lean_mode	{"default":"arrival","required":false,"type":"enum","values":["arrival","track"]}
 component_field	music_session.manifest	{"required":true,"type":"string"}
+component_field	music_session.quit_on_finish	{"default":false,"required":false,"type":"bool"}
+component_field	music_session.tuning_config	{"required":false,"type":"string"}
 flag	music play --bars
 flag	music play --base-dir
 flag	music render --base-dir
@@ -21,6 +32,28 @@ flag	music validate --base-dir
 flag	music validate --chart
 flag	music validate --no-assets
 flag	music validate --rhythm
+fn	conducted::conducted_bar/0	() -> int
+fn	conducted::conducted_bar_phase/0	() -> num
+fn	conducted::conducted_beat/0	() -> num
+fn	conducted::conducted_beat_phase/0	() -> num
+fn	conducted::conducted_blur/0	() -> num
+fn	conducted::conducted_chromatic/0	() -> num
+fn	conducted::conducted_coherence/0	() -> num
+fn	conducted::conducted_cues/0	() -> array
+fn	conducted::conducted_desaturate/0	() -> num
+fn	conducted::conducted_lean/0	() -> map
+fn	conducted::conducted_next_pulse/0	() -> map
+fn	conducted::conducted_next_target/0	() -> map
+fn	conducted::conducted_no_input/0	() -> bool
+fn	conducted::conducted_preroll/0	() -> bool
+fn	conducted::conducted_pressure_l/0	() -> num
+fn	conducted::conducted_pressure_r/0	() -> num
+fn	conducted::conducted_pulses/0	() -> array
+fn	conducted::conducted_reassembly/0	() -> num
+fn	conducted::conducted_rewind/0	() -> num
+fn	conducted::conducted_section/0	() -> str
+fn	conducted::conducted_sway/0	() -> map
+fn	conducted::conducted_target/0	() -> map
 fn	music::music_bar/0	() -> int
 fn	music::music_beat/0	() -> num
 fn	music::music_section/0	() -> str
