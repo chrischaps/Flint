@@ -13,7 +13,9 @@ use super::input_script::{PointerEvent, ScriptEvent};
 use super::PlayerApp;
 use anyhow::Result;
 use flint_runtime::pad::{Axis, EventType};
+use flint_runtime::pad_read::PadEvent;
 use flint_runtime::{Binding, RebindMode};
+use std::borrow::Cow;
 #[cfg(target_os = "android")]
 use std::collections::HashMap;
 use std::path::Path;
@@ -123,11 +125,57 @@ impl PlayerApp {
 
     pub(super) fn poll_gamepad_events(&mut self) {
         // A script's finished `rumble()`s let go of their effects (#748).
-        self.pad_rumble.update(web_time::Instant::now());
-        let mut events = Vec::new();
+        let now = web_time::Instant::now();
+        self.pad_rumble.update(now);
+        let mut events: Vec<(u32, PadChange)> = Vec::new();
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
-                events.push(event);
+                let slot = gamepad_id_to_u32(event.id);
+                self.focus.real_pad_slots.insert(slot);
+                let change = match (event.event, &mut self.frame_read) {
+                    (EventType::Disconnected, read) => {
+                        if let Some(read) = read {
+                            read.reader.forget(slot as usize);
+                        }
+                        Some(PadChange::Gone)
+                    }
+                    // The frame reads the pads itself (#1847): gilrs says
+                    // which are there, and which presses it heard, in case
+                    // one was too short for the frame's read to see
+                    (EventType::ButtonPressed(button, _), Some(read)) => {
+                        read.reader
+                            .heard_press(slot as usize, &format!("{button:?}"));
+                        None
+                    }
+                    (_, Some(_)) => None,
+                    (EventType::ButtonPressed(button, _), None) => {
+                        Some(PadChange::Down(format!("{button:?}").into()))
+                    }
+                    (EventType::ButtonReleased(button, _), None) => {
+                        Some(PadChange::Up(format!("{button:?}").into()))
+                    }
+                    (EventType::ButtonChanged(button, value, _), None) => {
+                        Some(PadChange::Value(format!("{button:?}").into(), value))
+                    }
+                    (EventType::AxisChanged(axis, value, _), None) => {
+                        Some(PadChange::Axis(format!("{axis:?}").into(), value))
+                    }
+                    _ => None,
+                };
+                if let Some(change) = change {
+                    events.push((slot, change));
+                }
+            }
+            if let Some(read) = &mut self.frame_read {
+                let mut read_now = Vec::new();
+                for (id, _) in gilrs.gamepads() {
+                    let slot = gamepad_id_to_u32(id);
+                    read.read(slot, now, &mut read_now);
+                    if !read_now.is_empty() {
+                        self.focus.real_pad_slots.insert(slot);
+                        events.extend(read_now.drain(..).map(|e| (slot, PadChange::from(e))));
+                    }
+                }
             }
         }
 
@@ -149,20 +197,17 @@ impl PlayerApp {
             }
         }
 
-        for event in events {
-            let gamepad = gamepad_id_to_u32(event.id);
-            self.focus.real_pad_slots.insert(gamepad);
+        for (gamepad, change) in events {
             // A real pad is ignored while the window is unfocused (ADR 0110),
             // and by a capture, which hears its script's pad alone.
             let deaf = !self.focus.window_focused || self.capture.is_capture();
-            if deaf && event.event != EventType::Disconnected {
+            if deaf && !matches!(change, PadChange::Gone) {
                 continue;
             }
-            match event.event {
-                EventType::ButtonPressed(button, _) => {
-                    let name = format!("{button:?}");
+            match change {
+                PadChange::Down(name) => {
                     if self.try_capture_rebind(Binding::GamepadButton {
-                        button: name.clone(),
+                        button: name.to_string(),
                         gamepad: flint_runtime::GamepadSelector::Any,
                         deadzone: 0.0,
                         curve: flint_runtime::ResponseCurve::LINEAR,
@@ -171,26 +216,22 @@ impl PlayerApp {
                     }
                     self.input.process_gamepad_button_down(gamepad, name);
                 }
-                EventType::ButtonReleased(button, _) => {
-                    let name = format!("{button:?}");
+                PadChange::Up(name) => {
                     self.input.process_gamepad_button_up(gamepad, name);
                 }
-                EventType::ButtonChanged(button, value, _) => {
-                    let name = format!("{button:?}");
+                PadChange::Value(name, value) => {
                     self.input
                         .process_gamepad_button_changed(gamepad, name, value);
                 }
-                EventType::AxisChanged(axis, value, _) => {
-                    let name = format!("{axis:?}");
+                PadChange::Axis(name, value) => {
                     if self.capture_axis_rebind(&name, value) {
                         continue;
                     }
                     self.input.process_gamepad_axis(gamepad, name, value);
                 }
-                EventType::Disconnected => {
+                PadChange::Gone => {
                     self.input.clear_gamepad(gamepad);
                 }
-                _ => {}
             }
         }
 
@@ -405,6 +446,15 @@ impl PlayerApp {
         for (id, pad) in gilrs.gamepads() {
             let slot = gamepad_id_to_u32(id);
             self.focus.real_pad_slots.insert(slot);
+            // The frame's own read knows where the sticks stand (#1847)
+            if let Some(read) = &self.frame_read {
+                for (axis, value) in read.reader.sticks(slot as usize) {
+                    if value != 0.0 {
+                        self.input.process_gamepad_axis(slot, axis, value);
+                    }
+                }
+                continue;
+            }
             for axis in STICKS {
                 let value = pad.value(axis);
                 if value != 0.0 {
@@ -444,6 +494,28 @@ impl Escape {
 /// would hide the pointer over the buttons it was meant for (#1228).
 pub(crate) fn click_captures(cursor_captured: bool, mouse_look: bool, physics_runs: bool) -> bool {
     !cursor_captured && mouse_look && physics_runs
+}
+
+/// One pad's change this frame, from gilrs's events or the frame's own read
+/// of XInput (#1847), in the names gilrs gives.
+enum PadChange {
+    Down(Cow<'static, str>),
+    Up(Cow<'static, str>),
+    Value(Cow<'static, str>, f32),
+    Axis(Cow<'static, str>, f32),
+    /// The pad was disconnected.
+    Gone,
+}
+
+impl From<PadEvent> for PadChange {
+    fn from(event: PadEvent) -> Self {
+        match event {
+            PadEvent::Pressed(name) => PadChange::Down(name.into()),
+            PadEvent::Released(name) => PadChange::Up(name.into()),
+            PadEvent::Value(name, value) => PadChange::Value(name.into(), value),
+            PadEvent::Axis(name, value) => PadChange::Axis(name.into(), value),
+        }
+    }
 }
 
 /// The axes read again when the window regains focus.

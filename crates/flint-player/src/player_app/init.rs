@@ -193,6 +193,7 @@ impl PlayerApp {
             offscreen: None,
             input_layers: InputLayers::new(input_config_override),
             gilrs: None,
+            frame_read: None,
             pad_rumble: flint_runtime::PadRumble::new(),
             pads_lent: false,
             saves: Default::default(),
@@ -933,6 +934,11 @@ impl PlayerApp {
     fn init_egui(&mut self, window: &Arc<Window>, render_context: &RenderContext) {
         // Initialize gamepad backend (best-effort).
         self.gilrs = Gilrs::new().ok();
+        // Where XInput loads, the frame reads the pads itself (#1847)
+        self.frame_read = self
+            .gilrs
+            .as_ref()
+            .and_then(|_| flint_runtime::pad_read::FrameRead::open());
 
         // Initialize egui for HUD overlay. egui assumes textures of at most
         // 2048 px a side until told otherwise, and panics on a wider one

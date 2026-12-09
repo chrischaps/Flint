@@ -111,7 +111,7 @@ impl ScriptModule for TerrainModule {
 
         m.func(
             "terrain_live_fields",
-            "The terrain fields a script can change while the game runs, with set_field(id, \"terrain\", field, v) or tween(id, \"terrain.<field>\", v, seconds): texture_tile, metallic and roughness, and with the grass package every grass.* key (grass.enabled false stops the grass, true brings it back). They reach the next frame drawn.",
+            "The terrain fields a script can change while the game runs, with set_field(id, \"terrain\", field, v) or tween(id, \"terrain.<field>\", v, seconds): texture_tile, metallic and roughness, each layer's layerN_roughness and layerN_triplanar (not layerN_normal, a texture read at load), and with the grass package every grass.* key (grass.enabled false stops the grass, true brings it back). They reach the next frame drawn.",
         )
         .returns(Array, "the field names, as a scene file writes them")
         .run(|call, ()| -> rhai::Array {

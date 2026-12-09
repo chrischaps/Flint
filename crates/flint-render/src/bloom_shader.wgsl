@@ -53,6 +53,33 @@ fn fs_bloom_threshold(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(color * weight, 1.0);
 }
 
+// The auto exposure meter's state (#1891, auto_exposure.wgsl), written
+// earlier in the frame. Only `fs_bloom_threshold_exposed` binds it, so the
+// pipelines over the other entry points keep their two groups.
+struct ExposureState {
+    ev: f32,
+    scale: f32,
+    primed: f32,
+    target_ev: f32,
+};
+
+@group(2) @binding(0)
+var<storage, read> exposure_state: ExposureState;
+
+// Threshold under auto exposure (#1919): what glows is what's bright on
+// screen. The threshold is compared with the brightness after the adapted
+// exposure, so sunlit snow and a forest's shade bloom alike once the eye
+// has adapted to each. The weight is a ratio, so the bloom it extracts
+// stays scene-referred and the composite exposes it with the rest.
+@fragment
+fn fs_bloom_threshold_exposed(in: VsOut) -> @location(0) vec4<f32> {
+    let color = textureSample(src_texture, src_sampler, in.uv).rgb;
+    let brightness = max(color.r, max(color.g, color.b)) * exposure_state.scale;
+    let knee = params.threshold * params.soft_threshold;
+    let weight = soft_threshold_weight(brightness, params.threshold, knee);
+    return vec4<f32>(color * weight, 1.0);
+}
+
 // Downsample pass: 13-tap filter (Jimenez 2014 / CoD:AW)
 // Uses a box filter pattern that avoids aliasing artifacts
 @fragment

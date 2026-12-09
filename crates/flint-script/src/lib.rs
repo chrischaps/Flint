@@ -517,6 +517,14 @@ impl ScriptSystem {
             .clone()
     }
 
+    /// The packages' debug views this run has (#1859): the names
+    /// `show_debug_view` and `debug_view_shown` take, and list when given
+    /// another. The player sets its registry's once; never set, a script
+    /// names no view.
+    pub fn set_debug_views(&mut self, views: Vec<flint_core::debug_view::ViewName>) {
+        crate::lock_or_recover(&self.engine.ctx).debug_views = views;
+    }
+
     /// Hand a module's functions their state for this frame (a rhythm
     /// session's snapshot): one value of each type, which a function reads
     /// with `call.ctx().module_state.get_mut::<T>()`. Persistent until set

@@ -389,3 +389,47 @@ fn a_new_scene_settles_at_once() {
     let state = state.unwrap();
     assert_eq!(state.ev, state.target_ev);
 }
+
+/// Bloom with a threshold every adapted grey is over and no knee (#1919).
+fn blooming(auto: bool, bloom: bool) -> PostProcessConfig {
+    PostProcessConfig {
+        bloom_enabled: bloom,
+        bloom_intensity: 1.0,
+        bloom_threshold: 0.1,
+        bloom_soft_threshold: 0.0,
+        ..bare(auto)
+    }
+}
+
+#[test]
+fn what_blooms_is_what_is_bright_on_screen() {
+    let gpu = gpu_or_skip!();
+    // How much bloom lifts the centre of a card of each grey
+    let lift = |auto: bool, grey: f32| {
+        let with = gpu.frame(&mut gpu.bench(grey), &blooming(auto, true), 1.0 / 60.0);
+        let without = gpu.frame(&mut gpu.bench(grey), &blooming(auto, false), 1.0 / 60.0);
+        i32::from(with.0) - i32::from(without.0)
+    };
+    // Adapted, a dim and a bright card are both middle grey on screen,
+    // over the threshold of 0.1, and both glow alike
+    let (dim, bright) = (lift(true, 0.03), lift(true, 0.9));
+    assert!(dim > 10, "the dim card glows once adapted: {dim}");
+    assert!(dim.abs_diff(bright) <= 4, "{dim} {bright}");
+    // Without the meter the threshold is in the scene's light: 0.03 is
+    // under it, 0.9 far over
+    let (dim, bright) = (lift(false, 0.03), lift(false, 0.9));
+    assert_eq!(dim, 0, "a dim card under the threshold doesn't glow");
+    assert!(bright > 10, "{bright}");
+}
+
+#[test]
+fn blooming_without_the_meter_draws_as_if_it_had_never_run() {
+    let gpu = gpu_or_skip!();
+    let mut fresh = gpu.bench(0.9);
+    gpu.frame(&mut fresh, &blooming(false, true), 1.0 / 60.0);
+    let plain = gpu.pixels();
+    let mut used = gpu.bench(0.9);
+    gpu.frame(&mut used, &blooming(true, true), 1.0 / 60.0);
+    gpu.frame(&mut used, &blooming(false, true), 1.0 / 60.0);
+    assert_eq!(gpu.pixels(), plain, "byte for byte");
+}

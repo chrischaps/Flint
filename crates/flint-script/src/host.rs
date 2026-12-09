@@ -119,6 +119,11 @@ pub trait ScriptHost {
     fn prepare_look(&mut self, name: String) {
         self.unsupported("prepare_look");
     }
+    /// `show_debug_view(name, on)` (#1859): a package's view, by the name
+    /// the host registered, shown from the frame it is applied or no longer.
+    fn show_debug_view(&mut self, view: &'static str, on: bool) {
+        self.unsupported("show_debug_view");
+    }
 
     // ── The frame: camera, post-processing, render settings ──
     fn set_camera(&mut self, camera: CameraOverrides) {
@@ -228,6 +233,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         } => host.rumble(pad, low, high, seconds),
         C::SetLook { name, seconds } => host.set_look(name, seconds),
         C::PrepareLook { name } => host.prepare_look(name),
+        C::ShowDebugView { view, on } => host.show_debug_view(view, on),
         C::SetCamera { camera } => host.set_camera(camera),
         C::SetPostProcess { post } => host.set_post_process(post),
         C::SetRenderMode { mode, params } => host.set_render_mode(mode, params),
@@ -282,6 +288,7 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::Rumble { .. } => "rumble",
         C::SetLook { .. } => "set_look",
         C::PrepareLook { .. } => "prepare_look",
+        C::ShowDebugView { .. } => "show_debug_view",
         C::SetCamera { .. } => "set_camera_*",
         C::SetPostProcess { .. } => "set_post",
         C::SetRenderMode { .. } => "set_render_mode",

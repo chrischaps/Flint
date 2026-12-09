@@ -25,7 +25,6 @@ use flint_core::world_line::WorldLine;
 use flint_ecs::FlintWorld;
 use flint_render::model_loader::ModelLoadConfig;
 use flint_render::DebugMode;
-use std::collections::BTreeSet;
 
 /// What a view is lent each time it draws.
 pub struct ViewCx<'a> {
@@ -90,27 +89,28 @@ impl DebugViews {
     pub fn named(&self, name: &str) -> Option<&DebugView> {
         self.0.iter().find(|v| v.name == name)
     }
+
+    /// Each view as a script names it (#1859): what the player hands its
+    /// scripts, so `show_debug_view` takes these names and lists them.
+    pub fn names(&self) -> Vec<ViewName> {
+        self.0.iter().map(DebugView::view_name).collect()
+    }
 }
 
-/// The views the player draws this frame, by name: a run resource the
-/// player fills from `--debug-mode` and a package's panel toggles.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ShownViews(pub BTreeSet<&'static str>);
-
-impl ShownViews {
-    pub fn shows(&self, name: &str) -> bool {
-        self.0.contains(name)
-    }
-
-    /// Show `name` or stop showing it.
-    pub fn set(&mut self, name: &'static str, on: bool) {
-        if on {
-            self.0.insert(name);
-        } else {
-            self.0.remove(name);
+impl DebugView {
+    /// The view's name, package and words, without its drawing.
+    pub fn view_name(&self) -> ViewName {
+        ViewName {
+            name: self.name,
+            package: self.package,
+            does: self.does,
         }
     }
 }
+
+/// The views the run shows (moved to flint-core by #1859, so a script
+/// can read them).
+pub use flint_core::debug_view::{ShownViews, ViewName};
 
 /// What a `--debug-mode` word means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,10 +145,7 @@ pub fn choose(name: &str, views: Option<&DebugViews>) -> Result<DebugChoice, Str
         .map(|(n, _)| (*n).to_string())
         .collect();
     for view in views.map(|v| v.0.as_slice()).unwrap_or_default() {
-        names.push(format!(
-            "{} (the {} package: {})",
-            view.name, view.package, view.does
-        ));
+        names.push(view.view_name().described());
     }
     Err(format!(
         "unknown debug mode '{name}'; valid values: {}",
@@ -198,15 +195,5 @@ mod tests {
         );
         // Without the view's package, the word is unknown
         assert!(choose("springs", None).is_err());
-    }
-
-    #[test]
-    fn shown_views_toggle_by_name() {
-        let mut shown = ShownViews::default();
-        assert!(!shown.shows("springs"));
-        shown.set("springs", true);
-        assert!(shown.shows("springs"));
-        shown.set("springs", false);
-        assert_eq!(shown, ShownViews::default());
     }
 }

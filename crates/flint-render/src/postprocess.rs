@@ -564,6 +564,17 @@ pub struct PostProcessPipeline {
     /// A replay's meter state for the next frame, and a host's ask to read
     /// the meter back (#1920).
     pub(crate) exposure_asks: crate::auto_exposure::Asks,
+    /// Bloom's threshold under auto exposure (#1919), built the first
+    /// frame that meters and blooms.
+    bloom_exposed: std::sync::OnceLock<std::sync::Arc<BloomExposed>>,
+}
+
+/// Bloom's threshold pass that compares what's bright on screen (#1919):
+/// `fs_bloom_threshold_exposed`, over the bloom layout plus a third group
+/// holding the meter's state. Immutable, so kept across renderers (#911).
+pub(crate) struct BloomExposed {
+    pipeline: wgpu::RenderPipeline,
+    state_bgl: wgpu::BindGroupLayout,
 }
 
 impl PostProcessPipeline {
@@ -1658,6 +1669,7 @@ impl PostProcessPipeline {
             auto_exposure: std::sync::OnceLock::new(),
             exposure_unit,
             exposure_asks: Default::default(),
+            bloom_exposed: std::sync::OnceLock::new(),
         }
     }
 
@@ -1754,6 +1766,7 @@ impl PostProcessPipeline {
         resources: &PostProcessResources,
         config: &PostProcessConfig,
         source: &crate::post_targets::PostInput<'_>,
+        exposure: Option<&wgpu::Buffer>,
         mut after_step: Option<BloomStepHook<'_>>,
     ) {
         let mips = resources.bloom_mip_count;
@@ -1826,18 +1839,48 @@ impl PostProcessPipeline {
             })
         };
 
-        // Step 1: Threshold — extract bright pixels from HDR into mip[0]
-        fullscreen_pass(
-            encoder,
-            "Bloom Threshold Pass",
-            &resources.bloom_mips[0].view,
-            Some(wgpu::Color::BLACK),
-            &self.bloom_threshold_pipeline,
-            &[
-                &uniform_bg(0),
-                &source_bg("bloom input", source.id, source.view),
-            ],
-        );
+        // Step 1: Threshold — extract bright pixels from HDR into mip[0].
+        // Under auto exposure (#1919) it compares the brightness the
+        // viewer sees, after the meter's adapted exposure; else the
+        // scene's, as it always did
+        let threshold = uniform_bg(0);
+        let input = source_bg("bloom input", source.id, source.view);
+        match exposure {
+            Some(state) => {
+                let exposed = self.bloom_exposed(device);
+                let state_bg = resources.binds.get_bound(
+                    "bloom exposure",
+                    0,
+                    &[crate::bind_cache::Bound::Buffer(state)],
+                    || {
+                        device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                            label: Some("Bloom Exposure BG"),
+                            layout: &exposed.state_bgl,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: state.as_entire_binding(),
+                            }],
+                        })
+                    },
+                );
+                fullscreen_pass(
+                    encoder,
+                    "Bloom Threshold Pass",
+                    &resources.bloom_mips[0].view,
+                    Some(wgpu::Color::BLACK),
+                    &exposed.pipeline,
+                    &[&threshold, &input, &state_bg],
+                );
+            }
+            None => fullscreen_pass(
+                encoder,
+                "Bloom Threshold Pass",
+                &resources.bloom_mips[0].view,
+                Some(wgpu::Color::BLACK),
+                &self.bloom_threshold_pipeline,
+                &[&threshold, &input],
+            ),
+        }
         if let Some(after) = after_step.as_mut() {
             after(encoder, 0, "threshold");
         }
@@ -2529,6 +2572,74 @@ impl PostProcessPipeline {
             frame,
         );
         &targets.state
+    }
+
+    /// Bloom's threshold under auto exposure (#1919), built the first time
+    /// a frame meters and blooms.
+    fn bloom_exposed(&self, device: &wgpu::Device) -> &BloomExposed {
+        self.bloom_exposed.get_or_init(|| {
+            crate::pipeline_cache::shared(device, "post: bloom_threshold_exposed", (), || {
+                let module = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Bloom Shader (exposed)"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("bloom_shader.wgsl").into()),
+                });
+                let state_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Bloom Exposure BGL"),
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                });
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Bloom Exposed Pipeline Layout"),
+                    bind_group_layouts: &[
+                        Some(&self.bloom_uniform_bgl),
+                        Some(&self.bloom_texture_bgl),
+                        Some(&state_bgl),
+                    ],
+                    immediate_size: 0,
+                });
+                let pipeline =
+                    device.create_render_pipeline_counted(&wgpu::RenderPipelineDescriptor {
+                        label: Some("Bloom Threshold Pipeline (exposed)"),
+                        layout: Some(&layout),
+                        vertex: wgpu::VertexState {
+                            module: &module,
+                            entry_point: Some("vs_bloom"),
+                            buffers: &[],
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &module,
+                            entry_point: Some("fs_bloom_threshold_exposed"),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: HDR_FORMAT,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: wgpu::PrimitiveState {
+                            topology: wgpu::PrimitiveTopology::TriangleList,
+                            ..Default::default()
+                        },
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    });
+                BloomExposed {
+                    pipeline,
+                    state_bgl,
+                }
+            })
+        })
     }
 
     /// The composite that reads the fog veil (#513), built the first time.

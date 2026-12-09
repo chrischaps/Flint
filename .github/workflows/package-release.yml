@@ -1,0 +1,70 @@
+# Tags a package's release after the merge that moved its version (ADR 0145
+# section 13, #2117). This repository squash-merges, so a tag made on the
+# branch would point at a commit main never has: scripts/package-release.sh
+# makes the PR's change and never tags, and this run tags what landed.
+#
+# - On each push to main that touches a package.toml, every
+#   packages/<name>/package.toml whose version (the kernel's: api) moved
+#   between the push's before and after gets an annotated tag
+#   <name>-v<version> on the pushed commit, its message the release's
+#   manifest head as TOML, a blank line, then its notes: the package's
+#   changelog entries since its previous tag (scripts/package-releases.py
+#   tag). A version that went back is not tagged.
+# - Git accepts only the first push of a tag: when two releases of one
+#   version race, the second run fails saying the version is taken.
+# - Run by hand (workflow_dispatch) with baseline, it tags every package's
+#   current version that has no tag yet, at main's head: the first releases,
+#   the baseline #2118's bump check compares against.
+# - A push made with GITHUB_TOKEN starts no workflow, so the Changelog
+#   workflow's assembly commits never reach here, and the tags this run
+#   pushes start nothing either. Runs queue rather than overlap.
+#
+# By hand, the same thing: `python3 scripts/package-releases.py tag --before
+# <sha> --after <sha> --push origin` on main (--dry-run prints the messages).
+name: Package release
+
+on:
+  push:
+    branches: [main]
+    paths: ['packages/*/package.toml']
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Tag every package version that has no tag yet, at main's head
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: package-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Full history and every tag: a changelog entry's date is the merge
+      # that added it, and a release's notes start at its previous tag.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Tag the releases
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$BASELINE" = "true" ]; then
+            python3 scripts/package-releases.py tag --baseline --after "$AFTER" --push origin
+          elif [ -n "$BEFORE" ]; then
+            python3 scripts/package-releases.py tag --before "$BEFORE" --after "$AFTER" --push origin
+          else
+            echo "a run by hand without baseline tags nothing: a push names what moved"
+          fi

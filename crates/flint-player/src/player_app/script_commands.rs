@@ -140,6 +140,17 @@ impl ScriptHost for PlayerApp {
         }
     }
 
+    /// A package's view from a script (#1859): in the run's `ShownViews`,
+    /// as `--debug-mode` and the package's panel put it, drawn by
+    /// `add_debug_view_lines` when the frame gathers its lines.
+    fn show_debug_view(&mut self, view: &'static str, on: bool) {
+        tracing::debug!(target: "player", "debug view {view}: {}", if on { "on" } else { "off" });
+        self.core
+            .resources
+            .get_or_insert_with(flint_package::debug_view::ShownViews::default)
+            .set(view, on);
+    }
+
     fn set_quality(&mut self, settings: QualitySettings) {
         self.quality.script_request = Some(settings);
     }

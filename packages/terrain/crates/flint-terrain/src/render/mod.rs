@@ -640,7 +640,8 @@ impl TerrainFeature {
     /// every chunk of it shares, so the next frame draws them. One 12-byte
     /// write, no new buffer or bind group (and, for a layered terrain, its
     /// layers' roughness again, the ones that take the terrain's); nothing
-    /// when no terrain of `entity` is loaded.
+    /// when no terrain of `entity` is loaded. Its stand-in (#1893), if it
+    /// has one, takes the same.
     pub fn set_material(
         &mut self,
         queue: &wgpu::Queue,
@@ -649,10 +650,10 @@ impl TerrainFeature {
         metallic: f32,
         roughness: f32,
     ) {
-        let Some(terrain) = self.terrains.iter().find(|t| t.entity == Some(entity)) else {
-            return;
-        };
-        if let Some(buf) = &terrain.material_buffer {
+        for terrain in self.of_entity(entity) {
+            let Some(buf) = &terrain.material_buffer else {
+                continue;
+            };
             // texture_tile, metallic, roughness lead TerrainUniforms; the
             // per-frame flags at byte 12 are left as they are
             queue.write_buffer_counted(
@@ -668,6 +669,46 @@ impl TerrainFeature {
                 );
             }
         }
+    }
+
+    /// Change `entity`'s terrain's layer surfaces at run time (#1856): a
+    /// script's `layerN_roughness` or `layerN_triplanar`, with the material's
+    /// three. Two writes into the uniform its chunks share (the three at 0,
+    /// the 32-byte layer tail at 32), no new buffer or bind group. The
+    /// surfaces decide which shader draws it from the next frame: the first
+    /// that asks for something makes a plain terrain layered (the layered
+    /// pipeline is built at that frame's prepare, as the first layered
+    /// terrain's always is), and once all four are plain again it draws
+    /// through `fs_main`. A layer's normal flag follows whether its map was
+    /// loaded at the bind; a `normal` path that changed loads nothing. Its
+    /// stand-in, if it has one, takes the same; nothing when no terrain of
+    /// `entity` is loaded.
+    pub fn set_layers(
+        &mut self,
+        queue: &wgpu::Queue,
+        entity: EntityId,
+        material: [f32; 3],
+        surfaces: &[LayerSurface; 4],
+    ) {
+        let Some(tc) = &self.textures else {
+            return;
+        };
+        for terrain in self
+            .terrains
+            .iter_mut()
+            .chain(&mut self.stand_ins)
+            .filter(|t| t.entity == Some(entity))
+        {
+            terrain.write_surfaces(queue, tc, material, surfaces);
+        }
+    }
+
+    /// `entity`'s terrain and its stand-in, those loaded.
+    fn of_entity(&self, entity: EntityId) -> impl Iterator<Item = &TerrainRenderer> {
+        self.terrains
+            .iter()
+            .chain(&self.stand_ins)
+            .filter(move |t| t.entity == Some(entity))
     }
 
     /// Distance LOD for the next load or put (#1822): a chunk draws whole

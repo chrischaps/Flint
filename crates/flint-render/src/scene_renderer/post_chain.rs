@@ -124,10 +124,58 @@ impl SceneRenderer {
             scopes.skip("Volumetric", || self.post_off_reason("volumetric_enabled"));
         }
 
+        // The scene the composite reads: the HDR stage's result, or the
+        // HDR buffer
+        let scene = hdr.scene(&resources.hdr_view);
+        // Auto exposure (#1891): meter the scene the composite reads and
+        // step the adapted exposure, on the GPU, before bloom's threshold
+        // (#1919) and the composite read it. Off, nothing is built,
+        // recorded or described (a frame without it lists the passes it
+        // always did), bloom thresholds the scene as it always did and the
+        // composite multiplies by `exposure` as before. Stepping twice in a
+        // frame would adapt twice, so a repeat knob draws it once.
+        let metering = config.auto_exposure;
+        let settle = resources.exposure_settle.frame(metering);
+        // A captured frame keeps the state it found, for its replay to step
+        // from; F2 and `--perf` (the GPU timer's readers) and an asking F4
+        // read the state back a frame or two late (#1920)
+        let meter_frame = crate::auto_exposure::MeterFrame {
+            // The frame's taps ride in the scopes while it is recorded
+            capturing: scopes.taps.is_some(),
+            read_out: pp.exposure_asks.take_reading() || scopes.timer.is_some(),
+        };
+        if let (false, Some(targets)) = (metering, resources.exposure.get()) {
+            targets.not_metered();
+        }
+        let mut exposure_state = None;
+        if metering {
+            scopes.run_refusing(
+                crate::auto_exposure::LABEL,
+                encoder,
+                &mut |encoder| {
+                    exposure_state = Some(pp.meter_exposure(
+                        device,
+                        queue,
+                        encoder,
+                        resources,
+                        scene.view,
+                        config,
+                        self.style_dt,
+                        settle,
+                        meter_frame,
+                    ));
+                },
+                Some(crate::pass_knobs::KEEPS_HISTORY),
+            );
+            scopes.note(crate::auto_exposure::LABEL, |p| {
+                p.reads(&[hdr.result_name]);
+            });
+        }
         // Run bloom if post-processing effects are enabled. It reads the
         // unstylized scene, unless the HDR stage says a style that ran
         // feeds bloom (#300): then the stage's result, so the style's own
-        // bright shapes glow.
+        // bright shapes glow. Under auto exposure its threshold compares
+        // what's bright on screen, after the adapted exposure (#1919).
         if config.enabled && config.bloom_enabled && resources.bloom_mip_count > 0 {
             let source = hdr.bloom_source(&resources.hdr_view);
             // A captured frame reads each step's mip as it's written (#1085):
@@ -146,13 +194,23 @@ impl SceneRenderer {
                             resources,
                             config,
                             &source,
+                            exposure_state,
                             Some(&mut |encoder, mip, step| {
                                 let id = format!("bloom_mip_{mip}");
                                 self.tap_step(device, scopes, encoder, "Bloom", &id, step)
                             }),
                         );
                     } else {
-                        pp.run_bloom(queue, encoder, device, resources, config, &source, None);
+                        pp.run_bloom(
+                            queue,
+                            encoder,
+                            device,
+                            resources,
+                            config,
+                            &source,
+                            exposure_state,
+                            None,
+                        );
                     }
                 });
                 scopes.end(encoder, scope);
@@ -192,52 +250,6 @@ impl SceneRenderer {
             Some(input) => &input.view,
             None => final_target,
         };
-        // The scene the composite reads: the HDR stage's result, or the
-        // HDR buffer
-        let scene = hdr.scene(&resources.hdr_view);
-        // Auto exposure (#1891): meter the scene the composite reads and
-        // step the adapted exposure, on the GPU, before the composite reads
-        // it. Off, nothing is built, recorded or described (a frame without
-        // it lists the passes it always did) and the composite multiplies
-        // by `exposure` as before. Stepping twice in a frame would adapt
-        // twice, so a repeat knob draws it once.
-        let metering = config.auto_exposure;
-        let settle = resources.exposure_settle.frame(metering);
-        // A captured frame keeps the state it found, for its replay to step
-        // from; F2 and `--perf` (the GPU timer's readers) and an asking F4
-        // read the state back a frame or two late (#1920)
-        let meter_frame = crate::auto_exposure::MeterFrame {
-            // The frame's taps ride in the scopes while it is recorded
-            capturing: scopes.taps.is_some(),
-            read_out: pp.exposure_asks.take_reading() || scopes.timer.is_some(),
-        };
-        if let (false, Some(targets)) = (metering, resources.exposure.get()) {
-            targets.not_metered();
-        }
-        let mut exposure_state = None;
-        if metering {
-            scopes.run_refusing(
-                crate::auto_exposure::LABEL,
-                encoder,
-                &mut |encoder| {
-                    exposure_state = Some(pp.meter_exposure(
-                        device,
-                        queue,
-                        encoder,
-                        resources,
-                        scene.view,
-                        config,
-                        self.style_dt,
-                        settle,
-                        meter_frame,
-                    ));
-                },
-                Some(crate::pass_knobs::KEEPS_HISTORY),
-            );
-            scopes.note(crate::auto_exposure::LABEL, |p| {
-                p.reads(&[hdr.result_name]);
-            });
-        }
         // Composite: HDR + bloom + SSAO + volumetric + fog → tonemapped sRGB surface
         // (always runs — this is what converts Rgba16Float → surface format)
         let composite_timed = !fxaa_active && scopes.timer.is_some();

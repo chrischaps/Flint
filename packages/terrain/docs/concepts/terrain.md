@@ -439,7 +439,16 @@ triplanar = true
 
 A terrain that sets none of these draws through the shader it always did, byte for byte. One that sets any draws through the layered one, which costs a few more texture reads a pixel: a normal map one more for its layer, a triplanar layer three reads where it had one (six with a normal map). Turn on only what a layer needs. The [debug views](#rendering) show what the layers do: `--debug-mode normals` draws the mapped normals, `--debug-mode metalrough` the blended roughness in green.
 
-A layer's surface is read when the scene loads. A script's `set_field` on `roughness` at run time moves the layers that take the terrain's, but `layerN_*` changes wait for the next load.
+A script changes a layer's roughness and triplanar while the game runs, as it changes the terrain's own `roughness`: snow that ices over through the afternoon is one tween.
+
+```rust
+fn on_init() {
+    // The chute glazes over the first minute of the run
+    tween(get_entity("slope"), "terrain.layer1_roughness", 0.12, 60.0, "linear");
+}
+```
+
+The first surface a script gives a plain terrain switches it to the layered shader from that frame, and a terrain whose every surface is plain again draws through the plain one. A layer's normal map is read when the scene loads: a script's change to `layerN_normal` waits for the next load.
 
 To tune them by eye, open the recipe in the terrain editor (`flint edit x.terrain.toml`). Each row of its **Texture Layers** panel has the layer's colour and normal map paths (each with a browse button, which writes the picked file as a path from the recipe's folder), a **Roughness** slider and a **Triplanar** box. A layer with no roughness of its own shows the terrain's, dimmed and marked *terrain's*; dragging it gives the layer its own, and **Unset** hands it back. A roughness or a triplanar box draws on the next frame: it is written into the material in place, with no bake and no file read, so you can drag the ice from 0.4 to 0.15 and watch the sheen come up. A path is read again once you stop typing. Save writes only what you changed into the recipe as it lies on disk, so setting the ice to 0.15 adds `roughness = 0.15` under `[textures.layers.layer1]` and leaves every comment, blank line and other key where it was.
 
@@ -587,7 +596,7 @@ The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debu
 
 ### Changing the grass and the ground while the game runs
 
-A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: `texture_tile`, `metallic` and `roughness`, and every `grass.*` key above when the game has the grass package.
+A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: `texture_tile`, `metallic` and `roughness`, each layer's `layerN_roughness` and `layerN_triplanar` (see [Layer Surfaces](#layer-surfaces)), and every `grass.*` key above when the game has the grass package.
 
 ```rust
 fn on_update() {

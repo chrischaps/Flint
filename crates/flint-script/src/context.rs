@@ -239,6 +239,14 @@ pub enum ScriptCommand {
     PrepareLook {
         name: String,
     },
+    /// `show_debug_view(name, on)` (#1859): show a package's debug view
+    /// (`physics`), or stop: drawn once the host applies it, the same frame
+    /// from `on_update`, the next from `on_draw_ui`. The name is one the host
+    /// registered ([`ScriptCallContext::debug_views`]), checked at the call.
+    ShowDebugView {
+        view: &'static str,
+        on: bool,
+    },
     /// A function of a module an optional feature owns (#698): Living
     /// Props' knobs, the wooze field, the A/B. The subsystem that declared
     /// the module takes it (`crate::module`); the core names none of them.
@@ -767,6 +775,10 @@ pub struct ScriptCallContext {
     /// What the host hands those modules' functions (a rhythm session's
     /// snapshot), one value of each type.
     pub module_state: crate::module::ModuleState,
+    /// The packages' debug views this run has (#1859), as the host hands
+    /// them over (`ScriptSystem::set_debug_views`): what `show_debug_view`
+    /// takes and its error lists. Empty, no name is a view.
+    pub debug_views: Vec<flint_core::debug_view::ViewName>,
     /// Where the scene's music is this frame (#745); nothing playing when
     /// the scene has none.
     pub music: MusicClock,
@@ -878,6 +890,7 @@ impl ScriptCallContext {
             loaded_chunk_ids: HashSet::new(),
             enabled_modules: Vec::new(),
             module_state: Default::default(),
+            debug_views: Vec::new(),
             music: MusicClock::default(),
             expression: rhai::Map::new(),
             bad_target_warned: HashSet::new(),

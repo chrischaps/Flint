@@ -666,6 +666,9 @@ impl PlayerApp {
             super::game_core::run_stage(self, super::subsystem::Stage::Clock, None);
             if !self.pads_lent {
                 self.poll_gamepad_events();
+            } else if let Some(read) = &mut self.frame_read {
+                // Given back, the pads start over as a fresh gilrs does
+                read.reader.forget_all();
             }
         }
 

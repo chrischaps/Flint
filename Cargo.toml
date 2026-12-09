@@ -156,6 +156,10 @@ gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
 # synchronous XInputSetState. Same crate gilrs already depends on. Native
 # only (flint-input-capture's rumble path); a browser can't drive motors this way.
 gilrs-core = { version = "0.6", default-features = false, features = ["xinput"] }
+# The frame's own XInput read (#1847): gilrs's XInput thread reads every
+# 10 ms, so the player reads the pads itself at its poll. The loader gilrs-core
+# already uses, so nothing new is built. Windows only.
+rusty-xinput = "1.3"
 
 # Android
 android-activity = { version = "0.6", features = ["game-activity"] }
