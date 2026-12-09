@@ -21,6 +21,8 @@ mod camera_rig;
 mod camera_rig_tests;
 mod chunk;
 mod convert;
+#[cfg(test)]
+mod dash_tests;
 mod data;
 mod debug_view;
 #[cfg(test)]

@@ -104,12 +104,270 @@ pub fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
 }
 
+/// The most dashes one stroke is cut into. A pattern finer than that over
+/// the path's length is stretched to it, so a `dash: [0.01, 0.01]` round a
+/// screen-sized box costs what four thousand dashes cost, not millions.
+pub const MAX_DASHES: usize = 4096;
+
+/// The centre line of a rectangle's outline as a closed path (the first
+/// point not repeated), clockwise from the top edge's left end. `radius` is
+/// every corner's, clamped to half the shorter side; 0 is square corners.
+pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<[f32; 2]> {
+    let r = radius.clamp(0.0, 0.5 * w.min(h).max(0.0));
+    let (x0, y0, x1, y1) = (x, y, x + w, y + h);
+    if r <= 0.0 {
+        return vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    }
+    // About one segment per 2 pt of arc, as smooth as egui's own corners
+    let steps = ((r * std::f32::consts::FRAC_PI_2 / 2.0).ceil() as usize).clamp(2, 32);
+    let mut out = Vec::with_capacity(4 * (steps + 1));
+    // Corner centres and the angle each arc starts at (screen y down, so
+    // -90° is up): top right, bottom right, bottom left, top left.
+    let corners = [
+        (x1 - r, y0 + r, -90.0f32),
+        (x1 - r, y1 - r, 0.0),
+        (x0 + r, y1 - r, 90.0),
+        (x0 + r, y0 + r, 180.0),
+    ];
+    // The top edge's left end opens the path, so the top-left arc closes it
+    out.push([x0 + r, y0]);
+    for (i, (cx, cy, start)) in corners.into_iter().enumerate() {
+        for s in 0..=steps {
+            // The last corner's last point is the path's first
+            if i == 3 && s == steps {
+                break;
+            }
+            let a = (start + 90.0 * s as f32 / steps as f32).to_radians();
+            let p = [cx + r * a.cos(), cy + r * a.sin()];
+            if out.last() != Some(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// A circle as a closed path (the first point not repeated), from 12
+/// o'clock clockwise, about one segment per 3 pt of its edge.
+pub fn circle_path(cx: f32, cy: f32, radius: f32) -> Vec<[f32; 2]> {
+    let r = radius.max(0.0);
+    let steps = ((std::f32::consts::TAU * r / 3.0).ceil() as usize).clamp(16, 256);
+    (0..steps)
+        .map(|i| {
+            let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+            [cx + r * a.sin(), cy - r * a.cos()]
+        })
+        .collect()
+}
+
+fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+}
+
+fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// Cut a path into dashes of `on` points with gaps of `off` between them,
+/// each dash a polyline that keeps the path's bends (a dash round a corner
+/// bends with it, never two butt-ended pieces). The first dash starts at
+/// the first point.
+///
+/// A `closed` path runs back to its first point, and its pattern is
+/// stretched (by under half a period over the whole length) to a whole
+/// number of periods, so the last gap meets the first dash and the seam
+/// can't be seen. An open one ends wherever the pattern falls. A pattern
+/// past [`MAX_DASHES`] is stretched to that many; `on <= 0` or a path with
+/// no length gives nothing.
+pub fn dash_path(points: &[[f32; 2]], closed: bool, on: f32, off: f32) -> Vec<Vec<[f32; 2]>> {
+    let off = off.max(0.0);
+    if on.is_nan() || on <= 0.0 || points.len() < 2 {
+        return Vec::new();
+    }
+    let mut path: Vec<[f32; 2]> = points.to_vec();
+    if closed {
+        path.push(points[0]);
+    }
+    let length: f32 = path.windows(2).map(|s| dist(s[0], s[1])).sum();
+    if length.is_nan() || length <= 0.0 {
+        return Vec::new();
+    }
+    let mut period = on + off;
+    let mut periods = length / period;
+    if closed {
+        periods = periods.round().max(1.0);
+    }
+    periods = periods.min(MAX_DASHES as f32);
+    if closed || length / period > MAX_DASHES as f32 {
+        period = length / periods;
+    }
+    let scale = period / (on + off);
+    let (on, off) = (on * scale, off * scale);
+
+    // A point the dash already ends at (a phase ending on a vertex) is not
+    // added twice: egui bends a line by its points' normals
+    fn add(dash: &mut Vec<[f32; 2]>, p: [f32; 2]) {
+        if dash.last() != Some(&p) {
+            dash.push(p);
+        }
+    }
+    let mut dashes = Vec::new();
+    let mut current: Vec<[f32; 2]> = vec![path[0]];
+    // Distance left in the phase under way, and whether it is a dash
+    let mut left = on;
+    let mut drawing = true;
+    for seg in path.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let seg_len = dist(a, b);
+        if seg_len <= 0.0 {
+            continue;
+        }
+        let mut at = 0.0;
+        while seg_len - at > left {
+            at += left;
+            let p = lerp2(a, b, at / seg_len);
+            add(&mut current, p);
+            if drawing {
+                dashes.push(std::mem::take(&mut current));
+                left = off;
+            } else {
+                left = on;
+            }
+            drawing = !drawing;
+            if dashes.len() >= MAX_DASHES {
+                return dashes;
+            }
+        }
+        left -= seg_len - at;
+        if drawing {
+            add(&mut current, b);
+        }
+    }
+    // A dash still open at the path's end: an open path's last, short one.
+    // A closed path's pattern ends on a gap, so a dash begun there is only
+    // the sums' rounding, a speck: left out.
+    let speck = closed && on - left < 1e-3 * period;
+    if drawing && current.len() >= 2 && !speck {
+        dashes.push(current);
+    }
+    dashes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    fn polyline_len(p: &[[f32; 2]]) -> f32 {
+        p.windows(2).map(|s| dist(s[0], s[1])).sum()
+    }
+
+    #[test]
+    fn a_line_is_cut_into_dashes_and_gaps() {
+        let dashes = dash_path(&[[0.0, 0.0], [100.0, 0.0]], false, 6.0, 4.0);
+        assert_eq!(dashes.len(), 10);
+        for (i, d) in dashes.iter().enumerate() {
+            assert!(close(d[0][0], 10.0 * i as f32), "{i}: {d:?}");
+            assert!(close(polyline_len(d), 6.0), "{i}: {d:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_paths_last_dash_is_cut_short() {
+        let dashes = dash_path(&[[0.0, 0.0], [23.0, 0.0]], false, 6.0, 4.0);
+        assert_eq!(dashes.len(), 3);
+        assert!(close(polyline_len(&dashes[2]), 3.0), "{:?}", dashes[2]);
+    }
+
+    #[test]
+    fn a_dash_round_a_corner_bends_with_it() {
+        // An L, 10 then 10: a 14-point dash takes the corner as its middle
+        let dashes = dash_path(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], false, 14.0, 2.0);
+        assert_eq!(dashes[0], vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0]]);
+    }
+
+    #[test]
+    fn a_closed_path_fits_a_whole_number_of_periods() {
+        // A 100 x 50 box is 300 round; 6 + 4 fits 30 times exactly, 7 + 4
+        // 27.3 times, stretched to 27
+        for (on, off, n) in [(6.0, 4.0, 30), (7.0, 4.0, 27)] {
+            let path = rounded_rect_path(0.0, 0.0, 100.0, 50.0, 0.0);
+            let dashes = dash_path(&path, true, on, off);
+            assert_eq!(dashes.len(), n, "{on} + {off}");
+            let want = on * 300.0 / (n as f32 * (on + off));
+            for d in &dashes {
+                assert!((polyline_len(d) - want).abs() < 1e-2, "{d:?}");
+            }
+            // The last gap ends where the first dash starts
+            let last = dashes.last().unwrap().last().unwrap();
+            let gap = dist(*last, path[0]);
+            assert!((gap - off * want / on).abs() < 1e-2, "{gap}");
+        }
+    }
+
+    #[test]
+    fn no_gap_or_no_length_draws_sensibly() {
+        assert!(dash_path(&[[0.0, 0.0], [10.0, 0.0]], false, 0.0, 4.0).is_empty());
+        assert!(dash_path(&[[5.0, 5.0], [5.0, 5.0]], false, 6.0, 4.0).is_empty());
+        assert!(dash_path(&[[5.0, 5.0]], false, 6.0, 4.0).is_empty());
+        // No gap: one dash the whole way
+        let whole = dash_path(&[[0.0, 0.0], [10.0, 0.0]], false, 3.0, 0.0);
+        let total: f32 = whole.iter().map(|d| polyline_len(d)).sum();
+        assert!(close(total, 10.0), "{whole:?}");
+    }
+
+    #[test]
+    fn a_fine_pattern_is_held_to_max_dashes() {
+        let dashes = dash_path(&[[0.0, 0.0], [10_000.0, 0.0]], false, 0.01, 0.01);
+        assert_eq!(dashes.len(), MAX_DASHES);
+        let circle = circle_path(500.0, 500.0, 400.0);
+        assert!(dash_path(&circle, true, 0.001, 0.001).len() <= MAX_DASHES);
+    }
+
+    #[test]
+    fn a_rounded_rect_path_keeps_to_its_box_and_rounds_its_corners() {
+        let path = rounded_rect_path(10.0, 20.0, 100.0, 60.0, 8.0);
+        for p in &path {
+            assert!(p[0] >= 10.0 - 1e-3 && p[0] <= 110.0 + 1e-3, "{p:?}");
+            assert!(p[1] >= 20.0 - 1e-3 && p[1] <= 80.0 + 1e-3, "{p:?}");
+            // Every point is on an edge or a corner's arc
+            let cx = p[0].clamp(18.0, 102.0);
+            let cy = p[1].clamp(28.0, 72.0);
+            let off_centre = dist(*p, [cx, cy]);
+            assert!(
+                off_centre < 1e-3 || (off_centre - 8.0).abs() < 1e-3,
+                "{p:?}"
+            );
+        }
+        assert!(!path.contains(&[10.0, 20.0]), "the corner is cut");
+        // The length is the box's less what the four arcs save
+        let mut closed = path.clone();
+        closed.push(path[0]);
+        let want = 2.0 * (100.0 + 60.0) - 8.0 * 8.0 + std::f32::consts::TAU * 8.0;
+        assert!(
+            (polyline_len(&closed) - want).abs() < 0.2,
+            "{}",
+            polyline_len(&closed)
+        );
+        // No point twice in a row, even with no straight edge left
+        let pill = rounded_rect_path(0.0, 0.0, 40.0, 20.0, 50.0);
+        for w in pill.windows(2) {
+            assert_ne!(w[0], w[1]);
+        }
+        assert_ne!(pill[0], *pill.last().unwrap());
+    }
+
+    #[test]
+    fn a_circle_path_lies_on_its_circle_from_12_oclock() {
+        let path = circle_path(50.0, 50.0, 20.0);
+        assert!(close(path[0][0], 50.0) && close(path[0][1], 30.0));
+        assert!(path[1][0] > 50.0, "clockwise on screen");
+        for p in &path {
+            assert!(close(dist(*p, [50.0, 50.0]), 20.0));
+        }
     }
 
     #[test]

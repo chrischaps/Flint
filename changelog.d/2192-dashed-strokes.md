@@ -1,0 +1,4 @@
+### `draw_line`, `draw_rect_outline`, `draw_circle_outline` and `draw_polygon_outline` take a `dash` (#2192)
+**Package.** engine
+**What changed.** The opts form of each of the four strokes takes `dash: [on, off]` in points: `draw_rect_outline(x, y, w, h, #{dash: [6, 4], rounding: 8})` draws a dashed rounded outline where the solid one would be. A dash round a corner or a rounded rectangle's arc bends with it. A closed shape's pattern is stretched a little so a whole number of dashes fits round it and the seam can't be seen; a line's starts with a dash at its first point. A call without `dash`, or with no gap (`[6, 0]`), draws exactly as before. A misshapen value (`[0, 4]`, `[6, -1]`, one number) warns once and draws solid. UI documents' borders don't take it.
+**What to do.** Nothing. Where a HUD drew a dimmer solid outline, or a draw call per dash, to mean "not here" or "optional", `dash` draws it in one call.

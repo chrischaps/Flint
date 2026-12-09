@@ -3,7 +3,9 @@
 use super::fonts::{resolve_font_id, text_layout_job, warn_missing_glyphs};
 use super::text_halo::{stamp_offsets, wants_halo, HaloSpec, TextHalos};
 use flint_script::context::{DrawCommand, DrawItem};
-use flint_script::draw2d::{ring_indices, ring_points, ring_steps};
+use flint_script::draw2d::{
+    circle_path, dash_path, ring_indices, ring_points, ring_steps, rounded_rect_path,
+};
 use std::collections::{HashMap, HashSet};
 
 /// A script's unmultiplied sRGBA colour as egui premultiplies it: in display
@@ -50,6 +52,22 @@ pub(super) fn sprite_image(
 
 fn pos2(p: &[f32; 2]) -> egui::Pos2 {
     egui::Pos2::new(p[0], p[1])
+}
+
+/// A dashed stroke along `path` (#2192): each dash one open line, so a dash
+/// round a corner bends there with egui's own join. `dash` is `[on, off]`
+/// in points; the path's pattern is `draw2d::dash_path`'s.
+fn paint_dashed(
+    painter: &egui::Painter,
+    path: &[[f32; 2]],
+    closed: bool,
+    [on, off]: [f32; 2],
+    stroke: egui::Stroke,
+) {
+    for dash in dash_path(path, closed, on, off) {
+        let pts: Vec<egui::Pos2> = dash.iter().map(pos2).collect();
+        painter.add(egui::Shape::line(pts, stroke));
+    }
 }
 
 /// The egui layer that `push_over_ui` items paint into (ADR 0085).
@@ -214,8 +232,25 @@ pub(super) fn render_draw_commands(
                 color,
                 thickness,
                 rounding,
+                dash,
                 ..
             } => {
+                let stroke = egui::Stroke::new(*thickness, to_color32(color));
+                if let Some(dash) = dash {
+                    // Outside the rect too: the stroke's middle runs half a
+                    // thickness out, round corners widened by as much, so
+                    // the dashes lie where the solid outline would
+                    let half = 0.5 * thickness;
+                    let radius = if *rounding > 0.0 {
+                        rounding + half
+                    } else {
+                        0.0
+                    };
+                    let (px, py, pw, ph) = (x - half, y - half, w + thickness, h + thickness);
+                    let path = rounded_rect_path(px, py, pw, ph, radius);
+                    paint_dashed(painter, &path, true, *dash, stroke);
+                    continue;
+                }
                 let rect =
                     egui::Rect::from_min_size(egui::Pos2::new(*x, *y), egui::Vec2::new(*w, *h));
                 // Outside the rect, where egui 0.30 drew it: a script's box
@@ -320,10 +355,15 @@ pub(super) fn render_draw_commands(
                 color,
                 thickness,
                 closed,
+                dash,
                 ..
             } => {
-                let pts: Vec<egui::Pos2> = points.iter().map(pos2).collect();
                 let stroke = egui::Stroke::new(*thickness, to_color32(color));
+                if let Some(dash) = dash {
+                    paint_dashed(painter, points, *closed, *dash, stroke);
+                    continue;
+                }
+                let pts: Vec<egui::Pos2> = points.iter().map(pos2).collect();
                 if *closed {
                     painter.add(egui::Shape::closed_line(pts, stroke));
                 } else {
@@ -347,13 +387,19 @@ pub(super) fn render_draw_commands(
                 radius,
                 color,
                 thickness,
+                dash,
                 ..
             } => {
-                painter.circle_stroke(
-                    egui::Pos2::new(*x, *y),
-                    *radius,
-                    egui::Stroke::new(*thickness, to_color32(color)),
-                );
+                let stroke = egui::Stroke::new(*thickness, to_color32(color));
+                match dash {
+                    Some(dash) => {
+                        let path = circle_path(*x, *y, *radius);
+                        paint_dashed(painter, &path, true, *dash, stroke);
+                    }
+                    None => {
+                        painter.circle_stroke(egui::Pos2::new(*x, *y), *radius, stroke);
+                    }
+                }
             }
 
             DrawCommand::Line {
@@ -363,12 +409,20 @@ pub(super) fn render_draw_commands(
                 y2,
                 color,
                 thickness,
+                dash,
                 ..
             } => {
-                painter.line_segment(
-                    [egui::Pos2::new(*x1, *y1), egui::Pos2::new(*x2, *y2)],
-                    egui::Stroke::new(*thickness, to_color32(color)),
-                );
+                let stroke = egui::Stroke::new(*thickness, to_color32(color));
+                match dash {
+                    Some(dash) => {
+                        let path = [[*x1, *y1], [*x2, *y2]];
+                        paint_dashed(painter, &path, false, *dash, stroke);
+                    }
+                    None => {
+                        let ends = [egui::Pos2::new(*x1, *y1), egui::Pos2::new(*x2, *y2)];
+                        painter.line_segment(ends, stroke);
+                    }
+                }
             }
 
             DrawCommand::Sprite {
@@ -469,6 +523,23 @@ mod tests {
     /// The vertices egui tessellates for one `RectOutline` drawn through the
     /// HUD path, with feathering off so each lies on a stroke edge.
     fn outline_vertices(rect: egui::Rect, thickness: f32, rounding: f32) -> Vec<egui::Pos2> {
+        let cmd = DrawCommand::RectOutline {
+            x: rect.min.x,
+            y: rect.min.y,
+            w: rect.width(),
+            h: rect.height(),
+            color: MARK,
+            thickness,
+            rounding,
+            dash: None,
+            layer: 0,
+        };
+        painted(cmd).1
+    }
+
+    /// The shapes one command paints through the HUD path, and the
+    /// vertices egui tessellates for them, feathering off.
+    fn painted(cmd: DrawCommand) -> (Vec<egui::Shape>, Vec<egui::Pos2>) {
         let ctx = egui::Context::default();
         ctx.tessellation_options_mut(|o| o.feathering = false);
         let input = egui::RawInput {
@@ -479,16 +550,7 @@ mod tests {
             ..Default::default()
         };
         let items = [DrawItem {
-            cmd: DrawCommand::RectOutline {
-                x: rect.min.x,
-                y: rect.min.y,
-                w: rect.width(),
-                h: rect.height(),
-                color: MARK,
-                thickness,
-                rounding,
-                layer: 0,
-            },
+            cmd,
             clip: None,
             over_ui: false,
         }];
@@ -503,7 +565,9 @@ mod tests {
             );
         });
         let mark = to_color32(&MARK);
-        ctx.tessellate(out.shapes, 1.0)
+        let shapes: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+        let vertices = ctx
+            .tessellate(out.shapes, 1.0)
             .into_iter()
             .filter_map(|p| match p.primitive {
                 egui::epaint::Primitive::Mesh(m) => Some(m),
@@ -512,7 +576,103 @@ mod tests {
             .flat_map(|m| m.vertices)
             .filter(|v| v.color == mark)
             .map(|v| v.pos)
-            .collect()
+            .collect();
+        (shapes, vertices)
+    }
+
+    /// How far `p` is outside a rounded rect (negative inside).
+    fn outside_rounded(p: egui::Pos2, rect: egui::Rect, r: f32) -> f32 {
+        let inner = rect.shrink(r);
+        let q = egui::vec2(
+            (p.x - inner.center().x).abs() - inner.width() * 0.5,
+            (p.y - inner.center().y).abs() - inner.height() * 0.5,
+        );
+        let out = egui::vec2(q.x.max(0.0), q.y.max(0.0)).length();
+        out + q.x.max(q.y).min(0.0) - r
+    }
+
+    /// A dashed rounded outline (#2192) lies where the solid one does: every
+    /// vertex in the band from the rect's rounded edge to one thickness out,
+    /// reaching as far out on each side, and cut into dashes with gaps.
+    #[test]
+    fn a_dashed_rounded_outline_lies_where_the_solid_one_does() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 60.0), egui::vec2(200.0, 120.0));
+        let (t, r) = (2.0, 8.0);
+        let (shapes, vertices) = painted(DrawCommand::RectOutline {
+            x: rect.min.x,
+            y: rect.min.y,
+            w: rect.width(),
+            h: rect.height(),
+            color: MARK,
+            thickness: t,
+            rounding: r,
+            dash: Some([6.0, 4.0]),
+            layer: 0,
+        });
+        // About 626 round the stroke's middle at 10 a period: 63 dashes
+        let lines = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Path(p) if !p.closed))
+            .count();
+        assert_eq!(lines, shapes.len(), "every dash is an open line");
+        assert!((60..=65).contains(&lines), "{lines} dashes");
+        for p in &vertices {
+            let d = outside_rounded(*p, rect, r);
+            // A miter at an arc's bend reaches a hair past the band
+            assert!(d > -0.05 && d < t + 0.05, "{p:?} is {d} out of the rect");
+        }
+        let reach = egui::Rect::from_points(&vertices);
+        let want = rect.expand(t);
+        assert!(
+            (reach.min - want.min).length() < 0.05 && (reach.max - want.max).length() < 0.05,
+            "the dashes cover {reach:?}, the solid outline {want:?}"
+        );
+    }
+
+    /// A stroke with no `dash` paints the one shape it painted before #2192,
+    /// and a dashed line, circle and polygon paint dashes along their path.
+    #[test]
+    fn a_stroke_is_one_shape_and_a_dashed_one_many() {
+        let line = |dash| DrawCommand::Line {
+            x1: 10.0,
+            y1: 10.0,
+            x2: 110.0,
+            y2: 10.0,
+            color: MARK,
+            thickness: 2.0,
+            dash,
+            layer: 0,
+        };
+        let circle = |dash| DrawCommand::CircleOutline {
+            x: 200.0,
+            y: 200.0,
+            radius: 50.0,
+            color: MARK,
+            thickness: 2.0,
+            dash,
+            layer: 0,
+        };
+        let polygon = |dash| DrawCommand::PolygonOutline {
+            points: vec![[10.0, 100.0], [110.0, 100.0], [110.0, 200.0]],
+            color: MARK,
+            thickness: 2.0,
+            closed: false,
+            dash,
+            layer: 0,
+        };
+        let count = |c: DrawCommand| painted(c).0.len();
+        assert_eq!(count(line(None)), 1);
+        assert_eq!(count(circle(None)), 1);
+        assert_eq!(count(polygon(None)), 1);
+        // 100 at 10 a period; 314 round, a whole 31; 200 along an L
+        assert_eq!(count(line(Some([6.0, 4.0]))), 10);
+        assert_eq!(count(circle(Some([6.0, 4.0]))), 31);
+        assert_eq!(count(polygon(Some([6.0, 4.0]))), 20);
+        // The dashed circle keeps to its circle
+        for p in painted(circle(Some([6.0, 4.0]))).1 {
+            let d = (p - egui::pos2(200.0, 200.0)).length();
+            assert!((d - 50.0).abs() < 1.05, "{p:?} at {d}");
+        }
     }
 
     /// A script's outline is drawn outside its rect, as egui 0.30 drew it:

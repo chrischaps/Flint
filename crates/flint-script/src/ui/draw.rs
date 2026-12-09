@@ -196,6 +196,7 @@ fn element(
                     color,
                     thickness: style.thickness,
                     rounding: 0.0,
+                    dash: None,
                     layer: style.layer,
                 });
             } else {
@@ -292,6 +293,7 @@ fn border(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
             color: faded(style.border_color, style.opacity),
             thickness: style.border_width,
             rounding: style.rounding,
+            dash: None,
             layer: style.layer,
         });
     }

@@ -508,6 +508,8 @@ pub enum DrawCommand {
         color: [f32; 4],
         thickness: f32,
         rounding: f32,
+        /// `[on, off]` in points when the stroke is dashed (#2192), else solid.
+        dash: Option<[f32; 2]>,
         layer: i32,
     },
     /// Filled rectangle with per-corner rounding `[tl, tr, br, bl]`.
@@ -555,6 +557,8 @@ pub enum DrawCommand {
         color: [f32; 4],
         thickness: f32,
         closed: bool,
+        /// `[on, off]` in points when the stroke is dashed (#2192), else solid.
+        dash: Option<[f32; 2]>,
         layer: i32,
     },
     CircleFilled {
@@ -570,6 +574,8 @@ pub enum DrawCommand {
         radius: f32,
         color: [f32; 4],
         thickness: f32,
+        /// `[on, off]` in points when the stroke is dashed (#2192), else solid.
+        dash: Option<[f32; 2]>,
         layer: i32,
     },
     Line {
@@ -579,6 +585,8 @@ pub enum DrawCommand {
         y2: f32,
         color: [f32; 4],
         thickness: f32,
+        /// `[on, off]` in points when the stroke is dashed (#2192), else solid.
+        dash: Option<[f32; 2]>,
         layer: i32,
     },
     Sprite {
@@ -1195,6 +1203,7 @@ mod tests {
             y2: 1.0,
             color: [1.0; 4],
             thickness: 1.0,
+            dash: None,
             layer: 3,
         };
         c.push_draw(line());
