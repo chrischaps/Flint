@@ -105,7 +105,7 @@ The root file keeps the short edit -> validate -> play loop; this is the rest of
    renders every stylize case and fails past its tolerance (`--bless` rewrites, `--case`,
    `--out-dir` gets renders + `<case>.diff.png` + `report.json` + an `index.html` contact
    sheet of golden | render | diff, failures first, #329; `--case` with an exact name picks that case
-   alone, otherwise every name containing it, #388); a pass that isn't byte-identical with its golden
+   alone, otherwise every name containing it, #388, and the run says which it picked; `--exact` fails on a `--case` that names no case, #1954: `pick_cases`. CI's FXC step names no manifest, so every list is read and a moved case runs from its new one); a pass that isn't byte-identical with its golden
    prints `DRIFT`, is `"drift": true` in the report, and the run ends naming every drifted case
    or saying none; `--bless-drifted` re-blesses only those, for a catch-up commit (#387); a bless writes
    the golden packed (`save_golden`, #1918: RGB when every pixel is opaque, best zlib, read back `to_rgba8()`
