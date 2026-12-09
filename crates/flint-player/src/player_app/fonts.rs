@@ -665,14 +665,11 @@ pub fn text_measurer(
                         })
                     })
                     .unwrap_or(egui::FontFamily::Proportional);
-                // Laid out and scaled as the HUD draws it (#2191)
+                // Laid out and scaled as the HUD draws it (#2191, #2229)
                 let ts = TextScale::of(size);
-                let job = text_layout_job(
-                    text,
-                    egui::FontId::new(ts.rung, family),
-                    egui::Color32::WHITE,
-                    ts.in_layout(spacing),
-                );
+                let font_id = ts.layout_font(families, &egui::FontId::new(ts.rung, family));
+                let job =
+                    text_layout_job(text, font_id, egui::Color32::WHITE, ts.in_layout(spacing));
                 let galley = f.layout_job(job);
                 (galley.size().x * ts.scale, galley.size().y * ts.scale)
             })
@@ -701,17 +698,21 @@ pub fn text_layout_job(
 }
 
 /// Below this many points a rung of the size ladder every
-/// [`RUNGS_PER_POINT`]th of a point; from it up, every
-/// [`RUNGS_PER_OCTAVE`]th of an octave (#2191).
+/// [`RUNGS_PER_POINT`]th of a point, the nearest; from it up, every
+/// [`RUNGS_PER_OCTAVE`]th of an octave, the one at or above (#2191, #2229).
 pub const LADDER_FINE_BELOW: f32 = 24.0;
 /// Rungs to a point below [`LADDER_FINE_BELOW`]: text there is drawn at
 /// most an eighth of a point off its rung (1.25% at 10 pt), where a
 /// glyph's resampling can't be seen. Whole points (4% at 12.5) read soft.
 pub const RUNGS_PER_POINT: f32 = 4.0;
-/// Rungs to an octave from [`LADDER_FINE_BELOW`] up: 4.4% apart, so text
-/// is drawn at most 2.2% off its rung, on glyphs big enough that it shows
-/// less than it would on small ones, and a zoom to 200 pt passes 49 rungs.
-pub const RUNGS_PER_OCTAVE: f32 = 16.0;
+/// Rungs to an octave from [`LADDER_FINE_BELOW`] up: 9% apart, and text
+/// is laid out at the rung at or above its size, so it is only ever drawn
+/// smaller than its glyphs, by at most 8.3% (#2229). Drawn smaller, large
+/// text stays as crisp as at 2.2% either way, the 16 rungs an octave #2191
+/// took; drawn larger, it softens (measured, `text_ladder_tests`). Each
+/// rung up here costs the atlas a large glyph of every character, so half
+/// as many is a much smaller atlas.
+pub const RUNGS_PER_OCTAVE: f32 = 8.0;
 
 /// How text asked for at a size is drawn (#2191): laid out at `rung`, a
 /// size on a ladder of few sizes, and the laid-out text scaled by `scale`
@@ -722,7 +723,9 @@ pub const RUNGS_PER_OCTAVE: f32 = 16.0;
 /// flint-viz). On the ladder a smooth change makes no new glyphs once its
 /// rungs are made, and the text still grows smoothly, since the scale does
 /// the rest. A whole size (a quarter point below 24) is its own rung: such
-/// text draws as it always has, glyph for glyph.
+/// text draws as it always has, glyph for glyph. Text off its rung is laid
+/// out in its family's ladder twin ([`Self::layout_font`], #2229), a
+/// quarter of the glyphs, so a deep zoom keeps the atlas small.
 ///
 /// The HUD (`hud_render`) and `measure_text` (`text_measurer`) both take
 /// it, so a measured width is the drawn one at every size.
@@ -756,8 +759,9 @@ impl TextScale {
         let rung = if size < LADDER_FINE_BELOW {
             ((size * RUNGS_PER_POINT).round() / RUNGS_PER_POINT).max(1.0 / RUNGS_PER_POINT)
         } else {
-            let steps = ((size / LADDER_FINE_BELOW).log2() * RUNGS_PER_OCTAVE).round();
-            LADDER_FINE_BELOW * (steps / RUNGS_PER_OCTAVE).exp2()
+            // The rung at or above: the glyphs are only ever drawn smaller
+            let steps = ((size / LADDER_FINE_BELOW).log2() * RUNGS_PER_OCTAVE).ceil();
+            (LADDER_FINE_BELOW * (steps / RUNGS_PER_OCTAVE).exp2()).max(size)
         };
         if rung == size {
             return exact;
@@ -779,6 +783,25 @@ impl TextScale {
         points / self.scale
     }
 
+    /// The font text off its rung is laid out in: `font_id`'s family's
+    /// ladder twin ([`add_ladder_twins`]) when the installed fonts have it,
+    /// else `font_id` itself (fonts an extension set straight on the
+    /// context). Text on its rung keeps `font_id`, glyph for glyph.
+    pub fn layout_font(
+        &self,
+        families: &BTreeMap<egui::FontFamily, Vec<String>>,
+        font_id: &egui::FontId,
+    ) -> egui::FontId {
+        if self.is_exact() {
+            return font_id.clone();
+        }
+        let twin = ladder_family(&font_id.family);
+        if !families.contains_key(&twin) {
+            return font_id.clone();
+        }
+        egui::FontId::new(font_id.size, twin)
+    }
+
     /// `galley`, laid out at `rung`, scaled to the size asked for about its
     /// own origin. Its positions, sizes and mesh are scaled; its glyphs'
     /// texels are the rung's, which the GPU samples at the new size. The
@@ -789,6 +812,70 @@ impl TextScale {
         }
         Arc::new(scale_galley(&galley, self.scale))
     }
+}
+
+/// What every ladder twin's name starts with: a face's and a family's.
+/// No font file is named so, and scripts' family names come from the
+/// definitions before the twins are added (`script_families`).
+const LADDER_TWIN: &str = "\u{1}ladder:";
+
+/// The name of `face`'s ladder twin in `FontDefinitions::font_data`.
+fn ladder_face(face: &str) -> String {
+    format!("{LADDER_TWIN}{face}")
+}
+
+/// The family text off its rung in `family` is laid out in (#2229).
+pub fn ladder_family(family: &egui::FontFamily) -> egui::FontFamily {
+    let key = match family {
+        egui::FontFamily::Proportional => "egui:proportional".to_string(),
+        egui::FontFamily::Monospace => "egui:monospace".to_string(),
+        egui::FontFamily::Name(name) => format!("named:{name}"),
+    };
+    egui::FontFamily::Name(format!("{LADDER_TWIN}{key}").into())
+}
+
+fn is_ladder_family(family: &egui::FontFamily) -> bool {
+    matches!(family, egui::FontFamily::Name(name) if name.starts_with(LADDER_TWIN))
+}
+
+/// Add each face's and family's ladder twin to `defs` (#2229): the same
+/// font with egui's subpixel binning off, the family listing the twins of
+/// its faces. egui keeps up to four pictures of each glyph at each size,
+/// one per quarter pixel it may start at; text off its rung is scaled and
+/// each glyph put back on a whole pixel (`scale_galley`), so the quarters
+/// were never used, and at the large sizes of a deep zoom (a 57 pt line of
+/// ~80 characters) the four filled the atlas a few MB a rung. Every
+/// install calls this ([`install_fonts`]); text on its rung, every whole
+/// size among it, keeps egui's binned faces.
+pub fn add_ladder_twins(defs: &mut egui::FontDefinitions) {
+    let faces: Vec<(String, Arc<egui::FontData>)> = defs
+        .font_data
+        .iter()
+        .filter(|(name, _)| !name.starts_with(LADDER_TWIN))
+        .map(|(name, data)| {
+            let mut flat = (**data).clone();
+            flat.tweak.subpixel_binning = Some(false);
+            (ladder_face(name), Arc::new(flat))
+        })
+        .collect();
+    let families: Vec<(egui::FontFamily, Vec<String>)> = defs
+        .families
+        .iter()
+        .filter(|(family, _)| !is_ladder_family(family))
+        .map(|(family, faces)| {
+            let twins = faces.iter().map(|f| ladder_face(f)).collect();
+            (ladder_family(family), twins)
+        })
+        .collect();
+    defs.font_data.extend(faces);
+    defs.families.extend(families);
+}
+
+/// Install `defs` with their ladder twins ([`add_ladder_twins`]): every
+/// context the HUD draws on takes its fonts here.
+pub fn install_fonts(ctx: &egui::Context, mut defs: egui::FontDefinitions) {
+    add_ladder_twins(&mut defs);
+    ctx.set_fonts(defs);
 }
 
 /// `galley` scaled by `s` about its origin (#2191). The tessellator still

@@ -166,8 +166,11 @@ pub(super) fn render_draw_commands(
                 // (#2191); a whole size is its own rung
                 let ts = TextScale::of(*size);
                 let spacing = ts.in_layout(*letter_spacing);
-                let font_id = resolve_font_id(ts.rung, font.as_deref(), ui_fonts, ui_fonts_warned);
-                warn_missing_glyphs(ctx, "draw_text", text, &font_id, ui_fonts_warned);
+                let asked = resolve_font_id(ts.rung, font.as_deref(), ui_fonts, ui_fonts_warned);
+                warn_missing_glyphs(ctx, "draw_text", text, &asked, ui_fonts_warned);
+                // Off its rung, in the family's twin without subpixel
+                // binning: a quarter of the glyphs (#2229)
+                let font_id = ctx.fonts(|f| ts.layout_font(&f.definitions().families, &asked));
                 let main = to_color32(color);
                 // Galleys bake their section colour, so shadow / stroke /
                 // main each get their own (the galley cache makes repeats
