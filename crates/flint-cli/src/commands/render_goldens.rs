@@ -37,7 +37,7 @@
 //! ```toml
 //! [[case]]
 //! name = "user-style-broken"
-//! scene = "crates/flint-cli/tests/golden/fixtures/broken_style.scene.toml"
+//! scene = "packages/user-styles/goldens/scenes/broken_style.scene.toml"
 //! args = ["--no-grid", "--style", "broken"]
 //! matches = ["--no-grid"]          # the same frame without the style
 //! error = "broken.wgsl:9:9"
@@ -972,6 +972,13 @@ pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
         };
         let mut uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
         super::golden_lists::arg_uses(&case.args, packages, &mut uses);
+        super::golden_lists::style_file_uses(
+            &list.root,
+            &case.scene,
+            &case.args,
+            packages,
+            &mut uses,
+        );
         misplaced.extend(super::golden_lists::misplaced(
             &case.name,
             list.manifest.suite.package.as_deref(),
@@ -2119,12 +2126,7 @@ mod tests {
                         case.scene.starts_with(own.as_str())
                             || case.scene.starts_with("tests/fixtures/scenes/")
                     }
-                    None => {
-                        case.scene.starts_with("tests/fixtures/scenes/")
-                            || case
-                                .scene
-                                .starts_with("crates/flint-cli/tests/golden/fixtures/")
-                    }
+                    None => case.scene.starts_with("tests/fixtures/scenes/"),
                 };
                 assert!(
                     fixture,

@@ -1,0 +1,66 @@
+# The user-styles package's goldens (#1929): a scene's own styles
+# (`styles/*.shader.toml`, ADR 0112), loaded at run time through the
+# package's style source by the same registry `flint render` binds a scene
+# with (the suite runs `render::run_in`). These pin what the framework
+# writes around a user's function. They were the kernel's stylize list's
+# until user styles left the kernel, blessed there: the cases moved, not a
+# pixel.
+#
+#   cargo run --bin flint -- goldens packages/user-styles/goldens/user-styles.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The broken styles' bench is scenes/ here (it was the kernel suite's
+# packages/user-styles/goldens/scenes/), its styles beside it. Each case here matches a second render rather than
+# a golden, so it holds on any adapter.
+
+[suite]
+name = "user-styles"
+package = "user-styles"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A style whose WGSL fails (packages/user-styles/goldens/scenes/styles/broken.*) must draw
+# its input unchanged and say where it failed. The passthrough runs the
+# prelude's round trip (to display on the way in, to linear on the way
+# out), so the frame equals the frame without the style only while the two
+# curves are each other's inverse: an exact match against a second render,
+# not a golden, so it holds on any adapter
+[[case]]
+name = "user-style-broken"
+scene = "packages/user-styles/goldens/scenes/broken_style.scene.toml"
+args = ["--no-grid", "--style", "broken"]
+matches = ["--no-grid"]
+error = "broken.wgsl:9:9"
+
+# The same at the HDR stage (#563): `broken_hdr` sits before fog, bloom and
+# the tonemap and feeds bloom, so its passthrough (`return p.color`, no
+# curves) is what bloom's threshold reads. The bench's lamp is linear light
+# well above 1 and bloom is on, strong: a passthrough that clamped the HDR
+# values, or handed bloom another source, moves the lamp and its halo
+[[case]]
+name = "user-style-broken-hdr"
+scene = "packages/user-styles/goldens/scenes/broken_style.scene.toml"
+args = ["--no-grid", "--set", "post.bloom_enabled=true", "--set", "post.bloom_intensity=0.3", "--style", "broken_hdr"]
+matches = ["--no-grid", "--set", "post.bloom_enabled=true", "--set", "post.bloom_intensity=0.3"]
+error = "broken_hdr.wgsl:10:16"
+
+# A broken style that asks for every input (#563): depth, the mask and the
+# shared edges. Its passthrough is built with none of them, so it must still
+# bind, and must leave the one edges pass a frame alone: `edges_view` beside
+# it draws that pass, and the frame must equal `edges_view` alone
+[[case]]
+name = "user-style-broken-inputs"
+scene = "packages/user-styles/goldens/scenes/broken_style.scene.toml"
+args = ["--no-grid", "--style", "edges_view", "--style", "broken_inputs"]
+matches = ["--no-grid", "--style", "edges_view"]
+error = "broken_inputs.wgsl:11:9"

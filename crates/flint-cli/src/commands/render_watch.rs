@@ -8,7 +8,7 @@
 //! still or a sweep goes further: it keeps its scene and renderer, and for
 //! a save of a user style's sources alone ([`StyleSources`], #429's rule)
 //! it asks every user style's pass to look at its files now
-//! ([`custom::poll_files_now`]) and draws again. The pass builds the new
+//! ([`StyleRegistry::poll_files_now`], its style source's) and draws again. The pass builds the new
 //! WGSL itself, as it does in the player sixty times a second. Any other
 //! save, or a `.shader.toml` whose description changed (its parameters may
 //! have), loads the scene again on the same device.
@@ -21,7 +21,7 @@
 use super::render::{RenderArgs, RenderHost};
 use anyhow::{Context, Result};
 use flint_core::project::AssetScope;
-use flint_render::stylize::{custom, StyleRegistry};
+use flint_render::stylize::StyleRegistry;
 use flint_viewer::watch::StyleSources;
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
@@ -102,7 +102,7 @@ impl Watch {
         };
         // Folders, each with all below it; then single files
         let mut dirs = vec![scene_dir];
-        dirs.extend(custom::style_dirs(&assets));
+        dirs.extend(flint_render::stylize::style_dirs(&assets));
         if let Ok((_, schemas)) =
             super::common_args::load_schemas(Some(&args.scene), &args.debug.schemas)
         {
@@ -160,7 +160,7 @@ impl Watch {
         Ok(Self {
             _debouncer: debouncer,
             rx,
-            styles: StyleSources::new(custom::style_dirs(&assets)),
+            styles: StyleSources::new(flint_render::stylize::style_dirs(&assets)),
             written: Written::of(args),
             watched,
             reload: None,
@@ -255,7 +255,7 @@ impl Watch {
                 self.reload = Some(paths);
                 return Ok(());
             }
-            custom::poll_files_now();
+            styles.poll_files_now();
             let result = draw();
             self.finish(&result, styles.errors());
         }

@@ -113,7 +113,7 @@ fn package_list(engine: &Path) {
     for m in manifests.iter().filter(|m| ours(m)) {
         writeln!(
             out,
-            "    crate::packages::Without {{ package: {:?}, components: {}, scene_tables: {}, archetypes: {}, fields: {}, does: {:?}, policies: {}, looks: {} }},",
+            "    crate::packages::Without {{ package: {:?}, components: {}, scene_tables: {}, archetypes: {}, fields: {}, does: {:?}, policies: {}, looks: {}, specs: {} }},",
             m.name,
             list(&m.components),
             list(&m.scene_tables),
@@ -122,6 +122,7 @@ fn package_list(engine: &Path) {
             m.does,
             list(&m.policies),
             list(&m.looks),
+            list(&m.specs),
         )
         .unwrap();
     }

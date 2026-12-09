@@ -13,7 +13,7 @@ use egui::{Color32, FontId, RichText};
 const MAX_LINES: usize = 8;
 
 /// Paint the card for `errors` (`(style, message)`, as
-/// `flint_render::stylize::custom::errors` gives them). Nothing when the
+/// `StyleRegistry::errors` gives them). Nothing when the
 /// list is empty. `bottom_inset` lifts it above anything the host keeps at
 /// the bottom edge. Returns the height it took (0 when nothing), so the
 /// drop card (#1246) can stand above it.
@@ -91,7 +91,7 @@ pub fn paint_style_errors(
 
 /// Whether `message` is about a style's description, not its shader: its
 /// first line starts with the `.shader.toml`'s path (`<path>.shader.toml:
-/// ...`, as every error `flint_render::stylize::custom` reads one with
+/// ...`, as every error the user-styles package reads one with
 /// does). A shader's message that names a description later on doesn't
 /// count: its path is followed by `: ` long before.
 fn is_description_error(message: &str) -> bool {

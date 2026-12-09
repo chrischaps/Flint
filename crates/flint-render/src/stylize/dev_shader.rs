@@ -341,7 +341,7 @@ mod imp {
             // What user styles get too: pack2x16float and quantizeToF16
             // (ascii_edge_cells.wgsl) need SHADER_FLOAT16_IN_FLOAT32, which
             // wgpu grants wherever the adapter has SHADER_F16_IN_F32 (#945, #946)
-            crate::stylize::custom::style_capabilities(),
+            crate::stylize::style_capabilities(),
         )
         .validate(&module)
         .map_err(|e| {
@@ -443,7 +443,7 @@ mod imp {
 
     /// What is wrong with the built-in shaders read from disk, as
     /// (style, message), for a host to draw beside
-    /// [`custom::errors`](super::super::custom::errors). Empty when it's
+    /// [`StyleRegistry::errors`](crate::stylize::StyleRegistry::errors). Empty when it's
     /// off or all of them are good.
     pub fn errors() -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();

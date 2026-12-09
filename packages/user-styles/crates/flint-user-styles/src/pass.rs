@@ -2,7 +2,7 @@
 //! `custom.rs`, #742).
 
 use super::*;
-use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
+use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 
 // ---------------------------------------------------------------------------
 // The pass
@@ -120,7 +120,7 @@ pub(super) struct LastFrame {
     pub(super) epoch: u64,
     /// Every target texture it used; held, so an address can't be reused.
     /// A pair a target, the same texture twice for one with no history.
-    pub(super) textures: Vec<Arc<super::super::StyleTexture>>,
+    pub(super) textures: Vec<Arc<flint_render::stylize::StyleTexture>>,
     /// Whether it read its history targets' last frame (#1136).
     pub(super) trusted: bool,
     /// What a frame capture keys the history on (#1136).
@@ -146,7 +146,7 @@ pub(super) struct CustomPass {
     /// The history targets' parity and what the last frame drew (#412).
     pub(super) history: Mutex<History>,
     /// History taken from a frame capture (#1136), until the next frame.
-    pub(super) imported: super::super::history::PendingHistory,
+    pub(super) imported: flint_render::stylize::history::PendingHistory,
 }
 
 pub(super) fn create(d: &StyleDevice) -> Box<dyn StylePass> {
@@ -154,10 +154,7 @@ pub(super) fn create(d: &StyleDevice) -> Box<dyn StylePass> {
 }
 
 pub(super) fn build(d: &StyleDevice) -> CustomPass {
-    let loaded = d
-        .style
-        .loaded()
-        .cloned()
+    let loaded = crate::loaded(&d.style)
         .expect("a user style's descriptor comes with what was loaded for it");
     let device = d.device;
     let source = &loaded.source;
@@ -358,7 +355,7 @@ pub(super) fn pipeline(
     // User WGSL, so it keeps every runtime check wgpu has (loop bounding
     // included, after #945) and never goes through `TrustedShader` (#944).
     // The passthrough is composed from the user's source too.
-    crate::gpu_counts::count_shader_module();
+    flint_render::gpu_counts::count_shader_module();
     #[allow(clippy::disallowed_methods)]
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("User Style Shader"),
@@ -642,7 +639,7 @@ pub(super) fn upload_texture(
     mips: bool,
     name: &str,
 ) -> Result<wgpu::Texture, String> {
-    let image = crate::open_image(path)
+    let image = flint_render::open_image(path)
         .map_err(|e| format!("{}: {e}", shown(path)))?
         .to_rgba8();
     let (width, height) = image.dimensions();
@@ -661,7 +658,7 @@ pub(super) fn upload_texture(
     // Level 0 is the file's bytes either way, so an image with mips reads
     // texel for texel as one without wherever it is drawn at its size
     let (data, mip_level_count) = if mips {
-        crate::texture_cache::mip_chain(image.as_raw(), width, height, srgb)
+        flint_pixels::mip_chain(image.as_raw(), width, height, srgb)
     } else {
         (image.into_raw(), 1)
     };
@@ -999,7 +996,7 @@ impl StylePass for CustomPass {
     /// Each view keeps its own history targets' parity and last frame
     /// (#1913); the targets themselves are the view's already
     fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
-        crate::stylize::swap_view_state(view, |theirs: &mut History| {
+        flint_render::stylize::swap_view_state(view, |theirs: &mut History| {
             std::mem::swap(
                 theirs,
                 self.history.get_mut().unwrap_or_else(|e| e.into_inner()),
@@ -1106,7 +1103,7 @@ impl StylePass for CustomPass {
                 // Kept over the edges it reads, by identity (#960)
                 let edges = (frame.edges.as_ref())
                     .filter(|_| source.inputs.edges)
-                    .map(|e| crate::bind_cache::Bound::View(&e.view));
+                    .map(|e| flint_render::bind_cache::Bound::View(&e.view));
                 Some(frame.depth_bind_over(names.extra, 0, edges.as_slice(), || {
                     let mut entries = Vec::new();
                     if source.inputs.depth {
@@ -1150,7 +1147,7 @@ impl StylePass for CustomPass {
             .iter()
             .map(|t| t.size(frame.width, frame.height))
             .collect();
-        let textures: Vec<[Arc<super::super::StyleTexture>; 2]> = source
+        let textures: Vec<[Arc<flint_render::stylize::StyleTexture>; 2]> = source
             .targets
             .iter()
             .enumerate()
@@ -1167,7 +1164,7 @@ impl StylePass for CustomPass {
             })
             .collect();
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
-        let used: Vec<Arc<super::super::StyleTexture>> =
+        let used: Vec<Arc<flint_render::stylize::StyleTexture>> =
             textures.iter().flatten().cloned().collect();
         let mut trusted = history.last.as_ref().is_some_and(|last| {
             last.frame.wrapping_add(1) == frame.frame
@@ -1201,7 +1198,7 @@ impl StylePass for CustomPass {
         if let Some(h) = self.imported.take() {
             let style = descriptor_name(&self.loaded);
             if let Some(part) = h.used_part("targets") {
-                match super::super::history::key_difference(&part.key, &key) {
+                match flint_render::stylize::history::key_difference(&part.key, &key) {
                     Some(why) => h.say(format!(
                         "{style}: the captured history was another frame's ({why}): drawn fresh"
                     )),
@@ -1355,7 +1352,7 @@ impl StylePass for CustomPass {
     /// Each history target's last-frame side as the captured frame read it
     /// (#1136): the frame read it and wrote the other, so after the frame
     /// it still holds the past.
-    fn export_history(&self, out: &mut super::super::history::HistoryExport<'_>) {
+    fn export_history(&self, out: &mut flint_render::stylize::history::HistoryExport<'_>) {
         let source = &self.loaded.source;
         if !source.has_history() {
             return;
@@ -1382,7 +1379,7 @@ impl StylePass for CustomPass {
         );
     }
 
-    fn import_history(&self, history: super::super::history::ImportedHistory) {
+    fn import_history(&self, history: flint_render::stylize::history::ImportedHistory) {
         self.imported.put(history);
     }
 }

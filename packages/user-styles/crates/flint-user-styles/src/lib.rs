@@ -1,4 +1,5 @@
-//! User-authored styles (#274, ADR 0112): a game describes a style in
+//! The `user-styles` package (#1929; ADR 0112, ADR 0143): user-authored
+//! styles (#274): a game describes a style in
 //! `styles/<name>.shader.toml` and writes one WGSL function beside it.
 //!
 //! ```toml
@@ -58,14 +59,15 @@
 //! frame, and the host re-reads the scene's settings for it
 //! ([`refresh_settings`]). The old install is freed when its pass is.
 
-use super::kit;
-use super::variant_table::{storage_entry, VariantTable};
-use super::{
-    intern, intern_list, List, MaskUse, Style, StyleDescriptor, StyleDevice, StyleFrame,
-    StyleInput, StyleNeed, StyleOption, StyleParam, StylePass, StyleRegistry, StyleStage,
-};
 use bytemuck::{Pod, Zeroable};
 use flint_core::project::{shown, AssetKind, AssetScope};
+use flint_render::stylize::kit;
+use flint_render::stylize::prelude;
+use flint_render::stylize::variant_table::{storage_entry, VariantTable};
+use flint_render::stylize::{
+    intern, intern_list, List, MaskUse, Reload, Style, StyleDescriptor, StyleDevice, StyleFrame,
+    StyleInput, StyleNeed, StyleOption, StyleParam, StylePass, StyleRegistry, StyleStage,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -84,6 +86,7 @@ mod loading;
 mod packed;
 mod parts;
 mod pass;
+mod source;
 pub use check::*;
 pub use compose::*;
 pub use format::*;
@@ -91,7 +94,15 @@ pub use loading::*;
 pub use packed::*;
 pub use parts::*;
 pub use pass::*;
+pub use source::{with_source, UserStyles, SOURCE};
 
+#[cfg(feature = "cli")]
+pub mod cli;
+#[cfg(feature = "player")]
+pub mod player;
+
+#[cfg(test)]
+mod component_schema_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

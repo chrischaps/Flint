@@ -46,9 +46,11 @@ pub struct SceneBinding {
 
 impl SceneBinding {
     /// The scene whose project and folder `assets` names, drawn with the
-    /// built-in styles and every `styles/*.shader.toml` the project's
-    /// search lists from there (ADR 0112, 0114), the nearest of a name
-    /// winning. What went wrong is in
+    /// kernel's styles alone: a registry with no style source, so no style
+    /// file loads (#1929). A host whose packages bring a source (user
+    /// styles, ADR 0112) binds [`over`](Self::over) its base registry,
+    /// which loads every style file the project's search lists from there
+    /// (ADR 0114), the nearest of a name winning. What went wrong is in
     /// [`style_messages`](Self::style_messages), for the host to say.
     pub fn new(assets: AssetScope) -> Self {
         Self::over(assets, &StyleRegistry::new())

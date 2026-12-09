@@ -1,5 +1,10 @@
 use super::*;
-use crate::gpu_counts::CountedDevice;
+use crate::loading::Registry;
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::stylize::refresh_settings;
+
+#[path = "../../../../../crates/flint-render/tests/shared_gpu/mod.rs"]
+mod shared_gpu;
 
 fn source(toml_text: &str, file: &str) -> Result<StyleSource, String> {
     let def: ShaderStyleDef = toml::from_str(toml_text).map_err(|e| e.to_string())?;
@@ -548,7 +553,8 @@ return vec4<f32>(vec3<f32>(x * params.mix), 1.0);
 #[test]
 #[allow(clippy::disallowed_methods)] // a test reads its own files off the disk
 fn example_styles_warn_about_nothing() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scenes/styles");
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../tests/fixtures/scenes/styles");
     let mut checked = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
@@ -637,8 +643,8 @@ fn user_lines_map_back() {
 }
 
 /// The binary's shared device (#1275), and the lease that holds it.
-fn device() -> Option<(crate::shared_gpu::Lease, wgpu::Device, wgpu::Queue)> {
-    let gpu = crate::shared_gpu::lease()?;
+fn device() -> Option<(shared_gpu::Lease, wgpu::Device, wgpu::Queue)> {
+    let gpu = shared_gpu::lease()?;
     let (device, queue) = (gpu.gpu.device.clone(), gpu.gpu.queue.clone());
     Some((gpu, device, queue))
 }
@@ -647,9 +653,9 @@ fn device() -> Option<(crate::shared_gpu::Lease, wgpu::Device, wgpu::Queue)> {
 /// the last good pipeline and reports, and a fix the poll picks up.
 #[test]
 fn hot_reload_keeps_the_last_good_build() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let Some((_gpu, device, _queue)) = device() else {
-        crate::gpu_select::skip_without_gpu("no GPU adapter");
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
     let dir = std::env::temp_dir().join(format!("flint-user-reload-{}", std::process::id()));
@@ -813,9 +819,9 @@ impl<T: Unpin> std::future::Future for Late<T> {
 /// the new build in (#415).
 #[test]
 fn a_late_compiler_answer_settles_on_a_later_frame() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let Some((_gpu, device, _queue)) = device() else {
-        crate::gpu_select::skip_without_gpu("no GPU adapter");
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
     let dir = std::env::temp_dir().join(format!("flint-user-late-{}", std::process::id()));
@@ -945,7 +951,7 @@ fn a_late_compiler_answer_settles_on_a_later_frame() {
 
 #[test]
 fn load_dir_registers_styles_and_keeps_broken_ones_as_passthroughs() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let dir = std::env::temp_dir().join(format!("flint-user-styles-{}", std::process::id()));
     let styles = dir.join("styles");
     std::fs::create_dir_all(&styles).unwrap();
@@ -982,19 +988,19 @@ fn load_dir_registers_styles_and_keeps_broken_ones_as_passthroughs() {
     assert!(!reg.errors().iter().any(|(n, _)| n == "utest_good"));
     // A scene table naming it reads its params now
     let tables: BTreeMap<String, toml::Table> = toml::from_str("[utest_good]\nk = 0.25\n").unwrap();
-    let (settings, warnings) = super::super::StyleSettings::from_tables(&tables, &reg);
+    let (settings, warnings) = flint_render::stylize::StyleSettings::from_tables(&tables, &reg);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(settings.param("utest_good", "k"), Some(0.25));
     // Loading again is a no-op. The registry is this test's own (#742),
     // so it holds the built-ins and these two, nothing a test beside it
     // loaded
-    assert_eq!(reg.len(), super::super::builtins().len() + 2);
+    assert_eq!(reg.len(), flint_render::stylize::builtins().len() + 2);
     assert!(reg.load_dir(&dir).is_empty());
-    assert_eq!(reg.len(), super::super::builtins().len() + 2);
+    assert_eq!(reg.len(), flint_render::stylize::builtins().len() + 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn game_pass(_: &super::super::StyleDevice) -> Box<dyn super::super::StylePass> {
+fn game_pass(_: &flint_render::stylize::StyleDevice) -> Box<dyn flint_render::stylize::StylePass> {
     unreachable!("never built")
 }
 
@@ -1009,7 +1015,7 @@ static GAME_TAKEN: StyleDescriptor = StyleDescriptor::new(
 /// and the game's descriptor stays where it was.
 #[test]
 fn a_user_style_cannot_take_a_game_styles_name() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     reg.register(&GAME_TAKEN).unwrap();
     let dir = std::env::temp_dir().join(format!("flint-game-owned-{}", std::process::id()));
     let styles = dir.join("styles");
@@ -1051,7 +1057,7 @@ fn a_user_style_cannot_take_a_game_styles_name() {
 /// can load into, so what it reports is exactly the test's own.
 #[test]
 fn the_nearest_styles_folder_wins_a_name() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let root = std::env::temp_dir().join(format!("flint-user-426-{}", std::process::id()));
     let cave = root.join("levels/act/cave");
     let other = root.join("other");
@@ -1074,13 +1080,17 @@ fn the_nearest_styles_folder_wins_a_name() {
     };
     let at_root = write("", 1.5);
     let in_levels = write("levels", 2.5);
-    let k = |reg: &super::super::StyleRegistry| {
+    let k = |reg: &flint_render::stylize::StyleRegistry| {
         reg.find("utest_near")
             .unwrap()
             .param(&Default::default(), "k")
     };
-    let from = |reg: &super::super::StyleRegistry| {
-        reg.user("utest_near").unwrap().source.toml_path.clone()
+    let from = |reg: &flint_render::stylize::StyleRegistry| {
+        Registry::user(&reg, "utest_near")
+            .unwrap()
+            .source
+            .toml_path
+            .clone()
     };
     let cave_scope = AssetScope::for_dir(&cave);
     let other_scope = AssetScope::for_dir(&other);
@@ -1138,7 +1148,7 @@ fn the_nearest_styles_folder_wins_a_name() {
 /// a folder shares the install it loaded there (same file, unchanged).
 #[test]
 fn each_scene_holds_only_the_user_styles_it_sees() {
-    use super::super::StyleRegistry;
+    use flint_render::stylize::StyleRegistry;
     let root = std::env::temp_dir().join(format!("flint-unseen-426-{}", std::process::id()));
     let near = root.join("near");
     let far = root.join("far");
@@ -1163,7 +1173,7 @@ fn each_scene_holds_only_the_user_styles_it_sees() {
         .map(|n| (n.to_string(), toml::Table::new()))
         .collect();
     let unknown = |reg: &StyleRegistry| {
-        super::super::StyleSettings::from_tables(&tables, reg)
+        flint_render::stylize::StyleSettings::from_tables(&tables, reg)
             .1
             .into_iter()
             .filter(|w| w.contains("unknown style 'utest_unseen'"))
@@ -1176,7 +1186,7 @@ fn each_scene_holds_only_the_user_styles_it_sees() {
 
     let near_scope = AssetScope::for_dir(&near);
     let far_scope = AssetScope::for_dir(&far);
-    let (near_reg, messages) = StyleRegistry::new().for_scene(&near_scope);
+    let (near_reg, messages) = with_source(StyleRegistry::new()).for_scene(&near_scope);
     assert!(messages.is_empty(), "{messages:?}");
     assert_eq!(k(&near_reg), Some(1.0));
     assert_eq!(unknown(&near_reg), 0);
@@ -1204,7 +1214,13 @@ fn each_scene_holds_only_the_user_styles_it_sees() {
     assert!(messages.is_empty(), "{messages:?}");
     assert_eq!(k(&far_own), Some(7.0));
     assert_eq!(k(&near_reg), Some(1.0), "the near scene's is untouched");
-    let from = |reg: &StyleRegistry| reg.user("utest_unseen").unwrap().source.toml_path.clone();
+    let from = |reg: &StyleRegistry| {
+        Registry::user(&reg, "utest_unseen")
+            .unwrap()
+            .source
+            .toml_path
+            .clone()
+    };
     assert!(
         from(&far_own).starts_with(&far)
             || from(&far_own).ends_with("far/styles/utest_unseen.shader.toml")
@@ -1218,7 +1234,7 @@ fn each_scene_holds_only_the_user_styles_it_sees() {
 /// scene's settings are read again for what changed.
 #[test]
 fn toml_edits_replace_the_style_in_place() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let dir = std::env::temp_dir().join(format!("flint-user-toml-{}", std::process::id()));
     let styles = dir.join("styles");
     std::fs::create_dir_all(&styles).unwrap();
@@ -1233,7 +1249,7 @@ fn toml_edits_replace_the_style_in_place() {
     assert!(reg.load_dir(&dir).is_empty());
     let index = reg.index_of("utest_edit").unwrap();
     let old = reg.style("utest_edit").unwrap().clone();
-    let old_bind = reg.user("utest_edit").unwrap().names.passes[0].frame;
+    let old_bind = Registry::user(&reg, "utest_edit").unwrap().names.passes[0].frame;
     let first = reg.reload_changed(&dir);
     assert!(first.replaced.is_empty(), "nothing changed yet: {first:?}");
 
@@ -1261,22 +1277,22 @@ fn toml_edits_replace_the_style_in_place() {
     // told apart by the generation `StyleFrame` mixes into each key: the
     // old ones hold the old pass's buffers
     assert_eq!(
-        reg.user("utest_edit").unwrap().names.passes[0].frame,
+        Registry::user(&reg, "utest_edit").unwrap().names.passes[0].frame,
         old_bind
     );
     assert_eq!(new.label, "Edited");
     assert_eq!(new.param(&Default::default(), "b"), 2.0);
-    assert_eq!(reg.source("utest_edit").unwrap().params.len(), 2);
+    assert_eq!(source_of(&reg, "utest_edit").unwrap().params.len(), 2);
 
     // The scene's table, read again, now keeps `b`
     let tables: BTreeMap<String, toml::Table> = toml::from_str("[utest_edit]\nb = 3\n").unwrap();
-    let (styles_read, warnings) = super::super::StyleSettings::from_tables(&tables, &reg);
+    let (styles_read, warnings) = flint_render::stylize::StyleSettings::from_tables(&tables, &reg);
     assert!(warnings.is_empty(), "{warnings:?}");
-    let authored = crate::postprocess::PostProcessConfig {
+    let authored = flint_render::postprocess::PostProcessConfig {
         styles: styles_read,
         ..Default::default()
     };
-    let mut live = crate::postprocess::PostProcessConfig::default();
+    let mut live = flint_render::postprocess::PostProcessConfig::default();
     live.styles.set_enabled("invert", true); // the host's own edit, kept
     refresh_settings(&mut live, &authored, &reload);
     assert_eq!(live.styles.param("utest_edit", "b"), Some(3.0));
@@ -1316,7 +1332,7 @@ fn toml_edits_replace_the_style_in_place() {
 /// deleted. The scene's table for it still warns "unknown style".
 #[test]
 fn a_style_that_fails_to_load_is_an_error_until_it_loads_or_goes() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let dir = std::env::temp_dir().join(format!("flint-user-425-{}", std::process::id()));
     let styles = dir.join("styles");
     std::fs::create_dir_all(&styles).unwrap();
@@ -1332,7 +1348,7 @@ fn a_style_that_fails_to_load_is_an_error_until_it_loads_or_goes() {
         )
         .unwrap();
     };
-    let error = |reg: &super::super::StyleRegistry| {
+    let error = |reg: &flint_render::stylize::StyleRegistry| {
         reg.errors()
             .into_iter()
             .find(|(n, _)| n == "utest_unloaded")
@@ -1360,7 +1376,7 @@ fn a_style_that_fails_to_load_is_an_error_until_it_loads_or_goes() {
     // The scene's table for it is warned of as before
     let tables: BTreeMap<String, toml::Table> =
         toml::from_str("[utest_unloaded]\nblend = 1\n").unwrap();
-    let (_, warnings) = super::super::StyleSettings::from_tables(&tables, &reg);
+    let (_, warnings) = flint_render::stylize::StyleSettings::from_tables(&tables, &reg);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     // The poll doesn't read it again, or say it again, until it changes
     assert!(reg.reload_changed(&dir).messages.is_empty());
@@ -1405,7 +1421,7 @@ fn a_style_that_fails_to_load_is_an_error_until_it_loads_or_goes() {
 /// one install alive and the interned names where they were.
 #[test]
 fn a_reload_frees_the_old_install() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let dir = std::env::temp_dir().join(format!("flint-user-freed-{}", std::process::id()));
     let styles = dir.join("styles");
     std::fs::create_dir_all(&styles).unwrap();
@@ -1424,10 +1440,12 @@ fn a_reload_frees_the_old_install() {
     write(0);
     std::fs::write(styles.join("freed.wgsl"), PASSTHROUGH).unwrap();
     assert!(reg.load_dir(&dir).is_empty());
-    let first = Arc::downgrade(&reg.user("utest_freed").unwrap());
+    let first = Arc::downgrade(&Registry::user(&reg, "utest_freed").unwrap());
     let mut olds = Vec::new();
     for save in 1..=100u32 {
-        olds.push(Arc::downgrade(&reg.user("utest_freed").unwrap()));
+        olds.push(Arc::downgrade(
+            &Registry::user(&reg, "utest_freed").unwrap(),
+        ));
         write(save);
         // Each save a new stamp, without waiting on the file clock
         let file = std::fs::File::options()
@@ -1450,22 +1468,22 @@ fn a_reload_frees_the_old_install() {
         olds.iter().all(|w| w.upgrade().is_none()),
         "every replaced install was freed"
     );
-    let now = reg.user("utest_freed").unwrap();
+    let now = Registry::user(&reg, "utest_freed").unwrap();
     assert_eq!(Arc::strong_count(&now), 2, "the registry's, and this one");
     // Its names are the same strings every install (interned once)
     assert!(std::ptr::eq(
         now.descriptor.name,
-        super::super::intern("utest_freed")
+        flint_render::stylize::intern("utest_freed")
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
-/// #275: the renderer's [`StyleSet`](super::super::StyleSet) throws a
+/// #275: the renderer's [`StyleSet`](flint_render::stylize::StyleSet) throws a
 /// pass away when its descriptor is replaced, and builds the new one.
 #[test]
 fn a_replaced_descriptor_is_built_again() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let Some((_gpu, device, _queue)) = device() else {
-        crate::gpu_select::skip_without_gpu("no GPU adapter");
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
     let dir = std::env::temp_dir().join(format!("flint-user-set-{}", std::process::id()));
@@ -1479,16 +1497,17 @@ fn a_replaced_descriptor_is_built_again() {
     .unwrap();
     std::fs::write(styles.join("set.wgsl"), PASSTHROUGH).unwrap();
     assert!(reg.load_dir(&dir).is_empty());
-    let mut config = crate::postprocess::PostProcessConfig {
+    let mut config = flint_render::postprocess::PostProcessConfig {
         enabled: true,
         ..Default::default()
     };
     config.styles.set_enabled("utest_set", true);
-    let ids = crate::style_mask::StyleIds::default();
+    let ids = flint_render::style_mask::StyleIds::default();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut set = super::super::StyleSet::default();
+    let mut set = flint_render::stylize::StyleSet::default();
     assert!(set.ensure(&device, format, &config, &ids, &reg).is_empty());
-    let active = |set: &super::super::StyleSet, reg: &super::super::StyleRegistry| {
+    let active = |set: &flint_render::stylize::StyleSet,
+                  reg: &flint_render::stylize::StyleRegistry| {
         set.active(StyleStage::Display, &config, &ids, reg)
             .iter()
             .filter(|(d, _)| d.name == "utest_set")
@@ -1499,7 +1518,7 @@ fn a_replaced_descriptor_is_built_again() {
     assert_eq!(before.len(), 1);
     // What the first install was loaded as, held by the registry and
     // the pass built from it
-    let first = Arc::downgrade(&reg.user("utest_set").unwrap());
+    let first = Arc::downgrade(&Registry::user(&reg, "utest_set").unwrap());
 
     std::thread::sleep(std::time::Duration::from_millis(30));
     std::fs::write(
@@ -1729,7 +1748,7 @@ fn style(p: StylePixel) -> vec4<f32> {
 #[test]
 fn a_mipped_image_uploads_its_chain() {
     let Some((_gpu, device, queue)) = device() else {
-        crate::gpu_select::skip_without_gpu("no GPU adapter");
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
     let dir = std::env::temp_dir().join(format!("flint-user-mips-{}", std::process::id()));
@@ -1777,7 +1796,7 @@ fn a_mipped_image_uploads_its_chain() {
         );
         queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        crate::wait_for_gpu(&device).expect("the read-back");
+        flint_render::wait_for_gpu(&device).expect("the read-back");
         let bytes = buffer.slice(..).get_mapped_range().unwrap();
         [bytes[0], bytes[1], bytes[2], bytes[3]]
     };
@@ -1818,9 +1837,9 @@ fn an_image_options_folder_is_listed_again() {
     )
     .unwrap();
     std::fs::write(styles.join("folder.wgsl"), PASSTHROUGH).unwrap();
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     assert!(reg.load_dir(&dir).is_empty());
-    let choices = |reg: &super::super::StyleRegistry, option: &str| -> Vec<String> {
+    let choices = |reg: &flint_render::stylize::StyleRegistry, option: &str| -> Vec<String> {
         let d = reg.find("utest_folder").unwrap();
         let o = d.options.iter().find(|o| o.name == option).unwrap();
         o.choices.iter().map(|c| c.to_string()).collect()
@@ -1995,7 +2014,7 @@ fn half_float_packing_validates() {
 /// (#318) and `--style` refuses it.
 #[test]
 fn image_options_find_their_folder_and_warn_on_strangers() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let dir = std::env::temp_dir().join(format!("flint-user-images-{}", std::process::id()));
     let styles = dir.join("styles");
     std::fs::create_dir_all(styles.join("papers")).unwrap();
@@ -2032,7 +2051,7 @@ fn image_options_find_their_folder_and_warn_on_strangers() {
 
     let tables: BTreeMap<String, toml::Table> =
         toml::from_str("[utest_paper]\npaper = \"papers/kraft.png\"\n").unwrap();
-    let (settings, warnings) = super::super::StyleSettings::from_tables(&tables, &reg);
+    let (settings, warnings) = flint_render::stylize::StyleSettings::from_tables(&tables, &reg);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(
         settings.option("utest_paper", "paper"),
@@ -2040,7 +2059,7 @@ fn image_options_find_their_folder_and_warn_on_strangers() {
     );
     let tables: BTreeMap<String, toml::Table> =
         toml::from_str("[utest_paper]\npaper = \"papers/linen.png\"\n").unwrap();
-    let (_, warnings) = super::super::StyleSettings::from_tables(&tables, &reg);
+    let (_, warnings) = flint_render::stylize::StyleSettings::from_tables(&tables, &reg);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].contains("unknown value 'papers/linen.png'")
@@ -2056,7 +2075,7 @@ fn image_options_find_their_folder_and_warn_on_strangers() {
 #[test]
 fn images_load_follow_choices_and_reload() {
     let Some((_gpu, device, queue)) = device() else {
-        crate::gpu_select::skip_without_gpu("no GPU adapter");
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
     let dir = std::env::temp_dir().join(format!("flint-user-image-gpu-{}", std::process::id()));
@@ -2149,7 +2168,7 @@ fn images_load_follow_choices_and_reload() {
 /// error (`flint bundle` reports it) rather than a crash.
 #[test]
 fn styles_load_from_a_bundle() {
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     let source: flint_core::vfs::MemorySource = [
         (
             "styles/utest_bundled.shader.toml",
@@ -2397,9 +2416,9 @@ fn the_reload_poll_asks_nothing_of_the_disk_for_styles_it_has() {
         .unwrap();
     }
     let scope = AssetScope::for_dir(&from_cwd(&root));
-    let mut reg = super::super::StyleRegistry::new();
+    let mut reg = crate::with_source(flint_render::stylize::StyleRegistry::new());
     assert!(reg.load_for(&scope).is_empty());
-    assert_eq!(reg.users().count(), 4);
+    assert_eq!(Registry::users(&reg).count(), 4);
     // The first poll works the folders out
     assert!(!reg.reload_changed_for(&scope).changed());
 

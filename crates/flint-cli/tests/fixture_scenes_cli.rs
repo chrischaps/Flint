@@ -13,10 +13,7 @@ const FLINT: &str = env!("CARGO_BIN_EXE_flint");
 /// The fixture folders: the scenes the goldens and CLI tests load, and the
 /// golden suite's own. Each package's goldens' scenes are checked too
 /// ([`folders`], #1745).
-const FOLDERS: &[&str] = &[
-    "tests/fixtures/scenes",
-    "crates/flint-cli/tests/golden/fixtures",
-];
+const FOLDERS: &[&str] = &["tests/fixtures/scenes"];
 
 /// [`FOLDERS`], then every `packages/<name>/goldens/scenes`, from the root.
 fn folders() -> Vec<String> {
@@ -41,17 +38,17 @@ fn folders() -> Vec<String> {
 /// Errors kept on purpose: (file, code, why).
 const KEPT: &[(&str, &str, &str)] = &[
     (
-        "crates/flint-cli/tests/golden/fixtures/styles/broken.wgsl",
+        "packages/user-styles/goldens/scenes/styles/broken.wgsl",
         "bad-user-style",
         "the golden `user-style-broken` draws a style whose WGSL fails",
     ),
     (
-        "crates/flint-cli/tests/golden/fixtures/styles/broken_hdr.wgsl",
+        "packages/user-styles/goldens/scenes/styles/broken_hdr.wgsl",
         "bad-user-style",
         "the golden `user-style-broken-hdr` draws an HDR style whose WGSL fails",
     ),
     (
-        "crates/flint-cli/tests/golden/fixtures/styles/broken_inputs.wgsl",
+        "packages/user-styles/goldens/scenes/styles/broken_inputs.wgsl",
         "bad-user-style",
         "the golden `user-style-broken-inputs` draws a style with every input whose WGSL fails",
     ),

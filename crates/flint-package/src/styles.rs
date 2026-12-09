@@ -13,9 +13,16 @@
 //! descriptor-driven Styles section. Its place in a stage's chain is its
 //! descriptor's `default_order` (the index it had as a built-in), so the
 //! order packages register in moves no chain.
+//!
+//! A package may register a style source too
+//! ([`Registry::style_source`](crate::Registry::style_source), #1929): what
+//! loads a scene's style files (the `user-styles` package's
+//! `.shader.toml`s). The base registry holds it, so every registry a scene
+//! is bound with asks it; a project whose `[packages]` leaves its package
+//! out hears, where a scene keeps such a file, which package it needs.
 
 use flint_core::package::InUse;
-use flint_render::stylize::{StyleDescriptor, StyleRegistry};
+use flint_render::stylize::{StyleDescriptor, StyleRegistry, StyleSource};
 
 /// Every style and look the listed packages registered, each with its
 /// package, in the order they registered.
@@ -23,6 +30,7 @@ use flint_render::stylize::{StyleDescriptor, StyleRegistry};
 pub struct PackageStyles {
     styles: Vec<(&'static str, &'static StyleDescriptor)>,
     looks: Vec<(&'static str, &'static str, &'static str)>,
+    sources: Vec<(&'static str, &'static dyn StyleSource)>,
 }
 
 impl PackageStyles {
@@ -43,6 +51,16 @@ impl PackageStyles {
         self
     }
 
+    /// `package`'s style source (#1929), after those before it.
+    pub fn add_source(
+        &mut self,
+        package: &'static str,
+        source: &'static dyn StyleSource,
+    ) -> &mut Self {
+        self.sources.push((package, source));
+        self
+    }
+
     /// Each style with its package, in registration order.
     pub fn styles(&self) -> impl Iterator<Item = (&'static str, &'static StyleDescriptor)> + '_ {
         self.styles.iter().copied()
@@ -51,7 +69,8 @@ impl PackageStyles {
     /// The packages that registered a style, each once, in order.
     pub fn packages(&self) -> Vec<&'static str> {
         let mut out: Vec<&'static str> = Vec::new();
-        for (package, _) in &self.styles {
+        let packages = self.styles.iter().map(|(p, _)| p);
+        for package in packages.chain(self.sources.iter().map(|(p, _)| p)) {
             if !out.contains(package) {
                 out.push(package);
             }
@@ -60,7 +79,7 @@ impl PackageStyles {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.styles.is_empty() && self.looks.is_empty()
+        self.styles.is_empty() && self.looks.is_empty() && self.sources.is_empty()
     }
 
     /// The styles of the packages `packages` lets in (`None`: every one)
@@ -83,6 +102,14 @@ impl PackageStyles {
             if let Err(e) = styles.register_from(package, style) {
                 tracing::warn!("package {package}'s style: {e}");
             }
+        }
+        for (package, source) in &self.sources {
+            if packages.is_some_and(|in_use| !in_use.is_on(package)) {
+                // A scene's style file is told which package reads it
+                styles.note_missing_source(package, "[packages] in flint.toml leaves it out");
+                continue;
+            }
+            styles.add_source(*source);
         }
     }
 
@@ -127,6 +154,10 @@ impl std::fmt::Debug for PackageStyles {
                     .iter()
                     .map(|(p, n, _)| format!("{p}:{n}"))
                     .collect::<Vec<_>>(),
+            )
+            .field(
+                "sources",
+                &self.sources.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
             )
             .finish()
     }

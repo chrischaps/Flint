@@ -127,17 +127,10 @@ pub fn check_pass(source: &StyleSource, pass: usize, user: &str) -> Result<Repor
     Ok(report)
 }
 
-/// What Flint's WGSL validators grant a shader (#946): naga's defaults and
-/// `SHADER_FLOAT16_IN_FLOAT32`, which naga 30 asks of `pack2x16float`,
-/// `unpack2x16float` and `quantizeToF16`. They are core WGSL, naga 23 took
-/// them with no capability, and wgpu grants this one wherever the adapter has
-/// `DownlevelFlags::SHADER_F16_IN_F32`: every backend Flint runs on except
-/// Vulkan on Mesa's llvmpipe without `SHADER_F16`, where the style's build
-/// reports the error instead. The browser's WebGPU always takes them.
+/// What Flint's WGSL validators grant a shader (#946): the kernel's, which
+/// its built-in shaders' hot reload checks with too.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn style_capabilities() -> naga::valid::Capabilities {
-    naga::valid::Capabilities::default() | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32
-}
+pub(crate) use flint_render::stylize::style_capabilities;
 
 /// The composed text under an error's primary span: for an unknown
 /// identifier, naga's label covers the identifier itself.

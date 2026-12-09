@@ -66,7 +66,7 @@ fn live() -> i64 {
 
 // The registry is this test's own value
 fn reload_loop(dir: &std::path::Path, write: impl Fn(u32)) {
-    let mut styles = flint_render::stylize::StyleRegistry::new();
+    let mut styles = flint_user_styles::with_source(flint_render::stylize::StyleRegistry::new());
     assert!(styles.load_dir(dir).is_empty());
     // The first reload makes what every later one reuses (the interned
     // names); measure from there
