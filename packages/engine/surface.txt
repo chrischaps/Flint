@@ -249,6 +249,8 @@ flag	check --api
 flag	check --load-report
 flag	check --schemas
 flag	check --strict
+flag	describe --file
+flag	describe --files
 flag	dxc notices --to
 flag	edit --anim-speed
 flag	edit --anim-time
