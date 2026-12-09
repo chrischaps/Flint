@@ -630,6 +630,11 @@ pub struct Diagnostic {
     /// The column on `line`, from 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column: Option<usize>,
+    /// The other entities a folded diagnostic stands for, by name, in the
+    /// order found: the ones its `(N other entities too)` counts (#2228).
+    /// Empty for one about a single place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
 }
 
 impl Diagnostic {
@@ -647,6 +652,7 @@ impl Diagnostic {
             tried: Vec::new(),
             line: None,
             column: None,
+            others: Vec::new(),
         }
     }
 
@@ -706,6 +712,11 @@ impl Diagnostic {
     pub fn hint_opt(mut self, hint: Option<String>) -> Self {
         self.hint = hint;
         self
+    }
+
+    /// Whether it is about `entity`: its own, or one it was folded over.
+    pub fn concerns(&self, entity: &str) -> bool {
+        self.entity.as_deref() == Some(entity) || self.others.iter().any(|e| e == entity)
     }
 
     pub fn is_error(&self) -> bool {
