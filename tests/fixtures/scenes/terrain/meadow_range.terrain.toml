@@ -1,0 +1,75 @@
+# A meadow range (#1923): 128 m of rolling grass baked whole and cut 2 x 2,
+# each tile 64 m at half-metre texels, with `[grass]` on the recipe. Its
+# scenes lay the four tiles round the world's origin
+# (`meadow_range.scene.toml`) and the recipe drawn whole as one terrain
+# (`meadow_range_whole.scene.toml`): the grass is one field over the
+# range, so the two grow the same tufts, and no line shows where two
+# tiles meet. flint-cli's `render_grass_range_cli.rs` holds them to it.
+
+[meta]
+name = "meadow_range"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1923
+
+[geometry]
+width = 128.0
+depth = 128.0
+height_scale = 9.0
+resolution = 257
+chunk_resolution = 32
+tiles = 2
+
+[textures]
+texture_tile = 10.0
+roughness = 0.85
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "grass.png"
+
+[textures.layers.layer1]
+path = "dirt.png"
+
+[textures.layers.layer2]
+path = "rock.png"
+
+[textures.layers.layer3]
+path = "sand.png"
+
+# Long swells that run across both borders
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 4
+frequency = 1.6
+persistence = 0.5
+amplitude = 1.0
+blend = "add"
+
+# Grass but where the swell steepens, and dirt in a ribbon across the
+# middle, so the field's edges cross the borders too
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.55
+noise_amount = 0.35
+noise_scale = 6.0
+
+[[splat_rules]]
+layer = 1
+height_min = 0.42
+height_max = 0.58
+noise_amount = 0.5
+noise_scale = 9.0
+
+[grass]
+enabled = true
+density = 16.0
+max_distance = 45.0
+fade_start = 35.0
+blade_height = 0.5
+density_threshold = 0.1

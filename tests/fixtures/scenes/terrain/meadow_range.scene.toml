@@ -1,0 +1,65 @@
+# A meadow range in tiles (#1923): the four tiles of
+# `meadow_range.terrain.toml` (128 m cut 2 x 2) meet at the world's origin,
+# and the camera looks across that corner. Its `[grass]` grows on every
+# tile as one field, the range's: `meadow_range_whole.scene.toml` draws the
+# recipe whole, and the two frames' grass is the same.
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/terrain/meadow_range.scene.toml --output meadow.png --no-grid
+
+[scene]
+name = "Meadow Range"
+version = "1.0"
+description = "Four tiles of one grassy range meeting at the origin, their grass one field (#1923)"
+
+[camera]
+position = [10.0, 13.0, 16.0]
+target = [0.0, 4.0, 0.0]
+fov = 55.0
+
+[post_process]
+exposure = 1.0
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.30, 0.58, 1.0]
+horizon_color = [0.86, 0.72, 0.52, 1.0]
+haze_color = [0.95, 0.80, 0.60, 0.7]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.6, 0.7, 0.35]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.meadow_sw]
+archetype = "terrain"
+[entities.meadow_sw.transform]
+position = [-64, 0, -64]
+[entities.meadow_sw.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [0, 0]
+
+[entities.meadow_se]
+archetype = "terrain"
+[entities.meadow_se.transform]
+position = [-64, 0, -64]
+[entities.meadow_se.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [1, 0]
+
+[entities.meadow_nw]
+archetype = "terrain"
+[entities.meadow_nw.transform]
+position = [-64, 0, -64]
+[entities.meadow_nw.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [0, 1]
+
+[entities.meadow_ne]
+archetype = "terrain"
+[entities.meadow_ne.transform]
+position = [-64, 0, -64]
+[entities.meadow_ne.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [1, 1]

@@ -1,0 +1,4 @@
+### A range's `[grass]` grows on every tile, one field with no seam (#1923)
+**Package.** grass
+**What changed.** A recipe cut in tiles (`[geometry] tiles = n`, each terrain naming its `tile`) grew its grass on the scene's first tile only, and read that tile's splat map a little off. Now the grass field is the whole range's: every tile whose grass is on grows, the tufts running over each border as on the range drawn whole, and a tile that streams in (`load_radius`) is written into the field as it arrives. A tile with `"grass.enabled" = false` stays bare; the field's other settings are the first growing tile's, and a tile whose `grass.*` differ is warned. Of several terrains that aren't one range, the first that asks for grass grows it (before: the first, asking or not), and each other one asking is warned that it grows none.
+**What to do.** Nothing. A scene of one terrain draws as before, byte for byte.

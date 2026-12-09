@@ -60,6 +60,10 @@ pub(crate) struct GrassRenderer {
     /// The ground's mask and its size in texels, kept so part of it can be
     /// repainted in place (ADR 0093). `None` for a terrain's grass.
     pub(crate) mask: Option<(wgpu::Texture, u32, u32)>,
+    /// A terrain's heights and splat textures, kept so a range's tile that
+    /// streams in is written into them in place (#1923). `None` for a
+    /// game's ground.
+    pub(crate) terrain_maps: Option<(wgpu::Texture, wgpu::Texture)>,
     /// The config grew past the instance buffer; reallocate before the next dispatch.
     pub(crate) needs_realloc: bool,
     /// The grass draw's own view uniforms, so it needs no terrain to borrow them from.
@@ -91,7 +95,7 @@ impl GrassFeature {
         if self.pipeline.is_none() {
             return;
         }
-        let (_, hm_view) = upload_grass_texture(
+        let (heights, hm_view) = upload_grass_texture(
             device,
             queue,
             "Grass Heightmap Texture",
@@ -101,7 +105,7 @@ impl GrassFeature {
             heightmap_width,
             heightmap_depth,
         );
-        let (_, splat_view) = upload_grass_texture(
+        let (splat, splat_view) = upload_grass_texture(
             device,
             queue,
             "Grass Splat Texture",
@@ -122,6 +126,34 @@ impl GrassFeature {
             height_scale,
             None,
         );
+        self.state.terrain_maps = Some((heights, splat));
+    }
+
+    /// Write part of a terrain's grass ground in place (#1923): `heights`
+    /// (the heightmap's texels at their column and row, `width` of them a
+    /// row) and `splat` (the splat map's, four bytes a texel, likewise; `None` leaves
+    /// it as it is).
+    /// The buffers and bind groups stay as they are, as a mask's repaint
+    /// does (ADR 0093). Nothing with no terrain's grass loaded.
+    pub fn write_grass_terrain(
+        &mut self,
+        queue: &wgpu::Queue,
+        heights: TerrainPatch<'_, f32>,
+        splat: Option<TerrainPatch<'_, u8>>,
+    ) {
+        let Some((height_map, splat_map)) = &self.state.terrain_maps else {
+            return;
+        };
+        write_patch(
+            queue,
+            height_map,
+            bytemuck::cast_slice(heights.data),
+            4,
+            &heights,
+        );
+        if let Some(splat) = splat {
+            write_patch(queue, splat_map, splat.data, 4, &splat);
+        }
     }
 
     /// Grow grass on a game's own ground instead of a Flint terrain
@@ -408,6 +440,7 @@ impl GrassFeature {
         self.state.on_ground = ground.is_some();
         self.state.scale_by_density = ground.unwrap_or(false);
         self.state.mask = None;
+        self.state.terrain_maps = None;
         self.state.needs_realloc = false;
         if self.state.transform_bind_group.is_none() {
             let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
@@ -475,6 +508,7 @@ impl GrassFeature {
         self.state.on_ground = false;
         self.state.scale_by_density = false;
         self.state.mask = None;
+        self.state.terrain_maps = None;
         self.state.needs_realloc = false;
     }
 
@@ -921,6 +955,54 @@ fn create_grass_draw_args_buffer(device: &wgpu::Device) -> CountedBuffer {
             | wgpu::BufferUsages::COPY_SRC
             | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+/// A rectangle of a grass ground texture's texels (#1923): `data` holds
+/// `width * height` of them row by row (four bytes a splat texel, one
+/// float a height), the first at (`x`, `y`).
+#[derive(Debug, Clone, Copy)]
+pub struct TerrainPatch<'a, T> {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub data: &'a [T],
+}
+
+/// Write `patch` (`bytes` its data as bytes) into `texture`.
+fn write_patch<T>(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    bytes: &[u8],
+    bytes_per_texel: u32,
+    patch: &TerrainPatch<'_, T>,
+) {
+    if patch.width == 0 || patch.height == 0 {
+        return;
+    }
+    queue.write_texture_counted(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: patch.x,
+                y: patch.y,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(patch.width * bytes_per_texel),
+            rows_per_image: Some(patch.height),
+        },
+        wgpu::Extent3d {
+            width: patch.width,
+            height: patch.height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 /// Upload one grass ground texture (heightmap, splat map or mask) and
