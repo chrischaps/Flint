@@ -587,7 +587,7 @@ fn render_echo_frames(
     let import = flint_procgen::player::import_of(PREVIEW_ASSET, rig);
     stage
         .renderer
-        .load_skinned_model(&ctx.device, &ctx.queue, PREVIEW_ASSET, &import);
+        .load_feature_model(&ctx.device, &ctx.queue, PREVIEW_ASSET, &import);
     let entity = stage
         .world
         .get_id(PREVIEW_ASSET)

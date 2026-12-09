@@ -541,6 +541,14 @@ impl RenderFeature for GrassFeature {
     fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
         None
     }
+
+    fn models(&self) -> Option<&dyn flint_render::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn flint_render::feature::FeatureModels> {
+        None
+    }
 }
 
 /// The grass's section of a capture's inputs (`inputs.json`'s

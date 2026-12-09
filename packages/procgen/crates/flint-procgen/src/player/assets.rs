@@ -463,7 +463,7 @@ impl GpuSink<'_> {
 
 impl AssetSink for GpuSink<'_> {
     fn has_mesh(&self, name: &str) -> bool {
-        self.renderer.mesh_cache().contains(name)
+        self.renderer.has_model(name)
     }
 
     fn has_file(&self, name: &str, kind: AssetKind) -> bool {
@@ -542,7 +542,7 @@ impl AssetSink for GpuSink<'_> {
         // never asks for one.
         let import = super::import_of(name, rig);
         self.renderer
-            .load_skinned_model(self.device, self.queue, name, &import);
+            .load_feature_model(self.device, self.queue, name, &import);
     }
 
     /// A living rig's pose, to the rig package's render half (the

@@ -326,6 +326,14 @@ impl RenderFeature for Swatch {
     fn knob_mut(&mut self, key: &str) -> Option<KnobMut<'_>> {
         (key == "shown").then_some(KnobMut::Bool(&mut self.shown))
     }
+
+    fn models(&self) -> Option<&dyn crate::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn crate::feature::FeatureModels> {
+        None
+    }
 }
 
 /// How many of `rgba`'s pixels are the swatch's magenta: red and blue high,

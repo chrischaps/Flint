@@ -2,7 +2,10 @@
 //!
 //! Provides [`load_models_from_world`] and [`load_textures_from_world`] that handle
 //! the full pipeline: entity scanning, path resolution, GLB import, multi-node
-//! expansion, skinned mesh detection, and GPU upload.
+//! expansion, skinned mesh detection, and GPU upload. A skinned model goes to
+//! the render feature that draws it (`SceneRenderer::load_feature_model`,
+//! #1843: rig's), then up as static meshes too; with no such feature it is
+//! said once and not loaded.
 //!
 //! Callers can perform skeletal animation registration and catalog pre-resolution
 //! on top of the returned [`ModelLoadResult`].
@@ -473,7 +476,12 @@ fn load_models(
 
     // Pass 2: Load and expand
     for (entity_id, entity_name, asset_name, has_animator) in &entity_models {
-        if renderer.mesh_cache().contains(asset_name) {
+        // A skinned model no render feature here draws was said once, and
+        // its file isn't read again (#1843)
+        if renderer.model_unheld(asset_name) {
+            continue;
+        }
+        if renderer.has_model(asset_name) {
             // If this asset was previously expanded (same load call), expand for this entity too
             if let Some(cached_import) = expansion_cache.get(asset_name.as_str()) {
                 // The import was uploaded when it was read: draw from that
@@ -514,7 +522,7 @@ fn load_models(
             // the GLB from the first load, and expanding it there made the
             // figure vanish (#331).
             let file = if renderer.mesh_cache().is_procedural(asset_name)
-                || renderer.mesh_cache().contains_skinned(asset_name)
+                || renderer.feature_holds_model(asset_name)
                 || !recheck(asset_name)
             {
                 None
@@ -561,7 +569,7 @@ fn load_models(
                 }
             }
 
-            if renderer.mesh_cache().contains_skinned(asset_name) {
+            if renderer.feature_holds_model(asset_name) {
                 result
                     .skinned_entities
                     .insert(*entity_id, asset_name.clone());
@@ -643,7 +651,11 @@ fn load_models(
                 let node_map;
 
                 if is_skinned {
-                    renderer.load_skinned_model(device, queue, asset_name, &import_result);
+                    // A render feature's to draw (rig's, #1843); with none
+                    // to take it, it was said, and nothing of it loads
+                    if !renderer.load_feature_model(device, queue, asset_name, &import_result) {
+                        continue;
+                    }
                     renderer.load_model(device, queue, asset_name, &import_result);
                     result
                         .skinned_entities

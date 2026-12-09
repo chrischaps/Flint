@@ -1138,9 +1138,9 @@ impl SceneRenderer {
                         ray_scene.add(id, mesh.clone(), model_matrix);
                     }
 
-                    // A skinned model is a render feature's to draw (rig's,
-                    // #1744): the core draws none
-                    if self.mesh_cache.contains_skinned(asset_name) {
+                    // A model a render feature holds is its to draw (a
+                    // skinned one, rig's, #1744, #1843): the core draws none
+                    if self.features.holds_model(asset_name) {
                         continue;
                     }
 

@@ -660,7 +660,7 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
     );
 
     for name in ["prop", "woozy_figure"] {
-        renderer.load_skinned_model(gpu.device, gpu.queue, name, &skinned_square(name, 0.7, 2.5));
+        renderer.load_feature_model(gpu.device, gpu.queue, name, &skinned_square(name, 0.7, 2.5));
         spawn(&mut world, name, name);
     }
     let prop = world.get_id("prop").unwrap();

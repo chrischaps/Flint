@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// The tables the skinned draws are built from.
 #[derive(Default)]
 pub(crate) struct SkinningState {
-    /// Per-entity bone matrix buffers. The `GpuSkinnedMesh` bone buffer is
+    /// Per-entity bone matrix buffers. The [`super::GpuSkinnedMesh`] bone buffer is
     /// shared by every entity that instances the asset, so entities playing
     /// different clips need their own storage or the last upload wins.
     pub(crate) bone_buffers: HashMap<EntityId, CountedBuffer>,
@@ -448,7 +448,7 @@ impl SkinningState {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         world: &flint_ecs::FlintWorld,
-        meshes: &flint_render::MeshCache,
+        models: &super::SkinnedModels,
         section: &RigSection,
         skinning: &[u8],
     ) -> Vec<String> {
@@ -498,8 +498,8 @@ impl SkinningState {
         }
         for (asset, m) in &section.asset_bones {
             self.asset_bone_matrices.insert(asset.clone(), m.clone());
-            if let Some(mesh) = meshes.get_skinned(asset).and_then(|meshes| meshes.first()) {
-                queue.write_buffer_counted(&mesh.bone_buffer, 0, bytemuck::cast_slice(m));
+            if let Some(bones) = models.asset_bones(asset) {
+                queue.write_buffer_counted(bones, 0, bytemuck::cast_slice(m));
             }
         }
         for (name, tints) in &section.part_tints {
