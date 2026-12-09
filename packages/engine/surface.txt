@@ -55,7 +55,12 @@ command	goldens
 command	init
 command	music
 command	package
+command	package add
+command	package info
 command	package list
+command	package outdated
+command	package remove
+command	package update
 command	package used
 command	play
 command	playtest
@@ -374,8 +379,20 @@ flag	init --engine-path
 flag	init --force
 flag	init --package
 flag	init --template
+flag	package add --build
+flag	package add --git
+flag	package add --offline
+flag	package add --path
+flag	package add --rev
+flag	package add --tag
+flag	package info --offline
 flag	package list --built
 flag	package list --dir
+flag	package outdated --offline
+flag	package remove --build
+flag	package remove --offline
+flag	package update --build
+flag	package update --offline
 flag	package used --write
 flag	play --always-on-top
 flag	play --borderless
