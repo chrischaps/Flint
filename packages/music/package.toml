@@ -55,8 +55,9 @@ sound = ["flint-music/device"]
 [provides]
 crates = ["flint-music"]
 components = ["music_session"]
-# `conducted` is a rhythm session's state for scripts (ADR 0020, #698): on
-# in every music scene, neutral until rhythm's session fills it (#2175)
+# `conducted` is a rhythm session's state for scripts (ADR 0020, #698):
+# enabled in a scene whose music_session has a chart, neutral until rhythm's
+# session fills it, and neutral throughout without rhythm (#2175)
 script_modules = ["music", "conducted"]
 # Every function those modules declare (#1641)
 script_functions = [
