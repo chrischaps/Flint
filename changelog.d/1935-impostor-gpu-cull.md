@@ -1,4 +1,0 @@
-### Impostor cards are culled on the GPU and lit once; quality keys `impostors.occlusion` and `impostors.prepass` (#1935)
-**Package.** terrain
-**What changed.** Before the shadows, a compute pass for each camera keeps only the trees whose cards are drawn from the eye, are in view, and were not hidden by the depth the last frame drew. The cards then draw their depth first and are lit once at `Equal`. With 50,000 pines seen as cards, the cards' share of the scene pass falls from 0.88 to 0.65 ms from the Mountain's lip, and from 0.55 to 0.32 ms from a skier's camera (RTX 5070 Laptop, 1080p). Pixels where two cards tie in depth can now go to the other card: 0.19% of the frame from the lip. Each shadow cascade draws only the tiles inside its own view. A frame with no impostors is unchanged.
-**What to do.** Nothing. To compare, turn either part off with `--quality impostors.occlusion=off` or `--quality impostors.prepass=off`.
