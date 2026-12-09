@@ -2,7 +2,12 @@
 
 Status: accepted, 2026-12-08 (proposed the same day, #2115). Chris accepted
 every recommendation under "Decisions" at the end. Epic #2114 (Modularity,
-Phase 5a); Phase 5b's epic is drafted and not yet filed.
+Phase 5a) holds its gates: its close-out (2026-12-09) released sprite and
+the kernel (api 0.2.0) on a scratch branch of `main`, with `scripts/ci.sh`,
+the package tests and the bump check green, and refused ranges at the new
+numbers from a game outside the repository (the first pass found #2151).
+No `<name>-v<version>` tag exists until the release workflow's baseline
+run. Phase 5b's epic is drafted and not yet filed.
 Builds on [ADR 0136](0136-the-package-model.md) (the package model, whose
 decisions 4, 5 and 6 it settles), [ADR 0137](0137-the-public-package-api.md)
 (the Package API and the generated launchers, which keeps `flint-package`
