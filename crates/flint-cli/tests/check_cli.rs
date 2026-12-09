@@ -1007,6 +1007,7 @@ fn no_copy_of_the_checks_remains_in_bundle_rs() {
         "load_scene",
         "get_archetype",
         "custom::load_dir",
+        "load_dir(",
         "look::resolve",
     ] {
         assert!(!code.contains(gone), "bundle.rs still has `{gone}`");

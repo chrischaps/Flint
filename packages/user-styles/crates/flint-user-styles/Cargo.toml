@@ -1,0 +1,53 @@
+[package]
+name = "flint-user-styles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The user-styles package (#1929, ADR 0143): a scene's own .shader.toml styles, read, checked, guarded and drawn through the kernel's style-source seam"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the style source, registered on the
+# Package API, which every host's base style registry holds. flint-player's
+# generated `user-styles` feature turns it on.
+player = ["dep:flint-package"]
+# Its commands (`cli::extensions()`): `flint style new|check|prelude`, under
+# the kernel's `style`. flint-cli's `user-styles` feature turns it on.
+cli = ["dep:flint-package", "dep:clap", "dep:anyhow"]
+
+# The kernel only (#1624's rule): the style frame, kit and prelude it draws
+# through (ADR 0143 decision 5), and the project's asset search
+[dependencies]
+flint-core = { workspace = true }
+flint-render = { workspace = true }
+# A style image's mip chain, as the frame builds one (#558)
+flint-pixels = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+image = { workspace = true }
+flint-package = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+serde_json = { workspace = true }
+
+# A user style is parsed and validated before wgpu sees it (#274), its loops
+# guarded with `wgsl-out` (#411). wgpu already builds naga natively, so this
+# adds nothing there; the web relies on the browser's compiler.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
+
+[dev-dependencies]
+flint-render = { workspace = true, features = ["test-support"] }
+naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
+serde_json = { workspace = true }
+pollster = { workspace = true }
+flint-ecs = { workspace = true }
+flint-schema = { workspace = true }
+
+[lints]
+workspace = true

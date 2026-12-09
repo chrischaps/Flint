@@ -26,8 +26,7 @@ impl Composed {
     }
 }
 
-const PRELUDE_FRAME: &str = concat!(
-    r#"// ---- Flint style prelude (generated; ADR 0112) ----
+const PRELUDE_FRAME_HEAD: &str = r#"// ---- Flint style prelude (generated; ADR 0112) ----
 struct FlintFrame {
     inv_view_proj: mat4x4<f32>,
     resolution: vec2<f32>,
@@ -63,14 +62,22 @@ struct StylePixel {
 @group(1) @binding(0) var flint_input: texture_2d<f32>;
 @group(1) @binding(1) var flint_sampler: sampler;
 
-"#,
-    // The helpers built-in styles include too (#743): one text for both
-    include_str!("../prelude_core.wgsl"),
-    // The hash and value noise the built-in styles boil and grain with
-    // (#1256): `flint_hash`, `flint_hash1`, `flint_hash3`, `flint_vnoise`
-    "\n",
-    include_str!("../noise.wgsl"),
-);
+"#;
+
+/// The frame's part of the prelude: its bindings, then the helpers the
+/// built-in styles compose too (#743: `prelude::CORE`, one text for both)
+/// and the hash and value noise they boil and grain with (#1256:
+/// `prelude::NOISE`: `flint_hash`, `flint_hash1`, `flint_hash3`,
+/// `flint_vnoise`). The kernel's own pieces, never a copy.
+fn prelude_frame() -> String {
+    [
+        PRELUDE_FRAME_HEAD,
+        prelude::CORE.text,
+        "\n",
+        prelude::NOISE.text,
+    ]
+    .concat()
+}
 
 pub(super) fn prelude_sample(stage: StyleStage) -> String {
     let display = stage == StyleStage::Display;
@@ -117,19 +124,12 @@ fn flint_world_pos(uv: vec2<f32>) -> vec3<f32> {
 }
 "#;
 
-pub(super) const PRELUDE_MASK: &str = concat!(
-    r#"
+const PRELUDE_MASK_HEAD: &str = r#"
 @group(2) @binding(1) var flint_mask_texture: texture_2d<u32>;
 
-"#,
-    // The mask and slot readers the built-in styles include (#1256):
-    // `flint_mask_texel`, `flint_mask_id`, `flint_mask_load`, ..., and
-    // `flint_slot` (mask id -> this style's settings row + 1; 0 for a pixel
-    // that isn't one of this style's entities, or one opted out)
-    include_str!("../mask_read.wgsl"),
-    "\n",
-    include_str!("../mask_slot.wgsl"),
-    r#"
+"#;
+
+const PRELUDE_MASK_TAIL: &str = r#"
 // How much of this style the entity at uv asks for: 0 where it isn't this
 // style's (a `style_mask` or `<name>_style` naming it), else its blend
 // 0..1 (#278)
@@ -148,8 +148,24 @@ fn flint_params_at(uv: vec2<f32>) -> Params {
     let s = flint_slot(flint_mask_id(uv));
     return flint_params.rows[max(s, 1u) - 1u];
 }
-"#
-);
+"#;
+
+/// The mask's part of the prelude: its binding, the mask and slot readers
+/// the built-in styles compose (#1256: `prelude::MASK_READ`,
+/// `flint_mask_texel`, `flint_mask_id`, `flint_mask_load`, ..., and
+/// `prelude::MASK_SLOT`, `flint_slot`: mask id -> this style's settings
+/// row + 1; 0 for a pixel that isn't one of this style's entities, or one
+/// opted out), then the user's own blend and settings readers.
+pub(super) fn prelude_mask() -> String {
+    [
+        PRELUDE_MASK_HEAD,
+        prelude::MASK_READ.text,
+        "\n",
+        prelude::MASK_SLOT.text,
+        PRELUDE_MASK_TAIL,
+    ]
+    .concat()
+}
 
 pub(super) const PRELUDE_EDGES: &str = r#"
 @group(2) @binding(2) var flint_edges_texture: texture_2d<f32>;
@@ -271,7 +287,7 @@ pub fn prelude(source: &StyleSource) -> String {
 
 /// The prelude for pass `pass` of `source` (#412).
 pub fn prelude_pass(source: &StyleSource, pass: usize) -> String {
-    let mut text = String::from(PRELUDE_FRAME);
+    let mut text = prelude_frame();
     text.push_str("\nstruct Params {\n");
     for (name, _) in &source.params {
         text.push_str(&format!("    {name}: f32,\n"));
@@ -305,7 +321,7 @@ pub fn prelude_pass(source: &StyleSource, pass: usize) -> String {
         text.push_str(PRELUDE_DEPTH);
     }
     if source.inputs.mask {
-        text.push_str(PRELUDE_MASK);
+        text.push_str(&prelude_mask());
     }
     if source.inputs.edges {
         text.push_str(PRELUDE_EDGES);
@@ -541,4 +557,22 @@ pub fn row_words(count: usize, rows: &[Vec<f32>]) -> Vec<u32> {
         }
     }
     words
+}
+
+#[cfg(test)]
+mod shared_text_tests {
+    use super::*;
+
+    /// The user prelude is the kernel's text, not a copy that could drift
+    /// (#743, #1256): the frame's helpers and noise, its mask and slot
+    /// readers.
+    #[test]
+    fn the_user_prelude_includes_the_shared_chunks() {
+        let frame = prelude_frame();
+        assert!(frame.contains(prelude::CORE.text));
+        assert!(frame.contains(prelude::NOISE.text));
+        let mask = prelude_mask();
+        assert!(mask.contains(prelude::MASK_READ.text));
+        assert!(mask.contains(prelude::MASK_SLOT.text));
+    }
 }

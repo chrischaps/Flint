@@ -56,7 +56,8 @@ fn is_scanned_toml(path: &str) -> bool {
         || path.ends_with(".terrain.toml")
         // a music suite's stems (#382: `music_session.manifest` names one)
         || path.ends_with(".suite.toml")
-        || path.ends_with(flint_render::stylize::custom::SUFFIX)
+        // a user style's description (its WGSL and images, #274)
+        || flint_render::stylize::source::is_style_file(Path::new(path))
 }
 
 /// Whether this pass reads `path` at all: one of the TOML kinds, a script,

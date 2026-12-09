@@ -1793,6 +1793,7 @@ dependencies = [
  "flint-schema",
  "flint-script",
  "flint-terrain",
+ "flint-user-styles",
  "flint-viewer",
  "flint-widgets",
  "glam",
@@ -2295,6 +2296,7 @@ dependencies = [
  "flint-script",
  "flint-sprite",
  "flint-terrain",
+ "flint-user-styles",
  "flint-vehicle",
  "flint-watercolor",
  "flint-wooze",
@@ -2448,6 +2450,7 @@ dependencies = [
  "flint-schema",
  "flint-sprite",
  "flint-terrain",
+ "flint-user-styles",
  "flint-watercolor",
  "image",
  "libloading",
@@ -2674,6 +2677,29 @@ dependencies = [
  "web-time",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "flint-user-styles"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-pixels",
+ "flint-render",
+ "flint-schema",
+ "image",
+ "naga",
+ "pollster",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]

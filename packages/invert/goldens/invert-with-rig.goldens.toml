@@ -6,7 +6,7 @@
 #
 # Its scene, pbr_test, draws the skinned YBot too, which is the rig's
 # (`[provides] model_parts = ["skin"]`), so the list runs only in a build
-# with both, as sprite-with-rig and grass-with-rig do.
+# with both, as sprite-with-rig and user-styles-with-grass-rig do.
 #
 #   cargo run --bin flint -- goldens packages/invert/goldens/invert-with-rig.goldens.toml
 #   cargo run --bin flint -- goldens            # every list the build has

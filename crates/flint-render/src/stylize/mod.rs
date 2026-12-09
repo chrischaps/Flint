@@ -93,7 +93,6 @@
 
 pub mod catalog;
 pub mod component_schema;
-pub mod custom;
 pub mod dev_shader;
 pub mod edges;
 mod fade;
@@ -104,6 +103,7 @@ pub mod ownership;
 pub mod prelude;
 mod registry;
 pub mod reveal;
+pub mod source;
 mod spec;
 mod targets;
 pub mod text;
@@ -113,11 +113,39 @@ pub use component_schema::{add_component_schemas, component_schema};
 pub use edges::EDGE_FORMAT;
 pub use registry::{intern, intern_list, List, Style, StyleRegistry};
 pub use reveal::{RevealShape, StyleReveal};
+pub use source::{refresh_settings, style_dirs, OwnedStyle, Reload, StyleSource};
 pub use spec::{
     apply_style_spec, apply_style_specs, check_style_specs, style_spec_help, StyleSpec,
 };
 pub use targets::{HeldTargets, StyleTargets, StyleTexture, TargetEntry, TargetSummary};
 pub use text::{GlyphCell, GlyphText};
+
+/// The component a per-entity style a source loads (a mask-reading user
+/// style, #414) is set on entities with: `<name>_style`.
+pub fn component_name(name: &str) -> String {
+    format!("{name}_style")
+}
+
+/// Whether `name` may name a style: a lowercase letter, then lowercase
+/// letters, digits and `_`.
+pub fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// What Flint's WGSL validators grant a shader (#946): naga's defaults and
+/// `SHADER_FLOAT16_IN_FLOAT32`, which naga 30 asks of `pack2x16float`,
+/// `unpack2x16float` and `quantizeToF16`. They are core WGSL, naga 23 took
+/// them with no capability, and wgpu grants this one wherever the adapter has
+/// `DownlevelFlags::SHADER_F16_IN_F32`: every backend Flint runs on except
+/// Vulkan on Mesa's llvmpipe without `SHADER_F16`, where the style's build
+/// reports the error instead. The browser's WebGPU always takes them. The
+/// built-in shaders' hot reload checks with it, and a style source's checks.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn style_capabilities() -> naga::valid::Capabilities {
+    naga::valid::Capabilities::default() | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32
+}
 
 use crate::bind_cache::BindCache;
 use crate::postprocess::PostProcessConfig;

@@ -1,0 +1,31 @@
+# The user-styles package's case over tests/fixtures/scenes/pbr_test.scene.toml
+# (#1929), which draws a skinned model (the rig's), so it runs only in a
+# build with both. It was the rig package's list's (#1811), and the kernel's
+# stylize list's before that, blessed there: the bytes moved, not a pixel.
+#
+#   cargo run --bin flint -- goldens packages/user-styles/goldens/user-styles-with-rig.goldens.toml
+
+[suite]
+name = "user-styles-with-rig"
+package = "user-styles"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A user style reading them (tests/fixtures/scenes/styles/inkline.*, inputs = ["edges"])
+# beside edges_view in one frame: the pass runs once for both, and at
+# --render-scale 0.5 both read it by UV at the scene's smaller size
+[[case]]
+name = "edges-inkline-scale05"
+scene = "tests/fixtures/scenes/pbr_test.scene.toml"
+args = ["--no-grid", "--render-scale", "0.5", "--style", "edges_view", "--style", "inkline"]

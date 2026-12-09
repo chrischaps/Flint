@@ -4,7 +4,7 @@
 # fails to compile; rendered with `--style broken` the frame must equal
 # the frame rendered without it, pixel for pixel:
 #
-#   flint render crates/flint-cli/tests/golden/fixtures/broken_style.scene.toml \
+#   flint render packages/user-styles/goldens/scenes/broken_style.scene.toml \
 #     --schemas schemas --no-grid --style broken
 #
 # Two more broken styles share it (#563): `broken_hdr` (stage hdr, feeds

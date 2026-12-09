@@ -54,6 +54,7 @@
     ["rig", "standard"],
     ["sprite", "standard"],
     ["terrain", "standard"],
+    ["user-styles", "standard"],
     ["watercolor", "standard"],
     ["ai", "feature"],
     ["living", "feature"],

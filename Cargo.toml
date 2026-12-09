@@ -305,6 +305,10 @@ flint-pencil = { path = "packages/pencil/crates/flint-pencil", default-features 
 # The ascii package (#1982, ADR 0143): the ASCII style, its ascii_style
 # component and its two looks; `player` registers them
 flint-ascii = { path = "packages/ascii/crates/flint-ascii", default-features = false }
+# The user-styles package (#1929, ADR 0143): a scene's own `.shader.toml`
+# styles, the kernel's one style source; `player` registers the source,
+# `cli` the `flint style new|check|prelude` commands
+flint-user-styles = { path = "packages/user-styles/crates/flint-user-styles", default-features = false }
 # The [wooze] table's field and knob checks are the living package's, in
 # flint-living (#1659): procgen names no crate of a package requiring it
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }

@@ -2226,6 +2226,7 @@ mod tests {
                 "rig-2d",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "vehicle",
                 "watercolor"
             ]
@@ -2262,6 +2263,7 @@ mod tests {
                 "rig-2d",
                 "sprite",
                 "terrain",
+                "user-styles",
                 "vehicle",
                 "watercolor"
             ]

@@ -98,6 +98,10 @@ flint-ascii = { workspace = true }
 # built-in style and every package's render feature in one frame: the last
 # two style packages and the ocean's feature, beside those above
 flint-palette-style = { workspace = true }
+# The user-style GPU tests (`tests/stylize.rs`, `tests/style_registry.rs`,
+# `tests/reload_memory.rs`) load `.shader.toml`s through the user-styles
+# package's style source (#1929)
+flint-user-styles = { workspace = true }
 flint-display-bloom = { workspace = true }
 flint-ocean = { workspace = true, features = ["render"] }
 naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }

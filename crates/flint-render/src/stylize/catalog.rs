@@ -2,7 +2,7 @@
 //! `flint render --list-styles` prints [`catalog_text`], and with `--json`
 //! the [`catalog`] as JSON. Everything comes from the registry's
 //! descriptors, so a new style (built-in or a `styles/<name>.shader.toml`
-//! once [`custom::load_dir`](super::custom::load_dir) has run) appears with
+//! once [`StyleRegistry::load_dir`](super::StyleRegistry::load_dir) has run through a style source) appears with
 //! no change here.
 
 use super::{is_builtin, ChoiceScope, StyleDescriptor, StyleRegistry, StyleStage};

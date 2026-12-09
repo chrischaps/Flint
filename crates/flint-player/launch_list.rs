@@ -46,6 +46,9 @@ pub struct Manifest {
     /// (#1916, `Registry::look`), sorted. What a build without it says when
     /// a script or scene asks for one (#2017).
     pub looks: Vec<String>,
+    /// `[provides] specs`: the files of a scene's it reads (#1929: the
+    /// user styles' `*.shader.toml`), named as its by a build without it.
+    pub specs: Vec<String>,
     /// The manifest, for `cargo:rerun-if-changed`.
     pub file: PathBuf,
 }
@@ -137,6 +140,7 @@ pub fn read(engine: &Path) -> Vec<Manifest> {
                 .map(String::from),
             policies: strings(table.get("without"), "policies"),
             looks: looks_in(&dir),
+            specs: strings(table.get("provides"), "specs"),
             file,
         });
     }

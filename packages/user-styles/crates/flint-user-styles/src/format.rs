@@ -292,7 +292,7 @@ pub struct ImageSource {
 /// optional buffers it stays inside every backend's 16 sampled textures.
 pub const MAX_IMAGES: usize = 8;
 
-/// The image files a style may read (what [`crate::open_image`] decodes
+/// The image files a style may read (what [`flint_render::open_image`] decodes
 /// into 8-bit colour).
 pub(super) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
 
@@ -753,7 +753,7 @@ impl ShaderStyleDef {
                 self.name
             ));
         }
-        if super::super::is_builtin(&self.name) {
+        if flint_render::stylize::is_builtin(&self.name) {
             return Err(format!(
                 "{at}: \"{}\" is a built-in style; pick another name",
                 self.name
@@ -807,10 +807,10 @@ impl ShaderStyleDef {
                      and not start with flint or _"
                 ));
             }
-            if super::super::RESERVED_KEYS.contains(&name.as_str()) {
+            if flint_render::stylize::RESERVED_KEYS.contains(&name.as_str()) {
                 return Err(format!(
                     "{at}: parameter \"{name}\" is taken: every style's table reads {}",
-                    super::super::RESERVED_KEYS.join(", ")
+                    flint_render::stylize::RESERVED_KEYS.join(", ")
                 ));
             }
             if !(p.min <= p.default && p.default <= p.max) {
@@ -837,10 +837,10 @@ impl ShaderStyleDef {
                      and not start with flint"
                 ));
             }
-            if super::super::RESERVED_KEYS.contains(&name) {
+            if flint_render::stylize::RESERVED_KEYS.contains(&name) {
                 return Err(format!(
                     "{at}: {what} \"{name}\" is taken: every style's table reads {}",
-                    super::super::RESERVED_KEYS.join(", ")
+                    flint_render::stylize::RESERVED_KEYS.join(", ")
                 ));
             }
             if self.params.contains_key(name) {
@@ -953,7 +953,7 @@ impl ShaderStyleDef {
             component: inputs.mask.then(|| component_name(&self.name)),
             label: self
                 .label
-                .unwrap_or_else(|| super::super::humanize(&self.name)),
+                .unwrap_or_else(|| flint_render::stylize::humanize(&self.name)),
             name: self.name,
             stage,
             inputs,
@@ -983,13 +983,7 @@ pub const MAX_REACH: f32 = 512.0;
 /// uniform, well inside every backend's limit.
 pub const MAX_PARAMS: usize = 64;
 
-/// The component a mask-reading user style `name` is set on entities with.
-pub fn component_name(name: &str) -> String {
-    format!("{name}_style")
-}
-
-pub(in crate::stylize) fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
+/// The component a mask-reading user style `name` is set on entities with
+/// (the kernel's rule, `<name>_style`).
+pub use flint_render::stylize::component_name;
+pub(crate) use flint_render::stylize::is_identifier;
