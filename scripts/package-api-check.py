@@ -702,6 +702,22 @@ def rust_surface():
     return out
 
 
+def rustdoc_json(crate, workdir, target_dir):
+    """`cargo rustdoc --output-format json` of one crate, built inside its
+    own workspace. cargo semver-checks' own build makes a stand-in crate
+    outside the workspace, which loses the workspace's pins and patches
+    (`mach-dxcompiler-rs = "=0.1.947"` failed its `cargo update` in CI)."""
+    env = dict(os.environ, RUSTC_BOOTSTRAP="1", CARGO_TARGET_DIR=str(target_dir))
+    p = subprocess.run(
+        ["cargo", "rustdoc", "-q", "-p", crate, "--lib", "--all-features", "--",
+         "-Z", "unstable-options", "--output-format", "json"],
+        cwd=workdir, env=env)
+    out = Path(target_dir) / "doc" / f"{crate.replace('-', '_')}.json"
+    if p.returncode != 0 or not out.is_file():
+        raise Failed(f"`cargo rustdoc -p {crate}` (JSON) failed in {workdir}")
+    return out
+
+
 def cmd_rust(base_rev):
     probe = subprocess.run(["cargo", "semver-checks", "--version"], cwd=REPO, capture_output=True, text=True)
     if probe.returncode != 0:
@@ -710,36 +726,53 @@ def cmd_rust(base_rev):
         return 0
     print(f"package-api-check --rust: {probe.stdout.strip()}")
     failed = False
-    for crate, (name, folder) in sorted(rust_surface().items()):
-        base = baseline(name, base_rev)
-        rel_folder = folder.relative_to(REPO).as_posix()
-        if not base:
-            print(f"skip  {crate} ({name}): no baseline")
-            continue
-        tag = newest_tag(name)
-        rev = tag[0] if tag else base_rev
-        # A crate this branch didn't touch was held when its last change
-        # landed: only a touched one is built against its baseline
-        if git("diff", "--quiet", base_rev or rev, "HEAD", "--", rel_folder).returncode == 0:
-            print(f"ok    {crate} ({name}): untouched on this branch")
-            continue
-        need = next_breaking(base[0])
-        head = head_number(name)
-        if at_least(head, need):
-            print(f"ok    {crate} ({name}): {head} is a breaking release past {base[0]}")
-            continue
-        print(f"check {crate} ({name}) against {base[2]}", flush=True)
-        p = subprocess.run(["cargo", "semver-checks", "check-release", "-p", crate,
-                            "--baseline-rev", rev, "--release-type", "minor"], cwd=REPO)
-        if p.returncode == 100:
-            bump = (f"bash scripts/package-release.sh engine {need}" if name == KERNEL
-                    else f"python3 scripts/package-api-check.py --bump {name}")
-            print(f"FAIL  {crate}: a breaking change to its public Rust API (above) needs {name} "
-                  f"{need}, and its manifest says {head}: {bump}")
-            failed = True
-        elif p.returncode != 0:
-            print(f"FAIL  {crate}: cargo semver-checks couldn't finish (exit {p.returncode})")
-            failed = True
+    trees = {}  # baseline rev -> a worktree of it
+    try:
+        for crate, (name, folder) in sorted(rust_surface().items()):
+            base = baseline(name, base_rev)
+            rel_folder = folder.relative_to(REPO).as_posix()
+            if not base:
+                print(f"skip  {crate} ({name}): no baseline")
+                continue
+            tag = newest_tag(name)
+            rev = tag[0] if tag else base_rev
+            # A crate this branch didn't touch was held when its last change
+            # landed: only a touched one is built against its baseline
+            if git("diff", "--quiet", base_rev or rev, "HEAD", "--", rel_folder).returncode == 0:
+                print(f"ok    {crate} ({name}): untouched on this branch")
+                continue
+            need = next_breaking(base[0])
+            head = head_number(name)
+            if at_least(head, need):
+                print(f"ok    {crate} ({name}): {head} is a breaking release past {base[0]}")
+                continue
+            if git("cat-file", "-e", f"{rev}:{rel_folder}/Cargo.toml").returncode != 0:
+                print(f"ok    {crate} ({name}): new since {base[2]}, so nothing to break")
+                continue
+            print(f"check {crate} ({name}) against {base[2]}", flush=True)
+            if rev not in trees:
+                tree = REPO / "target" / "semver-base" / git("rev-parse", "--short=10", rev).stdout.strip()
+                if not tree.is_dir():
+                    git("worktree", "add", "--detach", str(tree), rev, check=True)
+                trees[rev] = tree
+            old = rustdoc_json(crate, trees[rev], REPO / "target" / "semver-base-target")
+            new = rustdoc_json(crate, REPO, REPO / "target")
+            p = subprocess.run(["cargo", "semver-checks", "check-release", "--baseline-rustdoc", str(old),
+                                "--current-rustdoc", str(new), "--release-type", "minor"], cwd=REPO)
+            if p.returncode == 100:
+                bump = (f"bash scripts/package-release.sh engine {need}" if name == KERNEL
+                        else f"python3 scripts/package-api-check.py --bump {name}")
+                print(f"FAIL  {crate}: a breaking change to its public Rust API (above) needs {name} "
+                      f"{need}, and packages/{name}/package.toml says {head}: {bump}")
+                failed = True
+            elif p.returncode != 0:
+                print(f"FAIL  {crate}: cargo semver-checks couldn't finish (exit {p.returncode})")
+                failed = True
+            else:
+                print(f"ok    {crate} ({name}): no breaking change to its public Rust API since {base[2]}")
+    finally:
+        for tree in trees.values():
+            git("worktree", "remove", "--force", str(tree))
     return 1 if failed else 0
 
 
