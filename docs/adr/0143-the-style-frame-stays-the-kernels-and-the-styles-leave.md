@@ -339,6 +339,8 @@ whole crate: it depends on flint-render and flint-package and nothing else.
 
 ### 6. User styles stay the kernel's through Phase 4b, then leave as `user-styles`
 
+(Done by #1929: "As built (#1929)" below.)
+
 `stylize/custom/` is the registry's third source (ADR 0129: `Style::User`),
 and it is woven through the hosts: `SceneBinding` loads a scene's styles,
 the player, the viewer and `flint render --watch` reload them, `flint check`
@@ -498,6 +500,73 @@ named is the one most worth his weighing.
 ## As built
 
 Filled in by #1915 to #1917; the frame's own tickets add theirs here too.
+
+**As built (#1929, decision 6): user styles are the `user-styles`
+package's, through a style source.** `stylize/custom/` (9,800 lines with
+its tests) is `packages/user-styles/crates/flint-user-styles`, a standard
+package. What the kernel keeps is a 425-line seam,
+`flint_render::stylize::source`.
+
+- **The seam is the registry's, and has one client.** A `StyleSource`
+  (`for_scene`, `load_file`, `reload_changed`, `load_errors`,
+  `compile_errors`, `report_build_panic`, `poll_files_now`, and, without a
+  GPU, `check_file` and `packed_files`) is registered on the Package API
+  (`Registry::style_source`), and every host's base registry holds it
+  (`PackageStyles::install`, `StyleRegistry::add_source`). The hosts ask the
+  registry, never the source: `SceneBinding::over`, the player's reload
+  poll, the viewer's `--watch`, `render --watch`, `flint check`'s
+  references and scene passes, bundles and flint-widgets' error card all
+  call `StyleRegistry::for_scene`, `reload_changed_for`, `errors`,
+  `check_file` or `packed_files`. A loaded style is an `OwnedStyle`, held
+  as `Style { kind: Kind::Owned(Arc<dyn OwnedStyle>) }`. `Style::User` and
+  `Kind::User` are gone, and the source downcasts its own. What a source
+  keeps between calls (failed files, the folders it polls, the guard
+  switch) is its state in the registry (`source_state_mut::<T>()`), so it is
+  cloned with the registry and a scene's registry never sees another's
+  (#742's rule still holds).
+- **No kernel crate calls `stylize::custom` or names `Style::User`**,
+  `tests/check_cli.rs`'s gone list included. The kernel's own lib tests
+  that drew user styles moved with the package (`component_schema_tests.rs`,
+  the source's packed-module tests). The integration tests that need a file
+  style take the package as a dev-dependency (flint-render's `stylize.rs`,
+  `style_registry.rs`, `reload_memory.rs`).
+- **Without the source a style file is still named.** A host that knows
+  which package brings it (`note_missing_source`: the player for a package
+  its build lacks, when the manifest's `[provides] specs` reads
+  `*.shader.toml`; `PackageStyles` for one `[packages]` leaves out) has
+  every style file the scene's search lists noted as that package's
+  (`note_unloaded_style_files`). So `[post_process.styles.neon]`, a
+  `style_mask "hologram"` and a `hologram_style` component (`flint check`'s
+  `say_unmasked_user_styles`, a warning, no longer `unknown-component`) say
+  `the user-styles package's style, and ...`. The player's load says it
+  once (`missing_features::style_files_read_by` in a build without it,
+  the package's `when_left_out` in one whose list leaves it out): `the
+  scene's 9 style files (contour_map, darkroom, ...) load nothing, so the
+  scene draws without them`, the `[without] does`.
+- **A style file is a use by being there.** `flint package used` counts
+  each `.shader.toml` it scans as the package's spec (`Kind::Spec`), and a
+  golden case's `--style <name>` that names a style file counts too
+  (`golden_lists::style_file_uses`), as does a scene string naming one
+  (`NAMED_KINDS` gains `Styles`).
+- **The commands.** `flint style new | check | prelude` are the package's
+  CLI extension (`flint_user_styles::cli`, `[provides] commands`).
+  `flint style list` stays the kernel's (`packages/engine/package.toml`
+  now lists `style list`, not `style`, since a command and the one above it
+  can't have two owners). Without the package, `flint style new` is
+  `absent::missing_command`'s exit 2 naming it.
+- **The goldens.** Eight cases moved, no pixel. The three broken styles'
+  passthroughs and their bench are `packages/user-styles/goldens/`
+  (`user-styles.goldens.toml`, the bench `goldens/scenes/`, once
+  `crates/flint-cli/tests/golden/fixtures/`). The four over the grass meadow
+  are `user-styles-with-grass-rig`, and grass's last list
+  (`grass-with-rig`) is gone. `edges-inkline-scale05` is
+  `user-styles-with-rig`, once the rig's.
+- **The 2d template** writes `user-styles = false`, its eighteenth line.
+- **Measured.** All-on goldens: 151 cases, 168 renders SHA-identical with
+  the branch base's (the two watercolor cases that fail tolerance on this
+  laptop fail on main too). The kernel CLI and player (`--no-default-features`)
+  load, render and play `tests/fixtures/scenes/user_styles.scene.toml`
+  unstyled, saying which package each part needs.
 
 **As built (#1917, 4b-H): the gate. flint-render names no built-in
 style, and the style script modules stay the kernel's.**

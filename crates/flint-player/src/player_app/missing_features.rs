@@ -43,11 +43,53 @@ pub(crate) fn unbuilt(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
             continue;
         }
         let left_out = ctx.leaves_out(without.package);
-        if let Some(line) = unbuilt_line(without, ctx.world, ctx.tables, left_out) {
+        let files = style_files_read_by(without, ctx.project, ctx.scene_path);
+        if let Some(line) = unbuilt_line_with(without, ctx.world, ctx.tables, left_out, files) {
             tracing::warn!(target: "load", "{line}");
         }
     }
     None
+}
+
+/// The style files the scene's search lists that `without`'s package reads
+/// (its `[provides] specs`, `*.shader.toml`: the user styles', #1929), as
+/// one use, `3 style files (hologram, inkline, neon)`, or none. A style
+/// file is used by being there: the registry a scene draws with loads
+/// every one its search lists, named or not.
+pub(crate) fn style_files_read_by(
+    without: &Without,
+    project: &Project,
+    scene_path: &str,
+) -> Option<String> {
+    let endings: Vec<&str> = without
+        .specs
+        .iter()
+        .filter_map(|s| flint_core::package::spec_ending(s))
+        .collect();
+    if endings.is_empty() {
+        return None;
+    }
+    let scene_dir = Path::new(scene_path)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let names: BTreeSet<String> = project
+        .list(AssetKind::Styles, scene_dir)
+        .into_iter()
+        .filter(|listed| {
+            let file = listed.path.to_string_lossy();
+            endings.iter().any(|e| file.ends_with(e))
+        })
+        .filter_map(|listed| AssetKind::Styles.info().name_of(&listed.path))
+        .collect();
+    match names.len() {
+        0 => None,
+        1 => Some(format!("style files ({})", names.iter().next().unwrap())),
+        n => Some(format!(
+            "{n} style files ({})",
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+    }
 }
 
 /// What brings a package the run lacks: a `flint build` of the project,
@@ -135,13 +177,27 @@ fn fields_written(entry: &str, world: &FlintWorld) -> bool {
 /// the load's summary leaves their `unknown-component` and `unknown-table`
 /// to it (`packages::mark_built_without`, #1601). `left_out` is the list
 /// when the project's `[packages]` leaves the package out.
+#[cfg(test)]
 pub(crate) fn unbuilt_line(
     without: &Without,
     world: &FlintWorld,
     tables: &toml::Table,
     left_out: Option<&InUse>,
 ) -> Option<String> {
-    let uses = uses(without, world, tables);
+    unbuilt_line_with(without, world, tables, left_out, None)
+}
+
+/// [`unbuilt_line`] with the style files the package would read
+/// ([`style_files_read_by`]) as a last use.
+pub(crate) fn unbuilt_line_with(
+    without: &Without,
+    world: &FlintWorld,
+    tables: &toml::Table,
+    left_out: Option<&InUse>,
+    files: Option<String>,
+) -> Option<String> {
+    let mut uses = uses(without, world, tables);
+    uses.extend(files);
     (!uses.is_empty()).then(|| {
         let package = without.package;
         format!(
@@ -290,6 +346,7 @@ mod tests {
         does: Some("stand still"),
         policies: &["grove"],
         looks: &[],
+        specs: &[],
     };
 
     #[test]
@@ -353,6 +410,50 @@ mod tests {
             .contains("the scene's model.grove.* stand still; "));
     }
 
+    /// #1929: a package that reads a scene's style files (`[provides]
+    /// specs`, the user styles' `*.shader.toml`) is used by their being
+    /// there, named or not: the line names them; with none, nothing is said.
+    #[test]
+    fn the_style_files_a_package_reads_are_its_use() {
+        let dir = std::env::temp_dir().join(format!("flint-style-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("styles")).unwrap();
+        std::fs::write(dir.join("flint.toml"), "[project]\nid = \"t\"\n").unwrap();
+        let scene = dir.join("main.scene.toml");
+        std::fs::write(&scene, "[scene]\nname = \"t\"\n").unwrap();
+        let scene = scene.to_string_lossy().replace('\\', "/");
+        let project = Project::for_path(Path::new(&scene)).unwrap();
+        const SHADERS: Without = Without {
+            package: "shaders",
+            components: &[],
+            scene_tables: &[],
+            archetypes: &[],
+            fields: &[],
+            does: Some("load nothing"),
+            policies: &[],
+            looks: &[],
+            specs: &["*.shader.toml"],
+        };
+        assert_eq!(style_files_read_by(&SHADERS, &project, &scene), None);
+        for name in ["neon", "hologram"] {
+            std::fs::write(dir.join(format!("styles/{name}.shader.toml")), "").unwrap();
+        }
+        let files = style_files_read_by(&SHADERS, &project, &scene);
+        assert_eq!(files.as_deref(), Some("2 style files (hologram, neon)"));
+        let world = FlintWorld::new();
+        let line = unbuilt_line_with(&SHADERS, &world, &toml::Table::new(), None, files).unwrap();
+        assert!(
+            line.starts_with(
+                "[shaders] this player is built without the `shaders` package: the scene's \
+                 2 style files (hologram, neon) load nothing; run `flint build`"
+            ),
+            "{line}"
+        );
+        // A package that reads none (GROVE) hears nothing of them
+        assert_eq!(style_files_read_by(&GROVE, &project, &scene), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A style package: its style's table under the kernel's
     /// `[post_process.styles]`, as the style packages' manifests give it.
     const GLYPHS: Without = Without {
@@ -364,6 +465,7 @@ mod tests {
         does: Some("draws as the plain scene"),
         policies: &[],
         looks: &[],
+        specs: &[],
     };
 
     /// #2016: a `style_mask` naming the package's style is a use, found
@@ -456,6 +558,7 @@ mod tests {
             assert_eq!(without.fields, m.provides.fields);
             assert_eq!(without.does, m.without.does.as_deref());
             assert_eq!(without.policies, m.without.policies);
+            assert_eq!(without.specs, m.provides.specs);
             // Its looks are its folder's `styles/*.look.toml` (#2017)
             let styles = folder.join(without.package).join("styles");
             let mut looks: Vec<String> = std::fs::read_dir(&styles)

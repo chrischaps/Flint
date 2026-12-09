@@ -204,6 +204,12 @@ fn web(args: WebArgs) -> Result<()> {
     // A game package's Rust runs only in the game's own launcher (#1608),
     // whichever player this export would copy
     refuse_own_player_parts(root, packed.packages.as_ref()).inspect_err(|_| unstage())?;
+    // A package from a source has no web launcher yet (#2171)
+    let list =
+        flint_core::project::Project::for_path(&root.join(flint_core::project::MANIFEST_FILE))
+            .ok()
+            .and_then(|p| p.packages);
+    build::web::refuse_sources(root, list.as_ref()).inspect_err(|_| unstage())?;
 
     // The player: one for every game the folder will list (#1537), built
     // from their package lists unless --player gives one, and held to them

@@ -4,7 +4,7 @@
 //! style's sources (`styles/<name>.wgsl`, `styles/<name>.shader.toml`)
 //! change. Neither needs the world rebuilt: the style's pass polls its
 //! own WGSL and builds it again in place, and
-//! [`reload_changed_for`](flint_render::stylize::custom::reload_changed_for),
+//! [`reload_changed_for`](flint_render::stylize::StyleRegistry::reload_changed_for),
 //! which `check_reload` calls a few times a second, reads an edited
 //! description again and says when the scene's settings must be re-read.
 //! A scene reload for them was slow on a big scene and dropped skinned
@@ -20,7 +20,7 @@ pub fn is_style_source_name(path: &Path) -> bool {
         return false;
     };
     let name = name.to_ascii_lowercase();
-    name.ends_with(".wgsl") || name.ends_with(flint_render::stylize::custom::SUFFIX)
+    name.ends_with(".wgsl") || flint_render::stylize::source::is_style_file(Path::new(&name))
 }
 
 /// The style folders a scene's user styles load from, in the spellings a
@@ -35,7 +35,7 @@ impl StyleSources {
     /// `load_dir` registered the scene's styles from.
     pub fn for_scene_dir(scene_dir: &Path) -> Self {
         let scope = AssetScope::for_dir(scene_dir);
-        Self::new(flint_render::stylize::custom::style_dirs(&scope))
+        Self::new(flint_render::stylize::style_dirs(&scope))
     }
 
     /// These folders, whether or not they exist yet.

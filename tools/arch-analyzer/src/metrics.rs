@@ -50,6 +50,7 @@ mod tests {
         CrateInfo {
             name: name.to_string(),
             path: format!("crates/{}", name),
+            package: Some("engine".to_string()),
             description: None,
             lines: 0,
             external_deps: vec![],

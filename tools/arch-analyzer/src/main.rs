@@ -2,6 +2,7 @@ mod book;
 mod cargo_parser;
 mod metrics;
 mod model;
+mod packages;
 mod source_parser;
 
 use model::ArchData;
@@ -88,6 +89,10 @@ fn find_workspace_root() -> PathBuf {
 
 fn analyze(workspace_root: &std::path::Path) -> ArchData {
     let crate_dirs = cargo_parser::find_crate_dirs(workspace_root);
+    let owners = packages::crate_owners(workspace_root).unwrap_or_else(|e| {
+        eprintln!("flint-arch-analyzer: {e}");
+        std::process::exit(2);
+    });
     let mut crates = Vec::new();
     let mut edges = Vec::new();
 
@@ -96,7 +101,18 @@ fn analyze(workspace_root: &std::path::Path) -> ArchData {
         edges.extend(crate_edges);
         let modules = source_parser::parse_crate_sources(crate_dir);
         let lines = metrics::total_lines(&modules);
+        let package = packages::owner_of(&owners, &info.name);
+        let exempt = packages::NO_PACKAGE_CRATES
+            .iter()
+            .any(|(n, _)| *n == info.name);
+        if package.is_none() && !exempt && !packages::is_launcher(&info.path) {
+            eprintln!(
+                "warning: {} is in no one package's [provides] crates; its `package` is null",
+                info.name
+            );
+        }
         crates.push(model::CrateInfo {
+            package,
             name: info.name,
             path: info.path,
             description: info.description,

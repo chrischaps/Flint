@@ -261,6 +261,18 @@ impl Registry {
         self
     }
 
+    /// A source of styles a scene keeps as files (#1929: the `user-styles`
+    /// package's `.shader.toml`s): every host's base style registry holds
+    /// it (`StyleRegistry::add_source`), so binding a scene, its hot reload,
+    /// `flint check` and a bundle ask it rather than call it by name.
+    pub fn style_source(
+        &mut self,
+        source: &'static dyn flint_render::stylize::StyleSource,
+    ) -> &mut Self {
+        self.styles.add_source(self.current, source);
+        self
+    }
+
     /// A look a style package brings (`name` and a `.look.toml`'s text):
     /// found by name, as the engine's compiled-in looks are, in every host
     /// that installs the package list's looks.

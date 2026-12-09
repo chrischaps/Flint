@@ -172,7 +172,7 @@ fn broken_user_style_prints_where_it_failed() {
     let run = Command::new(FLINT)
         .args([
             "render",
-            "crates/flint-cli/tests/golden/fixtures/broken_style.scene.toml",
+            "packages/user-styles/goldens/scenes/broken_style.scene.toml",
             "--schemas",
             "schemas",
             "--schemas",

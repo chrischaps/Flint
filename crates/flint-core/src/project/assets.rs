@@ -644,7 +644,7 @@ fn old_strokes(name: &str, scene_dir: &Path) -> Option<PathBuf> {
 /// TEMPORARY. User styles before ADR 0114: every `*.shader.toml` in
 /// `styles/` beside the scene, then in `styles/` one level up, by name in
 /// each; of two of one name the first read was kept
-/// (`stylize::custom::load_dir` as it was, for one scene: across scenes the
+/// (the user styles' `load_dir` as it was, for one scene: across scenes the
 /// first scene loaded decided, #426).
 fn old_style_list(scene_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

@@ -20,9 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Extensions that mark a string in a scene or script as a file.
+/// `json` since `load_data` reads it as it reads a `.toml` (#2186).
 const ASSET_EXTENSIONS: &[&str] = &[
     "glb", "gltf", "png", "jpg", "jpeg", "hdr", "ktx2", "ogg", "wav", "mp3", "flac", "rhai", "ttf",
-    "otf", "toml", "wgsl",
+    "otf", "toml", "json", "wgsl",
 ];
 
 /// The folders the runtime looks a bare name up in, at each step of the
@@ -56,7 +57,8 @@ fn is_scanned_toml(path: &str) -> bool {
         || path.ends_with(".terrain.toml")
         // a music suite's stems (#382: `music_session.manifest` names one)
         || path.ends_with(".suite.toml")
-        || path.ends_with(flint_render::stylize::custom::SUFFIX)
+        // a user style's description (its WGSL and images, #274)
+        || flint_render::stylize::source::is_style_file(Path::new(path))
 }
 
 /// Whether this pass reads `path` at all: one of the TOML kinds, a script,
@@ -619,6 +621,23 @@ mod tests {
                 pair("scripts/raft.rhai", "logo.png"),
             ]
         );
+    }
+
+    /// A data file a script reads with `load_data` is held to being there
+    /// whether it is TOML or JSON (#2186), so a bundle packs both.
+    #[test]
+    fn a_scripts_data_file_is_checked_as_json_or_toml() {
+        let found = missing(&[
+            (
+                "scripts/hud.rhai",
+                r#"let a = load_data("data/items.toml");
+                   let b = load_data("data/packages.json");
+                   let c = load_data("data/lost.json");"#,
+            ),
+            ("data/items.toml", "n = 1\n"),
+            ("data/packages.json", "{\"n\": 1}"),
+        ]);
+        assert_eq!(found, [pair("scripts/hud.rhai", "data/lost.json")]);
     }
 
     /// The check walks as the runtime does (ADR 0114): from the naming

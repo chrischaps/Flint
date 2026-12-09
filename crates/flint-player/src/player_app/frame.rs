@@ -937,7 +937,7 @@ impl PlayerApp {
             let authored = self.scene_post_config();
             if let Some(renderer) = &mut self.scene_renderer {
                 let mut config = renderer.post_process_config().clone();
-                flint_render::stylize::custom::refresh_settings(&mut config, &authored, &reload);
+                flint_render::stylize::refresh_settings(&mut config, &authored, &reload);
                 renderer.set_post_process_config(config);
             }
         }

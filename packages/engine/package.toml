@@ -69,8 +69,9 @@ commands = [
     "init", "entity", "scene", "query", "schema", "script", "edit",
     "validate", "check", "frame", "profile", "examples", "env", "bundle",
     "export", "goldens", "prefab", "play", "playtest", "capture", "render",
-    # `style`: the kernel's (ADR 0143 decision 6, #1917)
-    "dxc", "style", "package", "build",
+    # `style list`: the kernel's (ADR 0143 decision 6, #1917); `style new`,
+    # `check` and `prelude` the user-styles package's (#1929)
+    "dxc", "style list", "package", "build",
     "asset import", "asset list", "asset info", "asset resolve", "asset where",
     # hidden aliases of `flint edit` (`preview`, the model previewer, is
     # the rig package's, #1621)

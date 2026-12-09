@@ -31,7 +31,7 @@
 //! style of several passes, beside its `.shader.toml`). It is the style's
 //! WGSL as the native build compiles it, every loop that could run forever
 //! stopped after `LOOP_LIMIT` turns. The browser has no naga to write it,
-//! so it builds the packed one (`flint_render::stylize::custom::packed_guarded`).
+//! so it builds the packed one (the user-styles package's `packed_guarded`, #1929).
 //! Only a pass with a loop to guard has one. The format is unchanged: it is
 //! a file like any other, found by its path.
 //!

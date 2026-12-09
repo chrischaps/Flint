@@ -1108,6 +1108,23 @@ fn say_unmasked_user_styles(
             .find_map(|s| {
                 flint_render::stylize::component_schema::unmasked_style_component(s, &component)
             });
+        // A style file the missing package would load (#1929): its
+        // component's schema is made from that file, so the table is the
+        // package's, not a component to declare
+        let said = said.or_else(|| {
+            let style = component.strip_suffix("_style")?;
+            let why = styles.missing(style)?;
+            Some(
+                Diagnostic::warning(
+                    codes::BAD_STYLE_SETTING,
+                    format!(
+                        "component '{component}' is the settings of style '{style}': {why}, \
+                         so nothing reads it"
+                    ),
+                )
+                .component(component.clone()),
+            )
+        });
         if let Some(said) = said {
             let (file, entity) = (d.file.take(), d.entity.take());
             *d = said;
@@ -1207,7 +1224,7 @@ pub(crate) fn with_style_schemas(
     })
 }
 
-/// One message of `stylize::custom::load_dir` as a diagnostic. A message
+/// One message of `StyleRegistry::load_dir` (its style source's) as a diagnostic. A message
 /// leads with the file it is about (and, from the shader compiler, a line
 /// and a column); `: warning: ` marks one that is for the author and does
 /// not stop the style loading.
@@ -1462,5 +1479,37 @@ style = "mask_veiw"
             crate_.hint.as_deref().unwrap_or("").contains("`mask_view`"),
             "{crate_:?}"
         );
+    }
+
+    /// #1929: a user style's settings (`hologram_style`) in a build or a
+    /// list without the user-styles package are a warning naming it, as the
+    /// style is, not an `unknown-component` error asking for a schema file.
+    #[test]
+    fn a_user_styles_component_without_its_package_names_the_package() {
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.note_missing("hologram", "user-styles", "this build has none of it");
+        let mut found = vec![
+            Diagnostic::error(
+                codes::UNKNOWN_COMPONENT,
+                "no component named `hologram_style`",
+            )
+            .entity("barrel")
+            .component("hologram_style"),
+            Diagnostic::error(codes::UNKNOWN_COMPONENT, "no component named `lihgt`")
+                .entity("lamp")
+                .component("lihgt"),
+        ];
+        say_unmasked_user_styles(&mut found, &styles);
+        assert_eq!(found[0].code, codes::BAD_STYLE_SETTING, "{found:#?}");
+        assert!(found[0].severity == Severity::Warning, "{found:#?}");
+        assert!(
+            found[0]
+                .message
+                .contains("the `user-styles` package's style"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(found[0].entity.as_deref(), Some("barrel"));
+        assert_eq!(found[1].code, codes::UNKNOWN_COMPONENT);
     }
 }

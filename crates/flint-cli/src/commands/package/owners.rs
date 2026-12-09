@@ -26,7 +26,8 @@ const NOT_A_PACKAGE: &[(&str, &str)] = &[(
     "the examples' layer (ADR 0136 decision 7, tier game): the examples' project lists the engine's packages like a game, and its own manifest comes with Phase 2's game packages",
 )];
 
-/// Workspace members no package owns, and why.
+/// Workspace members no package owns, and why. `tools/arch-analyzer`'s
+/// `packages.rs` keeps the same list for its `package` field (#2187).
 const NO_PACKAGE_CRATES: &[(&str, &str)] = &[(
     "flint-arch-analyzer",
     "repo tooling no game links (ADR 0136 decision 7)",

@@ -174,7 +174,8 @@ fn parse_module_file(path: &Path, name: &str, src_dir: &Path) -> ModuleInfo {
         .strip_prefix(src_dir.parent().unwrap_or(src_dir))
         .unwrap_or(path)
         .to_string_lossy()
-        .to_string();
+        // `/` on every host, as the crate's own path is
+        .replace('\\', "/");
 
     ModuleInfo {
         name: name.to_string(),

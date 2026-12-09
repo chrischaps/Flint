@@ -49,7 +49,7 @@ PLAYTEST = REPO / "tests" / "fixtures" / "packages" / "kernel-2d.playtest.txt"
 TEMPLATE_FALSE = [
     "physics", "first-person", "rig", "particles", "terrain", "grass", "panels", "ocean", "invert",
     "palette-style", "contour", "kuwahara", "display-bloom", "reality",
-    "watercolor", "pencil", "ascii",
+    "watercolor", "pencil", "ascii", "user-styles",
 ]
 TEMPLATE_IN = ["sprite"]
 

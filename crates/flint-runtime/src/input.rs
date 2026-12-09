@@ -1189,6 +1189,11 @@ impl InputState {
     pub fn is_mouse_button_just_pressed(&self, button: u32) -> bool {
         self.mouse_buttons_just_pressed.contains(&button)
     }
+
+    /// True on the frame `button` (0 left, 1 right, 2 middle) came up.
+    pub fn is_mouse_button_just_released(&self, button: u32) -> bool {
+        self.mouse_buttons_just_released.contains(&button)
+    }
 }
 
 impl InputState {
@@ -2467,6 +2472,22 @@ zone = "left_half"
         input.process_touch_end(1);
 
         assert!(input.touch_taps().is_empty(), "drag should not fire tap");
+    }
+
+    #[test]
+    fn a_mouse_release_lasts_one_frame() {
+        let mut input = InputState::new();
+        input.process_mouse_button_down(1);
+        assert!(input.is_mouse_button_just_pressed(1));
+        assert!(!input.is_mouse_button_just_released(1));
+        input.end_frame();
+
+        input.process_mouse_button_up(1);
+        assert!(input.is_mouse_button_just_released(1));
+        assert!(!input.is_mouse_button_down(1));
+        assert!(!input.is_mouse_button_just_released(0));
+        input.end_frame();
+        assert!(!input.is_mouse_button_just_released(1));
     }
 
     #[test]

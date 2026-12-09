@@ -274,7 +274,7 @@ pub fn apply_style_specs(
 
 /// Check every word of `specs` against the registry, for a host to refuse
 /// a typo at start. Call it once the scene's user styles are registered
-/// (`custom::load_dir`), since a word may name one.
+/// (`StyleRegistry::load_for`), since a word may name one.
 pub fn check_style_specs(specs: &[String], styles: &StyleRegistry) -> Result<(), String> {
     for spec in specs {
         StyleSpec::parse(spec, styles).map_err(|e| format!("--style {spec}: {e}"))?;

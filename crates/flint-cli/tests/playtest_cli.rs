@@ -286,6 +286,38 @@ fn test_pass_ends_the_run_and_a_timeout_fails_it() {
     assert_eq!(kinds(&d), ["timeout"]);
 }
 
+/// An input script's `down MouseLeft` and `up MouseLeft` reach a script as
+/// a real hand's do (#2188): `is_mouse_just_pressed` on the frame the button
+/// goes down, `is_mouse_just_released` on the frame it comes up, once each.
+#[test]
+fn a_scripted_click_is_just_pressed_then_just_released_once() {
+    let dir = project(
+        "mouse-release",
+        "fn on_update() {\n\
+         \x20   let c = get_entity(\"crate\");\n\
+         \x20   let n = get_field(c, \"counter\", \"value\");\n\
+         \x20   let t = total_time();\n\
+         \x20   if is_mouse_just_pressed(0) {\n\
+         \x20       test_assert(t >= 0.5 && t < 0.55, `pressed at ${t}`);\n\
+         \x20   }\n\
+         \x20   if is_mouse_just_released(0) {\n\
+         \x20       test_assert(!is_mouse_pressed(0), \"up on its release frame\");\n\
+         \x20       test_assert(t >= 1.0 && t < 1.05, `released at ${t}`);\n\
+         \x20       set_field(c, \"counter\", \"value\", n + 1);\n\
+         \x20   }\n\
+         \x20   test_assert(!is_mouse_just_released(1), \"the right button never moved\");\n\
+         \x20   if t > 1.5 {\n\
+         \x20       test_assert(n == 1, `one release frame, saw ${n}`);\n\
+         \x20       test_pass();\n\
+         \x20   }\n\
+         }\n",
+        "0.0 mouse 320 200\n0.5 down MouseLeft\n1.0 up MouseLeft\n",
+    );
+    let (out, d) = playtest(&dir, &["--timeout", "3"]);
+    assert_eq!(out.status.code(), Some(0), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+}
+
 /// An `expect` that doesn't hold and a `wait` that times out are failures
 /// naming the input script's line and what was found
 #[test]
