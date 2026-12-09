@@ -10,7 +10,14 @@ pub struct ArchData {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CrateInfo {
     pub name: String,
+    /// From the repo root, with `/`: `crates/flint-ecs` for the kernel's,
+    /// `packages/<name>/crates/<crate>` for a package's (#1554).
     pub path: String,
+    /// The package whose `package.toml` lists this crate under
+    /// `[provides] crates` (ADR 0136): `engine` for the kernel's, `physics`
+    /// for `flint-physics`. `null` for the repo's tooling
+    /// (`flint-arch-analyzer`) and a game's launcher under `launch/`.
+    pub package: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub lines: usize,
