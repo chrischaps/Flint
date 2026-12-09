@@ -79,8 +79,9 @@ python3 packages/terrain/examples/range/playtests/roll_check.py --flint target/d
 flint goldens packages/terrain/goldens/terrain.goldens.toml --case terrain-range-ridge
 ```
 
-The first load bakes the range whole: about 4 s in release, then the bake
-cache answers. The seven tiles not in at the start are made into stand-ins
+The first load bakes the range whole: about 4 to 5 s in release, then the
+bake cache answers in 50 ms (what the bake costs, and at 1 m texels:
+`docs/design/range-bake-1925.md`, #1925). The seven tiles not in at the start are made into stand-ins
 with their trees placed in about 0.45 s of the load.
 
 The ball, 3 m across, is let go low on the face west of the spur's foot, at
