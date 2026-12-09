@@ -20,7 +20,7 @@
 //! no GPU; this file uploads them ([`build_terrain`]), at the bind and again
 //! when the player's subsystem sees the recipe saved.
 
-use crate::far::{far_mesh, FarMesh, FarRing};
+use crate::far::{far_mesh_around, FarMesh, FarRing, Rim};
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
 use crate::{Terrain, TerrainConfig};
@@ -434,8 +434,12 @@ pub fn bind_terrain(
         !rings.is_empty(),
     );
     // The far rings, around the ground just built and the tiles to come
-    // (#1890)
+    // (#1890), its rim kept for a ring rebuilt in play (#1945)
+    if rings.is_empty() {
+        return loaded;
+    }
     let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
+    let rim = ground.as_ref().and_then(Rim::of);
     for (entity, name, made, far) in rings {
         build_far(
             renderer,
@@ -446,8 +450,11 @@ pub fn bind_terrain(
             &name,
             made,
             far,
-            ground.as_ref(),
+            rim.as_ref(),
         );
+    }
+    if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
+        feature.keep_rim(rim);
     }
     loaded
 }
@@ -611,7 +618,9 @@ fn streamed_out(
 }
 
 /// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`
-/// for `entity`, around the playable `ground`: one mesh, one draw, a hole
+/// for `entity`, around the playable ground's `rim` (the bind's, which the
+/// feature keeps: the player's recipe watch rebuilds a ring round it again,
+/// #1945): one mesh, one draw (in place of the one `entity` drew), a hole
 /// where the ground is and a stitch to its border, casting no shadow. Its
 /// recipe's `[[scatter]]` isn't placed and it has no collider. Returns the
 /// mesh's numbers, `None` when the renderer has no terrain feature or the
@@ -626,7 +635,7 @@ pub fn build_far(
     name: &str,
     made: MadeTerrain,
     far: FarRing,
-    ground: Option<&SceneGround>,
+    rim: Option<&Rim>,
 ) -> Option<FarMesh> {
     if made.tile.is_some() {
         tracing::warn!(
@@ -644,8 +653,8 @@ pub fn build_far(
         recipe,
         ..
     } = made;
-    let mesh = far_mesh(&heightmap, &config, pos, ground, far);
-    if ground.is_none() {
+    let mesh = far_mesh_around(&heightmap, &config, pos, rim, far);
+    if rim.is_none() {
         tracing::warn!(
             "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
         );
