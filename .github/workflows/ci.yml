@@ -250,8 +250,10 @@ jobs:
   # half: flint-package for the kernel, and each package crate another
   # package's crate depends on (flint-physics for vehicle, flint-music for
   # rhythm, ...: `cargo metadata` and the manifests say which), held to the
-  # package's newest release tag, else the PR's base, by `cargo
-  # semver-checks check-release --release-type minor`. A change that would
+  # package's newest release tag, else the PR's base: rustdoc JSON of each
+  # side built inside the workspace (the base in a git worktree), then `cargo
+  # semver-checks check-release --baseline-rustdoc .. --current-rustdoc ..
+  # --release-type minor`. A change that would
   # need a major in Cargo's terms needs the package's minor below 1.0 (the
   # kernel's `api`); the run names the crate, the item, the package and the
   # bump. Only a crate the branch touched is built (its baseline and itself,
