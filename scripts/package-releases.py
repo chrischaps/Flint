@@ -219,6 +219,18 @@ def widened(old, api, where):
     )
 
 
+def ahead(ver):
+    """The next breaking version: 0.2.0 after 0.1.4, 2.0.0 after 1.3.0."""
+    major, minor, _, _ = version(ver)
+    return f"0.{minor + 1}.0" if major == 0 else f"{major + 1}.0.0"
+
+
+def patched(ver):
+    """The next patch: 0.1.1 after 0.1.0."""
+    major, minor, patch, _ = version(ver)
+    return f"{major}.{minor}.{patch + 1}"
+
+
 # --- The tree ---
 
 
@@ -850,6 +862,17 @@ def self_test():
             f = tree / path
             f.write_text(f.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
 
+        def at(path, table="package"):
+            return tomllib.loads((tree / path).read_text(encoding="utf-8").replace("{{", "x").replace("}}", "x"))[table]
+
+        # Every number the checks expect is read from the copied manifests,
+        # never written here: a real release moves them, and the self-test
+        # must still pass on the tree it leaves (#2151)
+        api = at(manifest_path(KERNEL))["api"]
+        toy_v, toy_e = at("packages/toy/package.toml")["version"], at("packages/toy/package.toml")["engine"]
+        toy_2, api_2 = ahead(toy_v), ahead(api)
+        toy_3, toy_e3 = ahead(toy_2), widened(toy_e, api_2, "the toy")
+
         subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True)
         g("init", "-q", "-b", "main")
         g("config", "user.name", "self-test")
@@ -865,16 +888,16 @@ def self_test():
         print("package-releases: self-test: the baseline")
         p = tool("tag", "--baseline", "--push", "origin")
         made = re.findall(r"tagged (\S+)", p.stdout)
-        check(p.returncode == 0 and len(made) == len(packages()) + 1 and "toy-v0.1.0" in made and "engine-v0.1.0" in made,
+        check(p.returncode == 0 and len(made) == len(packages()) + 1 and f"toy-v{toy_v}" in made and f"engine-v{api}" in made,
               f"--baseline tags every package's version once: {made} {p.stderr.strip()}")
-        check("Notes: the baseline" in g("tag", "-l", "--format=%(contents)", "toy-v0.1.0"), "a baseline tag's notes say what it is")
+        check("Notes: the baseline" in g("tag", "-l", "--format=%(contents)", f"toy-v{toy_v}"), "a baseline tag's notes say what it is")
         p = tool("tag", "--baseline")
         check(p.returncode == 0 and "nothing to tag" in p.stdout, "a second --baseline tags nothing")
 
         print("package-releases: self-test: refusals")
         g("checkout", "-q", "-b", "plant")
-        p = rel("toy", "0.1.0")
-        check(p.returncode != 0 and "isn't ahead" in p.stderr, f"0.1.0 over 0.1.0 is refused as not ahead: {p.stderr.strip()}")
+        p = rel("toy", toy_v)
+        check(p.returncode != 0 and "isn't ahead" in p.stderr, f"{toy_v} over {toy_v} is refused as not ahead: {p.stderr.strip()}")
         p = rel("toy", "0.0.9")
         check(p.returncode != 0 and "isn't ahead" in p.stderr, "0.0.9 is refused as not ahead")
         p = rel("toy", "0.2")
@@ -883,74 +906,74 @@ def self_test():
         check(p.returncode != 0 and "no package 'nope'" in p.stderr, "an unknown package is refused")
         with open(tree / "crates/flint-cli/Cargo.toml", "a", encoding="utf-8") as f:
             f.write("# planted\n")
-        p = rel("toy", "0.2.0")
+        p = rel("toy", toy_2)
         check(p.returncode != 0 and "dirty" in p.stderr and "crates/flint-cli/Cargo.toml" in p.stderr,
               f"a dirty tree is refused, naming the file: {p.stderr.strip()}")
         g("checkout", "--", ".")
         with open(tree / "CHANGELOG.md", "a", encoding="utf-8") as f:
             f.write("\nplanted\n")
         g("commit", "-q", "-am", "planted edit outside the folder")
-        p = rel("toy", "0.2.0")
+        p = rel("toy", toy_2)
         check(p.returncode != 0 and "CHANGELOG.md" in p.stderr and "outside packages/toy/" in p.stderr,
               f"a commit outside the folder is refused, naming the file: {p.stderr.strip()}")
         g("reset", "-q", "--hard", "main")
-        edit(manifest_path("flipbook"), "[requires]\n", '[requires]\ntoy = "^0.1"\n')
-        g("commit", "-q", "-am", "planted: flipbook requires toy ^0.1")
-        p = rel("toy", "0.2.0", "--base", "HEAD")
+        edit(manifest_path("flipbook"), "[requires]\n", f'[requires]\ntoy = "{caret(toy_v)}"\n')
+        g("commit", "-q", "-am", f"planted: flipbook requires toy {caret(toy_v)}")
+        p = rel("toy", toy_2, "--base", "HEAD")
         check(p.returncode != 0 and "packages/flipbook/package.toml requires toy" in p.stderr,
               f"a dependent's range that refuses the new version is named: {p.stderr.strip()}")
         g("reset", "-q", "--hard", "main")
-        p = rel("toy", "0.2.0", "--engine", "^0.5")
+        p = rel("toy", toy_2, "--engine", caret(api_2))
         check(p.returncode != 0 and "doesn't admit the kernel's api" in p.stderr, "an --engine the kernel is outside is refused")
 
-        print("package-releases: self-test: toy 0.2.0")
+        print(f"package-releases: self-test: toy {toy_2}")
         g("checkout", "-q", "main")
-        g("checkout", "-q", "-b", "release-toy-0.2.0")
-        p = rel("toy", "0.2.0", "--dry-run")
-        check(p.returncode == 0 and '+version = "0.2.0"' in p.stdout and "toy-v0.2.0" in p.stdout
+        g("checkout", "-q", "-b", "release-toy-2")
+        p = rel("toy", toy_2, "--dry-run")
+        check(p.returncode == 0 and f'+version = "{toy_2}"' in p.stdout and f"toy-v{toy_2}" in p.stdout
               and "The toy's spring is stiffer" in p.stdout, f"--dry-run prints the diff, the tag and the notes: {p.stdout}{p.stderr}")
         check(g("status", "--porcelain") == "", "--dry-run writes nothing")
-        p = rel("toy", "0.2.0")
-        check(p.returncode == 0, f"toy 0.2.0 releases: {p.stderr.strip()}")
+        p = rel("toy", toy_2)
+        check(p.returncode == 0, f"toy {toy_2} releases: {p.stderr.strip()}")
         stat = g("diff", "--stat")
         changed = g("diff", "--name-only").splitlines()
         check(changed == ["packages/toy/package.toml"], f"git diff --stat names only the toy's folder: {stat}")
         for kept in ("Cargo.lock", "crates/flint-player/Cargo.toml", "crates/flint-cli/Cargo.toml", "CHANGELOG.md", "Cargo.toml"):
             check(kept not in changed, f"a release doesn't edit {kept}")
-        g("commit", "-q", "-am", "Release toy 0.2.0")
-        before, after = merge("release-toy-0.2.0")
+        g("commit", "-q", "-am", f"Release toy {toy_2}")
+        before, after = merge("release-toy-2")
         p = tool("tag", "--before", before, "--after", after, "--push", "origin")
-        check(p.returncode == 0 and "tagged toy-v0.2.0" in p.stdout, f"the workflow's step tags toy-v0.2.0: {p.stdout}{p.stderr}")
-        msg = g("tag", "-l", "--format=%(contents)", "toy-v0.2.0")
-        check(msg.startswith('[package]\nname = "toy"\nversion = "0.2.0"\nengine = "^0.1"'), f"the tag's message opens with the manifest head: {msg[:120]}")
-        check("### The toy's spring is stiffer (#9001)" in msg and "since toy-v0.1.0" in msg, f"the tag carries the toy's changelog entry since its baseline: {msg}")
-        check(g("ls-remote", "--tags", "origin", "toy-v0.2.0") != "", "the tag is pushed to origin")
-        g("tag", "-d", "toy-v0.2.0")
+        check(p.returncode == 0 and f"tagged toy-v{toy_2}" in p.stdout, f"the workflow's step tags toy-v{toy_2}: {p.stdout}{p.stderr}")
+        msg = g("tag", "-l", "--format=%(contents)", f"toy-v{toy_2}")
+        check(msg.startswith(f'[package]\nname = "toy"\nversion = "{toy_2}"\nengine = "{toy_e}"'), f"the tag's message opens with the manifest head: {msg[:120]}")
+        check("### The toy's spring is stiffer (#9001)" in msg and f"since toy-v{toy_v}" in msg, f"the tag carries the toy's changelog entry since its baseline: {msg}")
+        check(g("ls-remote", "--tags", "origin", f"toy-v{toy_2}") != "", "the tag is pushed to origin")
+        g("tag", "-d", f"toy-v{toy_2}")
         p = tool("tag", "--before", before, "--after", after, "--push", "origin")
-        check(p.returncode != 0 and "toy 0.2.0 is taken" in p.stderr, f"a second push of the tag is told it's taken: {p.stderr.strip()}")
+        check(p.returncode != 0 and f"toy {toy_2} is taken" in p.stderr, f"a second push of the tag is told it's taken: {p.stderr.strip()}")
         g("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
         p = tool("tag", "--before", before, "--after", before)
         check(p.returncode == 0 and "nothing to tag" in p.stdout, "a push that moves no version tags nothing")
 
-        print("package-releases: self-test: toy 0.3.0")
+        print(f"package-releases: self-test: toy {toy_3}")
         fragment(9002, "The toy's spring has a rest length", "A spring has a rest length.")
         g("add", "-A")
         g("commit", "-q", "-m", "toy: a rest length")
         g("push", "-q", "origin", "main")
-        g("checkout", "-q", "-b", "release-toy-0.3.0")
-        p = rel("toy", "0.2.0")
+        g("checkout", "-q", "-b", "release-toy-3")
+        p = rel("toy", toy_2)
         check(p.returncode != 0 and "isn't ahead" in p.stderr, "a released version is refused as not ahead")
-        p = rel("toy", "0.3.0", "--engine", ">=0.1, <0.3")
-        check(p.returncode == 0, f"toy 0.3.0 with a widened range releases: {p.stderr.strip()}")
-        g("commit", "-q", "-am", "Release toy 0.3.0")
-        before, after = merge("release-toy-0.3.0")
+        p = rel("toy", toy_3, "--engine", toy_e3)
+        check(p.returncode == 0, f"toy {toy_3} with a widened range releases: {p.stderr.strip()}")
+        g("commit", "-q", "-am", f"Release toy {toy_3}")
+        before, after = merge("release-toy-3")
         p = tool("tag", "--before", before, "--after", after, "--push", "origin")
-        check(p.returncode == 0 and "tagged toy-v0.3.0" in p.stdout, f"the second release is tagged: {p.stderr.strip()}")
-        msg = g("tag", "-l", "--format=%(contents)", "toy-v0.3.0")
+        check(p.returncode == 0 and f"tagged toy-v{toy_3}" in p.stdout, f"the second release is tagged: {p.stderr.strip()}")
+        msg = g("tag", "-l", "--format=%(contents)", f"toy-v{toy_3}")
         check("(#9002)" in msg and "(#9001)" not in msg, f"its notes hold the new entry, not the last release's: {msg}")
         rows = json.loads(tool("list", "--json", "--package", "toy").stdout)
         got = [(r["version"], r["engine"]) for r in rows]
-        check(sorted(got) == [("0.1.0", "^0.1"), ("0.2.0", "^0.1"), ("0.3.0", ">=0.1, <0.3")], f"the data form lists both releases with their ranges: {got}")
+        check(sorted(got, key=lambda r: order(version(r[0]))) == [(toy_v, toy_e), (toy_2, toy_e), (toy_3, toy_e3)], f"the data form lists both releases with their ranges: {got}")
         g("tag", "-a", "-m", "not a release", "dxc-static-v1.9.2609-1")
         g("tag", "sprite-v9.9.9")
         check(len(json.loads(tool("list", "--json").stdout)) == len(packages()) + 3, "a tag that isn't a package's, or isn't annotated, is no release")
@@ -962,48 +985,60 @@ def self_test():
         p = tool("--book", str(book_dir))
         check(p.returncode == 0, "--book writes the page")
         text = (book_dir / PAGE).read_text(encoding="utf-8")
-        check("| `toy` | 0.3.0 | `>=0.1, <0.3` |" in text and text.index("| 0.3.0") < text.index("| 0.2.0"), "the page lists toy's releases, newest first")
+        check(f"| `toy` | {toy_3} | `{toy_e3}` |" in text and text.index(f"| {toy_3}") < text.index(f"| {toy_2}"), "the page lists toy's releases, newest first")
         p = tool("--check-book", str(book_dir))
         check(p.returncode == 0, f"--check-book passes on the page --book wrote: {p.stderr.strip()}")
-        edit("packages/toy/package.toml", 'version = "0.3.0"', 'version = "0.4.0"')
+        edit("packages/toy/package.toml", f'version = "{toy_3}"', f'version = "{ahead(toy_3)}"')
         p = tool("--check-book", str(book_dir))
-        check(p.returncode != 0 and "toy 0.4.0" in p.stderr and "moved without the table" in p.stderr,
+        check(p.returncode != 0 and f"toy {ahead(toy_3)}" in p.stderr and "moved without the table" in p.stderr,
               f"--check-book fails when a manifest's version moves without the table: {p.stderr.strip()}")
         g("checkout", "--", ".")
-        g("tag", "-d", "sprite-v0.1.0")
+        # An untagged package past the first version: take one's tag away
+        # and move it on (sprite's, whatever version a release left it at)
+        sprite_v = at(manifest_path("sprite"))["version"]
+        g("tag", "-d", f"sprite-v{sprite_v}")
         tool("--book", str(book_dir))
-        edit(manifest_path("sprite"), 'version = "0.1.0"', 'version = "0.1.1"')
+        edit(manifest_path("sprite"), f'version = "{sprite_v}"', f'version = "{ahead(sprite_v)}"')
         p = tool("--check-book", str(book_dir))
-        check(p.returncode != 0 and "none (unreleased at 0.1.0)" in p.stderr, "an untagged package past 0.1.0 fails the check too")
+        check(p.returncode != 0 and f"none (unreleased at {FIRST})" in p.stderr, f"an untagged package past {FIRST} fails the check too")
         g("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
         g("checkout", "--", ".")
 
-        print("package-releases: self-test: a kernel minor")
-        g("checkout", "-q", "-b", "kernel-0.2.0")
-        edit(manifest_path("sprite"), 'summary = "', 'summary = "Changed: ')
-        g("commit", "-q", "-am", "sprite needed a change for the kernel's 0.2")
-        p = rel("engine", "0.2.0", "--no-lock")
-        check(p.returncode == 0, f"engine 0.2.0 releases: {p.stderr.strip()}")
+        print(f"package-releases: self-test: a kernel minor ({api} -> {api_2})")
+        # Two packages the new api is outside, one changed on the branch and
+        # one not: sprite and physics, unless a release left either admitting it
+        outside = [n for n in dict.fromkeys(["sprite", "physics"] + packages()) if n not in (KERNEL, "toy")
+                   and not admits(at(manifest_path(n)).get("engine", "*"), api_2)]
+        check(len(outside) >= 2, f"two packages refuse the kernel's {api_2}, to be re-released: {outside}")
+        moved, kept = (outside + ["sprite", "physics"])[:2]
+        before_moved, before_kept = at(manifest_path(moved)), at(manifest_path(kept))
+        fixture_e = at(f"{FIXTURES}/toy/package.toml")["engine"]
+        g("checkout", "-q", "-b", "kernel-minor")
+        edit(manifest_path(moved), 'summary = "', 'summary = "Changed: ')
+        g("commit", "-q", "-am", f"{moved} needed a change for the kernel's {api_2}")
+        p = rel("engine", api_2, "--no-lock")
+        check(p.returncode == 0, f"engine {api_2} releases: {p.stderr.strip()}")
         changed = set(g("diff", "--name-only").splitlines())
 
-        def at(path, table="package"):
-            return tomllib.loads((tree / path).read_text(encoding="utf-8").replace("{{", "x").replace("}}", "x"))[table]
-
         k = at(manifest_path(KERNEL))
-        check((k["api"], k["version"]) == ("0.2.0", "0.2.0"), "the kernel's api and version move together")
-        check(at("Cargo.toml", "workspace")["package"]["version"] == "0.2.0", "so does [workspace.package] version")
-        s, ph, t = at(manifest_path("sprite")), at(manifest_path("physics")), at("packages/toy/package.toml")
-        check((s["version"], s["engine"]) == ("0.2.0", "^0.2"), f"a package that changed gets a minor and the new range: {s['version']} {s['engine']}")
-        check((ph["version"], ph["engine"]) == ("0.1.1", ">=0.1, <0.3"), f"one that didn't gets a patch, widened: {ph['version']} {ph['engine']}")
-        check(t["version"] == "0.3.0" and "packages/toy/package.toml" not in changed, "one whose range admits the new api is left alone")
-        check(at(f"{FIXTURES}/toy/package.toml")["engine"] == ">=0.1, <0.3", "the toy fixture's range widens")
-        check(at(TEMPLATE)["engine"] == "^0.2", "flint init --package's template starts at ^0.2")
+        check((k["api"], k["version"]) == (api_2, api_2), "the kernel's api and version move together")
+        check(at("Cargo.toml", "workspace")["package"]["version"] == api_2, "so does [workspace.package] version")
+        s, ph, t = at(manifest_path(moved)), at(manifest_path(kept)), at("packages/toy/package.toml")
+        moved_v, kept_v = ahead(before_moved["version"]), patched(before_kept["version"])
+        check((s["version"], s["engine"]) == (moved_v, caret(api_2)),
+              f"a package that changed ({moved} {before_moved['version']}) gets a minor and the new range: {s['version']} {s['engine']}")
+        check((ph["version"], ph["engine"]) == (kept_v, widened(before_kept["engine"], api_2, kept)),
+              f"one that didn't ({kept} {before_kept['version']}, {before_kept['engine']}) gets a patch, widened: {ph['version']} {ph['engine']}")
+        check(t["version"] == toy_3 and "packages/toy/package.toml" not in changed, "one whose range admits the new api is left alone")
+        want = fixture_e if admits(fixture_e, api_2) else widened(fixture_e, api_2, "the toy fixture")
+        check(at(f"{FIXTURES}/toy/package.toml")["engine"] == want, f"the toy fixture's range widens to {want}")
+        check(at(TEMPLATE)["engine"] == caret(api_2), f"flint init --package's template starts at {caret(api_2)}")
         check("Cargo.lock" not in changed, "--no-lock leaves Cargo.lock")
-        g("commit", "-q", "-am", "Release engine 0.2.0")
-        before, after = merge("kernel-0.2.0")
+        g("commit", "-q", "-am", f"Release engine {api_2}")
+        before, after = merge("kernel-minor")
         p = tool("tag", "--before", before, "--after", after)
         made = set(re.findall(r"tagged (\S+)", p.stdout))
-        check({"engine-v0.2.0", "sprite-v0.2.0", "physics-v0.1.1"} <= made and not any(m.startswith("toy-") for m in made),
+        check({f"engine-v{api_2}", f"{moved}-v{moved_v}", f"{kept}-v{kept_v}"} <= made and not any(m.startswith("toy-") for m in made),
               f"the merge tags the kernel and each re-released package: {sorted(made)} {p.stderr.strip()}")
 
         print("package-releases: self-test: ranges")

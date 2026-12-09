@@ -123,6 +123,49 @@ impl Draws {
     }
 }
 
+/// How far under its rank a thinned card's keep falls, as a share, while
+/// it shrinks away (the impostor shader's `THIN_SHRINK`, #1892): whole while
+/// the keep is at least its rank, gone at rank / 1.3.
+pub const THIN_SHRINK: f32 = 0.3;
+
+/// A placement's rank among its kind (0 to 1), from its name: what thins
+/// its card (#1892), so a tree keeps it while the forest round it changes.
+pub fn rank_of(name: &str) -> f32 {
+    let h = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3)
+    });
+    let h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    let rank = ((h ^ (h >> 33)) >> 32) as u32;
+    (rank as f64 / u32::MAX as f64) as f32
+}
+
+/// Where a far ring's forest stands (#1944): on the ring's drawn
+/// `surface`, off the playable ground (`footprint`, in the ring's frame)
+/// and within `reach` of it.
+pub struct FarGround<'a> {
+    pub surface: &'a crate::far::FarSurface,
+    pub footprint: crate::far::Footprint,
+    pub reach: f32,
+}
+
+impl FarGround<'_> {
+    /// Whether a card of rank `rank`, `thin` (its rule's) and `d` metres
+    /// off the playable ground is ever drawn: the camera is on the playable
+    /// ground, so never nearer than `d`, and past it the shader keeps a
+    /// card while its rank is under `(1 + THIN_SHRINK) * thin / distance`;
+    /// over the last half of `reach` the forest thins away by the same rank.
+    fn shown(&self, rank: f32, thin: f32, d: f32) -> bool {
+        // The shader's sum, so a card past its rank is the one it hides
+        let kept = if thin > 0.0 {
+            (1.0 + THIN_SHRINK) * (thin / d.max(1e-3)).min(1.0)
+        } else {
+            1.0 + THIN_SHRINK
+        };
+        let t = ((d - 0.5 * self.reach) / (0.5 * self.reach).max(1e-3)).clamp(0.0, 1.0);
+        rank < kept * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+}
+
 /// FNV-1a of a rule's name: its share of every seed.
 fn name_hash(name: &str) -> u64 {
     name.bytes().fold(0xCBF2_9CE4_8422_2325, |h, b| {
@@ -170,7 +213,7 @@ fn range_placements(
     range.width *= tiles as f32;
     range.depth *= tiles as f32;
     let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
-    place_up_to(spec, maps, &heights, &range, recipe.seed, limit)
+    place_up_to(spec, maps, &heights, &range, recipe.seed, limit, None)
 }
 
 /// `all`'s placements that stand on `tile`, kept.
@@ -227,11 +270,35 @@ pub fn place(
     config: &TerrainConfig,
     seed: u64,
 ) -> Scattered {
-    place_up_to(spec, maps, heightmap, config, seed, SCATTER_LIMIT)
+    place_up_to(spec, maps, heightmap, config, seed, SCATTER_LIMIT, None)
+}
+
+/// What a far ring's `[[scatter]]` places (#1944): every rule's trees as
+/// cards alone, whatever its `impostor` says (a rule with none is cards
+/// with no thinning), off the playable ground and within `far.reach` of it
+/// (`far.footprint`, in the ring's frame), standing on the ring's drawn
+/// `far.surface`. Each rule's tests read that surface: its height band in
+/// the recipe's terms (metres over the ring's origin over `height_scale`),
+/// its slope the land's; its layer test and noise the recipe's maps as
+/// any terrain's. A card no camera on the playable ground would draw
+/// ([`FarGround::shown`]) isn't placed. Positions are in the ring's frame,
+/// heights over its origin; the darts are the ones the recipe's own
+/// terrain would throw, so a placement keeps its name and rank.
+pub fn far_placed(
+    spec: &TerrainSpec,
+    maps: &TerrainMaps,
+    config: &TerrainConfig,
+    seed: u64,
+    far: &FarGround<'_>,
+) -> Scattered {
+    flint_core::scope!("terrain::scatter::far");
+    let unused = Heightmap::from_raw(Vec::new(), 0, 0);
+    place_up_to(spec, maps, &unused, config, seed, SCATTER_LIMIT, Some(far))
 }
 
 /// [`place`] with `limit` in place of [`SCATTER_LIMIT`]: a range's, which
-/// is the limit once a tile (#1888).
+/// is the limit once a tile (#1888). With `far`, a far ring's
+/// ([`far_placed`]): every rule cards alone.
 fn place_up_to(
     spec: &TerrainSpec,
     maps: &TerrainMaps,
@@ -239,6 +306,7 @@ fn place_up_to(
     config: &TerrainConfig,
     seed: u64,
     limit: usize,
+    far: Option<&FarGround<'_>>,
 ) -> Scattered {
     let mut out = Scattered::default();
     // Spawned placements and cards alone count toward their own limits
@@ -247,7 +315,8 @@ fn place_up_to(
     for (index, rule) in spec.scatter.iter().enumerate() {
         // Spawned trees against `limit` (a range's, once a tile, #1888),
         // cards alone against theirs, scaled for a range the same way
-        let room = if rule.spawns() {
+        let spawns = rule.spawns() && far.is_none();
+        let room = if spawns {
             limit.saturating_sub(spawned)
         } else {
             card_limit.saturating_sub(cards)
@@ -261,10 +330,11 @@ fn place_up_to(
             config,
             seed,
             cap,
+            far,
             &mut out.placements,
         );
         let n = kept.unwrap_or(0);
-        if rule.spawns() {
+        if spawns {
             spawned += n;
         } else {
             cards += n;
@@ -291,6 +361,7 @@ fn place_rule(
     config: &TerrainConfig,
     seed: u64,
     cap: usize,
+    far: Option<&FarGround<'_>>,
     out: &mut Vec<Placement>,
 ) -> Option<usize> {
     let choices = rule.choices();
@@ -320,13 +391,33 @@ fn place_rule(
     let noise = Perlin::new((rule_seed & 0xFFFF_FFFF) as u32);
     let layer = rule.layer.filter(|&l| l <= 3);
     let spacing2 = rule.spacing * rule.spacing;
+    // The cells darts are thrown in: all, or on a far ring those within its
+    // reach of the playable ground (#1944), each the same dart
+    let (cols, rws) = match far {
+        None => (0..columns, 0..rows),
+        Some(far) => {
+            let fp = far.footprint;
+            let span = |lo: f32, hi: f32, n: u32| {
+                let a = ((lo - far.reach) / cell).floor().max(0.0) as u32;
+                let b = (((hi + far.reach) / cell).ceil().max(0.0) as u32).min(n);
+                a.min(b)..b
+            };
+            (
+                span(fp.min[0], fp.max[0], columns),
+                span(fp.min[1], fp.max[1], rows),
+            )
+        }
+    };
+    let (c0, r0) = (cols.start, rws.start);
+    let window = (cols.len(), rws.len());
     // Each cell's placement, if it has one, for the spacing test
-    let mut taken: Vec<Option<[f32; 2]>> = vec![None; columns as usize * rows as usize];
+    let mut taken: Vec<Option<[f32; 2]>> = vec![None; window.0 * window.1];
     let reach = (rule.spacing / cell).ceil() as i64;
+    let thin = rule.impostor.map_or(0.0, |i| i.thin);
     let mut kept = 0;
 
-    for row in 0..rows {
-        for column in 0..columns {
+    for row in rws {
+        for column in cols.clone() {
             let mut draws = cell_draws(rule_seed, column, row);
             let x = (column as f32 + draws.unit()) * cell;
             let z = (row as f32 + draws.unit()) * cell;
@@ -338,8 +429,27 @@ fn place_rule(
                 continue;
             }
             let (u, v) = (x / width, z / depth);
-            let h = sample_bilinear(&maps.heights, res, u, v);
-            let slope = compute_slope(&maps.heights, res, u, v, width, depth, config.height_scale);
+            // The ground the rule's tests read: the recipe's, or a far
+            // ring's drawn surface off the playable ground (#1944)
+            let (h, slope, off) = match far {
+                None => (
+                    sample_bilinear(&maps.heights, res, u, v),
+                    compute_slope(&maps.heights, res, u, v, width, depth, config.height_scale),
+                    0.0,
+                ),
+                Some(far) => {
+                    let off = far.footprint.distance(x, z);
+                    if off <= 0.0 || off > far.reach {
+                        continue;
+                    }
+                    let (Some(h), Some(slope)) =
+                        (far.surface.height(x, z), far.surface.slope(x, z))
+                    else {
+                        continue;
+                    };
+                    (h / config.height_scale.max(f32::EPSILON), slope, off)
+                }
+            };
             let Some(mut weight) = bands.weight(h, slope) else {
                 continue;
             };
@@ -353,13 +463,14 @@ fn place_rule(
             if keep >= (chance * weight).min(1.0) {
                 continue;
             }
+            let (wc, wr) = ((column - c0) as i64, (row - r0) as i64);
             let crowded = (-reach..=reach).any(|dz| {
                 (-reach..=reach).any(|dx| {
-                    let (c, r) = (column as i64 + dx, row as i64 + dz);
-                    if c < 0 || r < 0 || c >= columns as i64 || r >= rows as i64 {
+                    let (c, r) = (wc + dx, wr + dz);
+                    if c < 0 || r < 0 || c >= window.0 as i64 || r >= window.1 as i64 {
                         return false;
                     }
-                    taken[(r as usize) * columns as usize + c as usize].is_some_and(|[px, pz]| {
+                    taken[(r as usize) * window.0 + c as usize].is_some_and(|[px, pz]| {
                         let (ex, ez) = (px - x, pz - z);
                         ex * ex + ez * ez < spacing2
                     })
@@ -368,7 +479,14 @@ fn place_rule(
             if crowded {
                 continue;
             }
-            taken[row as usize * columns as usize + column as usize] = Some([x, z]);
+            taken[wr as usize * window.0 + wc as usize] = Some([x, z]);
+            let name = format!("{}_{column}_{row}", rule.name);
+            // On a far ring, a card no camera on the playable ground draws
+            // isn't placed; it still keeps its neighbours off, as it does
+            // for a camera beside it, so the forest is the same forest
+            if far.is_some_and(|far| !far.shown(rank_of(&name), thin, off)) {
+                continue;
+            }
 
             let mut at = pick * total_weight;
             let model = choices
@@ -381,10 +499,13 @@ fn place_rule(
                 .0;
             let [lo, hi] = rule.scale;
             let scale = lo + (hi - lo) * size;
-            let ground = heightmap.sample(u, v) * config.height_scale;
+            let ground = match far {
+                None => heightmap.sample(u, v) * config.height_scale,
+                Some(_) => h * config.height_scale,
+            };
             out.push(Placement {
                 rule: index,
-                name: format!("{}_{column}_{row}", rule.name),
+                name,
                 model: model.to_string(),
                 position: [x, ground - rule.sink * scale, z],
                 yaw: turn * rule.yaw,

@@ -15,6 +15,7 @@ use super::pipeline::{
     TerrainPipeline, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR, NORMAL_SAMPLER,
 };
 use crate::terrain::LayerSurface;
+use flint_core::file_watch::{self, Stamp};
 use flint_core::project::AssetScope;
 use flint_core::vfs;
 use flint_core::Transform;
@@ -23,6 +24,11 @@ use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::{MapKind, TextureCache};
 use std::path::Path;
 use std::sync::Arc;
+
+/// A skirt vertex's alpha (#1922): `terrain_shader.wgsl`'s `vs_main` draws
+/// a vertex whose alpha is under a half `SKIRT_DEPTH` deeper. The ground's
+/// is 1, so its depth is the bytes it always was.
+pub(crate) const SKIRT_ALPHA: f32 = 0.0;
 
 /// Where a terrain's splat map comes from (#1697): a file the scene names,
 /// found by the project's search, or the pixels a recipe's bake made.
@@ -104,60 +110,117 @@ impl Default for TextureNames {
     }
 }
 
-/// Layer textures and normal maps by the name each was loaded by, from the
-/// scene's folder (#1889; a scene's terrains all name theirs from there):
-/// a streamed tile takes its range's layers from here, so the frame it
-/// comes in decodes no image. Each is the cache's texture under a name of
-/// its own (`terrain_kept#n`), so it outlives the terrain that loaded it
-/// and is forgotten with the scene's terrains (`TerrainFeature::clear`).
+/// Layer textures and normal maps by the file each was loaded from, from
+/// the scene's folder (#1889; a scene's terrains all name theirs from
+/// there): a range's tiles share one texture a file (#1924), and a streamed
+/// tile takes its range's from here, so the frame it comes in decodes no
+/// image. Each is the cache's texture under a name of its own
+/// (`terrain_kept#n`), so it outlives the terrain that loaded it and is
+/// forgotten with the scene's terrains (`TerrainFeature::clear`).
 #[derive(Default)]
 pub(crate) struct KeptLayers {
-    /// (normal map, the name as the terrain wrote it) and the cache's name
-    /// for it.
-    kept: Vec<((bool, String), String)>,
+    kept: Vec<Kept>,
+}
+
+/// One kept texture: how it was loaded, the name the terrain wrote for
+/// it, its file's stamp when it was read, and the cache's name for it.
+struct Kept {
+    map: KeptMap,
+    wrote: String,
+    stamp: Option<Stamp>,
+    held: String,
+}
+
+/// How a kept texture was loaded: one terrain's map is another's only when
+/// both read it the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptMap {
+    /// A layer's colour, one level: a near terrain's.
+    Colour,
+    /// A layer's colour with its mips: a far ring's (#1890), seen from
+    /// kilometres off, where a single level sparkles.
+    ColourMips,
+    /// A normal map: linear and mipmapped, for every terrain.
+    Normal,
+}
+
+/// Which kept texture a terrain's load takes in place of reading its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Take {
+    /// Whatever was kept from the same file, the disk not looked at
+    /// (#1889): a streamed tile's or a stand-in's, whose frame waits on no
+    /// disk.
+    Kept,
+    /// Only one whose file has the stamp it was read at (#1924): the
+    /// scene's own load, which a rebake runs again, so a layer saved since
+    /// is read again (by the first tile; the rest take that).
+    Unchanged,
 }
 
 impl KeptLayers {
-    /// Whether `name` was made the texture kept for `wrote` (`normal`: a
-    /// normal map, loaded linear and mipmapped, so never a colour layer's).
+    /// Whether `name` was made the texture kept for `wrote`, loaded as
+    /// `map`; with `stamp`, only one read when its file had that stamp.
     fn took(
         kept: Option<&Self>,
         tc: &mut TextureCache,
         name: &str,
-        normal: bool,
+        map: KeptMap,
         wrote: &str,
+        stamp: Option<Option<Stamp>>,
     ) -> bool {
         let Some(kept) = kept else {
             return false;
         };
-        let key = (normal, wrote.to_string());
         kept.kept
             .iter()
-            .find(|(k, _)| *k == key)
-            .is_some_and(|(_, from)| tc.alias(name, from))
+            .find(|k| k.map == map && k.wrote == wrote)
+            .filter(|k| stamp.is_none_or(|s| s == k.stamp))
+            .is_some_and(|k| tc.alias(name, &k.held))
     }
 
-    /// The texture just loaded as `name` for `wrote`, kept: in place of
-    /// the one kept for it before (a rebake that read it again).
-    fn keep(kept: Option<&mut Self>, tc: &mut TextureCache, name: &str, normal: bool, wrote: &str) {
+    /// The texture just loaded as `name` for `wrote` (its file at
+    /// `stamp`), kept: in place of the one kept for it before (a file
+    /// read again).
+    fn keep(
+        kept: Option<&mut Self>,
+        tc: &mut TextureCache,
+        name: &str,
+        map: KeptMap,
+        wrote: &str,
+        stamp: Option<Stamp>,
+    ) {
         let Some(kept) = kept else {
             return;
         };
-        let key = (normal, wrote.to_string());
-        let held = match kept.kept.iter().find(|(k, _)| *k == key) {
-            Some((_, held)) => held.clone(),
+        let at = kept
+            .kept
+            .iter()
+            .position(|k| k.map == map && k.wrote == wrote);
+        let held = match at {
+            Some(at) => kept.kept[at].held.clone(),
             None => format!("terrain_kept#{}", kept.kept.len()),
         };
         tc.remove_texture(&held);
-        if tc.alias(&held, name) && !kept.kept.iter().any(|(k, _)| *k == key) {
-            kept.kept.push((key, held));
+        // Nothing loaded as `name` leaves an entry whose texture is gone,
+        // which no later load takes (`alias` refuses it); entries are never
+        // dropped one by one, so `held` names stay apart
+        let loaded = tc.alias(&held, name);
+        match at {
+            Some(at) => kept.kept[at].stamp = stamp,
+            None if loaded => kept.kept.push(Kept {
+                map,
+                wrote: wrote.to_string(),
+                stamp,
+                held,
+            }),
+            None => {}
         }
     }
 
     /// Every texture kept, dropped from `tc`.
     pub(crate) fn forget(&mut self, tc: &mut TextureCache) {
-        for (_, name) in self.kept.drain(..) {
-            tc.remove_texture(&name);
+        for k in self.kept.drain(..) {
+            tc.remove_texture(&k.held);
         }
     }
 }
@@ -269,7 +332,7 @@ impl TerrainRenderer {
             surfaces,
             scene_dir,
             kept,
-            false,
+            Take::Unchanged,
         );
         self.total_chunks = chunks.len() as u32;
         self.upload_chunks(device, transform_layout, chunks, transform);
@@ -282,12 +345,14 @@ impl TerrainRenderer {
     }
 
     /// The terrain's maps into the cache and its material made from them:
-    /// [`load_terrain`](Self::load_terrain) but the chunks. With `kept` (a
-    /// streamed tile, #1889), a layer or normal map some terrain of the
-    /// scene already loaded from the same file is that texture again (a
-    /// [`TextureCache::alias`]: no decode on the frame), and one loaded
-    /// now is kept there for the next; with `take` false (the scene's bind)
-    /// every map is loaded as before and only kept.
+    /// [`load_terrain`](Self::load_terrain) but the chunks. With `kept`, a
+    /// layer or normal map some terrain of the scene already loaded from
+    /// the same file, the same way, is that texture again (a
+    /// [`TextureCache::alias`]: no decode and no upload), and one loaded
+    /// now is kept there for the next: a range's tiles hold one texture a
+    /// file (#1924). `take` says which kept one does: any (a streamed tile,
+    /// #1889: no file search on the frame either), or only one whose file
+    /// is as it was read (the scene's bind and a rebake).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_material(
         &mut self,
@@ -304,7 +369,7 @@ impl TerrainRenderer {
         surfaces: &[LayerSurface; 4],
         scene_dir: &Path,
         mut kept: Option<&mut KeptLayers>,
-        take: bool,
+        take: Take,
     ) {
         // A terrain loaded again (its recipe rebaked, #1697, or another
         // scene's) takes its own maps, not the cache's last ones
@@ -351,38 +416,56 @@ impl TerrainRenderer {
                 }
             }
         }
-        for (name, layer_path) in self.names.layers.iter().zip(layer_paths) {
-            if layer_path.is_empty()
-                || (take && KeptLayers::took(kept.as_deref(), tc, name, false, layer_path))
-            {
-                continue;
-            }
-            if let Some(path) = find("terrain layer texture", layer_path) {
-                // A far ring's colours with their mips (#1890): not the
-                // single level a near tile draws, so never kept for one
-                // (#1889)
-                if self.far {
-                    let _ = tc.load_file_mipmapped(device, queue, name, &path);
-                } else {
-                    let _ = tc.load_file(device, queue, name, &path);
-                    KeptLayers::keep(kept.as_deref_mut(), tc, name, false, layer_path);
-                }
-            }
-        }
+        // A far ring's colours with their mips (#1890): not the single
+        // level a near tile draws, so kept apart from those
+        let colour = if self.far {
+            KeptMap::ColourMips
+        } else {
+            KeptMap::Colour
+        };
         // The normal maps with their mips: ripples seen down a long slope
         // would sparkle from a single level
-        for (name, surface) in self.names.normals.iter().zip(surfaces) {
-            if surface.normal.is_empty()
-                || (take && KeptLayers::took(kept.as_deref(), tc, name, true, &surface.normal))
+        let maps = self
+            .names
+            .layers
+            .iter()
+            .zip(layer_paths.iter())
+            .map(|(name, wrote)| (name, wrote, colour, "terrain layer texture"))
+            .chain(
+                self.names
+                    .normals
+                    .iter()
+                    .zip(surfaces.iter().map(|s| &s.normal))
+                    .map(|(name, wrote)| {
+                        (name, wrote, KeptMap::Normal, "terrain layer normal map")
+                    }),
+            );
+        for (name, wrote, map, what) in maps {
+            if wrote.is_empty()
+                || (take == Take::Kept
+                    && KeptLayers::took(kept.as_deref(), tc, name, map, wrote, None))
             {
                 continue;
             }
-            if let Some(path) = find("terrain layer normal map", &surface.normal) {
-                if let Err(e) = tc.load_file_mipmapped(device, queue, name, &path) {
-                    tracing::warn!("terrain layer normal map: {e}");
-                }
-                KeptLayers::keep(kept.as_deref_mut(), tc, name, true, &surface.normal);
+            let Some(path) = find(what, wrote) else {
+                continue;
+            };
+            // One texture a file for every tile of a range (#1924), read
+            // again once the file changes (a rebake after a save)
+            let stamp = file_watch::stamp(&path);
+            if KeptLayers::took(kept.as_deref(), tc, name, map, wrote, Some(stamp)) {
+                continue;
             }
+            let loaded = match map {
+                KeptMap::Colour => tc.load_file(device, queue, name, &path),
+                KeptMap::ColourMips | KeptMap::Normal => {
+                    tc.load_file_mipmapped(device, queue, name, &path)
+                }
+            };
+            if let Err(e) = loaded {
+                tracing::warn!("{what}: {e}");
+            }
+            KeptLayers::keep(kept.as_deref_mut(), tc, name, map, wrote, stamp);
         }
 
         self.upload_material(device, tp, tc, texture_tile, metallic, roughness, surfaces);
@@ -687,13 +770,14 @@ impl TerrainRenderer {
             Some(l) => (&l.positions, &l.normals, &l.uvs),
             None => (&chunk.positions, &chunk.normals, &chunk.uvs),
         };
+        let skirt = skirt_vertices(chunk, positions.len());
         let vertices: Vec<Vertex> = {
             flint_core::scope!("terrain::chunk::vertices");
             (0..positions.len())
                 .map(|i| Vertex {
                     position: positions[i],
                     normal: normals[i],
-                    color: [1.0, 1.0, 1.0, 1.0],
+                    color: [1.0, 1.0, 1.0, if skirt[i] { SKIRT_ALPHA } else { 1.0 }],
                     uv: uvs[i],
                 })
                 .collect()
@@ -843,9 +927,49 @@ impl TerrainRenderer {
     }
 }
 
+/// Which of the `count` vertices drawn for `chunk` hang in a skirt
+/// (#1922), which `upload_chunk` marks with [`SKIRT_ALPHA`]: the chunk's own
+/// `skirts`, and every vertex past the chunk's (its levels' skirts).
+fn skirt_vertices(chunk: &flint_geometry::terrain_chunk::TerrainChunk, count: usize) -> Vec<bool> {
+    let mut skirt = vec![false; count];
+    for run in &chunk.skirts {
+        skirt[run.start as usize..run.end as usize].fill(true);
+    }
+    skirt[chunk.positions.len().min(count)..].fill(true);
+    skirt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chunk's skirt vertices are marked, the ground's never (#1922): a
+    /// plain chunk none, a stand-in's its ranges, a chunk's levels every
+    /// vertex past its own.
+    #[test]
+    fn the_skirts_vertices_are_marked_and_the_grounds_are_not() {
+        let chunk = |n: usize, skirts: Vec<std::ops::Range<u32>>| {
+            flint_geometry::terrain_chunk::TerrainChunk {
+                grid_pos: (0, 0),
+                positions: vec![[0.0; 3]; n],
+                normals: vec![[0.0, 1.0, 0.0]; n],
+                uvs: vec![[0.0; 2]; n],
+                indices: Vec::new(),
+                aabb_min: [0.0; 3],
+                aabb_max: [0.0; 3],
+                skirts,
+            }
+        };
+        assert_eq!(skirt_vertices(&chunk(3, vec![]), 3), [false; 3]);
+        assert_eq!(
+            skirt_vertices(&chunk(6, vec![1..2, 4..6]), 6),
+            [false, true, false, false, true, true]
+        );
+        assert_eq!(
+            skirt_vertices(&chunk(3, vec![]), 5),
+            [false, false, false, true, true]
+        );
+    }
 
     /// A terrain's chunks are one grid raised differently, so they share one
     /// triangle list, kept once: the wireframe views make one edge buffer a

@@ -213,6 +213,23 @@ impl AudioEngine {
         self.push_bus_level(bus, now);
     }
 
+    /// A bus's level, sent at once rather than over a frame: the player's
+    /// saved volumes at a run's start (FlintKart#78). A frame's ramp from
+    /// unity let that frame's sounds through at full volume, a click with
+    /// the player's effects at 0. The game's ramp, if one runs, is kept.
+    pub(super) fn snap_bus_volume(&mut self, bus: Bus) {
+        let now = self.now();
+        let rest = self.rest_db(bus);
+        self.bus_levels[bus.index()].move_rest(rest, 0.0, now);
+        let (db, tween) = self.bus_levels[bus.index()].stretch(now);
+        let moving = self.bus_levels[bus.index()].moving(now);
+        self.mixer.set_bus_volume(
+            bus,
+            kira::Decibels(db as f32),
+            if moving { tween } else { 0.0 },
+        );
+    }
+
     /// The rest of a bus's level, decibels: the player's volume times the
     /// run's scale (#2071) and its duck's gain while ducked, or silence
     /// while held (a child bus is held through its parent).

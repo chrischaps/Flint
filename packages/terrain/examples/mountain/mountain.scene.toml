@@ -116,10 +116,11 @@ lod_distance = 160.0
 # The far ring (#1890): 32 km of mountains round the slope, out to the
 # horizon on every side, which no one skis. `far = true` draws it as one
 # mesh with a hole where the Mountain is, stitched to its border, and gives
-# it no collider, no forest and no shadow; its heights rise from the
-# Mountain's border to the recipe's over `far_blend`. `lod_distance` here
-# measures from the Mountain: every sample within 2 km, every second to
-# 4 km, every fourth to 8, every eighth past
+# it no collider and no shadow; its heights rise from the Mountain's border
+# to the recipe's over `far_blend`. Its recipe's pines stand as cards alone
+# out to `far_reach` (#1944), so the Mountain's forest runs on past its
+# edges. `lod_distance` here measures from the Mountain: every sample
+# within 2 km, every second to 4 km, every fourth to 8, every eighth past
 [entities.peaks]
 archetype = "terrain"
 [entities.peaks.transform]
@@ -128,4 +129,5 @@ position = [-16000, -150, -16000]
 spec = "peaks.terrain.toml"
 far = true
 far_blend = 1000.0
+far_reach = 3000.0
 lod_distance = 2000.0

@@ -131,20 +131,27 @@ pub fn stand_in(
         .fold(0.0f32, f32::max);
     let cell = config.width / cells_x.max(1) as f32;
     let skirt = 2.0 * parted + cell;
+    // Each skirt's vertices are its own, its top edge too (#1922): the
+    // edge's again, then again below them
+    let ground = positions.len() as u32;
     for (_, coarse) in &edges {
         let first = positions.len() as u32;
-        for &v in coarse {
-            let [x, y, z] = positions[v as usize];
-            positions.push([x, y - skirt, z]);
-            normals.push(normals[v as usize]);
-            uvs.push(uvs[v as usize]);
+        let n = coarse.len() as u32;
+        for drop in [0.0, skirt] {
+            for &v in coarse {
+                let [x, y, z] = positions[v as usize];
+                positions.push([x, y - drop, z]);
+                normals.push(normals[v as usize]);
+                uvs.push(uvs[v as usize]);
+            }
         }
-        for k in 0..coarse.len() as u32 - 1 {
-            let (a, b) = (coarse[k as usize], coarse[k as usize + 1]);
-            let (a2, b2) = (first + k, first + k + 1);
+        for k in 0..n - 1 {
+            let (a, b) = (first + k, first + k + 1);
+            let (a2, b2) = (a + n, b + n);
             indices.extend_from_slice(&[a, b, a2, b, b2, a2]);
         }
     }
+    let skirts = std::iter::once(ground..positions.len() as u32).collect();
 
     let mut aabb_min = [f32::MAX; 3];
     let mut aabb_max = [f32::MIN; 3];
@@ -162,6 +169,7 @@ pub fn stand_in(
         indices,
         aabb_min,
         aabb_max,
+        skirts,
     }
 }
 
@@ -342,5 +350,25 @@ mod tests {
             );
         }
         assert_eq!(skirts, 4 * 4 * 2);
+    }
+
+    /// Its skirts' vertices are its own and say so (#1922): `skirts` is
+    /// every vertex past the grid's, the top row at the edge's own height
+    /// and the bottom below it; no triangle of the ground uses one and a
+    /// skirt's triangles use nothing else, so the renderer draws the
+    /// skirts a few depth steps deeper and the ground as it was.
+    #[test]
+    fn its_skirts_share_no_vertex_with_the_ground_and_are_named() {
+        let (hm, config) = bumpy();
+        let one = stand_in(&hm, &config, None);
+        let grid = 5 * 5;
+        assert_eq!(one.skirts, vec![grid..one.positions.len() as u32]);
+        // Four edges of five vertices, a top row and a bottom one each
+        assert_eq!(one.positions.len() as u32 - grid, 4 * 5 * 2);
+        let hung = |i: &u32| one.skirts.iter().any(|r| r.contains(i));
+        for t in one.indices.chunks(3) {
+            let n = t.iter().filter(|i| hung(i)).count();
+            assert!(n == 0 || n == 3, "{t:?} mixes the ground and a skirt");
+        }
     }
 }

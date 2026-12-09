@@ -12,11 +12,20 @@
 //!   `[grass]` (#1697): the terrain finds and reads the recipe, and carries
 //!   its `[grass]` unread for this part to read (#1863);
 //! - at run time ([`LiveGrass`], the grass subsystem's at `Stage::Sync`):
-//!   the `grass.*` keys a script changed (#1698), and the grass grown again
-//!   on a rebaked ground (#1697: the terrain's watch puts a new ground in).
+//!   the `grass.*` keys a script changed (#1698), the grass grown again on
+//!   a rebaked ground (#1697: the terrain's watch puts a new ground in),
+//!   and a streamed range's tile written into the field as it comes in
+//!   (#1923).
 //!
 //! One grass field a scene (ADR 0089): a `grass_ground`, which the grass
-//! feature grew at the bind, replaces a terrain's grass.
+//! feature grew at the bind, replaces a terrain's grass. Of a scene's
+//! several terrains (#1888), the first that asks for grass grows it; when
+//! that is a range's tile, the field is the whole range's, laid back
+//! together from its tiles ([`range`], #1923), so every tile that asks
+//! grows, with no line where two meet. Any other terrain asking for grass
+//! is told, at the bind, that it grows none.
+
+mod range;
 
 use crate::config::GrassConfig;
 use crate::render::{BoundGrass, GrassFeature};
@@ -27,6 +36,7 @@ use flint_ecs::FlintWorld;
 use flint_package::bind::{BindCtx, GroundTile, SceneGround};
 use flint_render::SceneRenderer;
 use flint_terrain::source::{spec_path, SpecSource};
+use range::RangeField;
 use std::path::Path;
 
 /// The terrain `entity`'s grass as the bind reads it: its component's
@@ -71,27 +81,49 @@ fn base_of(
     })
 }
 
+/// The ground's terrains with the grass each asks for, in the ground's
+/// order.
+fn terrains_of<'g>(
+    world: &FlintWorld,
+    ground: &'g SceneGround,
+    project: &Project,
+    scene_dir: &Path,
+) -> Vec<(&'g GroundTile, GrassConfig)> {
+    ground
+        .tiles
+        .iter()
+        .filter(|t| world.view(t.entity, crate::components::TERRAIN).exists())
+        .map(|t| (&**t, config_of(world, t.entity, project, scene_dir)))
+        .collect()
+}
+
+/// Which of `terrains` holds the scene's one grass field: the first that
+/// asks for grass, else the first (whose grass a script may turn on).
+fn lead_of(terrains: &[(&GroundTile, GrassConfig)]) -> Option<usize> {
+    terrains
+        .iter()
+        .position(|(_, g)| g.enabled)
+        .or((!terrains.is_empty()).then_some(0))
+}
+
 /// The ground grower: the terrain's grass on the ground its binder made,
 /// when it's on and no `grass_ground` holds the scene's grass. One grass
 /// field a scene (ADR 0089): of a scene's several terrains (#1888), the
-/// first's.
+/// first's that asks for grass, over its whole range when it is a range's
+/// tile (#1923).
 pub fn grow(ctx: &mut BindCtx, ground: &SceneGround) {
-    let ground = ground.first();
     let renderer = &mut *ctx.gpu.renderer;
     let scope = renderer.asset_scope();
-    if !ctx
-        .world
-        .view(ground.entity, crate::components::TERRAIN)
-        .exists()
-    {
+    let terrains = terrains_of(ctx.world, ground, &scope.project, &scope.scene_dir);
+    let Some(lead) = lead_of(&terrains) else {
         return;
-    }
-    let grass = config_of(ctx.world, ground.entity, &scope.project, &scope.scene_dir);
+    };
+    let (tile, grass) = &terrains[lead];
     let Some(feature) = renderer.feature_mut::<GrassFeature>() else {
         if grass.enabled {
             tracing::warn!(
                 "terrain '{}': this renderer has no grass feature, so its grass isn't drawn",
-                ground.name
+                tile.name
             );
         }
         return;
@@ -105,9 +137,116 @@ pub fn grow(ctx: &mut BindCtx, ground: &SceneGround) {
         }
         return;
     }
-    if grass.enabled {
-        grow_on(feature, ctx.gpu.device, ctx.gpu.queue, &grass, ground);
+    if !grass.enabled {
+        return;
     }
+    let grows = |t: &GroundTile| {
+        terrains
+            .iter()
+            .any(|(other, g)| other.entity == t.entity && g.enabled)
+    };
+    let field = grow_field(
+        feature,
+        ctx.gpu.device,
+        ctx.gpu.queue,
+        grass,
+        tile,
+        ground,
+        &grows,
+    );
+    say_left_out(&terrains, lead, field.as_ref());
+}
+
+/// Tell each terrain asking for grass that the field doesn't reach that it
+/// grows none, and each of the field's tiles whose other `grass.*` differ
+/// from the lead's that the lead's settings grow it (one field, one set).
+fn say_left_out(terrains: &[(&GroundTile, GrassConfig)], lead: usize, field: Option<&RangeField>) {
+    let (lead_tile, lead_grass) = &terrains[lead];
+    for (i, (tile, grass)) in terrains.iter().enumerate() {
+        if i == lead || !grass.enabled {
+            continue;
+        }
+        if field.is_some_and(|f| f.holds(tile)) {
+            let as_lead = GrassConfig {
+                enabled: lead_grass.enabled,
+                ..grass.clone()
+            };
+            if &as_lead != lead_grass {
+                tracing::warn!(
+                    "terrain '{}': its grass grows with '{}''s settings, its range's one grass field's (ADR 0089)",
+                    tile.name,
+                    lead_tile.name
+                );
+            }
+        } else {
+            tracing::warn!(
+                "terrain '{}' grows no grass: a scene grows one grass field (ADR 0089), and '{}''s holds it",
+                tile.name,
+                lead_tile.name
+            );
+        }
+    }
+}
+
+/// Grow `grass` for `lead`: over its whole range when it is a range's tile
+/// that fits in a texture, laying in every tile of `ground` from that
+/// range (its splat where `grows` says that tile grows), else over `lead`
+/// alone. The range's field when that's what grew.
+fn grow_field(
+    feature: &mut GrassFeature,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    grass: &GrassConfig,
+    lead: &GroundTile,
+    ground: &SceneGround,
+    grows: &dyn Fn(&GroundTile) -> bool,
+) -> Option<RangeField> {
+    let Some(field) = RangeField::of(lead) else {
+        grow_on(feature, device, queue, grass, lead);
+        return None;
+    };
+    let most = device.limits().max_texture_dimension_2d;
+    if field.samples[0].max(field.samples[1]).max(field.texels) > most {
+        tracing::warn!(
+            "terrain '{}': its range is {} samples a side, past this device's {most}, so its grass grows on this tile alone",
+            lead.name,
+            field.samples[0].max(field.samples[1]).max(field.texels)
+        );
+        grow_on(feature, device, queue, grass, lead);
+        return None;
+    }
+    let tiles: Vec<&GroundTile> = ground
+        .tiles
+        .iter()
+        .map(|t| &**t)
+        .filter(|t| field.holds(t))
+        .collect();
+    let (heights, splat) = field.stitch(tiles.iter().map(|t| (*t, grows(t))));
+    feature.load_grass(
+        device,
+        queue,
+        grass,
+        &heights,
+        field.samples[0],
+        field.samples[1],
+        &splat,
+        field.texels,
+        field.texels,
+        field.corner,
+        field.size[0],
+        field.size[1],
+        field.height_scale,
+    );
+    let growing = tiles.iter().filter(|t| grows(t)).count();
+    tracing::info!(
+        "Grass enabled: density={}, max_dist={}, over the range of '{}': {growing} of its {} tiles in and growing",
+        grass.density,
+        grass.max_distance,
+        lead.name,
+        field.tiles * field.tiles
+    );
+    bind(feature, grass, lead);
+    Some(field)
 }
 
 /// Grow `grass` over `ground`'s heights and splat weights, and say what
@@ -145,10 +284,15 @@ fn grow_on(
         grass.density,
         grass.max_distance
     );
+    bind(feature, grass, ground)
+}
+
+/// Mark the grass grown as `lead`'s terrain's. True when it grew.
+fn bind(feature: &mut GrassFeature, grass: &GrassConfig, lead: &GroundTile) -> bool {
     let grew = feature.grass_config().is_some();
     feature.set_bound(grew.then(|| BoundGrass {
         config: grass.clone(),
-        entity_name: ground.name.clone(),
+        entity_name: lead.name.clone(),
         component: crate::components::TERRAIN,
     }));
     grew
@@ -165,6 +309,7 @@ pub fn lend_live_fields(resources: &mut flint_core::resources::Resources) {
 
 /// The terrain's grass as the renderer last drew it, read again each frame.
 pub(crate) struct LiveGrass {
+    /// The terrain whose grass the field is (the lead, [`lead_of`]).
     entity: EntityId,
     grass: GrassConfig,
     /// What a key the component leaves out reads as: its recipe's.
@@ -173,9 +318,13 @@ pub(crate) struct LiveGrass {
     yields: bool,
     /// Said once that a change to the terrain's grass reaches nothing.
     said_yields: bool,
-    /// The ground grown on, by its heights' address: a rebake puts in
-    /// another, and the grass grows again on it.
-    ground_at: usize,
+    /// The lead's whole range, when it is a range's tile (#1923).
+    field: Option<RangeField>,
+    /// The tiles in the field, each by its heights' address: the lead
+    /// alone for a terrain of its own. A rebake puts in another address,
+    /// and the grass grows again; a tile of the range not here is one
+    /// that came in since, written into the field.
+    laid: Vec<(EntityId, usize)>,
 }
 
 /// Which ground this is, by where its heights are.
@@ -192,9 +341,12 @@ impl LiveGrass {
         scene_dir: &Path,
         ground: Option<&SceneGround>,
     ) -> Option<Self> {
-        let ground = ground.map(SceneGround::first);
-        let entity = match ground {
-            Some(ground) => ground.entity,
+        let lead = ground.and_then(|g| {
+            let terrains = terrains_of(world, g, project, scene_dir);
+            lead_of(&terrains).map(|i| terrains[i].0)
+        });
+        let entity = match lead {
+            Some(tile) => tile.entity,
             None => world.all_entities().into_iter().find_map(|e| {
                 let view = world.view(e.id, crate::components::TERRAIN);
                 let names = |key| !view.str(key, "").is_empty();
@@ -202,19 +354,49 @@ impl LiveGrass {
             })?,
         };
         let base_grass = base_of(world, entity, project, scene_dir);
-        Some(Self {
+        let field = lead.and_then(RangeField::of);
+        let mut live = Self {
             entity,
             grass: GrassConfig::over(&world.view(entity, crate::components::TERRAIN), &base_grass),
             base_grass,
             yields: !world.entities_with_component(comp::GRASS_GROUND).is_empty(),
             said_yields: false,
-            ground_at: ground.map_or(0, ground_id),
-        })
+            field,
+            laid: Vec::new(),
+        };
+        if let (Some(ground), Some(lead)) = (ground, lead) {
+            live.laid = live.tiles_of(ground, lead);
+        }
+        Some(live)
+    }
+
+    /// The tiles of `ground` the field holds, by their heights' address.
+    fn tiles_of(&self, ground: &SceneGround, lead: &GroundTile) -> Vec<(EntityId, usize)> {
+        match &self.field {
+            Some(field) => ground
+                .tiles
+                .iter()
+                .filter(|t| field.holds(t))
+                .map(|t| (t.entity, ground_id(t)))
+                .collect(),
+            None => vec![(lead.entity, ground_id(lead))],
+        }
+    }
+
+    /// Whether `tile` grows grass: the lead as its live keys say, another
+    /// tile of its range by its own keys over the range's recipe.
+    fn grows(&self, world: &FlintWorld, tile: &GroundTile) -> bool {
+        if tile.entity == self.entity {
+            return self.grass.enabled;
+        }
+        let view = world.view(tile.entity, crate::components::TERRAIN);
+        view.exists() && GrassConfig::over(&view, &self.base_grass).enabled
     }
 
     /// Hand the renderer whatever a script changed since the last frame,
-    /// and grow the grass again on a rebaked ground. A host lending no
-    /// renderer keeps the change for the frame that does.
+    /// grow the grass again on a rebaked ground, and write a range's tile
+    /// that came in into the field. A host lending no renderer keeps the
+    /// change for the frame that does.
     pub(crate) fn sync(
         &mut self,
         world: &FlintWorld,
@@ -234,24 +416,36 @@ impl LiveGrass {
         let Some(feature) = renderer.feature_mut::<GrassFeature>() else {
             return;
         };
-        // A rebake (#1697): the new recipe's grass, grown on the new ground
-        let ground = ground.and_then(|g| g.tile_of(self.entity));
         if let Some(ground) = ground {
-            if ground_id(ground) != self.ground_at {
-                self.ground_at = ground_id(ground);
+            // A rebake (#1697): the new recipe's grass, grown on the new
+            // ground (or the first ground, when the scene's build had none)
+            let rebaked =
+                self.laid.iter().any(|&(entity, at)| {
+                    ground.tile_of(entity).is_some_and(|t| ground_id(t) != at)
+                }) || (self.laid.is_empty() && ground.tile_of(self.entity).is_some());
+            if rebaked {
                 self.base_grass = base_of(world, self.entity, project, scene_dir);
                 self.grass = GrassConfig::over(&view, &self.base_grass);
-                if !self.yields {
-                    if self.grass.enabled {
-                        grow_on(feature, device, queue, &self.grass, ground);
-                    } else if feature.grass_config().is_some() {
-                        // Its recipe's grass was turned off since
-                        feature.unload_grass();
-                        feature.set_bound(None);
+                if let Some(lead) = ground.tile_of(self.entity) {
+                    self.field = RangeField::of(lead);
+                    self.laid = self.tiles_of(ground, lead);
+                    if !self.yields {
+                        if self.grass.enabled {
+                            self.grow(feature, device, queue, world, ground, lead);
+                        } else if feature.grass_config().is_some() {
+                            // Its recipe's grass was turned off since
+                            feature.unload_grass();
+                            feature.set_bound(None);
+                        }
                     }
+                } else {
+                    // The lead is out: what's laid is laid again when it
+                    // comes back
+                    self.laid.clear();
                 }
                 return;
             }
+            self.lay_arrivals(feature, queue, world, ground);
         }
         let grass = GrassConfig::over(&view, &self.base_grass);
         if grass == self.grass {
@@ -269,11 +463,65 @@ impl LiveGrass {
         } else if grass.enabled {
             // Turned on after a bind that grew none (#1698): on the ground
             // the host kept
+            self.grass = grass.clone();
             if let Some(ground) = ground {
-                grow_on(feature, device, queue, &grass, ground);
+                if let Some(lead) = ground.tile_of(self.entity) {
+                    self.grow(feature, device, queue, world, ground, lead);
+                }
             }
         }
         self.grass = grass;
+    }
+
+    /// Grow the field again over `ground`, as the bind does.
+    fn grow(
+        &mut self,
+        feature: &mut GrassFeature,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: &FlintWorld,
+        ground: &SceneGround,
+        lead: &GroundTile,
+    ) {
+        let grows = |t: &GroundTile| self.grows(world, t);
+        let field = grow_field(feature, device, queue, &self.grass, lead, ground, &grows);
+        self.field = field;
+        self.laid = self.tiles_of(ground, lead);
+    }
+
+    /// A streamed range (#1889): a tile of the field's range that came in
+    /// since the last frame is written into the field in place; one that
+    /// went is forgotten (its part of the field stays, the range's own).
+    fn lay_arrivals(
+        &mut self,
+        feature: &mut GrassFeature,
+        queue: &wgpu::Queue,
+        world: &FlintWorld,
+        ground: &SceneGround,
+    ) {
+        let Some(field) = self.field.clone() else {
+            return;
+        };
+        self.laid
+            .retain(|&(entity, _)| ground.tile_of(entity).is_some());
+        let grown = !self.yields && feature.grass_config().is_some();
+        for tile in &ground.tiles {
+            if self.laid.iter().any(|&(e, _)| e == tile.entity) || !field.holds(tile) {
+                continue;
+            }
+            if grown {
+                // Its heights always; its splat where it grows (else the
+                // field's texels there stay bare, or its grown
+                // neighbour's on the border they share)
+                let splat = field.splat_of(tile).filter(|_| self.grows(world, tile));
+                feature.write_grass_terrain(
+                    queue,
+                    field.heights_of(tile).as_written(),
+                    splat.as_ref().map(range::Patch::as_written),
+                );
+            }
+            self.laid.push((tile.entity, ground_id(tile)));
+        }
     }
 }
 

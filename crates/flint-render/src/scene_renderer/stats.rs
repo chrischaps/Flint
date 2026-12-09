@@ -294,7 +294,15 @@ impl SceneRenderer {
                 .shadow_pass
                 .as_ref()
                 .map_or(0, |s| bytes_of(&s.shadow_texture)),
-            model_textures: self.texture_cache.as_ref().map_or(0, |t| t.bytes()),
+            // The render features' own caches too (#1924: a terrain's
+            // splat maps and layers)
+            model_textures: self.texture_cache.as_ref().map_or(0, |t| t.bytes())
+                + self
+                    .features
+                    .list
+                    .iter()
+                    .map(|f| f.texture_bytes())
+                    .sum::<u64>(),
             glyph_atlases: self.style_frame.set.glyph_atlas_bytes(),
             mesh_buffers,
         }
