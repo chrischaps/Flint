@@ -75,6 +75,12 @@ pub(crate) struct ViewState {
     targets: HashMap<String, ViewTarget>,
     /// How many submissions the last frame of views took (one a view)
     submissions: usize,
+    /// The views the last frame drew, in order; empty for a frame drawn as
+    /// one view. A capture exports these views' style history (#1938).
+    drawn: Vec<String>,
+    /// Style history a capture holds for a view by name (#1938), until the
+    /// view is drawn: then it is the view's own, in its `ViewStyles`.
+    pending_history: HashMap<String, Vec<crate::stylize::history::ImportedHistory>>,
 }
 
 impl ViewState {
@@ -90,6 +96,7 @@ impl ViewState {
     pub(crate) fn set_composer(&mut self, composer: Option<Box<dyn ViewComposer>>) {
         self.composer = composer;
         self.targets.clear();
+        self.drawn.clear();
     }
 
     pub(crate) fn has_composer(&self) -> bool {
@@ -111,6 +118,7 @@ impl SceneRenderer {
     ) {
         self.views.base = base.cloned();
         self.views.targets.clear();
+        self.views.drawn.clear();
         let scope = self.asset_scope();
         let looks = Looks {
             base: self.views.base.as_ref(),
@@ -181,6 +189,7 @@ impl SceneRenderer {
         world: Option<&flint_ecs::FlintWorld>,
     ) {
         let Some(mut composer) = self.views.composer.take() else {
+            self.views.drawn.clear();
             self.encode_to(device, queue, encoder, depth, camera, target_view);
             return;
         };
@@ -197,6 +206,7 @@ impl SceneRenderer {
             })
         };
         if count == 0 {
+            self.views.drawn.clear();
             self.encode_to(device, queue, encoder, depth, camera, target_view);
         } else {
             self.encode_views(
@@ -278,6 +288,11 @@ impl SceneRenderer {
                 targets.insert(view.name.to_string(), target);
             }
             let target = targets.get_mut(view.name).expect("made above");
+            // A capture's history for this view becomes its own (#1938),
+            // for its styles to take at this draw
+            if let Some(histories) = self.views.pending_history.remove(view.name) {
+                target.slot.styles.import_history(histories);
+            }
 
             // The view's look in place of the frame's, under the same caps
             // and on the same boil
@@ -339,6 +354,7 @@ impl SceneRenderer {
         let names: Vec<String> = (0..count)
             .map(|i| composer.view(i).name.to_string())
             .collect();
+        self.views.drawn.clone_from(&names);
         let pictures: Vec<&(dyn Any + Send)> =
             names.iter().map(|name| &*targets[name].picture).collect();
         composer.compose(
@@ -437,6 +453,76 @@ impl SceneRenderer {
             picture,
             slot,
         }
+    }
+
+    /// Each style's history after the last frame (#1136), from every view
+    /// it drew (#1938): the frame's own when it was one view, else each
+    /// view's in the order drawn, swapped in to be asked and back.
+    pub(crate) fn export_style_history(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (
+        Vec<crate::stylize::history::StyleHistoryState>,
+        Vec<crate::stylize::history::StagedHistory>,
+    ) {
+        let set = &mut self.style_frame.set;
+        if self.views.drawn.is_empty() {
+            let frame = set.last_frame();
+            return set.export_history(device, encoder, None, frame);
+        }
+        let (mut states, mut staged) = (Vec::new(), Vec::new());
+        for name in &self.views.drawn {
+            let Some(target) = self.views.targets.get_mut(name) else {
+                continue;
+            };
+            set.swap_view(&mut target.slot.styles);
+            let frame = set.last_frame();
+            let (s, c) = set.export_history(device, encoder, Some(name), frame);
+            set.swap_view(&mut target.slot.styles);
+            states.extend(s);
+            staged.extend(c);
+        }
+        (states, staged)
+    }
+
+    /// Keep a capture's history for the view it names (#1938) until that
+    /// view's next draw.
+    pub(crate) fn import_view_history(
+        &mut self,
+        view: String,
+        history: crate::stylize::history::ImportedHistory,
+    ) {
+        let history = self.style_frame.set.noted(history);
+        let kept = self.views.pending_history.entry(view).or_default();
+        kept.retain(|h| h.state.style != history.state.style);
+        kept.push(history);
+    }
+
+    /// A line for each view's history that no style has taken (#1938):
+    /// a view not drawn since, or a style it doesn't draw.
+    pub(crate) fn waiting_view_history(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        let mut names: Vec<&String> = self.views.pending_history.keys().collect();
+        names.sort();
+        for view in names {
+            for h in &self.views.pending_history[view] {
+                said.push(format!(
+                    "{view}: {}: the capture's history waits for a view the frame didn't draw",
+                    h.state.style
+                ));
+            }
+        }
+        let mut names: Vec<&String> = self.views.targets.keys().collect();
+        names.sort();
+        for view in names {
+            for style in self.views.targets[view].slot.styles.waiting_history() {
+                said.push(format!(
+                    "{view}: {style}: the capture's history waits for a style the view didn't draw"
+                ));
+            }
+        }
+        said
     }
 
     /// Trade the renderer's view of the frame for `slot`'s.

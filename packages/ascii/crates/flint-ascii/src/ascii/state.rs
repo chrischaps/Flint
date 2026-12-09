@@ -188,11 +188,15 @@ pub(super) struct AsciiView {
     edge_thin: Option<Owned>,
     edge_slots: Option<Owned>,
     edge_past: EdgePast,
+    /// History a capture handed this view (#1938), until the view's next
+    /// draw: a panel ASCII isn't drawn in keeps its own.
+    imported: flint_render::stylize::history::PendingHistory,
 }
 
 impl AsciiView {
     /// Trade every field with `ascii`'s.
     pub(super) fn swap(&mut self, ascii: &mut Ascii) {
+        std::mem::swap(&mut self.imported, &mut ascii.imported);
         fn trade<T>(mine: &mut T, theirs: &mut Mutex<T>) {
             std::mem::swap(mine, theirs.get_mut().unwrap_or_else(|e| e.into_inner()));
         }
