@@ -56,6 +56,8 @@ pub(crate) struct Opts {
     pub vertical: Option<bool>,
     /// Whether a polygon outline closes back to its first point.
     pub closed: Option<bool>,
+    /// A stroke's dashes, `[on, off]` in points (#2192).
+    pub dash: Option<[f32; 2]>,
     // Text
     pub font: Option<String>,
     pub align: Option<u8>,
@@ -89,6 +91,7 @@ pub(crate) fn wants(key: &str) -> &'static str {
         "rounding" => "a number, or [tl, tr, br, bl]",
         "uv" => "[u0, v0, u1, v1]",
         "vertical" | "closed" => "true or false",
+        "dash" => "[on, off] in points, on above 0 and off 0 or more",
         "font" | "mode" | "mask" => "a string",
         "align" => "\"left\", \"center\" or \"right\"",
         "valign" => "\"top\", \"middle\" or \"bottom\"",
@@ -111,6 +114,12 @@ fn floats<const N: usize>(v: &Dynamic) -> Option<[f32; N]> {
         *slot = dyn_to_f32(d)?;
     }
     Some(out)
+}
+
+/// A dash pattern: two finite numbers, a dash longer than nothing and a
+/// gap of nothing or more.
+fn dash(v: &Dynamic) -> Option<[f32; 2]> {
+    floats::<2>(v).filter(|[on, off]| on.is_finite() && off.is_finite() && *on > 0.0 && *off >= 0.0)
 }
 
 fn color(v: &Dynamic) -> Option<[f32; 4]> {
@@ -168,6 +177,7 @@ impl Opts {
             "uv" => set(&mut self.uv, floats::<4>(v)),
             "vertical" => set(&mut self.vertical, v.as_bool().ok()),
             "closed" => set(&mut self.closed, v.as_bool().ok()),
+            "dash" => set(&mut self.dash, dash(v)),
             // An empty font is the default one: valid, and nothing to set
             "font" => match string(v) {
                 Some(s) => {
@@ -238,6 +248,13 @@ impl Opts {
     #[inline]
     pub(crate) fn thickness(&self) -> f32 {
         self.thickness.unwrap_or(1.0)
+    }
+
+    /// The dashes a stroke is cut into, `None` for a solid one: unnamed,
+    /// or named with no gap, which is solid however it is cut.
+    #[inline]
+    pub(crate) fn dashes(&self) -> Option<[f32; 2]> {
+        self.dash.filter(|[_, off]| *off > 0.0)
     }
 }
 
@@ -626,6 +643,39 @@ mod tests {
             Opts::read(&m, &["rounding"]).0.rounding,
             Some(Rounding::Corners([1.0, 2.0, 3.0, 4.0]))
         );
+    }
+
+    #[test]
+    fn a_dash_is_on_and_off_in_points() {
+        let read = |v: Dynamic| {
+            let mut m = Map::new();
+            m.insert("dash".into(), v);
+            let (o, problems) = Opts::read(&m, &["dash"]);
+            (o.dash, problems.len())
+        };
+        let pair = |a: Dynamic, b: Dynamic| arr(&[a, b]);
+        assert_eq!(
+            read(pair(Dynamic::from(6_i64), Dynamic::from(4.5_f64))),
+            (Some([6.0, 4.5]), 0)
+        );
+        // No gap is a solid stroke, and valid
+        assert_eq!(
+            read(pair(Dynamic::from(3_i64), Dynamic::from(0_i64))),
+            (Some([3.0, 0.0]), 0)
+        );
+        // No dash, a gap below nothing, one number or three: misshapen
+        for bad in [
+            pair(Dynamic::from(0_i64), Dynamic::from(4_i64)),
+            pair(Dynamic::from(6_i64), Dynamic::from(-1_i64)),
+            Dynamic::from(6_i64),
+            arr(&[
+                Dynamic::from(1_i64),
+                Dynamic::from(2_i64),
+                Dynamic::from(3_i64),
+            ]),
+        ] {
+            assert_eq!(read(bad.clone()), (None, 1), "{bad:?}");
+        }
     }
 
     #[test]

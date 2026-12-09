@@ -44,11 +44,13 @@ fn opts(call: &mut Call<'_>, func: &'static str, map: &Map, keys: &[&str]) -> Op
 
 // The keys each opts form takes.
 const RECT: &[&str] = &["color", "rounding", "layer"];
-const RECT_OUTLINE: &[&str] = &["color", "thickness", "rounding", "layer"];
+const RECT_OUTLINE: &[&str] = &["color", "thickness", "rounding", "dash", "layer"];
 const GRADIENT: &[&str] = &["from", "to", "vertical", "layer"];
 const FILL: &[&str] = &["color", "layer"];
 const STROKE: &[&str] = &["color", "thickness", "layer"];
-const POLYGON_OUTLINE: &[&str] = &["color", "thickness", "closed", "layer"];
+/// A line's and a circle's outline: a stroke that can be dashed.
+const DASHED: &[&str] = &["color", "thickness", "dash", "layer"];
+const POLYGON_OUTLINE: &[&str] = &["color", "thickness", "closed", "dash", "layer"];
 const SPRITE: &[&str] = &["uv", "color", "layer"];
 const MEASURE: &[&str] = &["font", "spacing"];
 
@@ -129,6 +131,7 @@ fn rect_outline(
     color: [f32; 4],
     thickness: f32,
     rounding: f32,
+    dash: Option<[f32; 2]>,
     layer: i32,
 ) {
     push(
@@ -141,6 +144,7 @@ fn rect_outline(
             color,
             thickness,
             rounding,
+            dash,
             layer,
         },
     );
@@ -194,6 +198,7 @@ fn circle_outline(
     radius: f64,
     color: [f32; 4],
     thickness: f32,
+    dash: Option<[f32; 2]>,
     layer: i32,
 ) {
     push(
@@ -204,6 +209,7 @@ fn circle_outline(
             radius: radius as f32,
             color,
             thickness,
+            dash,
             layer,
         },
     );
@@ -218,6 +224,7 @@ fn line(
     y2: f64,
     color: [f32; 4],
     thickness: f32,
+    dash: Option<[f32; 2]>,
     layer: i32,
 ) {
     push(
@@ -229,6 +236,7 @@ fn line(
             y2: y2 as f32,
             color,
             thickness,
+            dash,
             layer,
         },
     );
@@ -307,6 +315,7 @@ fn polygon_outline(
     color: [f32; 4],
     thickness: f32,
     closed: bool,
+    dash: Option<[f32; 2]>,
     layer: i32,
 ) {
     let Some(points) = polygon_points(func, points) else {
@@ -322,6 +331,7 @@ fn polygon_outline(
             color,
             thickness,
             closed,
+            dash,
             layer,
         },
     );
@@ -679,12 +689,12 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("thickness", Num)
     .run(|call, (x, y, w, h, r, g, b, a, thickness)| {
         let (color, t) = (rgba(r, g, b, a), thickness as f32);
-        rect_outline(call, x, y, w, h, color, t, 0.0, 0);
+        rect_outline(call, x, y, w, h, color, t, 0.0, None, 0);
     });
 
     m.func(
         "draw_rect_outline",
-        "Outline a rectangle, the stroke outside its edge; opts: color, thickness (points, 1), rounding (a radius), layer.",
+        "Outline a rectangle, the stroke outside its edge; opts: color, thickness (points, 1), rounding (a radius), dash ([on, off] in points; solid when left out), layer.",
     )
     .arg("x", Num)
     .arg("y", Num)
@@ -707,7 +717,8 @@ pub(crate) fn register(api: &mut ScriptApi) {
             }
         };
         let (color, thickness, layer) = (o.color(), o.thickness(), o.layer());
-        rect_outline(call, x, y, w, h, color, thickness, rounding, layer);
+        let dash = o.dashes();
+        rect_outline(call, x, y, w, h, color, thickness, rounding, dash, layer);
     });
 
     m.func(
@@ -730,7 +741,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
         |call, (x, y, w, h, r, g, b, a, thickness, rounding, layer)| {
             let color = rgba(r, g, b, a);
             let (t, rd, l) = (thickness as f32, rounding as f32, layer as i32);
-            rect_outline(call, x, y, w, h, color, t, rd, l);
+            rect_outline(call, x, y, w, h, color, t, rd, None, l);
         },
     );
 
@@ -784,20 +795,22 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("a", Num)
     .arg("thickness", Num)
     .run(|call, (x, y, radius, r, g, b, a, thickness)| {
-        circle_outline(call, x, y, radius, rgba(r, g, b, a), thickness as f32, 0);
+        let (color, t) = (rgba(r, g, b, a), thickness as f32);
+        circle_outline(call, x, y, radius, color, t, None, 0);
     });
 
     m.func(
         "draw_circle_outline",
-        "Outline a circle; opts: color, thickness (points, 1), layer.",
+        "Outline a circle; opts: color, thickness (points, 1), dash ([on, off] in points; solid when left out), layer.",
     )
     .arg("x", Num)
     .arg("y", Num)
     .arg("radius", Num)
     .arg("opts", MapKind)
     .run(|call, (x, y, radius, map)| {
-        let o = opts(call, "draw_circle_outline", &map, STROKE);
-        circle_outline(call, x, y, radius, o.color(), o.thickness(), o.layer());
+        let o = opts(call, "draw_circle_outline", &map, DASHED);
+        let (color, t, dash) = (o.color(), o.thickness(), o.dashes());
+        circle_outline(call, x, y, radius, color, t, dash, o.layer());
     });
 
     m.func("draw_circle_outline_ex", "Outline a circle on a layer.")
@@ -813,7 +826,16 @@ pub(crate) fn register(api: &mut ScriptApi) {
         .deprecated("use draw_circle_outline(x, y, radius, #{color, thickness, layer})")
         .run(|call, (x, y, radius, r, g, b, a, thickness, layer)| {
             let color = rgba(r, g, b, a);
-            circle_outline(call, x, y, radius, color, thickness as f32, layer as i32);
+            circle_outline(
+                call,
+                x,
+                y,
+                radius,
+                color,
+                thickness as f32,
+                None,
+                layer as i32,
+            );
         });
 
     // ── Lines, rings, polygons ──
@@ -831,12 +853,22 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("a", Num)
     .arg("thickness", Num)
     .run(|call, (x1, y1, x2, y2, r, g, b, a, thickness)| {
-        line(call, x1, y1, x2, y2, rgba(r, g, b, a), thickness as f32, 0);
+        line(
+            call,
+            x1,
+            y1,
+            x2,
+            y2,
+            rgba(r, g, b, a),
+            thickness as f32,
+            None,
+            0,
+        );
     });
 
     m.func(
         "draw_line",
-        "Draw a line between two points; opts: color, thickness (points, 1), layer.",
+        "Draw a line between two points; opts: color, thickness (points, 1), dash ([on, off] in points; solid when left out), layer.",
     )
     .arg("x1", Num)
     .arg("y1", Num)
@@ -844,8 +876,9 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("y2", Num)
     .arg("opts", MapKind)
     .run(|call, (x1, y1, x2, y2, map)| {
-        let o = opts(call, "draw_line", &map, STROKE);
-        line(call, x1, y1, x2, y2, o.color(), o.thickness(), o.layer());
+        let o = opts(call, "draw_line", &map, DASHED);
+        let (color, t, dash) = (o.color(), o.thickness(), o.dashes());
+        line(call, x1, y1, x2, y2, color, t, dash, o.layer());
     });
 
     m.func("draw_line_ex", "draw_line on a layer.")
@@ -862,7 +895,17 @@ pub(crate) fn register(api: &mut ScriptApi) {
         .deprecated("use draw_line(x1, y1, x2, y2, #{color, thickness, layer})")
         .run(|call, (x1, y1, x2, y2, r, g, b, a, thickness, layer)| {
             let color = rgba(r, g, b, a);
-            line(call, x1, y1, x2, y2, color, thickness as f32, layer as i32);
+            line(
+                call,
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                thickness as f32,
+                None,
+                layer as i32,
+            );
         });
 
     m.func(
@@ -992,20 +1035,22 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("layer", Int)
     .run(|call, (points, r, g, b, a, thickness, closed, layer)| {
         let (color, t, l) = (rgba(r, g, b, a), thickness as f32, layer as i32);
-        polygon_outline(call, "draw_polygon_outline", &points, color, t, closed, l);
+        let name = "draw_polygon_outline";
+        polygon_outline(call, name, &points, color, t, closed, None, l);
     });
 
     m.func(
         "draw_polygon_outline",
-        "Stroke a polygon's edges; opts: color, thickness (points, 1), closed (back to the first point, true), layer.",
+        "Stroke a polygon's edges; opts: color, thickness (points, 1), closed (back to the first point, true), dash ([on, off] in points; solid when left out), layer.",
     )
     .arg("points", Array)
     .arg("opts", MapKind)
     .run(|call, (points, map)| {
         let o = opts(call, "draw_polygon_outline", &map, POLYGON_OUTLINE);
         let (color, t, l) = (o.color(), o.thickness(), o.layer());
-        let closed = o.closed.unwrap_or(true);
-        polygon_outline(call, "draw_polygon_outline", &points, color, t, closed, l);
+        let (closed, dash) = (o.closed.unwrap_or(true), o.dashes());
+        let name = "draw_polygon_outline";
+        polygon_outline(call, name, &points, color, t, closed, dash, l);
     });
 
     // ── Sprites ──

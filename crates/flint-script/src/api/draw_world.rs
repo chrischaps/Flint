@@ -190,6 +190,7 @@ fn push_line_3d(
         y2: sy2,
         color,
         thickness,
+        dash: None,
         layer,
     });
 }
