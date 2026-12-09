@@ -98,6 +98,21 @@ fn checked(args: &CheckArgs) -> Result<check::Report> {
     } else {
         path.clone()
     };
+    // flint.lock and a build of what is on disk (#2172): a warning, which
+    // `flint build` clears
+    if path.is_dir() {
+        if let Ok(project) = flint_core::project::Project::for_path(path) {
+            if let Some((file, lines)) = super::build::lock::stale(&project) {
+                for line in lines {
+                    report.diagnostics.push(
+                        flint_core::Diagnostic::warning(codes::STALE_LOCK, line)
+                            .file(from_here(&file))
+                            .hint("run `flint build`, which writes flint.lock again; commit it"),
+                    );
+                }
+            }
+        }
+    }
     if let Some(unbuilt) = super::package::unbuilt_at(&at, &args.schemas) {
         report.diagnostics.insert(
             0,

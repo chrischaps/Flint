@@ -302,6 +302,7 @@ fn web(args: WebArgs) -> Result<()> {
             }).collect::<Vec<_>>(),
             "games_listed": count,
             "packages": packed.packages,
+            "stale_lock": packed.stale_lock,
             "player_lacks": lacks,
             "serve": format!("python -m http.server -d {}", out.display()),
             "open": open,

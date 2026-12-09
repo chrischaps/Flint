@@ -40,6 +40,7 @@
 //! one builds as it did, byte for byte.
 
 use super::*;
+use flint_core::package::lock::{self as lockfile, Lock, Locked};
 use flint_core::package::source::{self, Fetched, FetchedPackage, From, Pin, Source};
 use flint_core::package::{admits, Package, PackageList, Wanted, MANIFEST_FILE};
 use sha2::{Digest, Sha256};
@@ -93,6 +94,13 @@ struct Release {
     commit: String,
 }
 
+/// The release a `flint.lock` table names, and the commit its tag names
+/// now when that has moved.
+struct LockedRelease {
+    release: Release,
+    moved_to: Option<String>,
+}
+
 /// A package's place in the pick: its candidates, newest first, or the one
 /// version it is fixed at.
 #[derive(Debug, Clone)]
@@ -106,11 +114,18 @@ struct Slot {
 /// under `.flint/packages/`, and write the record. A game whose list names
 /// no source has nothing written, and a record a past build left is
 /// removed.
+///
+/// With `lock` (the game's `flint.lock`, #2172) a git line takes the
+/// release it names while the line still admits it, at the commit it
+/// names even when its tag has moved since; `locked` (`--locked`) fetches
+/// each repository first and refuses a moved tag, naming both commits.
 pub(super) fn resolve(
     project: &Project,
     engine: &Path,
     carried: &Packages,
     offline: bool,
+    lock: Option<&Lock>,
+    locked: bool,
 ) -> Result<Sourced> {
     let dir = project.root.join(source::FETCHED_DIR);
     let wants = match &project.packages {
@@ -177,14 +192,57 @@ pub(super) fn resolve(
         let mirror = match mirrors.get(url) {
             Some(m) => m.clone(),
             None => {
-                let m = Mirror::open(url, offline)?;
+                let mut m = Mirror::open(url, offline)?;
+                // `--locked` holds the lock to the repository as it is now:
+                // a tag moved since is seen (#2172)
+                if locked && !offline {
+                    m = m.fetch(&want.name, offline)?;
+                }
                 mirrors.insert(url.clone(), m.clone());
                 m
             }
         };
+        let held = lock.and_then(|l| l.packages.get(&want.name));
+        let from_lock = match held {
+            Some(entry) => mirror.locked_release(want, entry, &api, offline, &mut mirrors)?,
+            None => None,
+        };
+        if let Some(LockedRelease {
+            moved_to: Some(now),
+            release,
+        }) = &from_lock
+        {
+            if locked {
+                bail!(
+                    "--locked: {}'s tag {} moved: {} now names commit {}, and flint.lock names \
+                     {}. Run `flint build` without --locked to build the locked commit, or take \
+                     {}'s table out of flint.lock to take the new one",
+                    want.name,
+                    release.tag,
+                    url,
+                    now,
+                    release.commit,
+                    want.name
+                );
+            }
+            lines.push(format!(
+                "{}: {} now names commit {}; flint.lock's {} is built (take {}'s table out \
+                 of flint.lock to take the new one)",
+                want.name,
+                release.tag,
+                short(now),
+                short(&release.commit),
+                want.name
+            ));
+        }
+        let from_lock = from_lock.map(|l| l.release);
         match pin {
             Some(pin) => {
-                let release = mirror.pinned(want, pin, offline, &mut mirrors)?;
+                let release = match (&from_lock, pin) {
+                    // A tag pin is the lock's commit for that tag
+                    (Some(r), Pin::Tag(t)) if &r.tag == t => r.clone(),
+                    _ => mirror.pinned(want, pin, offline, &mut mirrors)?,
+                };
                 fixed.insert(
                     want.name.clone(),
                     Fixed {
@@ -213,11 +271,17 @@ pub(super) fn resolve(
                         default_note(want)
                     );
                 }
-                let candidates: Vec<Release> = releases
+                let mut candidates: Vec<Release> = releases
                     .iter()
                     .filter(|r| matches_req(&want.req, &r.version) && admits(&r.engine, &api))
                     .cloned()
                     .collect();
+                // The lock's release first, so the pick keeps it while every
+                // range still admits it (ADR 0145 section 10)
+                if let Some(r) = from_lock {
+                    candidates.retain(|c| c.version != r.version);
+                    candidates.insert(0, r);
+                }
                 if candidates.is_empty() {
                     bail!("{}", none_meets(want, url, &releases, &api));
                 }
@@ -333,6 +397,7 @@ pub(super) fn resolve(
                 tag,
                 commit,
                 cargo_version,
+                files: Some(lockfile::files_hash(&files)),
                 wanted: want.spelled.clone(),
             },
             into,
@@ -387,6 +452,7 @@ pub(super) fn resolve(
                 tag: None,
                 commit: None,
                 cargo_version,
+                files: None,
                 wanted: list
                     .get(&dependent.name)
                     .map(|l| l.wanted.spelled())
@@ -922,7 +988,7 @@ fn read_path_source(want: &Want, folder: &Path, carried: &Packages) -> Result<Pa
 
 /// Every file under `dir`, by its `/`-separated path, with its bytes;
 /// `target/` and `.git/` left out.
-fn folder_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+pub(super) fn folder_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(at) = stack.pop() {
@@ -1282,6 +1348,90 @@ impl Mirror {
             );
         }
         Ok(release)
+    }
+
+    /// The release `entry` (a `flint.lock` table) names, if the line still
+    /// admits it: the mirror's release when its tag still names the locked
+    /// commit, else the manifest at that commit (fetched by its hash when
+    /// the mirror lacks it), with what the tag names now.
+    fn locked_release(
+        &self,
+        want: &Want,
+        entry: &Locked,
+        api: &str,
+        offline: bool,
+        mirrors: &mut BTreeMap<String, Mirror>,
+    ) -> Result<Option<LockedRelease>> {
+        let Where::Git { url, pin, .. } = &want.from else {
+            return Ok(None);
+        };
+        let (Some(tag), Some(commit)) = (&entry.tag, &entry.commit) else {
+            return Ok(None);
+        };
+        let pinned_elsewhere = match pin {
+            Some(Pin::Tag(t)) => t != tag,
+            Some(Pin::Rev(_)) => true,
+            None => false,
+        };
+        let Ok(version) = semver::Version::parse(&entry.version) else {
+            return Ok(None);
+        };
+        if &entry.source != url || pinned_elsewhere || !matches_req(&want.req, &version) {
+            return Ok(None);
+        }
+        let now = self.releases.iter().find(|r| &r.tag == tag);
+        if let Some(r) = now.filter(|r| &r.commit == commit) {
+            return Ok(admits(&r.engine, api).then(|| LockedRelease {
+                release: r.clone(),
+                moved_to: None,
+            }));
+        }
+        let moved_to = now.map(|r| r.commit.clone());
+        if self.commit_of(commit).is_none() {
+            if offline {
+                bail!(
+                    "{}: --offline, and the mirror of {url} ({}) lacks commit {commit}, which \
+                     flint.lock names",
+                    want.name,
+                    project::shown(&self.dir)
+                );
+            }
+            crate::output::progress!("fetching {commit} of {url}, which flint.lock names");
+            let fetched = git(
+                &[
+                    "-C".as_ref(),
+                    self.dir.as_os_str(),
+                    "fetch".as_ref(),
+                    "--quiet".as_ref(),
+                    "--filter=tree:0".as_ref(),
+                    "origin".as_ref(),
+                    commit.as_ref(),
+                ],
+                false,
+            );
+            if let Err(e) = fetched {
+                bail!(
+                    "{}: flint.lock names {tag} at commit {commit}, which {url} no longer \
+                     has ({e:#}). Take {}'s table out of flint.lock to take what the tag \
+                     names now",
+                    want.name,
+                    want.name
+                );
+            }
+            mirrors.insert(url.clone(), self.clone());
+        }
+        let mut release = self.release_at(&want.name, commit, offline)?;
+        if release.version != version {
+            bail!(
+                "{}: flint.lock names {} at commit {commit}, and that commit's manifest \
+                 states {}",
+                want.name,
+                entry.version,
+                release.version
+            );
+        }
+        release.tag = tag.clone();
+        Ok(admits(&release.engine, api).then_some(LockedRelease { release, moved_to }))
     }
 
     /// The full commit a rev names, if the mirror holds it.

@@ -767,6 +767,71 @@ Sections 4 to 7 and 9, in `crates/flint-cli/src/commands/build_source.rs`
   (`the_tags_read_as_the_release_script_reads_them`). It found one
   difference: the kernel's `engine` is its `api`.
 
+## As built: the lock (#2172)
+
+Section 10, in `flint_core::package::lock` (the format, `Lock::changes`,
+`files_hash`) and `crates/flint-cli/src/commands/build_lock.rs` (a child
+module of `build`: `lock_of`, `settle`, and `stale` for the readers that
+don't resolve). Where it differs from the text above, or says more:
+
+- **A dry run writes it.** `flint build --dry-run` resolves, and writes
+  `.flint/packages/` already, so it writes the lock as a build would (as
+  `cargo tree` writes `Cargo.lock`). The lock is written once the plan has
+  succeeded, before cargo runs, so a failed compile still leaves the lock of
+  what it tried.
+- **"Only when what resolved changed"** is decided on what the file says,
+  not its bytes: a lock that reads as the one the build makes is left alone,
+  so a checkout with `core.autocrlf` turning it CRLF is never rewritten.
+  Written, it is LF.
+- **A game's own package** is in the lock as `source = "game"` and its
+  version; the kernel is not a `[packages]` table (it is `[engine] api`). A
+  carried package written out again for a replaced dependency is `source =
+  "engine"`, as it is carried.
+- **A path package** is `source = "path"` with `path`, the folder as
+  `flint.toml` writes it, so the lock holds no machine's absolute path.
+- **`[engine] source`** is `subtree` for the game's own `engine/` and
+  `path` for any other engine (a sibling checkout, `--engine-path`), whose
+  folder is per machine and so not written. **`commit`** is the
+  `git-subtree-split` of the newest commit saying `git-subtree-dir:
+  engine`: the engine repository's commit, which names the engine on any
+  machine, rather than the game repository's squash commit. A machine where
+  git can't find it (a shallow CI clone) keeps the commit the lock already
+  has, so it writes the bytes the machine with the history wrote.
+- **The files hash** is `sha256:` over each file's `/`-separated path,
+  length and bytes, sorted, with a text file's CRLF read as LF (git's rule:
+  a NUL in the first 8000 bytes is binary), so a Windows checkout of a path
+  package hashes as a Linux one. It is taken before the crates' manifests
+  are written out for this engine.
+- **The lock steers the pick.** A git line's release named in the lock is
+  the pick's first candidate while the line admits it and its `engine` range
+  admits the kernel, so it is kept over a newer one and dropped only when a
+  `[requires]` range or the line rules it out. A `tag` pin takes the lock's
+  commit for that tag. A tag whose commit has moved since is built at the
+  lock's commit (the manifest read at that commit, fetched by hash when the
+  mirror lacks it), with a line saying the tag moved and how to take the new
+  one: take the package's table out of `flint.lock`. A bare range the carried
+  engine now meets goes back to the carried package (section 5's first step),
+  and the lock moves with it.
+- **`--locked` fetches each git source once** (unless `--offline`), so a tag
+  moved on the remote is seen; it refuses that before anything is written
+  out, naming the package, the tag and both commits. Every other difference
+  (a missing lock, one that doesn't read, a version, a source, a tag, files,
+  a carried version, the engine table, a package added or gone) is refused
+  after the resolve, naming each package and both values; `.flint/packages/`
+  may then hold the new resolve, which is per machine. `--locked` conflicts
+  with `--web`: the web build takes no sourced package yet (#2197).
+- **`flint check`'s `stale-lock`** is a warning a line, on `flint.lock`, from
+  `build_lock::stale`: each `[packages]` line against its table (a range
+  that no longer admits the version, another URL, tag or folder), then the
+  whole lock a build of what is on disk would write (the record's sourced
+  rows, each path package's folder hashed again, the engine's packages)
+  against the file. A game with no lock gets no warning: a game that was
+  never built would warn after every `flint init`.
+- **`flint bundle` and `flint export web`** read it the same way, say each
+  line as a `warning[stale-lock]` on stderr and carry them as `stale_lock` in
+  their JSON; they never refuse on it, and `flint.lock` is in the bundle's
+  leave-out list beside `Cargo.lock`.
+
 ## Decisions
 
 Each one is Chris's. The recommendation is written first. Chris accepted all

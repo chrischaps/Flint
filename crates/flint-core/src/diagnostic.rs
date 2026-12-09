@@ -161,6 +161,11 @@ pub mod codes {
     /// was built without (#1335): `flint build` builds one with it. Also a
     /// script's call of a function only such a package has (#1641).
     pub const UNBUILT_PACKAGE: &str = "unbuilt-package";
+    /// `flint.lock` and the build disagree (#2172, ADR 0145 section 10): a
+    /// `[packages]` line, the engine's packages or a path package's files
+    /// moved since `flint build` wrote it. A warning: `flint build` writes
+    /// it again, and `flint build --locked` refuses.
+    pub const STALE_LOCK: &str = "stale-lock";
     /// A schema directory is missing, or a schema file does not read.
     pub const BAD_SCHEMAS: &str = "bad-schemas";
     /// A constraint file does not read, or a constraint's query does not
@@ -395,6 +400,11 @@ pub mod codes {
             UNBUILT_PACKAGE,
             Severity::Error,
             "flint.toml's [packages] lists a package this binary was built without, or a script calls one of its functions",
+        ),
+        (
+            STALE_LOCK,
+            Severity::Warning,
+            "flint.lock and the build disagree: a [packages] line, an engine package or a path package's files moved since flint build wrote it",
         ),
         (
             BAD_SCHEMAS,

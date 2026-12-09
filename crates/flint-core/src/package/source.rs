@@ -258,6 +258,11 @@ pub struct FetchedPackage {
     /// The Cargo version its crates were written out at
     /// (`0.2.0+g1a2b3c4d5e6f`).
     pub cargo_version: String,
+    /// `sha256:<hex>` of its folder as fetched, before its manifests were
+    /// written out ([`super::lock::files_hash`]): what `flint.lock` records
+    /// (#2172). None for a carried package written out again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
     /// The `[packages]` line it was fetched for, as written: a reader holds
     /// the line as it is now to it, and asks for `flint build` when they
     /// differ.
@@ -416,6 +421,7 @@ mod tests {
             tag: Some(format!("{name}-v0.2.0")),
             commit: Some("1a2b3c".into()),
             cargo_version: "0.2.0+g1a2b3c".into(),
+            files: None,
             wanted: "{ version = \"^0.2\", git = \"file:///remote\" }".into(),
         };
         let all = Fetched {

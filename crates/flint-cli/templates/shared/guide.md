@@ -172,7 +172,7 @@ flint build --dry-run
 **To add a package** (living props, say):
 
 1. Add `living = "*"` under `[packages]` in `flint.toml` (or run `flint package used --write` once a scene uses one). What it needs comes with it: `living` brings `procgen`.
-2. Run `flint build` in the project. It rebuilds this game's `flint` and `flint-player` with the packages the list names, and prints where they landed. `--release` builds optimized ones. `flint build --dry-run` prints the plan and the cargo command without building.
+2. Run `flint build` in the project. It rebuilds this game's `flint` and `flint-player` with the packages the list names, and prints where they landed. `--release` builds optimized ones. `flint build --dry-run` prints the plan and the cargo command without building. It writes flint.lock beside flint.toml: the version, source and commit each package resolved to. Commit it, so a build on another machine takes the same packages; `flint build --locked` refuses to build anything else, and `flint check` warns (`stale-lock`) when the list and the lock disagree.
 3. Run `flint check`. Before the rebuild it reports `unbuilt-package`: the `flint` you ran lacks a listed package. A use of a package the list doesn't name is `unlisted-package`, and its hint is the line to add.
 
 To leave a package out, delete its line, or set a standard one to `false` (`debug-hud = false`), and run `flint build` again. `flint check` names whatever still uses it.

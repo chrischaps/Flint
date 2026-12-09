@@ -74,8 +74,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod in_use;
+pub mod lock;
 pub mod source;
 pub use in_use::{BuiltWithout, InUse, ListError, Listed, PackageList, Wanted};
+pub use lock::{Lock, Locked, LockedEngine, LOCK_FILE};
 pub use source::{Fetched, FetchedPackage, Source};
 
 /// A package's manifest file name, in the package's own folder.
