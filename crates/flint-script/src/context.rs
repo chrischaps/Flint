@@ -744,8 +744,9 @@ pub struct ScriptCallContext {
     pub project: Option<flint_core::project::Project>,
     /// Data-driven UI system
     pub ui_system: UiSystem,
-    /// Parsed TOML data files, keyed by resolved path (`load_data`)
-    pub data_cache: std::collections::HashMap<String, toml::Value>,
+    /// Parsed data files (TOML or JSON) as the script values `load_data`
+    /// hands back, keyed by resolved path
+    pub data_cache: std::collections::HashMap<String, rhai::Dynamic>,
     /// The game's ground, for `screen_to_heightfield` and `ground_height`
     /// (ADR 0095). Set through `Projector::set_ground`; survives `clear()`.
     pub ground: Option<Arc<flint_geometry::ground::GroundField>>,
