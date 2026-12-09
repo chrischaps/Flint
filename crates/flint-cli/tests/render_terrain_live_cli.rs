@@ -1,5 +1,5 @@
-//! A script's change to a terrain's grass and material reaches the frame
-//! (#1698). Until then the bind read them once: `set_field` on `grass.*`
+//! A script's change to a terrain's grass, material and layer surfaces
+//! reaches the frame (#1698, #1856). Until then the bind read them once: `set_field` on `grass.*`
 //! was stored and drawn nowhere. Each test renders a small meadow with
 //! `--scripts`, once with a script changing a field at run time and once
 //! with the scene already saying what the script set, and holds the two to
@@ -65,7 +65,16 @@ roughness = {roughness:?}
     )
 }
 
-/// The scripts: each sets a field on the terrain every frame.
+/// `scene` over the chute's splat map (#1856: layer 1 down the middle),
+/// its terrain also saying `keys`.
+fn chute(scene: String, keys: &str) -> String {
+    scene
+        .replace("splat_map = \"splat.png\"", "splat_map = \"chute.png\"")
+        .replace("\"grass.enabled\"", &format!("{keys}\n\"grass.enabled\""))
+}
+
+/// The scripts: each sets a field on the terrain every frame (or, for the
+/// ice, starts a tween once).
 const SCRIPTS: &[(&str, &str)] = &[
     (
         "red",
@@ -82,6 +91,20 @@ const SCRIPTS: &[(&str, &str)] = &[
     (
         "on",
         r#"fn on_update() { set_field(get_entity("island"), "terrain", "grass.enabled", true); }"#,
+    ),
+    (
+        "ice",
+        r#"fn on_init() {
+    tween(get_entity("island"), "terrain.layer1_roughness", 0.15, 2.0, "linear");
+}"#,
+    ),
+    (
+        "glaze",
+        r#"fn on_update() { set_field(get_entity("island"), "terrain", "layer1_roughness", 0.15); }"#,
+    ),
+    (
+        "flat",
+        r#"fn on_update() { set_field(get_entity("island"), "terrain", "layer1_triplanar", false); }"#,
     ),
     (
         "material",
@@ -111,6 +134,13 @@ fn project(name: &str) -> PathBuf {
     image::RgbaImage::from_pixel(33, 33, image::Rgba([255, 0, 0, 0]))
         .save(dir.join("splat.png"))
         .unwrap();
+    // Layer 1 (G) down the middle, layer 0 either side: ice between powder
+    image::RgbaImage::from_fn(33, 33, |x, _| match x {
+        11..=21 => image::Rgba([0, 255, 0, 0]),
+        _ => image::Rgba([255, 0, 0, 0]),
+    })
+    .save(dir.join("chute.png"))
+    .unwrap();
     image::RgbaImage::from_fn(16, 16, |x, y| {
         let v = if (x / 4 + y / 4) % 2 == 0 { 200 } else { 60 };
         image::Rgba([v, v, v, 255])
@@ -125,6 +155,22 @@ fn project(name: &str) -> PathBuf {
 
 /// Render `scene` at half a second of its scripts' time.
 fn render(dir: &Path, name: &str, scene: &str) -> (Output, PathBuf) {
+    render_at(dir, name, scene, 0.5)
+}
+
+/// Render `scene` at `time` seconds of its scripts' time.
+fn render_at(dir: &Path, name: &str, scene: &str, time: f64) -> (Output, PathBuf) {
+    render_with(dir, name, scene, time, &[])
+}
+
+/// [`render_at`] with `extra` flags.
+fn render_with(
+    dir: &Path,
+    name: &str,
+    scene: &str,
+    time: f64,
+    extra: &[&std::ffi::OsStr],
+) -> (Output, PathBuf) {
     let path = dir.join(format!("{name}.scene.toml"));
     std::fs::write(&path, scene).unwrap();
     let out = dir.join(format!("{name}.png"));
@@ -137,7 +183,8 @@ fn render(dir: &Path, name: &str, scene: &str) -> (Output, PathBuf) {
         .arg(repo().join("packages/terrain/schemas"))
         .args(["--width", &WIDTH.to_string()])
         .args(["--height", &HEIGHT.to_string()])
-        .args(["--scripts", "--time", "0.5", "--no-grid"])
+        .args(["--scripts", "--time", &time.to_string(), "--no-grid"])
+        .args(extra)
         .arg("-o")
         .arg(&out)
         .output()
@@ -159,7 +206,12 @@ fn no_gpu(o: &Output) -> bool {
 
 /// Render, or `None` without a GPU; a failed render fails the test.
 fn drawn(dir: &Path, name: &str, scene: &str) -> Option<image::RgbaImage> {
-    let (run, out) = render(dir, name, scene);
+    drawn_at(dir, name, scene, 0.5)
+}
+
+/// [`drawn`] at `time` seconds.
+fn drawn_at(dir: &Path, name: &str, scene: &str, time: f64) -> Option<image::RgbaImage> {
+    let (run, out) = render_at(dir, name, scene, time);
     if no_gpu(&run) {
         return None;
     }
@@ -170,6 +222,36 @@ fn drawn(dir: &Path, name: &str, scene: &str) -> Option<image::RgbaImage> {
         stderr(&run)
     );
     Some(image::open(out).unwrap().to_rgba8())
+}
+
+/// The pipelines the terrain's draws in the scene pass went through (its
+/// frame dump's), with the frame; `None` without a GPU. `terrain` is
+/// `fs_main`, `terrain layered` `fs_layered` (#1823).
+fn drawn_through(dir: &Path, name: &str, scene: &str) -> Option<(Vec<String>, image::RgbaImage)> {
+    let dump = dir.join(format!("{name}.frame.json"));
+    let flags = [std::ffi::OsStr::new("--frame-dump"), dump.as_os_str()];
+    let (run, out) = render_with(dir, name, scene, 0.5, &flags);
+    if no_gpu(&run) {
+        return None;
+    }
+    assert!(run.status.success(), "{name}: {}", stderr(&run));
+    let frame: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dump).unwrap()).unwrap();
+    let scene_pass = frame["passes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Scene")
+        .expect("a scene pass");
+    let mut pipelines: Vec<String> = scene_pass["draws"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"] == "Terrain")
+        .map(|d| d["pipeline"].as_str().unwrap().to_string())
+        .collect();
+    pipelines.dedup();
+    Some((pipelines, image::open(out).unwrap().to_rgba8()))
 }
 
 /// How many pixels are plainly red: red over both others by 40 levels.
@@ -242,4 +324,93 @@ fn a_scripts_material_is_drawn_as_the_scene_saying_it() {
     let scripted = drawn(&dir, "scripted", &scene(false, 6.0, 0.85, Some("material"))).unwrap();
     assert!(differing(&authored, &before) > 0, "the tile shows");
     assert_eq!(differing(&scripted, &authored), 0);
+}
+
+/// The ice glazes over: a tween of layer 1's roughness from 0.8 to 0.15
+/// over 2 s draws, at each moment, the bytes a scene saying the value it
+/// has eased to then draws (#1856). Until then a layer's roughness was read
+/// at the load alone.
+#[test]
+fn a_tween_of_a_layers_roughness_draws_as_the_scene_saying_each_value() {
+    let dir = project("ice");
+    let at = |roughness: f64| {
+        chute(
+            scene(false, 6.0, 0.85, None),
+            &format!("layer1_roughness = {roughness:?}"),
+        )
+    };
+    let Some(matt) = drawn(&dir, "matt", &at(0.8)) else {
+        return;
+    };
+    let glazed = drawn(&dir, "glazed", &at(0.15)).unwrap();
+    assert!(differing(&matt, &glazed) > 0, "the ice's roughness shows");
+    let tweened = chute(
+        scene(false, 6.0, 0.85, Some("ice")),
+        "layer1_roughness = 0.8",
+    );
+    for time in [0.5, 1.0, 1.5, 2.5] {
+        let frame = drawn_at(&dir, &format!("tweened-{time}"), &tweened, time).unwrap();
+        let eased = 0.8 + (0.15 - 0.8) * (time / 2.0_f64).min(1.0);
+        let authored = drawn(&dir, &format!("authored-{time}"), &at(eased)).unwrap();
+        assert_eq!(
+            differing(&frame, &authored),
+            0,
+            "at {time} s the ice is the scene saying roughness {eased}"
+        );
+    }
+}
+
+/// A plain terrain made layered at run time (#1856): the first
+/// `layerN_roughness` a script gives it switches it to the layered shader
+/// that frame, drawn as the scene that said it at load.
+#[test]
+fn a_script_layering_a_plain_terrain_draws_as_the_scene_saying_it() {
+    let dir = project("glaze");
+    let Some(plain) = drawn(&dir, "plain", &chute(scene(false, 6.0, 0.85, None), "")) else {
+        return;
+    };
+    let authored = drawn(
+        &dir,
+        "authored",
+        &chute(scene(false, 6.0, 0.85, None), "layer1_roughness = 0.15"),
+    )
+    .unwrap();
+    let (through, scripted) = drawn_through(
+        &dir,
+        "scripted",
+        &chute(scene(false, 6.0, 0.85, Some("glaze")), ""),
+    )
+    .unwrap();
+    assert!(differing(&plain, &authored) > 0, "the glaze shows");
+    assert_eq!(through, ["terrain layered"], "switched to fs_layered");
+    assert_eq!(differing(&scripted, &authored), 0);
+}
+
+/// And back: a script turning a terrain's one surface plain again draws it
+/// through the plain shader, byte for byte the scene that never had one. A
+/// triplanar layer on gentle ground draws the planar one's pixels (its top
+/// plane is the planar one), so the frame dump says which shader drew.
+#[test]
+fn a_script_making_every_surface_plain_draws_as_a_plain_scene() {
+    let dir = project("flat");
+    let Some((plain_through, plain)) =
+        drawn_through(&dir, "plain", &chute(scene(false, 6.0, 0.85, None), ""))
+    else {
+        return;
+    };
+    let triplanar = chute(scene(false, 6.0, 0.85, None), "layer1_triplanar = true");
+    let (layered_through, _) = drawn_through(&dir, "triplanar", &triplanar).unwrap();
+    let (scripted_through, scripted) = drawn_through(
+        &dir,
+        "scripted",
+        &chute(
+            scene(false, 6.0, 0.85, Some("flat")),
+            "layer1_triplanar = true",
+        ),
+    )
+    .unwrap();
+    assert_eq!(plain_through, ["terrain"], "no surface: fs_main");
+    assert_eq!(layered_through, ["terrain layered"]);
+    assert_eq!(scripted_through, ["terrain"], "plain again: fs_main");
+    assert_eq!(differing(&scripted, &plain), 0);
 }

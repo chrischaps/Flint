@@ -54,11 +54,42 @@ pub struct LayerSurface {
     pub triplanar: bool,
 }
 
+/// Each layer's roughness key on the component, `layerN_roughness`.
+pub const LAYER_ROUGHNESS_KEYS: [&str; 4] = [
+    "layer0_roughness",
+    "layer1_roughness",
+    "layer2_roughness",
+    "layer3_roughness",
+];
+
+/// Each layer's triplanar key on the component, `layerN_triplanar`.
+pub const LAYER_TRIPLANAR_KEYS: [&str; 4] = [
+    "layer0_triplanar",
+    "layer1_triplanar",
+    "layer2_triplanar",
+    "layer3_triplanar",
+];
+
 impl LayerSurface {
     /// Whether it asks for nothing: the layer draws through the plain
     /// shader, byte for byte what it drew before #1823.
     pub fn is_plain(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Layer `layer`'s roughness and triplanar as the component writes them
+    /// over `base`'s (#1856): the two a script changes while the game runs,
+    /// read again each frame with no string made. Its normal map is a
+    /// texture load, so the bind's alone reads it.
+    pub fn live_over(
+        view: &flint_ecs::ComponentView<'_>,
+        layer: usize,
+        base: &Self,
+    ) -> (Option<f32>, bool) {
+        (
+            view.opt_f32(LAYER_ROUGHNESS_KEYS[layer]).or(base.roughness),
+            view.bool(LAYER_TRIPLANAR_KEYS[layer], base.triplanar),
+        )
     }
 }
 
@@ -151,11 +182,11 @@ impl TerrainConfig {
             roughness,
             layer_surfaces: std::array::from_fn(|i| {
                 let base = &base.layer_surfaces[i];
-                let key = |what: &str| format!("layer{i}_{what}");
+                let (roughness, triplanar) = LayerSurface::live_over(view, i, base);
                 LayerSurface {
-                    normal: text(&key("normal"), &base.normal),
-                    roughness: view.opt_f32(&key("roughness")).or(base.roughness),
-                    triplanar: view.bool(&key("triplanar"), base.triplanar),
+                    normal: text(&format!("layer{i}_normal"), &base.normal),
+                    roughness,
+                    triplanar,
                 }
             }),
             lod_distance: view.f32("lod_distance", base.lod_distance),

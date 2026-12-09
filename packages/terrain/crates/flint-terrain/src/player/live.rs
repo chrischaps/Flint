@@ -11,15 +11,18 @@
 //! | field | reaches the renderer through |
 //! |---|---|
 //! | `texture_tile`, `metallic`, `roughness` | the terrain feature's `set_material`: one 12-byte write |
+//! | `layerN_roughness`, `layerN_triplanar` (#1856) | its `set_layers`: the three again and the 32-byte layer tail; the first surface asking for something switches a plain terrain to the layered shader, and back once all four are plain |
 //!
-//! Comparing costs three table lookups a frame, and nothing is written
-//! unless a value moved. The terrain's `grass.*` keys are read again the
+//! Comparing costs eleven table lookups a frame, and nothing is written
+//! unless a value moved. A layer's `layerN_normal` is a texture load and
+//! stays the bind's: a script's change to it waits for the next load. The terrain's `grass.*` keys are read again the
 //! same way by the grass package's `[with.terrain]` part (#1742), which
 //! grows the terrain's grass, and which names them live here (#1863:
 //! [`TerrainLiveFields`]).
 
 use crate::components as comp;
 use crate::source::SpecSource;
+use crate::terrain::{LayerSurface, LAYER_ROUGHNESS_KEYS, LAYER_TRIPLANAR_KEYS};
 use crate::{TerrainConfig, TerrainLiveFields};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -28,13 +31,16 @@ use std::path::Path;
 
 /// What scripts can change on a terrain while the game runs: the
 /// `terrain` module's `terrain_live_fields()`, in the order a script
-/// meets them in a scene file. The material's three, then what other
+/// meets them in a scene file. The material's three, each layer's
+/// roughness and triplanar (#1856), then what other
 /// packages' parts read again each frame (`others`): with the grass
 /// package, every grass key there is (#1788, #1863), since its part reads
 /// the grass again whole.
 pub fn live_fields(others: &TerrainLiveFields) -> Vec<String> {
     ["texture_tile", "metallic", "roughness"]
         .into_iter()
+        .chain(LAYER_ROUGHNESS_KEYS)
+        .chain(LAYER_TRIPLANAR_KEYS)
         .map(str::to_string)
         .chain(others.0.iter().cloned())
         .collect()
@@ -48,6 +54,12 @@ pub(super) struct LiveTerrain {
     /// What a key the component leaves out reads as: its recipe's settings
     /// when it names one (#1697), else the defaults.
     base_material: [f32; 3],
+    /// Each layer's surface as the renderer last drew it (#1856): its
+    /// normal map the bind's, its roughness and triplanar reread.
+    surfaces: [LayerSurface; 4],
+    /// What a layer key the component leaves out reads as, as
+    /// `base_material` is.
+    base_surfaces: [LayerSurface; 4],
 }
 
 impl LiveTerrain {
@@ -88,6 +100,8 @@ impl LiveTerrain {
             entity,
             material: [0.0; 3],
             base_material: TerrainConfig::default().material(),
+            surfaces: Default::default(),
+            base_surfaces: Default::default(),
         };
         live.rebase(world, recipe, scene_dir);
         live
@@ -107,13 +121,16 @@ impl LiveTerrain {
         recipe: Option<&SpecSource>,
         scene_dir: &Path,
     ) {
-        let base_material = match recipe {
-            Some(source) => TerrainConfig::from_spec(source, scene_dir).material(),
-            None => TerrainConfig::default().material(),
+        let base = match recipe {
+            Some(source) => TerrainConfig::from_spec(source, scene_dir),
+            None => TerrainConfig::default(),
         };
         let view = world.view(self.entity, comp::TERRAIN);
-        self.material = TerrainConfig::material_over(&view, base_material);
-        self.base_material = base_material;
+        self.base_material = base.material();
+        self.base_surfaces = base.layer_surfaces.clone();
+        let drawn = TerrainConfig::over(&view, base);
+        self.material = drawn.material();
+        self.surfaces = drawn.layer_surfaces;
     }
 
     /// Hand the renderer whatever a script changed since the last frame. A
@@ -133,13 +150,27 @@ impl LiveTerrain {
         }
 
         let material = TerrainConfig::material_over(&view, self.base_material);
-        if material != self.material {
-            let [tile, metallic, roughness] = material;
-            if let Some(terrain) = renderer.feature_mut::<crate::render::TerrainFeature>() {
+        let mut layers_moved = false;
+        for (i, drawn) in self.surfaces.iter_mut().enumerate() {
+            let (roughness, triplanar) = LayerSurface::live_over(&view, i, &self.base_surfaces[i]);
+            if (drawn.roughness, drawn.triplanar) != (roughness, triplanar) {
+                drawn.roughness = roughness;
+                drawn.triplanar = triplanar;
+                layers_moved = true;
+            }
+        }
+        if !layers_moved && material == self.material {
+            return;
+        }
+        if let Some(terrain) = renderer.feature_mut::<crate::render::TerrainFeature>() {
+            if layers_moved {
+                terrain.set_layers(queue, self.entity, material, &self.surfaces);
+            } else {
+                let [tile, metallic, roughness] = material;
                 terrain.set_material(queue, self.entity, tile, metallic, roughness);
             }
-            self.material = material;
         }
+        self.material = material;
     }
 }
 
@@ -156,19 +187,21 @@ mod tests {
     fn a_recipe_terrain_is_reread_over_its_recipe_and_rebased_on_a_new_one() {
         let dir = std::env::temp_dir().join(format!("flint-live-recipe-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("land")).unwrap();
-        let recipe = |density: f32, tile: f32| {
+        let recipe = |density: f32, tile: f32, ice: f32| {
             format!(
                 "[meta]\nname = \"hill\"\n[textures]\ntexture_tile = {tile}\nroughness = 0.6\n\
+                 [textures.layers.layer1]\npath = \"ice.png\"\nroughness = {ice}\n\
                  [grass]\nenabled = true\ndensity = {density}\nblade_height = 0.7\n"
             )
         };
-        std::fs::write(dir.join("land/hill.terrain.toml"), recipe(30.0, 7.0)).unwrap();
+        std::fs::write(dir.join("land/hill.terrain.toml"), recipe(30.0, 7.0, 0.2)).unwrap();
         let project = flint_core::project::Project::for_scene(&dir.join("hill.scene.toml"));
 
         let mut world = FlintWorld::new();
         let id = world.spawn("hill").unwrap();
         let terrain: toml::Value = toml::from_str(
-            "spec = \"land/hill.terrain.toml\"\n\"grass.blade_height\" = 0.2\nmetallic = 0.5",
+            "spec = \"land/hill.terrain.toml\"\n\"grass.blade_height\" = 0.2\nmetallic = 0.5\n\
+             layer2_triplanar = true",
         )
         .unwrap();
         world.set_component(id, comp::TERRAIN, terrain).unwrap();
@@ -178,13 +211,34 @@ mod tests {
             .expect("found by its spec");
         assert_eq!(live.entity, id);
         assert_eq!(live.material, [7.0, 0.5, 0.6]);
+        // The layers too (#1856): the recipe's ice, the component's rock
+        let drawn =
+            |live: &LiveTerrain| live.surfaces.each_ref().map(|s| (s.roughness, s.triplanar));
+        assert_eq!(
+            drawn(&live),
+            [
+                (None, false),
+                (Some(0.2), false),
+                (None, true),
+                (None, false)
+            ]
+        );
 
         // Saved with a sparser field and a finer tile: the new base, the
         // component's keys still over it
-        std::fs::write(dir.join("land/hill.terrain.toml"), recipe(5.0, 2.0)).unwrap();
+        std::fs::write(dir.join("land/hill.terrain.toml"), recipe(5.0, 2.0, 0.1)).unwrap();
         let saved = SpecSource::read(&dir.join("land/hill.terrain.toml")).unwrap();
         live.rebase(&world, Some(&saved), &dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(live.material, [2.0, 0.5, 0.6]);
+        assert_eq!(
+            drawn(&live),
+            [
+                (None, false),
+                (Some(0.1), false),
+                (None, true),
+                (None, false)
+            ]
+        );
     }
 }
