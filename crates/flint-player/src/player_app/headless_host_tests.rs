@@ -381,6 +381,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             params: None,
         },
         C::SetTimeScale { scale: 0.5 },
+        C::ShowDebugView {
+            view: "physics",
+            on: true,
+        },
         C::SetTouchControls { enabled: false },
         C::SetLodScales {
             lod_scale: Some(0.5),

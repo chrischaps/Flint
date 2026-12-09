@@ -93,6 +93,8 @@ mod living_tests;
 mod load_report_tests;
 mod os_pacing;
 // When a load report begins and ends, and what it says (#1092)
+#[cfg(test)]
+mod debug_view_script_tests;
 mod load_timing;
 #[cfg(test)]
 mod look_read_tests;

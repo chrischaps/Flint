@@ -22,6 +22,7 @@ mod camera_rig_tests;
 mod chunk;
 mod convert;
 mod data;
+mod debug_view;
 #[cfg(test)]
 mod declared_tests;
 mod draw;
@@ -111,5 +112,6 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     persistence::register(api);
     data::register(api);
     expression::register(api);
+    debug_view::register(api);
     test::register(api);
 }
