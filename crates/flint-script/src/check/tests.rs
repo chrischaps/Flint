@@ -225,6 +225,74 @@ fn styles_and_looks_named_by_literals_are_listed() {
     );
 }
 
+/// #2185: a literal path given to a function that loads a file is listed
+/// with its line, as is each import; a variable path, the file's own
+/// `load_ui` and a call through an alias are not the engine's. Each call of
+/// a declared function is listed with its module.
+#[test]
+fn files_loaded_by_literals_and_the_engine_functions_called_are_listed() {
+    let dir = std::env::temp_dir().join(format!("flint-check-loads-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("scripts/lib")).unwrap();
+    std::fs::write(dir.join("scripts/lib/kit.rhai"), "fn help() { 1 }\n").unwrap();
+    let file = dir.join("scripts/hud.rhai");
+    std::fs::write(
+        &file,
+        "import \"kit\" as kit;\n\
+         fn on_init() {\n    \
+         let h = load_ui(\"ui/race_hud.ui.toml\");\n    \
+         let d = load_data(\"ui/tracks.toml\");\n    \
+         let p = \"ui/paints.toml\";\n    \
+         let q = load_data(p);\n    \
+         kit::help();\n    \
+         log(\"x\");\n}\n\
+         fn on_update() { load_scene(\"scenes/menu.scene.toml\"); }\n",
+    )
+    .unwrap();
+    let checked = checker().check(vec![ScriptFile::found(file.clone())]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let loads: Vec<(&str, &str, usize, bool)> = checked.loads[&file]
+        .iter()
+        .map(|l| {
+            (
+                l.function.as_str(),
+                l.path.as_str(),
+                l.line,
+                l.found.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        loads,
+        [
+            ("import", "kit", 1, true),
+            ("load_ui", "ui/race_hud.ui.toml", 3, false),
+            ("load_data", "ui/tracks.toml", 4, false),
+            ("load_scene", "scenes/menu.scene.toml", 10, false),
+        ]
+    );
+    let calls = &checked.calls[&file];
+    assert_eq!(calls.get("load_ui").map(String::as_str), Some("ui"));
+    assert_eq!(calls.get("load_scene").map(String::as_str), Some("scene"));
+    assert_eq!(calls.get("log").map(String::as_str), Some("log"));
+    assert!(!calls.contains_key("help"));
+}
+
+/// Each [`LOADS_A_FILE`] row is a declared function with that parameter,
+/// so a rename fails here rather than dropping the file from the list.
+#[test]
+fn each_function_that_loads_a_file_is_declared_with_its_parameter() {
+    let listing = crate::ScriptSystem::new().api_listing();
+    for (function, param) in LOADS_A_FILE {
+        assert!(
+            listing
+                .declared
+                .iter()
+                .any(|e| e.name == *function && e.params.iter().any(|p| p.name == *param)),
+            "{function}({param}) is not declared"
+        );
+    }
+}
+
 #[test]
 fn a_callback_at_the_wrong_arity_and_near_misses() {
     let c = checker();
