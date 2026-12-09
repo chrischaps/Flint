@@ -73,7 +73,9 @@ package_names() {
 
 # Refuses a name that isn't a package, naming the ones there are.
 known_package() { # what name
-    package_names | grep -qxF -- "$2" && return 0
+    # A here-string, not a pipe: under pipefail a grep -q that stops at the
+    # match leaves printf a SIGPIPE (141), which read as no match at random
+    grep -qxF -- "$2" <<< "$(package_names)" && return 0
     die "$1: no package '$2'; the packages are: $(package_names | paste -sd, - | sed 's/,/, /g')"
 }
 

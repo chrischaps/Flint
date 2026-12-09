@@ -1,0 +1,4 @@
+### `flint init` leaves out the standard packages the flint running it lacks (#2189)
+**Package.** engine
+**What changed.** A flint built without a standard package (a game's `flint build` that sets `procgen = false`, say) used to write a project whose empty `[packages]` listed that package, so the same flint's `flint check` and `flint render` stopped at once with `unbuilt-package`. Now `flint init` writes `<name> = false   # not in the flint above` under `[packages]` for each standard package this flint lacks, below a comment naming the exe. Its summary lists them under `Left out:`, and `--json` adds `left_out`. A package the template lists in that the flint lacks (2d's `sprite`) is a `Warning:` line and `listed_lacking`. A flint with every standard package writes and prints what it always did.
+**What to do.** Nothing. To get a left-out package into a project, delete its line and run `flint build`.

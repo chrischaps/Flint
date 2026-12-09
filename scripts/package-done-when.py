@@ -5,7 +5,8 @@
 The package matrix (scripts/package-check.sh) reads the trees of the
 configurations it makes up. This is a game's way in instead: a flint with no
 package makes a project, the project lists none of the feature packages (init
-writes `[packages]` empty), `flint build` builds its player and CLI, and the
+sets the standard ones that flint lacks false, #2189, and the lines are deleted,
+as its summary says to), `flint build` builds its player and CLI, and the
 binaries it built are asked:
 
   1. the build: its plan leaves every feature package out, it builds, the
@@ -143,6 +144,18 @@ def make_game(flint, scratch):
     if listed is None:
         sys.exit("done-when: flint init wrote no [packages] table")
     say(f"flint init: [packages] lists {sorted(listed) or 'nothing'}")
+    # The bootstrap flint has no package, so init sets each standard one
+    # false, or that flint would refuse the project (#2189). A game that
+    # wants them does as init's summary says: deletes the lines and runs
+    # `flint build`, which this is about to
+    tiers = {n: m["package"]["tier"] for n, m in manifests().items()}
+    wrong = sorted(n for n, v in listed.items() if v is not False or tiers.get(n) != "standard")
+    if wrong:
+        fail(f"flint init listed {wrong}; it lists only standard packages this flint lacks, as false")
+    if listed:
+        set_packages(game, "")
+        say("deleted those lines, as init's summary says to before `flint build`")
+        listed = {}
     (game / "scenes" / "grove.scene.toml").write_text(GROVE, encoding="utf-8")
     return game, listed
 

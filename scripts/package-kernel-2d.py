@@ -7,8 +7,9 @@ runs it.
 scripts/package-deps-check.py holds the crate graph to the rule. This is the
 promise the rule is for: a game can leave every package out but those it
 draws with. A flint with no package makes a project with `flint init
---template 2d`, which writes its own eight `= false` lines and `sprite = "*"`
-(ADR 0138 decision 7); this sets every other standard package `false` too,
+--template 2d`, which writes the template's `= false` lines and `sprite = "*"`
+(ADR 0138 decision 7), and, since that flint lacks them, `= false` for every
+other standard package too (#2189); this sets false any the flint wrote in,
 so `[packages]` drops the rest of the standard tier and lists no feature
 package. Then:
 
@@ -128,22 +129,32 @@ def make_game(flint, scratch, packages):
     if listed is None:
         sys.exit("kernel-2d: flint init wrote no [packages] table")
     wrote = sorted(n for n, v in listed.items() if v is False)
-    if wrote != sorted(TEMPLATE_FALSE):
-        fail(f"the 2d template set {wrote} false; ADR 0138 decision 7 says {sorted(TEMPLATE_FALSE)}")
+    standard = sorted(n for n, m in packages.items() if m["package"]["tier"] == "standard")
+    missing = sorted(set(TEMPLATE_FALSE) - set(wrote))
+    if missing:
+        fail(f"the 2d template didn't set {missing} false; ADR 0138 decision 7 says {sorted(TEMPLATE_FALSE)}")
     else:
-        say(f"flint init --template 2d: [packages] sets {wrote} false")
+        say(f"flint init --template 2d: [packages] sets the template's {sorted(TEMPLATE_FALSE)} false")
+    # A flint without a standard package sets it false too, or it would
+    # refuse the project it just wrote (#2189): the bootstrap flint has none,
+    # so init itself leaves out all the standard tier the template doesn't list
+    lacked = [n for n in wrote if n not in TEMPLATE_FALSE]
+    if any(n not in standard for n in lacked):
+        fail(f"flint init set {lacked} false; only standard packages the flint lacks belong there")
+    elif lacked:
+        say(f"and, since this flint lacks them, {lacked}")
     listed_in = sorted(n for n, v in listed.items() if v is not False)
     if listed_in != sorted(TEMPLATE_IN):
         fail(f"the 2d template lists {listed_in} in; #1665 says {sorted(TEMPLATE_IN)}")
-    standard = sorted(n for n, m in packages.items() if m["package"]["tier"] == "standard")
     more = [n for n in standard if n not in listed]
-    text = path.read_text(encoding="utf-8")
-    if not text.endswith("\n"):
-        text += "\n"
-    text += "# The gate (#1624): the rest of the standard tier, so the game is the kernel and sprite\n"
-    text += "".join(f"{n} = false\n" for n in more)
-    path.write_text(text, encoding="utf-8")
-    say(f"and the gate sets {more} false: the kernel and {TEMPLATE_IN}")
+    if more:
+        text = path.read_text(encoding="utf-8")
+        if not text.endswith("\n"):
+            text += "\n"
+        text += "# The gate (#1624): the rest of the standard tier, so the game is the kernel and sprite\n"
+        text += "".join(f"{n} = false\n" for n in more)
+        path.write_text(text, encoding="utf-8")
+    say(f"and the gate sets {more or 'nothing more'} false: the kernel and {TEMPLATE_IN}")
     return game
 
 
