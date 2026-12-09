@@ -1,4 +1,0 @@
-### `flint check` names `rig` for a skinned model in a game with `rig = false` (#1885)
-**Package.** engine
-**What changed.** A scene whose `model.asset` is a glTF with skins, in a game whose `[packages]` leaves the rig out, used to pass `flint check` and then draw an empty spot where the character should be (the player warns once and loads nothing). It is now an `unlisted-package` error on the entity's `model.asset`, naming the model's file and the line to change (`remove `rig = false` from [packages] in flint.toml`), one error per model with the other entities counted in it. `flint validate` and the check `flint bundle` runs say it too, and the bundle's check reads the packed model.
-**What to do.** If your game sets `rig = false` and `flint check` now names a model, delete that line, or replace the model with one that has no skins.
