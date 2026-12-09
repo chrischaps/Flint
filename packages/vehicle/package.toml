@@ -13,7 +13,7 @@
 
 [package]
 name = "vehicle"
-version = "0.1.0"
+version = "0.2.0"
 tier = "feature"
 summary = "Raycast-wheel vehicles on a Rapier body, with arcade assists, stepped at the fixed rate"
 engine = "^0.1"

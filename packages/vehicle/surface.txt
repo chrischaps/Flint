@@ -1,7 +1,7 @@
-# The public surface of `vehicle` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# The public surface of `vehicle` at its release 0.2.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record vehicle`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.0
+version	0.2.0
 component	chase_camera	{"open":false}
 component	vehicle	{"open":false}
 component	vehicle_input	{"open":false}
@@ -102,4 +102,3 @@ component_field	vehicle_wheel.slip	{"default":0,"required":false,"type":"f32"}
 component_field	vehicle_wheel.steer	{"default":false,"required":false,"type":"bool"}
 fn	vehicle::vehicle_ids/0	() -> array
 fn	vehicle::vehicle_place/5	(entity, num, num, num, num)
-fn	vehicle::vehicle_wheels/1	(entity) -> array
