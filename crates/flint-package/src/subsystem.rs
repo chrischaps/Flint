@@ -71,7 +71,7 @@ pub trait Subsystem: Any {
     fn chunk_loaded(&mut self, _spawned: &[EntityId], _ctx: &mut SceneCtx) {}
 
     /// A chunk's entities are about to be despawned (`unload_chunk`).
-    fn chunk_unloading(&mut self, _ids: &[EntityId], _ctx: &mut SceneCtx) {}
+    fn chunk_unloading(&mut self, _ids: &[EntityId], _reason: &str, _ctx: &mut SceneCtx) {}
 
     /// The script modules this subsystem owns and enables while it runs
     /// (#698): their functions are a "not enabled" error in a scene
