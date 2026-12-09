@@ -246,6 +246,47 @@ jobs:
           git fetch --no-tags --depth=1 origin '+refs/tags/*:refs/tags/*'
           python3 scripts/package-api-check.py --flint target/debug/flint --base HEAD^1
 
+  # A breaking change needs its bump (#2118, ADR 0145 section 3), the Rust
+  # half: flint-package for the kernel, and each package crate another
+  # package's crate depends on (flint-physics for vehicle, flint-music for
+  # rhythm, ...: `cargo metadata` and the manifests say which), held to the
+  # package's newest release tag, else the PR's base, by `cargo
+  # semver-checks check-release --release-type minor`. A change that would
+  # need a major in Cargo's terms needs the package's minor below 1.0 (the
+  # kernel's `api`); the run names the crate, the item, the package and the
+  # bump. Only a crate the branch touched is built (its baseline and itself,
+  # each a rustdoc build of its dependencies), and none when the package is
+  # already a minor ahead. Every feature but the unstable ones, so the device
+  # headers go in first. Full history: the baseline commit is checked out
+  # from it. `cargo install` is refused on the machine most agents work on,
+  # so locally `python3 scripts/package-api-check.py --rust` says it skipped.
+  package-api-rust:
+    name: package api (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-api
+          cache-on-failure: true
+
+      - name: Build headers
+        timeout-minutes: 15
+        run: bash scripts/linux-build-deps.sh
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: scripts/package-api-check.py --rust
+        run: python3 scripts/package-api-check.py --rust --base HEAD^1
+
   # The package matrix (#1336, epic #1328): flint-player and flint-cli built
   # with no package, the standard set alone (what a game listing none of the
   # feature packages gets), each package alone and all of them, read from

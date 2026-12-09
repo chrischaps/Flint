@@ -718,8 +718,10 @@ def cmd_rust(base_rev):
             continue
         tag = newest_tag(name)
         rev = tag[0] if tag else base_rev
-        if git("diff", "--quiet", rev, "HEAD", "--", rel_folder).returncode == 0:
-            print(f"ok    {crate} ({name}): unchanged since {base[2]}")
+        # A crate this branch didn't touch was held when its last change
+        # landed: only a touched one is built against its baseline
+        if git("diff", "--quiet", base_rev or rev, "HEAD", "--", rel_folder).returncode == 0:
+            print(f"ok    {crate} ({name}): untouched on this branch")
             continue
         need = next_breaking(base[0])
         head = head_number(name)
@@ -882,8 +884,8 @@ def self_test():
         expect("a package the base lacks has no baseline", baseline("nope", first, cwd=tmp) is None)
 
     bad = [label for label, ok in checks if not ok]
-    for label, ok in checks:
-        print(("ok    " if ok else "FAIL  ") + label)
+    for label in bad:
+        print(f"FAIL  {label}")
     if bad:
         print(f"package-api-check --self-test: {len(bad)} of {len(checks)} failed", file=sys.stderr)
         return 1
@@ -892,6 +894,9 @@ def self_test():
 
 
 def main(argv):
+    # Its lines and the closing stderr line in order when both go to one log
+    sys.stdout.reconfigure(line_buffering=True)
+
     def opt(flag, default=None):
         if flag in argv:
             i = argv.index(flag)
