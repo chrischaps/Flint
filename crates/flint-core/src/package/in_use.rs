@@ -456,7 +456,8 @@ impl InUse {
     /// `unknown-archetype` whose name a left-out package provides into the
     /// `unlisted-package` error that names the package and the line to add,
     /// keeping its file, entity, component and place. One error a file and
-    /// item: the first entity's, counting the others.
+    /// item: the first entity's, counting the others and naming them in
+    /// [`Diagnostic::others`].
     pub fn name_unlisted(&self, found: &mut Vec<Diagnostic>) {
         for d in found.iter_mut() {
             let (kind, item) = match d.code {
@@ -496,7 +497,14 @@ impl InUse {
                 .as_ref()
                 .and_then(|k| kept.iter().position(|e| key(e).as_ref() == Some(k)))
             {
-                Some(at) => others[at] += 1,
+                Some(at) => {
+                    others[at] += 1;
+                    // Named, so a reader that files by entity (`flint
+                    // describe --files`) flags each one (#2228)
+                    if let Some(entity) = d.entity {
+                        kept[at].others.push(entity);
+                    }
+                }
                 None => {
                     kept.push(d);
                     others.push(0);

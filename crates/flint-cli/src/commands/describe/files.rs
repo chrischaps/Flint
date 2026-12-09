@@ -690,10 +690,8 @@ impl Cx<'_> {
         world: Option<&flint_ecs::FlintWorld>,
         values: bool,
     ) -> Value {
-        let mine: Vec<&Diagnostic> = flags
-            .iter()
-            .filter(|d| d.entity.as_deref() == Some(e.name.as_str()))
-            .collect();
+        // A folded diagnostic is each of its entities' (#2228)
+        let mine: Vec<&Diagnostic> = flags.iter().filter(|d| d.concerns(&e.name)).collect();
         let loaded = world.and_then(|w| w.get_id(&e.name).and_then(|id| w.get_components(id)));
         let components: Vec<Value> = e
             .components

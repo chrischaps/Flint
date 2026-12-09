@@ -88,8 +88,15 @@ pub const MANIFEST_FILE: &str = "package.toml";
 pub const PACKAGES_DIR: &str = "packages";
 
 /// The tables a manifest may hold.
-const TABLES: [&str; 7] = [
-    "package", "requires", "build", "rust", "with", "provides", "without",
+const TABLES: [&str; 8] = [
+    "package",
+    "requires",
+    "recommends",
+    "build",
+    "rust",
+    "with",
+    "provides",
+    "without",
 ];
 
 /// The keys `[package]` may hold.
@@ -354,6 +361,10 @@ pub struct Package {
     pub api: Option<String>,
     /// The packages it needs, each with its version requirement.
     pub requires: BTreeMap<String, String>,
+    /// `[recommends]` (ADR 0145 section 8, #2173): packages that go well
+    /// with it, each with a one-line reason. `flint package add`, `update`
+    /// and `info` print the ones a game doesn't list, and never add one.
+    pub recommends: BTreeMap<String, String>,
     /// The Cargo features of flint-player and flint-cli that turn it on.
     pub features: Vec<String>,
     /// The crate of its own (one of `provides.crates`) whose
@@ -435,6 +446,7 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
     let package = p.package(&table);
     p.unknown_tables(&table);
     let requires = p.requires(&table, package.as_ref().map(|(name, _)| name.as_str()));
+    let recommends = p.recommends(&table, package.as_ref().map(|(name, _)| name.as_str()));
     let features = p.features(&table);
     let provides = p.provides(&table);
     let (player, cli) = p.rust(&table, &provides);
@@ -450,6 +462,7 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
             engine: head.engine,
             api: head.api,
             requires,
+            recommends,
             features,
             player,
             cli,
@@ -905,7 +918,7 @@ impl Parse<'_> {
                 self.error(
                     key.clone(),
                     format!(
-                        "unknown table `[{key}]` (the tables are [package], [requires], [build], [rust], [with], [provides], [without])"
+                        "unknown table `[{key}]` (the tables are [package], [requires], [recommends], [build], [rust], [with], [provides], [without])"
                     ),
                 )
                 .hint = hint;
@@ -1101,6 +1114,42 @@ impl Parse<'_> {
                         field,
                         format!(
                             "a version requirement string (`\"*\"`, `\"^0.1\"`), not {}",
+                            a(other.type_str())
+                        ),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    /// `[recommends]`: a package name to a one-line reason (#2173).
+    fn recommends(&mut self, table: &toml::Table, own: Option<&str>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let Some(recommends) = self.sub(table, "recommends") else {
+            return out;
+        };
+        for (name, value) in recommends {
+            let field = format!("recommends.{name}");
+            if !is_name(name) {
+                self.error(field.clone(), format!("`{name}` is no package name"));
+            }
+            if Some(name.as_str()) == own {
+                self.error(field.clone(), "a package does not recommend itself");
+            }
+            match value {
+                toml::Value::String(why) if !why.trim().is_empty() && !why.contains('\n') => {
+                    out.insert(name.clone(), why.clone());
+                }
+                toml::Value::String(_) => {
+                    self.error(field, "the reason is one line of text, not empty");
+                }
+                other => {
+                    self.error(
+                        field,
+                        format!(
+                            "a one-line reason (`flipbook = \"sprite sheets played as clips\"`), \
+                             not {}",
                             a(other.type_str())
                         ),
                     );

@@ -242,6 +242,11 @@ fn an_unknown_component_of_a_left_out_package_names_the_line_to_add() {
         "the component `living_prop` is the `living` package's, and [packages] doesn't list it \
          (1 other entity too)"
     );
+    // ...and named, so a reader filing by entity flags it too (#2228)
+    assert_eq!(found[0].others, vec!["birch".to_string()]);
+    assert!(found[0].concerns("oak") && found[0].concerns("birch"));
+    assert!(!found[0].concerns("ash"));
+    assert!(found[1].others.is_empty());
     assert_eq!(
         found[0].hint.as_deref(),
         Some("add `living = \"*\"` under [packages] in flint.toml")

@@ -85,7 +85,7 @@ mod launch;
 #[path = "build_lock.rs"]
 pub(crate) mod lock;
 #[path = "build_source.rs"]
-mod sources;
+pub(crate) mod sources;
 #[path = "build_tree.rs"]
 mod tree;
 #[path = "build_web.rs"]
@@ -267,11 +267,22 @@ impl Features {
 }
 
 pub fn run(args: BuildArgs) -> Result<()> {
-    let project = Project::current()?;
-    let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
     if args.web {
+        let project = Project::current()?;
+        let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
         return web::run(&project, engine, engine_from, &args);
     }
+    let (answer, failed) = run_answer(args)?;
+    output::emit(&answer.failed_if(failed))
+}
+
+/// `flint build`'s answer and whether it failed, said as it runs but not
+/// emitted: `flint package add|remove|update --build` (#2173) puts it in
+/// its own document.
+pub(crate) fn run_answer(args: BuildArgs) -> Result<(Answer, bool)> {
+    let project = Project::current()?;
+    let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
+    anyhow::ensure!(!args.web, "the web build answers for itself");
     if let Some(wasm) = args.target.as_deref().filter(|t| t.starts_with("wasm32")) {
         bail!(
             "--target {wasm} would build flint-player's and flint's desktop binaries for the \
@@ -282,7 +293,7 @@ pub fn run(args: BuildArgs) -> Result<()> {
     launch::remove_broken(&launch::dir_for(&project, &engine))?;
     let plan = plan(&project, engine, engine_from, &args)?;
     if args.dry_run {
-        return output::emit(&answer(&plan, &Outcome::DryRun));
+        return Ok((answer(&plan, &Outcome::DryRun), false));
     }
     say!("{}", plan_text(&plan));
     let began = std::time::Instant::now();
@@ -298,7 +309,78 @@ pub fn run(args: BuildArgs) -> Result<()> {
     let mut answer = answer(&plan, &outcome);
     // The plan was said before cargo ran; the text now is how it ended
     answer.text = outcome_text(&plan, &outcome);
-    output::emit(&answer.failed_if(failed))
+    Ok((answer, failed))
+}
+
+/// The arguments of a plain `flint build`, which a package command's
+/// `--build` runs; `dry_run` and `offline` as asked.
+pub(crate) fn plain_args(dry_run: bool, offline: bool) -> BuildArgs {
+    BuildArgs {
+        release: false,
+        target: None,
+        dry_run,
+        engine_path: None,
+        without: Vec::new(),
+        web: false,
+        offline,
+        locked: false,
+    }
+}
+
+/// What a package command (#2173) asks of a build: the plan `flint build
+/// --dry-run` makes, so `.flint/packages/` and `flint.lock` are written as
+/// a build writes them (ADR 0145 section 10: `add`, `remove` and `update`
+/// write the lock), with the lock's tables of `retake` left out of the
+/// pick, so those packages are picked again rather than kept.
+pub(crate) struct Settles {
+    /// Each package in the build: its version, and where it came from (a
+    /// URL, `path <folder>`, or none for one carried or the game's own).
+    pub included: Vec<(String, String, Option<String>)>,
+    /// What the sources came to, a line each (`toy 0.2.0 from ...`).
+    pub lines: Vec<String>,
+    /// What was done with `flint.lock`.
+    pub lock: Option<lock::Settled>,
+}
+
+/// The engine `flint build` would build `project` in, and whether it is the
+/// game's own `engine/` subtree.
+pub(crate) fn engine_of(project: &Project) -> Result<(PathBuf, bool)> {
+    let (engine, _) = find_engine(project, None)?;
+    let subtree = normal(&project.root.join("engine")) == normal(&engine);
+    Ok((engine, subtree))
+}
+
+/// [`Settles`] for `project`: its plan made, its lock settled.
+pub(crate) fn settle_packages(
+    project: &Project,
+    offline: bool,
+    retake: &[String],
+) -> Result<Settles> {
+    let (engine, engine_from) = find_engine(project, None)?;
+    launch::remove_broken(&launch::dir_for(project, &engine))?;
+    let args = plain_args(true, offline);
+    let plan = plan_with(project, engine, engine_from, &args, retake)?;
+    let packages = Packages::read_for(
+        &plan.engine.join(flint_core::package::PACKAGES_DIR),
+        project::game_packages_beside(&project.root.join("schemas")).as_deref(),
+        Some(&project.root),
+    );
+    let included = plan
+        .included
+        .iter()
+        .map(|i| {
+            let version = packages
+                .get(&i.name)
+                .map(|p| p.version.clone())
+                .unwrap_or_default();
+            (i.name.clone(), version, i.source.clone())
+        })
+        .collect();
+    Ok(Settles {
+        included,
+        lines: plan.sources.lines.clone(),
+        lock: plan.package_lock.clone(),
+    })
 }
 
 /// How a build ended.
@@ -395,6 +477,19 @@ fn plan(
     engine_from: &'static str,
     args: &BuildArgs,
 ) -> Result<Plan> {
+    plan_with(project, engine, engine_from, args, &[])
+}
+
+/// [`plan`], with the lock's tables of `retake` kept out of the pick
+/// (`flint package update`, #2173): the lock written after is compared
+/// with the whole lock that was there, so what moved is said.
+fn plan_with(
+    project: &Project,
+    engine: PathBuf,
+    engine_from: &'static str,
+    args: &BuildArgs,
+    retake: &[String],
+) -> Result<Plan> {
     // The engine's packages, then the game's own (#1562)
     let game_packages = project::game_packages_beside(&project.root.join("schemas"));
     let packages_dir = engine.join(flint_core::package::PACKAGES_DIR);
@@ -412,12 +507,16 @@ fn plan(
         Some(_) => lock::read(project, args.locked)?,
         None => None,
     };
+    let steer = old_lock.clone().map(|mut l| {
+        l.packages.retain(|name, _| !retake.contains(name));
+        l
+    });
     let sources = sources::resolve(
         project,
         &engine,
         &carried,
         args.offline,
-        old_lock.as_ref(),
+        steer.as_ref(),
         args.locked,
     )?;
     let packages = if sources.any() {
@@ -1318,10 +1417,19 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
         launch::remove_stale(&plan.parked)?;
         return build_runs(plan);
     };
+    // Another game's launcher left in the workspace with one of this
+    // game's packages at its version, from another folder: Flint's words,
+    // not cargo's (ADR 0145 section 9, #2174). Asked under the lock, so a
+    // build running beside this one has parked its launcher first
+    launch::refuse_clashes(launch, &plan.engine)?;
     // Back from the last build, with its files' times, so cargo finds the
     // launcher as it compiled it and relinks nothing when nothing changed
     launch::unpark(&plan.parked, &launch.dir)?;
     launch::write(launch)?;
+    // The binaries in the target folder may be another launcher's, which
+    // a fresh launcher wouldn't replace (#2174)
+    let bins: Vec<PathBuf> = plan.bins().iter().map(|b| b.path.clone()).collect();
+    launch::relink_unless_ours(launch, &bins)?;
     // The launcher joins the engine's lock while cargo runs; the lock goes
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
     let lock = plan.engine.join("Cargo.lock");
@@ -1339,6 +1447,7 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let parked = launch::park(&launch.dir, &plan.parked);
     let built = built?;
     parked?;
+    launch::record_linked(launch, &bins)?;
     Ok(built)
 }
 
