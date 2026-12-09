@@ -1,4 +1,0 @@
-### A scatter rule's `impostor.tile` draws its far forest as one shell a square of ground (#1936)
-**Package.** terrain
-**What changed.** Past `tile` metres a rule's cards hand over, through the same dither, to forest tiles: each 128 m square of ground (a far ring's 512 m) is one shell over its trees' tops, with each pixel walking the crowns under it, so the forest's cost stops growing with its trees there. A far ring's rules with a `tile` place cards only to the handover and draw tiles from their recipe out to the ring's edge, past `far_reach`. A rule without `tile` draws as before, to the byte. The Mountain's `peaks.terrain.toml` pines now say `tile = 1200.0`, so its far ring reads forested to the horizon.
-**What to do.** Nothing. To use it, add `tile` to a rule's `impostor`, past its `distance + fade`.
