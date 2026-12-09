@@ -1,0 +1,80 @@
+# The public surface of `ocean` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record ocean`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	ocean	{"open":false}
+component	ocean_contact	{"open":false}
+component	water_body	{"open":false}
+component_field	ocean.absorption_color	{"default":[0.9,0.35,0.22],"required":false,"type":"vec3"}
+component_field	ocean.amplitude	{"default":0.85,"required":false,"type":"f32"}
+component_field	ocean.band_dither	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.band_dither_scale	{"default":1.5,"required":false,"type":"f32"}
+component_field	ocean.band_wobble	{"default":0.2,"required":false,"type":"f32"}
+component_field	ocean.choppiness	{"default":0.7,"required":false,"type":"f32"}
+component_field	ocean.deep_color	{"default":[0.055,0.22,0.53,1],"required":false,"type":"color"}
+component_field	ocean.direction_deg	{"default":25,"required":false,"type":"f32"}
+component_field	ocean.fade_end	{"default":170,"required":false,"type":"f32"}
+component_field	ocean.fade_start	{"default":90,"required":false,"type":"f32"}
+component_field	ocean.fetch_km	{"default":60,"required":false,"type":"f32"}
+component_field	ocean.foam_color	{"default":[0.96,0.99,1,1],"required":false,"type":"color"}
+component_field	ocean.foam_glow	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.foam_glow_color	{"default":[0.35,0.95,0.75,1],"required":false,"type":"color"}
+component_field	ocean.foam_noise_scale	{"default":0.35,"required":false,"type":"f32"}
+component_field	ocean.foam_threshold	{"default":0.62,"required":false,"type":"f32"}
+component_field	ocean.grid_scale	{"default":60,"required":false,"type":"f32"}
+component_field	ocean.num_waves	{"default":12,"required":false,"type":"i32"}
+component_field	ocean.peak_enhancement	{"default":3.3,"required":false,"type":"f32"}
+component_field	ocean.rain_ripple	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.ramp_steps	{"default":3,"required":false,"type":"f32"}
+component_field	ocean.refraction_strength	{"default":0.6,"required":false,"type":"f32"}
+component_field	ocean.seed	{"default":7,"required":false,"type":"i32"}
+component_field	ocean.shallow_color	{"default":[0.16,0.51,0.83,1],"required":false,"type":"color"}
+component_field	ocean.shore_foam_color	{"default":[0.96,0.99,1,1],"required":false,"type":"color"}
+component_field	ocean.shore_foam_reach	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.shore_foam_speed	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.shore_foam_strength	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.shore_foam_width	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.sky_reflection_strength	{"default":0.8,"required":false,"type":"f32"}
+component_field	ocean.specular_strength	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.speed_scale	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.splash_baseline	{"default":0.15,"required":false,"type":"f32"}
+component_field	ocean.splash_flicker_speed	{"default":1.6,"required":false,"type":"f32"}
+component_field	ocean.splash_noise_scale	{"default":1.8,"required":false,"type":"f32"}
+component_field	ocean.splash_response	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.splash_strength	{"default":1,"required":false,"type":"f32"}
+component_field	ocean.splash_width	{"default":0.35,"required":false,"type":"f32"}
+component_field	ocean.spread_deg	{"default":40,"required":false,"type":"f32"}
+component_field	ocean.sss_color	{"default":[0.1,0.75,0.75,1],"required":false,"type":"color"}
+component_field	ocean.tint	{"default":0,"required":false,"type":"f32"}
+component_field	ocean.tint_band_wobble	{"required":false,"type":"f32"}
+component_field	ocean.tint_below	{"required":false,"type":"bool"}
+component_field	ocean.tint_deep_color	{"required":false,"type":"color"}
+component_field	ocean.tint_foam_color	{"required":false,"type":"color"}
+component_field	ocean.tint_keep_light	{"required":false,"type":"bool"}
+component_field	ocean.tint_pools	{"required":false,"type":"f32"}
+component_field	ocean.tint_preset	{"required":false,"type":"enum","values":["blood","underside"]}
+component_field	ocean.tint_ramp_steps	{"required":false,"type":"f32"}
+component_field	ocean.tint_shallow_color	{"required":false,"type":"color"}
+component_field	ocean.tint_sky	{"required":false,"type":"color"}
+component_field	ocean.tint_sss_color	{"required":false,"type":"color"}
+component_field	ocean.turbidity	{"default":0.8,"required":false,"type":"f32"}
+component_field	ocean.wavelength_max	{"default":55,"required":false,"type":"f32"}
+component_field	ocean.wavelength_min	{"default":4,"required":false,"type":"f32"}
+component_field	ocean.wind_speed	{"default":7,"required":false,"type":"f32"}
+component_field	ocean_contact.half_x	{"default":1,"required":false,"type":"f32"}
+component_field	ocean_contact.half_z	{"default":1,"required":false,"type":"f32"}
+component_field	water_body.deep_color	{"required":false,"type":"color"}
+component_field	water_body.fall_speedup	{"default":3,"required":false,"type":"f32"}
+component_field	water_body.flow_foam	{"default":1,"required":false,"type":"f32"}
+component_field	water_body.flow_period	{"default":2,"required":false,"type":"f32"}
+component_field	water_body.level	{"default":0,"required":false,"type":"f32"}
+component_field	water_body.outline	{"default":[],"element":{"type":"vec2"},"required":false,"type":"array"}
+component_field	water_body.path	{"default":[],"element":{"type":"vec3"},"required":false,"type":"array"}
+component_field	water_body.shallow_color	{"required":false,"type":"color"}
+component_field	water_body.shape	{"default":"lake","required":false,"type":"enum","values":["lake","river"]}
+component_field	water_body.speed	{"default":1,"required":false,"type":"f32"}
+component_field	water_body.wave_scale	{"default":0.3,"required":false,"type":"f32"}
+component_field	water_body.width	{"default":4,"required":false,"type":"f32"}
+fn	ocean::ocean_height/2	(num, num) -> num
+fn	ocean::ocean_normal/2	(num, num) -> map
+fn	ocean::ocean_velocity_y/2	(num, num) -> num

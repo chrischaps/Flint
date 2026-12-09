@@ -1,0 +1,57 @@
+# The public surface of `ai` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record ai`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+command	asset costs
+command	asset generate
+command	asset job
+command	asset job list
+command	asset job resume
+command	asset job status
+command	asset manifest
+command	asset regenerate
+command	asset validate
+flag	asset costs --since
+flag	asset generate --description
+flag	asset generate --duration
+flag	asset generate --height
+flag	asset generate --max-cost
+flag	asset generate --name
+flag	asset generate --output
+flag	asset generate --provider
+flag	asset generate --seed
+flag	asset generate --style
+flag	asset generate --tags
+flag	asset generate --width
+flag	asset job resume --output
+flag	asset manifest --assets-dir
+flag	asset manifest --output
+flag	asset regenerate --max-cost
+flag	asset regenerate --output
+flag	asset regenerate --provider
+flag	asset regenerate --seed
+flag	asset regenerate --style
+flag	asset resolve --strategy ai_generate
+flag	asset resolve --strategy ai_then_human
+flag	asset resolve --strategy human_task
+flag	asset validate --style
+flag	gen --ai-assist
+flag	gen --ai-create
+flag	gen --ai-generator
+flag	gen --ai-iterations
+flag	gen --ai-model
+flag	gen --ai-provider
+flag	gen --ai-refine
+flag	gen --cost-report
+flag	gen --max-cost
+flag	gen --reference
+flag	gen --refine-rounds
+flag	gen --since
+flag	gen --style-guide
+flag	render --ai-model
+flag	render --ai-provider
+flag	render --ai-refine
+flag	render --max-cost
+flag	render --refine-candidates
+flag	render --refine-out
+flag	render --refine-rounds

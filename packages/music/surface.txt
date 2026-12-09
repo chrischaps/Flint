@@ -1,0 +1,26 @@
+# The public surface of `music` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record music`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+command	music play
+command	music render
+command	music validate
+component	music_session	{"open":false}
+component_field	music_session.events	{"required":false,"type":"string"}
+component_field	music_session.manifest	{"required":true,"type":"string"}
+flag	music play --bars
+flag	music play --base-dir
+flag	music render --base-dir
+flag	music render --chunk-frames
+flag	music render --duration-bars
+flag	music render --duration-seconds
+flag	music render --output
+flag	music render --script
+flag	music render --status-every
+flag	music validate --base-dir
+flag	music validate --chart
+flag	music validate --no-assets
+flag	music validate --rhythm
+fn	music::music_bar/0	() -> int
+fn	music::music_beat/0	() -> num
+fn	music::music_section/0	() -> str

@@ -1229,3 +1229,139 @@ fn a_capture_with_a_grass_ground_and_a_terrain_lists_both_fresh_only_notes() {
     let r = replay(&cap, &dir.join("replayed.flintframe"), &[]);
     assert_eq!(listed(&r["fresh_only"]), captured, "{r:#}");
 }
+
+/// A floor in the dark and a lamp, with auto exposure adapting slowly: the
+/// camera looks down at the floor, then at 0.4 s turns to the lamp, so a
+/// frame at 1 s is caught part of the way down from the floor's EV to the
+/// lamp's (#1920).
+fn exposure_walk_scene(dir: &Path) -> PathBuf {
+    let scene = dir.join("exposure_walk.scene.toml");
+    std::fs::write(
+        &scene,
+        r#"
+[scene]
+name = "Exposure Walk"
+
+[environment]
+default_lights = false
+shadows = false
+
+[post_process]
+auto_exposure = true
+exposure_speed_brighten = 0.4
+exposure_speed_darken = 0.4
+
+[entities.floor.bounds]
+min = [-20.0, -1.0, -20.0]
+max = [20.0, 0.0, 20.0]
+[entities.floor.material]
+color = [0.03, 0.03, 0.03]
+unlit = true
+
+[entities.lamp.transform]
+position = [0.0, 0.0, -30.0]
+[entities.lamp.bounds]
+min = [-12.0, 0.0, -1.0]
+max = [12.0, 14.0, 1.0]
+[entities.lamp.material]
+color = [1.0, 1.0, 1.0]
+emissive = [6.0, 6.0, 6.0]
+unlit = true
+
+[entities.walk.script]
+source = "walk.rhai"
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("scripts/walk.rhai"),
+        "fn on_update() {\n    set_camera_position(0.0, 3.0, 4.0);\n    \
+         if total_time() < 0.4 {\n        set_camera_target(0.0, 0.0, 3.0);\n    \
+         } else {\n        set_camera_target(0.0, 6.0, -30.0);\n    }\n}\n",
+    )
+    .unwrap();
+    scene
+}
+
+/// #1920: auto exposure's state is part of a capture, so a frame caught
+/// mid-adaptation replays byte for byte, stepping from where the meter was;
+/// the same capture without it settles at once and draws another picture.
+#[test]
+fn a_capture_taken_mid_adaptation_replays_byte_for_byte_from_its_exposure() {
+    let dir = tmp("exposure-replay");
+    let scene = exposure_walk_scene(&dir);
+    let s = schemas();
+    let cap = dir.join("walk.flintframe");
+    let o = flint(&[
+        &"render",
+        &scene,
+        &"--schemas",
+        &s,
+        &"--width",
+        &"160",
+        &"--height",
+        &"90",
+        &"--no-grid",
+        &"--script-time",
+        &"0..1",
+        &"--fps",
+        &"30",
+        &"-o",
+        &dir.join("frames/f-%05d.png"),
+        &"--frame-capture",
+        &cap,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+    let m = manifest(&cap);
+    let fresh = m["replay"]["fresh_only"].as_array().unwrap();
+    assert!(
+        !fresh
+            .iter()
+            .any(|f| f.as_str().unwrap().contains("auto exposure")),
+        "{fresh:?}"
+    );
+    // The meter's state as the frame found it: adapting, not settled
+    let exposure = renderer_inputs(&cap)["exposure"].clone();
+    assert_eq!(exposure["settled"], false, "{exposure:#}");
+    let ev = exposure["state"]["ev"].as_f64().unwrap();
+    let target = exposure["state"]["target_ev"].as_f64().unwrap();
+    assert!(
+        (ev - target).abs() > 1.0,
+        "caught {ev} EV heading for {target}: not mid-adaptation"
+    );
+
+    let replay_of = |cap: &Path, out: &str| {
+        json(&flint(&[
+            &"--json",
+            &"frame",
+            &"replay",
+            &cap,
+            &"--schemas",
+            &s,
+            &"--out",
+            &dir.join(out),
+        ]))
+    };
+    let whole = replay_of(&cap, "whole.flintframe");
+    assert_eq!(whole["identical"], true, "{whole:#}");
+    assert_eq!(whole["final"]["differing"], 0);
+
+    // Without it (a capture from before #1920): settled at the lamp's EV
+    let bare = dir.join("bare.flintframe");
+    copy_dir(&cap, &bare);
+    edit_inputs(&bare, |i| {
+        i["renderer"].as_object_mut().unwrap().remove("exposure");
+    });
+    let settled = replay_of(&bare, "bare-replay.flintframe");
+    let off = settled["final"]["differing"].as_u64().unwrap();
+    assert!(
+        off > 160 * 90 / 2,
+        "only {off} pixels off without the exposure"
+    );
+}

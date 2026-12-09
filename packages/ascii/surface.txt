@@ -1,0 +1,77 @@
+# The public surface of `ascii` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record ascii`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	ascii_style	{"open":false}
+component_field	ascii_style.background	{"required":false,"type":"f32"}
+component_field	ascii_style.blend	{"required":false,"type":"f32"}
+component_field	ascii_style.blend_source	{"required":false,"type":"enum","values":["own","tear","field"]}
+component_field	ascii_style.brightness	{"required":false,"type":"f32"}
+component_field	ascii_style.cell	{"required":false,"type":"f32"}
+component_field	ascii_style.cell_share	{"required":false,"type":"f32"}
+component_field	ascii_style.color	{"required":false,"type":"enum","values":["source","tint","raw","mono","palette"]}
+component_field	ascii_style.contrast	{"required":false,"type":"f32"}
+component_field	ascii_style.enabled	{"required":false,"type":"bool"}
+component_field	ascii_style.exposure	{"required":false,"type":"f32"}
+component_field	ascii_style.font	{"kinds":["glyph-sets"],"required":false,"type":"asset"}
+component_field	ascii_style.footprint	{"required":false,"type":"f32"}
+component_field	ascii_style.glow	{"required":false,"type":"f32"}
+component_field	ascii_style.grid	{"required":false,"type":"enum","values":["screen","object"]}
+component_field	ascii_style.ground	{"required":false,"type":"enum","values":["dim","black","inverse"]}
+component_field	ascii_style.ink	{"required":false,"type":"f32"}
+component_field	ascii_style.levels	{"required":false,"type":"f32"}
+component_field	ascii_style.min_coverage	{"required":false,"type":"f32"}
+component_field	ascii_style.normalize	{"required":false,"type":"f32"}
+component_field	ascii_style.outline	{"required":false,"type":"f32"}
+component_field	ascii_style.palette	{"kinds":["palettes"],"required":false,"type":"asset"}
+component_field	ascii_style.ramp	{"required":false,"type":"string"}
+component_field	ascii_style.silhouette	{"required":false,"type":"enum","values":["pixel","cell"]}
+component_field	ascii_style.tint	{"required":false,"type":"vec3"}
+component_field	ascii_style.transition	{"required":false,"type":"enum","values":["fade","dissolve"]}
+look	ascii_noir
+look	matrix
+style	ascii
+style_key	ascii.background	{"default":0.15,"integer":false}
+style_key	ascii.brightness	{"default":0,"integer":false}
+style_key	ascii.cell	{"default":8,"integer":true}
+style_key	ascii.cell_share	{"default":0.5,"integer":false}
+style_key	ascii.chroma	{"default":1,"integer":false}
+style_key	ascii.color	{"default":"source","open":false,"values":["source","tint","raw","mono","palette"]}
+style_key	ascii.contrast	{"default":1,"integer":false}
+style_key	ascii.dither	{"default":0,"integer":false}
+style_key	ascii.edge_color	{"default":[0.85,0.82,0.74]}
+style_key	ascii.edge_color_b	{"default":0.74,"integer":false}
+style_key	ascii.edge_color_g	{"default":0.82,"integer":false}
+style_key	ascii.edge_color_r	{"default":0.85,"integer":false}
+style_key	ascii.edge_corner	{"default":0.9,"integer":false}
+style_key	ascii.edge_depth	{"default":0.6,"integer":false}
+style_key	ascii.edge_ink	{"default":"cell","open":false,"values":["cell","color","hue"]}
+style_key	ascii.edge_max	{"default":3,"integer":false}
+style_key	ascii.edge_normal	{"default":2.5,"integer":false}
+style_key	ascii.edge_threshold	{"default":0.5,"integer":false}
+style_key	ascii.edge_tint	{"default":0,"integer":false}
+style_key	ascii.edges	{"default":1,"integer":false}
+style_key	ascii.exposure	{"default":0,"integer":false}
+style_key	ascii.font	{"default":"builtin","open":true,"values":["builtin"]}
+style_key	ascii.footprint	{"default":1,"integer":true}
+style_key	ascii.glow	{"default":0,"integer":false}
+style_key	ascii.grid	{"default":"screen","open":false,"values":["screen","object"]}
+style_key	ascii.ground	{"default":"dim","open":false,"values":["dim","black","inverse"]}
+style_key	ascii.hysteresis	{"default":0.35,"integer":false}
+style_key	ascii.ink	{"default":1,"integer":false}
+style_key	ascii.levels	{"default":0,"integer":true}
+style_key	ascii.min_coverage	{"default":0.5,"integer":false}
+style_key	ascii.normalize	{"default":0,"integer":false}
+style_key	ascii.outline	{"default":1,"integer":false}
+style_key	ascii.palette	{"default":"phosphor","open":true,"values":["cga","cga-warm","cga16","phosphor","amber","mono","paper"]}
+style_key	ascii.palette_dither	{"default":0,"integer":false}
+style_key	ascii.ramp	{"default":"","open":true,"values":["classic","blocks","minimal","detailed","quadrants","braille"]}
+style_key	ascii.scope	{"default":"screen","open":false,"values":["screen","entities"]}
+style_key	ascii.silhouette	{"default":"pixel","open":false,"values":["pixel","cell"]}
+style_key	ascii.smoothing	{"default":0.6,"integer":false}
+style_key	ascii.temporal	{"default":"on","open":false,"values":["on","off","reproject"]}
+style_key	ascii.tint	{"default":[0.35,1,0.45]}
+style_key	ascii.tint_b	{"default":0.45,"integer":false}
+style_key	ascii.tint_g	{"default":1,"integer":false}
+style_key	ascii.tint_r	{"default":0.35,"integer":false}
+style_key	ascii.transition	{"default":"fade","open":false,"values":["fade","dissolve"]}

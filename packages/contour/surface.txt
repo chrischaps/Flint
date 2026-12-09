@@ -1,0 +1,23 @@
+# The public surface of `contour` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record contour`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+style	contour
+style_key	contour.boil	{"default":0,"integer":false}
+style_key	contour.color	{"default":[0.015,0.012,0.02]}
+style_key	contour.color_b	{"default":0.02,"integer":false}
+style_key	contour.color_g	{"default":0.012,"integer":false}
+style_key	contour.color_r	{"default":0.015,"integer":false}
+style_key	contour.fade	{"default":30,"integer":false}
+style_key	contour.luma	{"default":0.5,"integer":false}
+style_key	contour.strength	{"default":0.9,"integer":false}
+style_key	contour.threshold	{"default":0.08,"integer":false}
+style_key	contour.width	{"default":1.25,"integer":false}
+table_field	post_process.contour_boil	{"required":false,"type":"f32"}
+table_field	post_process.contour_color	{"required":false,"type":"vec3"}
+table_field	post_process.contour_enabled	{"required":false,"type":"bool"}
+table_field	post_process.contour_fade	{"required":false,"type":"f32"}
+table_field	post_process.contour_luma	{"required":false,"type":"f32"}
+table_field	post_process.contour_strength	{"required":false,"type":"f32"}
+table_field	post_process.contour_threshold	{"required":false,"type":"f32"}
+table_field	post_process.contour_width	{"required":false,"type":"f32"}

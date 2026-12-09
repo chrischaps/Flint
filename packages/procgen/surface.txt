@@ -1,0 +1,37 @@
+# The public surface of `procgen` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record procgen`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+command	gen
+command	gen-preview
+command	tex-edit
+flag	gen --batch
+flag	gen --cell-size
+flag	gen --columns
+flag	gen --describe
+flag	gen --dry-run
+flag	gen --force
+flag	gen --format
+flag	gen --fps
+flag	gen --frames
+flag	gen --list-generators
+flag	gen --markdown
+flag	gen --output
+flag	gen --print-spec
+flag	gen --register
+flag	gen --report
+flag	gen --save-spec
+flag	gen --seed
+flag	gen --seed-start
+flag	gen --strict
+flag	gen --strip
+flag	gen --validate
+flag	gen-preview --auto-orbit
+flag	gen-preview --height
+flag	gen-preview --no-grid
+flag	gen-preview --seed
+flag	gen-preview --width
+flag	tex-edit --height
+flag	tex-edit --seed
+flag	tex-edit --width
+spec	*.procgen.toml

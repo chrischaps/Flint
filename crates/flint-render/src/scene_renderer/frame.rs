@@ -1120,6 +1120,14 @@ impl SceneRenderer {
         if let Some(timer) = &mut self.gpu_timer {
             timer.start_readback();
         }
+        // The auto exposure readout's copies, mapped now (#1920)
+        if let Some(targets) = self
+            .postprocess_resources
+            .as_ref()
+            .and_then(|r| r.exposure.get())
+        {
+            targets.readout.submitted();
+        }
     }
 
     fn render_world_lines(
