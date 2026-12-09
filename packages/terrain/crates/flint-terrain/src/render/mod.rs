@@ -31,7 +31,7 @@ pub use pipeline::{
 
 use crate::components as comp;
 use crate::terrain::LayerSurface;
-use chunks::{TerrainRenderer, TextureNames};
+use chunks::{Take, TerrainRenderer, TextureNames};
 use flint_core::project::AssetScope;
 use flint_core::{EntityId, Transform};
 use flint_ecs::FlintWorld;
@@ -189,7 +189,8 @@ impl TerrainFeature {
             layer_paths,
             surfaces,
             scene_dir,
-            // Its layers kept for the tiles that stream in after (#1889)
+            // Its layers shared with the range's other tiles (#1924) and
+            // kept for the tiles that stream in after (#1889)
             Some(&mut self.kept),
         );
         // A style_mask on the terrain entity masks its chunks (#310)
@@ -261,7 +262,7 @@ impl TerrainFeature {
             surfaces,
             scene_dir,
             Some(&mut self.kept),
-            true,
+            Take::Kept,
         );
         terrain.total_chunks = chunks.len() as u32;
         terrain.begin_chunks(chunks);
@@ -310,6 +311,7 @@ impl TerrainFeature {
                 indices: Vec::new(),
                 aabb_min: chunk.aabb_min,
                 aabb_max: chunk.aabb_max,
+                skirts: Vec::new(),
             };
             spent(std::mem::replace(chunk, empty), level.map(std::mem::take));
             next += 1;
@@ -417,7 +419,7 @@ impl TerrainFeature {
             surfaces,
             scene_dir,
             Some(&mut self.kept),
-            true,
+            Take::Kept,
         );
         terrain.total_chunks = 1;
         terrain.upload_chunks(device, layout, std::slice::from_ref(chunk), transform);
@@ -1178,6 +1180,12 @@ impl RenderFeature for TerrainFeature {
         Vec::new()
     }
 
+    /// Its cache: every terrain's splat map, the layers and normal maps
+    /// once a file (#1924), the stand-ins' and staged tiles' too.
+    fn texture_bytes(&self) -> u64 {
+        self.textures.as_ref().map_or(0, TextureCache::bytes)
+    }
+
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
     }
@@ -1522,5 +1530,158 @@ mod tests {
     fn its_kind_takes_the_cores_old_rank() {
         assert_eq!(KINDS[0].band, Band::Ground(10));
         assert!(RESERVED_RANKS.iter().all(|(b, _)| *b != Band::Ground(10)));
+    }
+
+    /// A renderer with the terrain feature on a headless device, and the
+    /// device; `None` without a GPU.
+    fn renderer() -> Option<(flint_render::HeadlessContext, flint_render::SceneRenderer)> {
+        let Ok(ctx) = pollster::block_on(flint_render::HeadlessContext::new(64, 64)) else {
+            flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+            return None;
+        };
+        let renderer = flint_render::SceneRenderer::new_headless(
+            &ctx.device,
+            &ctx.queue,
+            ctx.format,
+            64,
+            64,
+            flint_render::RendererConfig {
+                features: vec![Box::new(TerrainFeature::new())],
+                ..Default::default()
+            },
+        );
+        Some((ctx, renderer))
+    }
+
+    /// A tile of a range put as the bind puts it: no chunks (its maps are
+    /// what this asks about), a 16 x 16 splat of its own, the four layers
+    /// from `dir` (layer 0 with a normal map too).
+    fn put_tile(
+        ctx: &flint_render::HeadlessContext,
+        renderer: &mut flint_render::SceneRenderer,
+        dir: &Path,
+        entity: u64,
+        layers: &[String; 4],
+    ) {
+        let scope = AssetScope::for_scene(&dir.join("range.scene.toml"));
+        let splat = vec![255u8; 16 * 16 * 4];
+        let mut surfaces: [LayerSurface; 4] = Default::default();
+        surfaces[0].normal = layers[1].clone();
+        renderer
+            .feature_mut::<TerrainFeature>()
+            .expect("the terrain feature")
+            .put(
+                &ctx.device,
+                &ctx.queue,
+                &scope,
+                EntityId(entity),
+                &[],
+                0,
+                &Transform::default(),
+                1.0,
+                0.0,
+                0.8,
+                chunks::TerrainSplat::Pixels {
+                    rgba: &splat,
+                    width: 16,
+                    height: 16,
+                },
+                layers,
+                &surfaces,
+                dir,
+            );
+    }
+
+    fn textures(renderer: &flint_render::SceneRenderer) -> u64 {
+        renderer.gpu_memory().model_textures
+    }
+
+    /// #1924's done-when: a 2 x 2 range's tiles name the same four layer
+    /// files and hold one texture a file, their splat maps their own, and
+    /// the renderer's GPU memory says so (the feature's cache is in its
+    /// model textures). A tile put again, as a rebake puts it, reads no
+    /// file and holds nothing more.
+    #[test]
+    fn a_ranges_tiles_upload_each_layer_once() {
+        let Some((ctx, mut renderer)) = renderer() else {
+            return;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tests/fixtures/scenes/terrain")
+            .canonicalize()
+            .expect("the terrain fixtures");
+        let layers = ["grass.png", "dirt.png", "rock.png", "sand.png"].map(String::from);
+        // One 16 x 16 RGBA8 splat map, one level
+        let splat = 16 * 16 * 4;
+        // Four 256 x 256 colours of one level, and a mipmapped normal map
+        let layer = 256 * 256 * 4;
+        let normal: u64 = (0..=8).map(|l| (256u64 >> l).pow(2) * 4).sum();
+
+        let empty = textures(&renderer);
+        put_tile(&ctx, &mut renderer, &dir, 1, &layers);
+        let one = textures(&renderer);
+        // The cache's three 1 x 1 defaults came with the first terrain
+        assert_eq!(one - empty, splat + 4 * layer + normal + 3 * 4);
+
+        for entity in 2..=4 {
+            put_tile(&ctx, &mut renderer, &dir, entity, &layers);
+        }
+        let four = textures(&renderer);
+        assert_eq!(four - one, 3 * splat, "each tile adds its splat map alone");
+
+        put_tile(&ctx, &mut renderer, &dir, 1, &layers);
+        assert_eq!(textures(&renderer), four, "a tile put again holds no more");
+
+        let feature = renderer.feature::<TerrainFeature>().unwrap();
+        assert_eq!(feature.terrain_count(), 4);
+        let tc = feature.textures.as_ref().unwrap();
+        for name in [
+            "terrain_layer3",
+            "terrain_layer3#3",
+            "terrain_layer0_normal#2",
+        ] {
+            assert_eq!(tc.get_dimensions(name), Some((256, 256)), "{name}");
+        }
+    }
+
+    /// A layer saved since the tiles were put is read again by the first
+    /// tile put after (a rebake), and the others put after it take that:
+    /// the old texture goes once no tile holds it.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test writes its own files (#97)
+    fn a_layer_file_changed_since_is_read_again_once_for_the_range() {
+        let Some((ctx, mut renderer)) = renderer() else {
+            return;
+        };
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../tests/fixtures/scenes/terrain");
+        let dir = std::env::temp_dir().join(format!("flint-1924-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["grass.png", "dirt.png", "rock.png", "sand.png"] {
+            std::fs::copy(fixtures.join(name), dir.join(name)).unwrap();
+        }
+        let layers = ["grass.png", "dirt.png", "rock.png", "sand.png"].map(String::from);
+        put_tile(&ctx, &mut renderer, &dir, 1, &layers);
+        put_tile(&ctx, &mut renderer, &dir, 2, &layers);
+        let before = textures(&renderer);
+
+        // Grass saved as a 257 x 257 image: another size, so another stamp
+        std::fs::copy(fixtures.join("splatmap.png"), dir.join("grass.png")).unwrap();
+        let size = |r: &flint_render::SceneRenderer, name: &str| {
+            let f = r.feature::<TerrainFeature>().unwrap();
+            f.textures.as_ref().unwrap().get_dimensions(name)
+        };
+        // A tile put again keeps its names: the first's have no `#n`
+        put_tile(&ctx, &mut renderer, &dir, 1, &layers);
+        assert_eq!(size(&renderer, "terrain_layer0"), Some((257, 257)));
+        // The second tile holds the old one until it is put again
+        assert_eq!(size(&renderer, "terrain_layer0#1"), Some((256, 256)));
+        put_tile(&ctx, &mut renderer, &dir, 2, &layers);
+        assert_eq!(size(&renderer, "terrain_layer0#1"), Some((257, 257)));
+        let grown = (257 * 257 - 256 * 256) * 4;
+        assert_eq!(textures(&renderer), before + grown, "one grass texture");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

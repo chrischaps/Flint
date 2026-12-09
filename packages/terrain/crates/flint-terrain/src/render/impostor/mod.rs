@@ -107,6 +107,10 @@ const SHADOW_VIEWS: usize = 4;
 /// grouped in, which a camera culls and orders.
 pub const TILE: f32 = 128.0;
 
+/// A far ring's tile side (#1944): its cards stand kilometres off, where a
+/// 128 m square is a few pixels, and a tile in view is a draw.
+pub const FAR_TILE: f32 = 512.0;
+
 /// The band of a tree with no mesh: past its end from anywhere.
 pub const ALWAYS: [f32; 2] = [-2.0, -1.0];
 
@@ -144,8 +148,9 @@ impl ImpostorInstance {
 
 /// How far under its rank a tree's keep falls, as a share, while it
 /// shrinks away (the shader's `THIN_SHRINK`): whole while the keep is at
-/// least its rank, gone at rank / 1.3.
-pub const THIN_SHRINK: f32 = 0.3;
+/// least its rank, gone at rank / 1.3. The scatter's, which a far ring's
+/// placing reads too (#1944).
+pub use crate::scatter::THIN_SHRINK;
 
 /// The most a thinned forest's survivors widen (the shader's `MAX_WIDEN`).
 pub const MAX_WIDEN: f32 = 1.5;
@@ -173,6 +178,9 @@ pub struct ImpostorKind {
     pub model: String,
     pub atlas: bake::Atlas,
     pub trees: Vec<ImpostorInstance>,
+    /// A far ring's trees (#1944): cast no shadow (the ring casts none),
+    /// grouped in [`FAR_TILE`] squares.
+    pub far: bool,
 }
 
 /// A square of ground's trees of one kind: a range of its instances, the
@@ -191,10 +199,15 @@ pub struct Tile {
 /// keeping their order) and each square's [`Tile`]: a card reaches `reach`
 /// times its tree's scale from its origin, `center_y` up.
 pub fn tile(trees: &mut [ImpostorInstance], reach: f32, center_y: f32) -> Vec<Tile> {
+    tile_by(trees, reach, center_y, TILE)
+}
+
+/// [`tile`] in squares of `side` metres.
+pub fn tile_by(trees: &mut [ImpostorInstance], reach: f32, center_y: f32, side: f32) -> Vec<Tile> {
     let key = |t: &ImpostorInstance| {
         (
-            (t.base[2] / TILE).floor() as i64,
-            (t.base[0] / TILE).floor() as i64,
+            (t.base[2] / side).floor() as i64,
+            (t.base[0] / side).floor() as i64,
         )
     };
     trees.sort_by_key(key);
@@ -273,12 +286,14 @@ struct GpuKind {
     owner: flint_core::EntityId,
     model: String,
     count: u32,
+    /// Into the sun's cascades: not a far ring's (#1944).
+    casts: bool,
     tiles: Vec<Tile>,
     /// This camera's tiles, nearest first.
     order: Vec<u32>,
     bind: wgpu::BindGroup,
-    // Kept alive for the bind group
-    _textures: [wgpu::Texture; 2],
+    // Kept alive for the bind group, and counted (`texture_bytes`)
+    textures: [wgpu::Texture; 2],
     _buffers: [CountedBuffer; 2],
 }
 
@@ -557,7 +572,8 @@ fn upload_kind(
 ) -> GpuKind {
     let shape = kind.atlas.images.shape;
     let reach = shape.radius + shape.center[0].abs().max(shape.center[2].abs());
-    let tiles = tile(&mut kind.trees, reach, shape.center[1]);
+    let side = if kind.far { FAR_TILE } else { TILE };
+    let tiles = tile_by(&mut kind.trees, reach, shape.center[1], side);
     let size = wgpu::Extent3d {
         width: shape.size(),
         height: shape.size(),
@@ -669,10 +685,11 @@ fn upload_kind(
         owner,
         model: kind.model,
         count: kind.trees.len() as u32,
+        casts: !kind.far,
         tiles,
         order: Vec::new(),
         bind,
-        _textures: [albedo, normal],
+        textures: [albedo, normal],
         _buffers: [kind_buffer, trees],
     }
 }
@@ -831,6 +848,15 @@ impl RenderFeature for ImpostorFeature {
         Vec::new()
     }
 
+    /// Each kind's atlas, albedo and normals (#1924).
+    fn texture_bytes(&self) -> u64 {
+        self.kinds
+            .iter()
+            .flat_map(|k| &k.textures)
+            .map(flint_render::gpu_counts::bytes_of)
+            .sum()
+    }
+
     fn entity_components(&self) -> &'static [&'static str] {
         &[]
     }
@@ -885,7 +911,7 @@ impl RenderFeature for ImpostorFeature {
                 let pass = &mut *cx.pass;
                 pass.set_pipeline(&pipelines.shadow);
                 pass.set_bind_group(0, bind, &[]);
-                for kind in &self.kinds {
+                for kind in self.kinds.iter().filter(|k| k.casts) {
                     pass.set_bind_group(1, &kind.bind, &[]);
                     pass.draw(0..6, 0..kind.count);
                 }
@@ -1013,6 +1039,20 @@ mod tests {
         ];
         let l = toward_light(&m);
         assert!((l[1] - 1.0).abs() < 1e-6, "{l:?}");
+    }
+
+    /// A far ring's cards (#1944) fall into squares of `FAR_TILE`: four
+    /// trees across 400 m are one draw, where 128 m squares made them three.
+    #[test]
+    fn a_far_rings_cards_are_tiled_coarser() {
+        let mut trees: Vec<_> = [10.0, 140.0, 300.0, 410.0]
+            .iter()
+            .map(|&x| ImpostorInstance::new([x, 0.0, 10.0], 1.0, 0.0, ALWAYS))
+            .collect();
+        assert_eq!(tile(&mut trees.clone(), 3.0, 3.0).len(), 4);
+        let far = tile_by(&mut trees, 3.0, 3.0, FAR_TILE);
+        assert_eq!(far.len(), 1);
+        assert_eq!(far[0].range, 0..4);
     }
 
     /// Trees fall into their squares with their ranges and boxes, and a

@@ -85,11 +85,22 @@ struct VertexOutput {
     @location(2) uv: vec2<f32>,
 };
 
+// How much deeper a skirt draws than the ground it hangs from (#1922), in
+// the depth buffer's own units: four of its steps (2^-22) wherever the
+// depth is past half (anything farther than twice the near plane). A skirt
+// meets the ground beside it at one depth, and far off one step is metres
+// (1.3 at 1.5 km), so without this the first drawn of the two won the
+// pixel, and an upright skirt picks its layers' mips unlike the ground. A
+// skirt's vertices are its own, marked by an alpha under a half; the
+// ground's alpha is 1, so it adds exactly 0 and its depth is unchanged.
+const SKIRT_DEPTH: f32 = 2.384185791015625e-7;
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let world_pos = world_of(vec4<f32>(in.position, 1.0));
     out.clip_position = clip_of(world_pos);
+    out.clip_position.z += select(0.0, SKIRT_DEPTH, in.color.a < 0.5) * out.clip_position.w;
     out.normal = world_normal_of(in.normal);
     out.world_pos = world_pos.xyz;
     out.uv = in.uv;

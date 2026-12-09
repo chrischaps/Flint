@@ -248,6 +248,10 @@ pub fn scatter(
 /// warned, and its trees keep their meshes at every distance: their `lod`
 /// is taken off. Replaces the impostors this terrain drew before; another
 /// terrain's (a scene may hold several, #1888) stay.
+///
+/// A far ring's (`far`, #1944, [`crate::scatter::far_placed`]) are every
+/// rule's trees as cards alone, whatever its `impostor` says, casting no
+/// shadow, as the ring casts none.
 #[allow(clippy::too_many_arguments)]
 pub fn impostors(
     renderer: &mut SceneRenderer,
@@ -259,6 +263,7 @@ pub fn impostors(
     made: &MadeTerrain,
     placed: Option<&crate::scatter::Scattered>,
     scope: &flint_core::project::AssetScope,
+    far: bool,
 ) {
     use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
     let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
@@ -269,7 +274,7 @@ pub fn impostors(
         return;
     };
     let spec = &recipe.source.spec;
-    if spec.scatter.iter().all(|r| r.impostor.is_none()) {
+    if !far && spec.scatter.iter().all(|r| r.impostor.is_none()) {
         return;
     }
     flint_core::scope!("terrain::impostors");
@@ -281,10 +286,15 @@ pub fn impostors(
     // Each model's trees, in the placements' order
     let mut kinds: Vec<(String, Vec<ImpostorInstance>, Vec<String>)> = Vec::new();
     for p in &placed.placements {
-        let Some(imp) = spec.scatter.get(p.rule).and_then(|r| r.impostor) else {
+        let Some(rule) = spec.scatter.get(p.rule) else {
             continue;
         };
-        let band = if imp.mesh {
+        let imp = match rule.impostor {
+            Some(imp) => imp,
+            None if far => crate::spec::ScatterImpostor::default(),
+            None => continue,
+        };
+        let band = if imp.mesh && !far {
             // A fade of 0 is a cut at `distance` (the mesh's draw distance):
             // a band a millimetre wide, since one of no width hands nothing
             // over (lod_fade.wgsl)
@@ -299,7 +309,7 @@ pub fn impostors(
         ];
         // A tree's rank is its name's, so it keeps it while the forest
         // round it changes
-        let rank = (name_rank(&p.name) as f64 / u32::MAX as f64) as f32;
+        let rank = crate::scatter::rank_of(&p.name);
         let tree = ImpostorInstance::new(origin, p.scale, p.yaw, band).thinned(rank, imp.thin);
         let asset = models.get(&p.model).to_string();
         let named = format!("{name}__{}", p.name);
@@ -325,14 +335,22 @@ pub fn impostors(
             .and_then(|path| impostor::bake::atlas_of(&path, cache.as_deref()));
         match atlas {
             Ok(atlas) => {
-                tracing::info!(
-                    "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance",
-                    trees.len()
-                );
+                if far {
+                    tracing::info!(
+                        "Far ring '{name}': {} trees of '{asset}' drawn as cards",
+                        trees.len()
+                    );
+                } else {
+                    tracing::info!(
+                        "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance",
+                        trees.len()
+                    );
+                }
                 ready.push(ImpostorKind {
                     model: asset,
                     atlas,
                     trees,
+                    far,
                 });
             }
             Err(why) => {
@@ -355,15 +373,6 @@ pub fn impostors(
         "Terrain '{name}': impostors ready in {:.0} ms",
         start.elapsed().as_secs_f64() * 1000.0
     );
-}
-
-/// A placement's rank among its kind, from its name (FNV-1a, folded).
-fn name_rank(name: &str) -> u32 {
-    let h = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3)
-    });
-    let h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    ((h ^ (h >> 33)) >> 32) as u32
 }
 
 /// Load every `terrain` entity of `world` into `renderer`: each one's
@@ -412,6 +421,7 @@ pub fn bind_terrain(
             &made,
             report.as_ref().map(|r| &r.scattered),
             &scope,
+            false,
         );
         // A tile that streams keeps its stand-in for when it goes (#1893)
         if streams(world, entity) {
@@ -592,6 +602,7 @@ fn streamed_out(
             &made,
             share.as_ref(),
             scope,
+            false,
         );
         if rims {
             let origin = position_of(world, *entity, &made);
@@ -621,16 +632,17 @@ fn streamed_out(
 /// for `entity`, around the playable ground's `rim` (the bind's, which the
 /// feature keeps: the player's recipe watch rebuilds a ring round it again,
 /// #1945): one mesh, one draw (in place of the one `entity` drew), a hole
-/// where the ground is and a stitch to its border, casting no shadow. Its
-/// recipe's `[[scatter]]` isn't placed and it has no collider. Returns the
-/// mesh's numbers, `None` when the renderer has no terrain feature or the
-/// ring is a tile (a ring is a recipe of its own).
+/// where the ground is and a stitch to its border, casting no shadow. It
+/// has no collider; its recipe's `[[scatter]]` is placed off the playable
+/// ground out to the ring's reach and drawn as cards alone (#1944,
+/// [`far_trees`]). Returns the mesh's numbers, `None` when the renderer has
+/// no terrain feature or the ring is a tile (a ring is a recipe of its own).
 #[allow(clippy::too_many_arguments)]
 pub fn build_far(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     entity: EntityId,
     name: &str,
     made: MadeTerrain,
@@ -644,8 +656,23 @@ pub fn build_far(
         return None;
     }
     let scope = renderer.asset_scope();
-    let scene_dir = scope.scene_dir.as_path();
     let pos = position_of(world, entity, &made);
+    let mesh = far_mesh_around(&made.heightmap, &made.config, pos, rim, far);
+    // Its forest, on the heights just made (#1944)
+    let trees = far_trees(name, &made, &mesh, pos, far, rim);
+    impostors(
+        renderer,
+        device,
+        queue,
+        world,
+        entity,
+        name,
+        &made,
+        trees.as_ref(),
+        &scope,
+        true,
+    );
+    let scene_dir = scope.scene_dir.as_path();
     let MadeTerrain {
         config,
         heightmap,
@@ -653,7 +680,6 @@ pub fn build_far(
         recipe,
         ..
     } = made;
-    let mesh = far_mesh_around(&heightmap, &config, pos, rim, far);
     if rim.is_none() {
         tracing::warn!(
             "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
@@ -703,6 +729,60 @@ pub fn build_far(
         mesh.stitched,
     );
     Some(mesh)
+}
+
+/// What a far ring's `[[scatter]]` places (#1944,
+/// [`crate::scatter::far_placed`]): off the playable ground (its `rim`'s
+/// footprint, #1945) and within
+/// the ring's reach of it, on the heights its `mesh` draws, the ring's
+/// corner at world `pos`. `None` with no recipe, no rule, no reach or no
+/// ground to stand round (a ring drawn whole has nowhere its forest
+/// would run on from).
+fn far_trees(
+    name: &str,
+    made: &MadeTerrain,
+    mesh: &FarMesh,
+    pos: [f32; 3],
+    far: FarRing,
+    rim: Option<&Rim>,
+) -> Option<crate::scatter::Scattered> {
+    let recipe = made.recipe.as_ref()?;
+    let spec = &recipe.source.spec;
+    if spec.scatter.is_empty() || far.reach <= 0.0 {
+        return None;
+    }
+    let world = rim?.footprint();
+    let footprint = crate::far::Footprint {
+        min: [world.min[0] - pos[0], world.min[1] - pos[2]],
+        max: [world.max[0] - pos[0], world.max[1] - pos[2]],
+    };
+    let start = web_time::Instant::now();
+    let placed = crate::scatter::far_placed(
+        spec,
+        &recipe.maps,
+        &made.config,
+        recipe.seed,
+        &crate::scatter::FarGround {
+            surface: &mesh.surface,
+            footprint,
+            reach: far.reach,
+        },
+    );
+    for capped in placed.capped.iter().filter(|c| c.by_limit) {
+        tracing::warn!(
+            "Far ring '{name}': scatter rule '{}' stopped at {} placements: a far ring places at most {} cards",
+            capped.rule,
+            capped.kept,
+            crate::scatter::IMPOSTOR_LIMIT,
+        );
+    }
+    tracing::info!(
+        "Far ring '{name}': {} trees placed within {:.0} m of the playable ground in {:.0} ms",
+        placed.placements.len(),
+        far.reach,
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    Some(placed)
 }
 
 /// The splat map as the feature takes it: none, a file, or pixels.

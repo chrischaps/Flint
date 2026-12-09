@@ -29,6 +29,13 @@
 //! to its own recipe's heights over `far_blend` metres, eased by a
 //! smoothstep: the playable ground's ridges run on into the ring, and the
 //! ring's mountains stand up behind them.
+//!
+//! **Its forest runs on** (#1944). The ring's own `[[scatter]]` is placed
+//! off the playable ground and out to `far_reach`, on the heights it draws
+//! ([`FarSurface`]), and every tree is a card alone
+//! ([`crate::scatter::far_placed`]): no entity, no collider, no shadow.
+//! Where the playable ground's forest stops at its border, the ring's
+//! carries on.
 
 use crate::heightmap::Heightmap;
 use crate::terrain::TerrainConfig;
@@ -42,13 +49,21 @@ pub const FAR_STEPS: [u32; 4] = [1, 2, 4, 8];
 /// border to their own, when the component says nothing (metres).
 pub const DEFAULT_BLEND: f32 = 1000.0;
 
+/// How far from the playable ground the ring's forest reaches, when the
+/// component says nothing (metres, #1944).
+pub const DEFAULT_REACH: f32 = 3000.0;
+
 /// What a terrain's component says about being a far ring: `far = true`,
-/// and `far_blend`. `None` for a terrain that is ground.
+/// `far_blend` and `far_reach`. `None` for a terrain that is ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FarRing {
     /// Metres from the playable ground's border over which the ring's
     /// heights rise from the border's to the recipe's.
     pub blend: f32,
+    /// Metres from the playable ground's border out to which the ring's
+    /// `[[scatter]]` places its cards (#1944), thinning to none over the
+    /// last half of it. 0: no forest.
+    pub reach: f32,
 }
 
 impl FarRing {
@@ -56,7 +71,17 @@ impl FarRing {
     pub fn of(view: &flint_ecs::ComponentView<'_>) -> Option<Self> {
         view.bool("far", false).then(|| Self {
             blend: view.f32("far_blend", DEFAULT_BLEND).max(0.0),
+            reach: view.f32("far_reach", DEFAULT_REACH).max(0.0),
         })
+    }
+
+    /// A ring leaning on the border over `blend` metres, its forest out
+    /// to [`DEFAULT_REACH`].
+    pub fn blending(blend: f32) -> Self {
+        Self {
+            blend,
+            reach: DEFAULT_REACH,
+        }
     }
 }
 
@@ -127,6 +152,104 @@ pub struct FarMesh {
     /// Where the ring's hole is, in its cells: `[x0, x1) x [z0, z1)`; empty
     /// with no playable ground under it.
     pub hole: [usize; 4],
+    /// The heights it draws, for what stands on it (#1944).
+    pub surface: FarSurface,
+}
+
+/// The surface a far ring draws (#1944): its heights as they lean on the
+/// border, read on the triangles each chunk's step draws, so a tree placed
+/// on the ring stands on what is drawn, not on the recipe's heights or the
+/// full grid a coarse chunk skips. In the ring's own frame: x and z from
+/// its first corner, heights in metres over its origin.
+#[derive(Debug, Clone, Default)]
+pub struct FarSurface {
+    heights: Vec<f32>,
+    /// Samples a row.
+    nx: usize,
+    cells: [usize; 2],
+    cell: [f32; 2],
+    /// Cells a chunk's side.
+    chunk: usize,
+    chunks: [usize; 2],
+    steps: Vec<usize>,
+}
+
+impl FarSurface {
+    /// The drawn height at (x, z), in metres over the ring's origin: on the
+    /// triangle its chunk's step draws there (in the hole's cells, which
+    /// draw none, the full grid's). `None` off the ring.
+    pub fn height(&self, x: f32, z: f32) -> Option<f32> {
+        let (gx, gz) = self.grid(x, z)?;
+        let (cx, cz) = (
+            (gx as usize / self.chunk).min(self.chunks[0] - 1),
+            (gz as usize / self.chunk).min(self.chunks[1] - 1),
+        );
+        let s = self.steps[cz * self.chunks[0] + cx];
+        let span = |c: usize, axis: usize| {
+            let from = c * self.chunk;
+            (from, (from + self.chunk).min(self.cells[axis]))
+        };
+        Some(self.on_triangle(gx, gz, s, span(cx, 0), span(cz, 1)).0)
+    }
+
+    /// The slope at (x, z), rise over run, of the full grid's triangle
+    /// there: the lie of the land, whatever step draws it. `None` off the
+    /// ring.
+    pub fn slope(&self, x: f32, z: f32) -> Option<f32> {
+        let (gx, gz) = self.grid(x, z)?;
+        let (_, [sx, sz]) = self.on_triangle(gx, gz, 1, (0, self.cells[0]), (0, self.cells[1]));
+        Some(sx.hypot(sz))
+    }
+
+    /// (x, z) in cells, when it is on the ring.
+    fn grid(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        if self.heights.is_empty() {
+            return None;
+        }
+        let (gx, gz) = (x / self.cell[0], z / self.cell[1]);
+        let on = |g: f32, n: usize| (0.0..=n as f32).contains(&g);
+        (on(gx, self.cells[0]) && on(gz, self.cells[1])).then_some((gx, gz))
+    }
+
+    /// The height and gradient (a metre in x and in z) of the triangle at
+    /// grid point (gx, gz) of the grid taking every `s`th sample over the
+    /// cells `xs` by `zs`, its quads split from (i, j) to (i + s, j + s), as
+    /// [`far_mesh`] splits them.
+    fn on_triangle(
+        &self,
+        gx: f32,
+        gz: f32,
+        s: usize,
+        xs: (usize, usize),
+        zs: (usize, usize),
+    ) -> (f32, [f32; 2]) {
+        let quad = |g: f32, (from, to): (usize, usize)| {
+            let quads = ((to - from) / s).max(1);
+            let q = (((g - from as f32) / s as f32).floor().max(0.0) as usize).min(quads - 1);
+            let i = from + q * s;
+            (i, ((g - i as f32) / s as f32).clamp(0.0, 1.0))
+        };
+        let ((i, fx), (j, fz)) = (quad(gx, xs), quad(gz, zs));
+        let at = |i: usize, j: usize| {
+            let (i, j) = (i.min(self.cells[0]), j.min(self.cells[1]));
+            self.heights[j * self.nx + i]
+        };
+        let (tl, tr, bl, br) = (at(i, j), at(i + s, j), at(i, j + s), at(i + s, j + s));
+        let (wx, wz) = (s as f32 * self.cell[0], s as f32 * self.cell[1]);
+        if fx <= fz {
+            // The triangle (tl, bl, br)
+            (
+                tl + fz * (bl - tl) + fx * (br - bl),
+                [(br - bl) / wx, (bl - tl) / wz],
+            )
+        } else {
+            // The triangle (tl, br, tr)
+            (
+                tl + fx * (tr - tl) + fz * (br - tr),
+                [(tr - tl) / wx, (br - tr) / wz],
+            )
+        }
+    }
 }
 
 /// What a far ring stands round (#1945): the playable ground's box and its
@@ -372,10 +495,12 @@ pub fn far_mesh_around(
                     let (pa, na, ua) = top(a);
                     let (pb, nb, ub) = top(b);
                     let low = |p: [f32; 3]| [p[0], p[1] - skirt, p[2]];
+                    // Its own vertices, its top edge too (#1922)
                     let ia = out.vertex(pa, na, ua);
                     let ib = out.vertex(pb, nb, ub);
                     let la = out.vertex(low(pa), na, ua);
                     let lb = out.vertex(low(pb), nb, ub);
+                    out.skirt_from(ia);
                     out.facing([ia, la, lb], outward);
                     out.facing([ia, lb, ib], outward);
                 }
@@ -453,6 +578,15 @@ pub fn far_mesh_around(
         }
     }
     let triangles = out.indices.len() / 3;
+    let surface = FarSurface {
+        heights: h,
+        nx,
+        cells: [cells_x, cells_z],
+        cell: [dx, dz],
+        chunk: c,
+        chunks: [chunks_x, chunks_z],
+        steps,
+    };
     FarMesh {
         chunks_at,
         triangles,
@@ -460,6 +594,7 @@ pub fn far_mesh_around(
         stitched: triangles - ring_triangles,
         hole: hole.unwrap_or([0; 4]),
         chunk: out.finish(),
+        surface,
     }
 }
 
@@ -676,9 +811,21 @@ struct Builder {
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
+    /// [`TerrainChunk::skirts`]: the skirts' vertices, which no ground
+    /// triangle shares, a range each run of them.
+    skirts: Vec<std::ops::Range<u32>>,
 }
 
 impl Builder {
+    /// The vertices from `first` to the last made hang in a skirt.
+    fn skirt_from(&mut self, first: u32) {
+        let end = self.positions.len() as u32;
+        match self.skirts.last_mut() {
+            Some(run) if run.end == first => run.end = end,
+            _ => self.skirts.push(first..end),
+        }
+    }
+
     fn vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u32 {
         self.positions.push(p);
         self.normals.push(n);
@@ -731,6 +878,7 @@ impl Builder {
             indices: self.indices,
             aabb_min,
             aabb_max,
+            skirts: self.skirts,
         }
     }
 }
@@ -790,7 +938,7 @@ mod tests {
 
     fn mesh(lod_distance: f32, near: Option<&SceneGround>) -> (FarMesh, [f32; 3]) {
         let (hm, config, origin) = ring(lod_distance);
-        let blend = FarRing { blend: 200.0 };
+        let blend = FarRing::blending(200.0);
         (far_mesh(&hm, &config, origin, near, blend), origin)
     }
 
@@ -905,7 +1053,7 @@ mod tests {
     fn the_ring_rises_from_the_borders_height_to_its_own() {
         let near = ground();
         let (hm, config, origin) = ring(0.0);
-        let far = far_mesh(&hm, &config, origin, Some(&near), FarRing { blend: 200.0 });
+        let far = far_mesh(&hm, &config, origin, Some(&near), FarRing::blending(200.0));
         let fp = Footprint::of(&near).unwrap();
         // With no steps there are no skirts: every vertex off the border
         // is one of the ring's samples
@@ -992,7 +1140,7 @@ mod tests {
             &config,
             origin,
             Some(&near),
-            FarRing { blend: 400.0 },
+            FarRing::blending(400.0),
         );
         let fp = Footprint::of(&near).unwrap();
         // The -x side's border ripples along z (|sin 6v| on the ground)
@@ -1058,6 +1206,42 @@ mod tests {
         }
     }
 
+    /// The skirts' vertices are their own and named (#1922): a triangle
+    /// uses only `skirts` vertices or none, those it uses only are on end,
+    /// and every one of them hangs in some skirt, so the renderer draws
+    /// the skirts a few depth steps deeper and leaves the ground, the
+    /// stitch included, as it was.
+    #[test]
+    fn the_skirts_share_no_vertex_with_the_ground_and_are_named() {
+        let near = ground();
+        let (far, _) = mesh(100.0, Some(&near));
+        let chunk = &far.chunk;
+        assert!(!chunk.skirts.is_empty());
+        let hung = |i: u32| chunk.skirts.iter().any(|r| r.contains(&i));
+        let mut used = vec![false; chunk.positions.len()];
+        for t in chunk.indices.chunks(3) {
+            let n = t.iter().filter(|&&i| hung(i)).count();
+            assert!(n == 0 || n == 3, "{t:?} mixes the ground and a skirt");
+            if n == 3 {
+                let p = [t[0], t[1], t[2]].map(|i| chunk.positions[i as usize]);
+                assert!(plan_area(&p).abs() <= 1e-4, "a skirt's triangle lies flat");
+                for &i in t {
+                    used[i as usize] = true;
+                }
+            }
+        }
+        for r in &chunk.skirts {
+            assert!(
+                r.clone().all(|i| used[i as usize]),
+                "{r:?}: a vertex no skirt uses"
+            );
+        }
+        // Runs side by side are one range
+        for w in chunk.skirts.windows(2) {
+            assert!(w[0].end < w[1].start, "{:?} then {:?}", w[0], w[1]);
+        }
+    }
+
     #[test]
     fn a_skirt_is_as_deep_as_the_slit_its_steps_can_open() {
         let line = [0.0, 5.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 0.0];
@@ -1086,7 +1270,7 @@ mod tests {
     #[test]
     fn a_ring_built_round_its_kept_rim_is_the_one_built_round_the_ground() {
         let (hm, config, origin) = ring(100.0);
-        let blend = FarRing { blend: 200.0 };
+        let blend = FarRing::blending(200.0);
         let (bound, rim) = {
             let near = ground();
             (
@@ -1109,15 +1293,186 @@ mod tests {
     fn far_is_read_from_the_component() {
         let mut world = flint_ecs::FlintWorld::new();
         let id = world.spawn("peaks").unwrap();
-        let data: toml::Value = toml::from_str("far = true\nfar_blend = 600.0").unwrap();
+        let data: toml::Value =
+            toml::from_str("far = true\nfar_blend = 600.0\nfar_reach = 2500.0").unwrap();
         world.set_component(id, "terrain", data).unwrap();
         assert_eq!(
             FarRing::of(&world.view(id, "terrain")),
-            Some(FarRing { blend: 600.0 })
+            Some(FarRing {
+                blend: 600.0,
+                reach: 2500.0
+            })
+        );
+        let unsaid = world.spawn("ring").unwrap();
+        let data: toml::Value = toml::from_str("far = true").unwrap();
+        world.set_component(unsaid, "terrain", data).unwrap();
+        assert_eq!(
+            FarRing::of(&world.view(unsaid, "terrain")),
+            Some(FarRing {
+                blend: DEFAULT_BLEND,
+                reach: DEFAULT_REACH
+            })
         );
         let other = world.spawn("ground").unwrap();
         let plain: toml::Value = toml::from_str("spec = \"x\"").unwrap();
         world.set_component(other, "terrain", plain).unwrap();
         assert_eq!(FarRing::of(&world.view(other, "terrain")), None);
+    }
+
+    /// The height of triangle `t` over (x, z), which it holds.
+    fn height_on(t: &[[f32; 3]; 3], x: f32, z: f32) -> f32 {
+        let area = plan_area(t);
+        let w = |a: [f32; 3], b: [f32; 3]| {
+            ((b[2] - a[2]) * (x - a[0]) - (b[0] - a[0]) * (z - a[2])) / area
+        };
+        // Each vertex weighed by the share of the triangle across from it
+        let (w0, w1) = (w(t[1], t[2]), w(t[2], t[0]));
+        w0 * t[0][1] + w1 * t[1][1] + (1.0 - w0 - w1) * t[2][1]
+    }
+
+    #[test]
+    fn the_surface_is_the_triangle_drawn_there() {
+        // With steps of 1, 2, 4 and 8 in the ring, so a coarse chunk's
+        // height is its own triangles', not the grid's under them
+        let near = ground();
+        let (far, origin) = mesh(100.0, Some(&near));
+        assert!(
+            far.chunks_at[1..].iter().all(|&n| n > 0),
+            "every step drawn"
+        );
+        let fp = Footprint::of(&near).unwrap();
+        let tris: Vec<_> = triangles(&far.chunk)
+            .filter(|t| plan_area(t).abs() > 1e-2)
+            .collect();
+        let mut checked = 0;
+        for k in 0..41 {
+            for l in 0..41 {
+                let (x, z) = (5.0 + k as f32 * 31.1, 7.0 + l as f32 * 31.3);
+                // The stitch draws the strip by the border, not the grid;
+                // and on a cell's edge two chunks of different steps both
+                // draw an edge, the skirt between them
+                let on_edge = |a: f32| (a + 0.05).rem_euclid(20.0) < 0.1;
+                if fp.distance(x + origin[0], z + origin[2]) < 50.0 || on_edge(x) || on_edge(z) {
+                    continue;
+                }
+                let drawn = far.surface.height(x, z).expect("on the ring");
+                let t = tris
+                    .iter()
+                    .find(|t| holds(t, x, z))
+                    .expect("a triangle over every point off the ground");
+                let want = height_on(t, x, z);
+                assert!(
+                    (drawn - want).abs() < 1e-3,
+                    "at ({x}, {z}) the surface says {drawn}, the drawn triangle {want}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 1500, "{checked} points");
+        assert_eq!(far.surface.height(-1.0, 10.0), None, "off the ring");
+        assert_eq!(far.surface.height(10.0, 1281.0), None, "off the ring");
+    }
+
+    /// The ring's forest (#1944): one rule over the test ring's own heights,
+    /// thinned past `thin` metres, out to `reach`. With its mesh and the
+    /// footprint in the ring's frame.
+    fn forest(thin: f32, reach: f32) -> (crate::scatter::Scattered, FarMesh, Footprint, [f32; 3]) {
+        use crate::bake::TerrainMaps;
+        use crate::scatter::{far_placed, FarGround};
+        let (hm, config, origin) = ring(100.0);
+        let near = ground();
+        let far = far_mesh(&hm, &config, origin, Some(&near), FarRing::blending(200.0));
+        let mut spec = crate::spec::TerrainSpec::default_spec("ring");
+        let mut rule: crate::spec::ScatterRule =
+            toml::from_str("name = \"pines\"\nmodel = \"pine\"\ndensity = 0.02\nsink = 0.3")
+                .unwrap();
+        rule.spacing = 5.0;
+        rule.impostor = Some(crate::spec::ScatterImpostor {
+            mesh: false,
+            thin,
+            ..Default::default()
+        });
+        spec.scatter.push(rule);
+        let n = hm.width;
+        let maps = TerrainMaps {
+            heights: (0..n * n).map(|k| hm.get(k % n, k / n)).collect(),
+            splat: [255u8, 0, 0, 0].repeat((n * n) as usize),
+            resolution: n,
+            uncovered: 0,
+            seed: 7,
+        };
+        let world = Footprint::of(&near).unwrap();
+        let footprint = Footprint {
+            min: [world.min[0] - origin[0], world.min[1] - origin[2]],
+            max: [world.max[0] - origin[0], world.max[1] - origin[2]],
+        };
+        let placed = far_placed(
+            &spec,
+            &maps,
+            &config,
+            7,
+            &FarGround {
+                surface: &far.surface,
+                footprint,
+                reach,
+            },
+        );
+        (placed, far, footprint, origin)
+    }
+
+    #[test]
+    fn a_far_rings_forest_stands_off_the_ground_within_its_reach_on_what_is_drawn() {
+        let (placed, far, fp, _) = forest(0.0, 300.0);
+        assert!(
+            placed.placements.len() > 1000,
+            "{}",
+            placed.placements.len()
+        );
+        let (mut inner, mut outer) = (0, 0);
+        for p in &placed.placements {
+            let [x, y, z] = p.position;
+            let d = fp.distance(x, z);
+            assert!(d > 0.0 && d <= 300.0, "{} is {d} m off the ground", p.name);
+            let ground = far.surface.height(x, z).unwrap();
+            assert!(
+                (y - (ground - 0.3 * p.scale)).abs() < 1e-3,
+                "{} stands at {y}, the drawn ground at {ground}",
+                p.name
+            );
+            if d < 150.0 {
+                inner += 1;
+            } else {
+                outer += 1;
+            }
+        }
+        // It thins away over the last half of its reach, which holds more
+        // ground than the first
+        assert!(outer < inner, "{inner} within 150 m, {outer} past it");
+        let (none, ..) = forest(0.0, 0.0);
+        assert!(none.placements.is_empty(), "no reach, no forest");
+    }
+
+    #[test]
+    fn a_thinned_far_forest_leaves_out_only_cards_no_camera_on_the_ground_draws() {
+        use crate::scatter::{rank_of, THIN_SHRINK};
+        // A reach past the ring's corners: no fade, only the thinning
+        let (whole, _, fp, _) = forest(0.0, 2000.0);
+        let (thinned, ..) = forest(60.0, 2000.0);
+        assert!(
+            thinned.placements.len() * 2 < whole.placements.len(),
+            "{} of {}",
+            thinned.placements.len(),
+            whole.placements.len()
+        );
+        for p in &whole.placements {
+            let d = fp.distance(p.position[0], p.position[2]);
+            // The shader's keep from the nearest a camera on the ground is
+            let shown = rank_of(&p.name) < (1.0 + THIN_SHRINK) * (60.0 / d).min(1.0);
+            let kept = thinned.placements.iter().find(|q| q.name == p.name);
+            assert_eq!(kept.is_some(), shown, "{} at {d} m", p.name);
+            if let Some(q) = kept {
+                assert_eq!(q, p, "a kept card is the same tree");
+            }
+        }
     }
 }

@@ -255,6 +255,7 @@ impl SpecWatch {
                 &made,
                 report.as_ref().map(|r| &r.scattered),
                 &scope,
+                false,
             );
             let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
             let tile = loaded.ground();
