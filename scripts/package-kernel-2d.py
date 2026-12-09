@@ -7,7 +7,7 @@ runs it.
 scripts/package-deps-check.py holds the crate graph to the rule. This is the
 promise the rule is for: a game can leave every package out but those it
 draws with. A flint with no package makes a project with `flint init
---template 2d`, which writes the template's `= false` lines and `sprite = "*"`
+--template 2d`, which writes the template's `= false` lines and `sprite = "^<version>"`
 (ADR 0138 decision 7), and, since that flint lacks them, `= false` for every
 other standard package too (#2189); this sets false any the flint wrote in,
 so `[packages]` drops the rest of the standard tier and lists no feature

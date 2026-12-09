@@ -171,11 +171,13 @@ flint build --dry-run
 
 **To add a package** (living props, say):
 
-1. Add `living = "*"` under `[packages]` in `flint.toml` (or run `flint package used --write` once a scene uses one). What it needs comes with it: `living` brings `procgen`.
+1. Run `flint package add living`. It writes `living = "^0.1.0"` under `[packages]` in `flint.toml`, a range on the version it resolved, and keeps every other line; for a standard package set `false` (`flint package add particles`) it deletes that line. What it needs comes with it (`living` brings `procgen`), and what it recommends is printed, never added. `flint package used --write` adds every package the scenes use. `flint package remove <name>` leaves one out: `= false` for a standard package, its line deleted for any other, refused while a listed package requires it.
 2. Run `flint build` in the project. It rebuilds this game's `flint` and `flint-player` with the packages the list names, and prints where they landed. `--release` builds optimized ones. `flint build --dry-run` prints the plan and the cargo command without building. It writes flint.lock beside flint.toml: the version, source and commit each package resolved to. Commit it, so a build on another machine takes the same packages; `flint build --locked` refuses to build anything else, and `flint check` warns (`stale-lock`) when the list and the lock disagree.
 3. Run `flint check`. Before the rebuild it reports `unbuilt-package`: the `flint` you ran lacks a listed package. A use of a package the list doesn't name is `unlisted-package`, and its hint is the line to add.
 
-To leave a package out, delete its line, or set a standard one to `false` (`debug-hud = false`), and run `flint build` again. `flint check` names whatever still uses it.
+To leave a package out, `flint package remove <name>` (or delete its line, or set a standard one to `false`, `debug-hud = false`), and run `flint build` again. `flint check` names whatever still uses it.
+
+**Newer packages.** `flint package outdated` lists each package in the build against its source's release tags: the newest release this engine admits, and a newer one that needs a newer engine. `flint package info <name>` shows every release with its notes, what the package recommends and what requires it. `flint package update` picks every package from a git source again inside its line and rewrites only `flint.lock`; `flint package update sprite` moves one to its newest release (`sprite@^0.4`: the newest that range admits). A release that needs a newer kernel is refused, naming the engine pull: Flint never runs git on the game's own repository.
 
 **The game's own packages.** `flint init --package <name>` writes a package of this game's in `packages/<name>/`: a manifest, a component, a script module, a command and the Rust crate that holds them, and its `[packages]` line. `flint build` builds its crate into this game's `flint` and `flint-player`. Delete the folder and its line to take it out.
 

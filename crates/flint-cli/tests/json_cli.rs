@@ -319,6 +319,30 @@ fn every_command_answers_with_one_json_document() {
     let locked = ok(&dir, &["build", "--dry-run", "--locked"]);
     assert_eq!(locked["lock"]["written"], false, "{locked:#}");
 
+    // The list's edits and its sources' releases (#2173), offline so the
+    // default source (GitHub) is never asked: a source with no mirror is a
+    // row's `error`, not the command's
+    run("package add");
+    let added = ok(&dir, &["package", "add", "living", "--offline"]);
+    assert!(
+        added["line"].as_str().unwrap().starts_with("living = \"^"),
+        "{added:#}"
+    );
+    run("package remove");
+    let removed = ok(&dir, &["package", "remove", "living", "--offline"]);
+    assert_eq!(removed["line"], Value::Null, "{removed:#}");
+    run("package update");
+    assert_eq!(
+        ok(&dir, &["package", "update", "--offline"])["command"],
+        "update"
+    );
+    run("package outdated");
+    let outdated = ok(&dir, &["package", "outdated", "--offline"]);
+    assert!(outdated["packages"].is_array(), "{outdated:#}");
+    run("package info");
+    let info = ok(&dir, &["package", "info", "sprite", "--offline"]);
+    assert_eq!(info["name"], "sprite", "{info:#}");
+
     // `play` is a window, but `--list-keys` only prints its debug keys,
     // under flint's global --json (#1184: the player's own took it)
     let keys = ok(&dir, &["play", scene, "--list-keys"]);
