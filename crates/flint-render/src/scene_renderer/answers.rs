@@ -1,16 +1,17 @@
 //! What each draw answers the style frame (ADR 0141 section 3, #1911).
 //!
-//! The style mask, the style albedo, the style bounds and both veils (the
-//! style veil and the fog veil) redraw other kinds' draws. They ask each
-//! item four questions, `styled`, `geometry`, `albedo` and `coverage`,
-//! here and nowhere else: a feature's item answers from its kind's
+//! The style mask, the style albedo, the style bounds, both veils (the
+//! style veil and the fog veil) and the selection mask (#1934) redraw other
+//! kinds' draws. They ask each item `styled`, `selectable`, `geometry`,
+//! `lines`, `bounds`, `albedo` and `coverage`, here and nowhere else: a
+//! feature's item answers from its kind's
 //! [`KindAnswers`](crate::feature::KindAnswers) and its
 //! [`MeshRef`](crate::feature::MeshRef), and the core's own kinds (a static
 //! mesh, a billboard) answer the same questions from their draws. What
 //! comes back is borrowed handles ([`MeshView`], [`Geometry`]), so a pass
 //! draws them through its own pipelines and reaches into no kind's
 //! payload, pipeline or buffers. `scripts/package-names-check.py` holds
-//! the style passes' files to that (`STYLE_PASSES`).
+//! those passes' files to that (`REDRAW_PASSES`).
 //!
 //! The questions describe the draw, not the pass that asks (section 3), so
 //! the style frame can stay the kernel's while the styles leave it
@@ -157,9 +158,34 @@ impl<'a> Answers<'a> {
         }
     }
 
+    /// The selection outline goes round it when its entity is selected
+    /// (#602): every core draw, and a feature's when its kind answers
+    /// `selectable` (a translucent copy or a particle isn't the thing
+    /// picked).
+    pub fn selectable(&self) -> bool {
+        match &self.item.draw {
+            Draw::Static(_) | Draw::Billboard(_) => true,
+            Draw::Feature(d) => d.answers.selectable,
+        }
+    }
+
+    /// The lines it draws, if it is a wireframe box: no surface, so it has
+    /// no [`geometry`](Self::geometry), but its edges are where it is drawn
+    /// (the selection mask outlines them, #1934). Its vertices go through
+    /// the plain stage: a box doesn't drift.
+    pub fn lines(&self) -> Option<MeshView<'a>> {
+        match &self.item.draw {
+            Draw::Static(d) if d.is_wireframe => Some(MeshView {
+                woozy: false,
+                ..self.static_mesh(d)
+            }),
+            Draw::Static(_) | Draw::Billboard(_) | Draw::Feature(_) => None,
+        }
+    }
+
     /// What the depth-matched passes draw it as, if anything: a mesh (a
-    /// wireframe box is no surface), posed when its kind answers
-    /// `AsSkinned`, or a billboard's quad.
+    /// wireframe box is no surface: its [`lines`](Self::lines)), posed when
+    /// its kind answers `AsSkinned`, or a billboard's quad.
     pub fn geometry(&self) -> Option<Geometry<'a>> {
         Some(match &self.item.draw {
             Draw::Static(d) if !d.is_wireframe => Geometry::Mesh(self.static_mesh(d)),
