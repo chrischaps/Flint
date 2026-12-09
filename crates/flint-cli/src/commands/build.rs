@@ -1571,6 +1571,15 @@ mod tests {
         built_from()
     }
 
+    /// A game package's `engine` range: the caret on the `api` of the
+    /// kernel on disk, as `flint init --package` writes it. Read, never
+    /// written as `^0.1`, so a kernel release moves it (#2151).
+    fn engine_range() -> String {
+        let kernel = flint_core::package::read(&engine().join("packages/engine/package.toml"))
+            .expect("the kernel's manifest");
+        flint_core::package::caret(&kernel.api.expect("the kernel's api"))
+    }
+
     fn args() -> BuildArgs {
         BuildArgs {
             release: false,
@@ -1815,9 +1824,12 @@ mod tests {
         std::fs::create_dir_all(krate.join("src")).unwrap();
         std::fs::write(
             dir.join("package.toml"),
-            "[package]\nname = \"spin\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
-             summary = \"Spins\"\nengine = \"^0.1\"\n\n[rust]\nplayer = \"spin-package\"\n\
-             cli = \"spin-package\"\n\n[provides]\ncrates = [\"spin-package\"]\n",
+            format!(
+                "[package]\nname = \"spin\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
+                 summary = \"Spins\"\nengine = \"{}\"\n\n[rust]\nplayer = \"spin-package\"\n\
+                 cli = \"spin-package\"\n\n[provides]\ncrates = [\"spin-package\"]\n",
+                engine_range()
+            ),
         )
         .unwrap();
         std::fs::write(
@@ -2337,14 +2349,17 @@ mod tests {
         }
         std::fs::write(
             toy.join("package.toml"),
-            "[package]\nname = \"toy\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
-             summary = \"A toy\"\nengine = \"^0.1\"\n\n\
-             [rust]\nplayer = \"flint-toy\"\ncli = \"flint-toy\"\n\n\
-             [rust.devices]\nsound = [\"flint-toy/device\"]\n\
-             gamepad = [\"flint-toy-pad/rumble\"]\n\n\
-             [with.debug-hud]\nfeatures = [\"flint-toy/debug-hud\"]\n\n\
-             [with.living]\nfeatures = [\"flint-toy/living\"]\n\n\
-             [provides]\ncrates = [\"flint-toy\", \"flint-toy-pad\"]\n",
+            format!(
+                "[package]\nname = \"toy\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
+                 summary = \"A toy\"\nengine = \"{}\"\n\n\
+                 [rust]\nplayer = \"flint-toy\"\ncli = \"flint-toy\"\n\n\
+                 [rust.devices]\nsound = [\"flint-toy/device\"]\n\
+                 gamepad = [\"flint-toy-pad/rumble\"]\n\n\
+                 [with.debug-hud]\nfeatures = [\"flint-toy/debug-hud\"]\n\n\
+                 [with.living]\nfeatures = [\"flint-toy/living\"]\n\n\
+                 [provides]\ncrates = [\"flint-toy\", \"flint-toy-pad\"]\n",
+                engine_range()
+            ),
         )
         .unwrap();
         project
