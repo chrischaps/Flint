@@ -1,0 +1,44 @@
+# The public surface of `watercolor` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record watercolor`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	watercolor_style	{"open":false}
+component_field	watercolor_style.bleed	{"required":false,"type":"f32"}
+component_field	watercolor_style.blend	{"required":false,"type":"f32"}
+component_field	watercolor_style.blend_source	{"required":false,"type":"enum","values":["own","tear"]}
+component_field	watercolor_style.edge	{"required":false,"type":"f32"}
+component_field	watercolor_style.edge_depth	{"required":false,"type":"f32"}
+component_field	watercolor_style.edge_width	{"required":false,"type":"f32"}
+component_field	watercolor_style.enabled	{"required":false,"type":"bool"}
+component_field	watercolor_style.grain	{"required":false,"type":"f32"}
+component_field	watercolor_style.grain_scale	{"required":false,"type":"f32"}
+component_field	watercolor_style.granulation	{"required":false,"type":"f32"}
+component_field	watercolor_style.layers	{"required":false,"type":"f32"}
+component_field	watercolor_style.paper	{"required":false,"type":"vec3"}
+component_field	watercolor_style.paper_image	{"kinds":["papers"],"required":false,"type":"asset"}
+component_field	watercolor_style.pigment	{"required":false,"type":"f32"}
+component_field	watercolor_style.turbulence	{"required":false,"type":"f32"}
+component_field	watercolor_style.wash	{"required":false,"type":"f32"}
+component_field	watercolor_style.wobble	{"required":false,"type":"f32"}
+component_field	watercolor_style.wobble_scale	{"required":false,"type":"f32"}
+look	watercolor
+style	watercolor
+style_key	watercolor.bleed	{"default":0.55,"integer":false}
+style_key	watercolor.edge	{"default":1,"integer":false}
+style_key	watercolor.edge_depth	{"default":0.8,"integer":false}
+style_key	watercolor.edge_width	{"default":1.5,"integer":false}
+style_key	watercolor.grain	{"default":0.35,"integer":false}
+style_key	watercolor.grain_scale	{"default":1,"integer":false}
+style_key	watercolor.granulation	{"default":0.5,"integer":false}
+style_key	watercolor.layers	{"default":4,"integer":true}
+style_key	watercolor.paper	{"default":[0.97,0.94,0.87]}
+style_key	watercolor.paper_b	{"default":0.87,"integer":false}
+style_key	watercolor.paper_g	{"default":0.94,"integer":false}
+style_key	watercolor.paper_image	{"default":"none","open":true,"values":["none"]}
+style_key	watercolor.paper_r	{"default":0.97,"integer":false}
+style_key	watercolor.pigment	{"default":1,"integer":false}
+style_key	watercolor.scope	{"default":"screen","open":false,"values":["screen","entities"]}
+style_key	watercolor.turbulence	{"default":0.35,"integer":false}
+style_key	watercolor.wash	{"default":4,"integer":false}
+style_key	watercolor.wobble	{"default":2,"integer":false}
+style_key	watercolor.wobble_scale	{"default":40,"integer":false}

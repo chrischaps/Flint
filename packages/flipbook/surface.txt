@@ -1,0 +1,10 @@
+# The public surface of `flipbook` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record flipbook`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+archetype	animated_sprite	{"components":["animator","sprite","transform"]}
+default	animated_sprite.sprite.mode	"sprite2d"
+fn	flipbook::is_sprite_playing/1	(entity) -> bool
+fn	flipbook::play_sprite/2	(entity, str)
+fn	flipbook::set_sprite_speed/2	(entity, num)
+fn	flipbook::stop_sprite/1	(entity)

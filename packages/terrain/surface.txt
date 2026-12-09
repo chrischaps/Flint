@@ -1,0 +1,49 @@
+# The public surface of `terrain` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record terrain`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+archetype	terrain	{"components":["terrain","transform"]}
+command	terrain-edit
+component	terrain	{"open":false}
+component_field	terrain.chunk_resolution	{"required":false,"type":"i32"}
+component_field	terrain.depth	{"required":false,"type":"f32"}
+component_field	terrain.far	{"required":false,"type":"bool"}
+component_field	terrain.far_blend	{"required":false,"type":"f32"}
+component_field	terrain.height_scale	{"required":false,"type":"f32"}
+component_field	terrain.heightmap	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer0_normal	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer0_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer0_texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer0_triplanar	{"required":false,"type":"bool"}
+component_field	terrain.layer1_normal	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer1_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer1_texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer1_triplanar	{"required":false,"type":"bool"}
+component_field	terrain.layer2_normal	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer2_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer2_texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer2_triplanar	{"required":false,"type":"bool"}
+component_field	terrain.layer3_normal	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer3_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer3_texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.layer3_triplanar	{"required":false,"type":"bool"}
+component_field	terrain.load_radius	{"required":false,"type":"f32"}
+component_field	terrain.lod_distance	{"required":false,"type":"f32"}
+component_field	terrain.metallic	{"required":false,"type":"f32"}
+component_field	terrain.roughness	{"required":false,"type":"f32"}
+component_field	terrain.seed	{"required":false,"type":"i64"}
+component_field	terrain.spec	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.splat_map	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	terrain.texture_tile	{"required":false,"type":"f32"}
+component_field	terrain.tile	{"element":{"type":"i32"},"required":false,"type":"array"}
+component_field	terrain.unload_radius	{"required":false,"type":"f32"}
+component_field	terrain.width	{"required":false,"type":"f32"}
+flag	terrain-edit --height
+flag	terrain-edit --no-grid
+flag	terrain-edit --seed
+flag	terrain-edit --width
+fn	terrain::terrain_height/2	(num, num) -> num
+fn	terrain::terrain_live_fields/0	() -> array
+fn	terrain::terrain_normal/2	(num, num) -> map
+fn	terrain::terrain_slope/2	(num, num) -> num
+fn	terrain::terrain_surface/2	(num, num) -> map

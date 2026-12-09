@@ -1,0 +1,83 @@
+# The public surface of `pencil` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record pencil`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	pencil_style	{"open":false}
+component_field	pencil_style.angle	{"required":false,"type":"f32"}
+component_field	pencil_style.blend	{"required":false,"type":"f32"}
+component_field	pencil_style.blend_source	{"required":false,"type":"enum","values":["own","tear","field"]}
+component_field	pencil_style.boil	{"required":false,"type":"f32"}
+component_field	pencil_style.brightness	{"required":false,"type":"f32"}
+component_field	pencil_style.clutter	{"required":false,"type":"f32"}
+component_field	pencil_style.color	{"required":false,"type":"f32"}
+component_field	pencil_style.contour	{"required":false,"type":"f32"}
+component_field	pencil_style.contour_width	{"required":false,"type":"f32"}
+component_field	pencil_style.contrast	{"required":false,"type":"f32"}
+component_field	pencil_style.crease	{"required":false,"type":"f32"}
+component_field	pencil_style.darkness	{"required":false,"type":"f32"}
+component_field	pencil_style.depth	{"required":false,"type":"f32"}
+component_field	pencil_style.detail	{"required":false,"type":"f32"}
+component_field	pencil_style.direction	{"required":false,"type":"enum","values":["surface","screen","tensor"]}
+component_field	pencil_style.enabled	{"required":false,"type":"bool"}
+component_field	pencil_style.grain	{"required":false,"type":"f32"}
+component_field	pencil_style.grazing	{"required":false,"type":"f32"}
+component_field	pencil_style.grid	{"required":false,"type":"enum","values":["screen","object","world","local"]}
+component_field	pencil_style.layers	{"required":false,"type":"f32"}
+component_field	pencil_style.lead	{"required":false,"type":"vec3"}
+component_field	pencil_style.paper	{"required":false,"type":"vec3"}
+component_field	pencil_style.paper_image	{"kinds":["papers"],"required":false,"type":"asset"}
+component_field	pencil_style.paper_scale	{"required":false,"type":"f32"}
+component_field	pencil_style.seed	{"required":false,"type":"f32"}
+component_field	pencil_style.shade	{"required":false,"type":"f32"}
+component_field	pencil_style.sketchy	{"required":false,"type":"f32"}
+component_field	pencil_style.spacing	{"required":false,"type":"f32"}
+component_field	pencil_style.stroke_image	{"kinds":["strokes"],"required":false,"type":"asset"}
+component_field	pencil_style.stroke_rows	{"required":false,"type":"f32"}
+component_field	pencil_style.thickness	{"required":false,"type":"f32"}
+component_field	pencil_style.tone	{"required":false,"type":"enum","values":["picture","light"]}
+component_field	pencil_style.transition	{"required":false,"type":"enum","values":["fade","draw"]}
+component_field	pencil_style.wobble	{"required":false,"type":"f32"}
+look	blueprint
+look	charcoal
+look	coloured_pencil
+look	graphite
+look	rotoscope
+style	pencil
+style_key	pencil.angle	{"default":50,"integer":false}
+style_key	pencil.boil	{"default":0,"integer":false}
+style_key	pencil.brightness	{"default":0,"integer":false}
+style_key	pencil.clutter	{"default":0,"integer":false}
+style_key	pencil.color	{"default":0,"integer":false}
+style_key	pencil.contour	{"default":1,"integer":false}
+style_key	pencil.contour_width	{"default":1.25,"integer":false}
+style_key	pencil.contrast	{"default":1.2,"integer":false}
+style_key	pencil.crease	{"default":1,"integer":false}
+style_key	pencil.darkness	{"default":0.85,"integer":false}
+style_key	pencil.depth	{"default":1,"integer":false}
+style_key	pencil.detail	{"default":0.35,"integer":false}
+style_key	pencil.direction	{"default":"surface","open":false,"values":["surface","screen","tensor"]}
+style_key	pencil.grain	{"default":0.5,"integer":false}
+style_key	pencil.grazing	{"default":0,"integer":false}
+style_key	pencil.grid	{"default":"screen","open":false,"values":["screen","object","world","local"]}
+style_key	pencil.layers	{"default":3,"integer":true}
+style_key	pencil.lead	{"default":[0.16,0.16,0.19]}
+style_key	pencil.lead_b	{"default":0.19,"integer":false}
+style_key	pencil.lead_g	{"default":0.16,"integer":false}
+style_key	pencil.lead_r	{"default":0.16,"integer":false}
+style_key	pencil.paper	{"default":[0.95,0.93,0.88]}
+style_key	pencil.paper_b	{"default":0.88,"integer":false}
+style_key	pencil.paper_g	{"default":0.93,"integer":false}
+style_key	pencil.paper_image	{"default":"none","open":true,"values":["none"]}
+style_key	pencil.paper_r	{"default":0.95,"integer":false}
+style_key	pencil.paper_scale	{"default":1,"integer":false}
+style_key	pencil.scope	{"default":"screen","open":false,"values":["screen","entities"]}
+style_key	pencil.seed	{"default":0,"integer":true}
+style_key	pencil.shade	{"default":0.25,"integer":false}
+style_key	pencil.sketchy	{"default":0.6,"integer":false}
+style_key	pencil.spacing	{"default":6,"integer":false}
+style_key	pencil.stroke_image	{"default":"none","open":true,"values":["none"]}
+style_key	pencil.stroke_rows	{"default":1,"integer":true}
+style_key	pencil.thickness	{"default":1,"integer":false}
+style_key	pencil.tone	{"default":"picture","open":false,"values":["picture","light"]}
+style_key	pencil.transition	{"default":"fade","open":false,"values":["fade","draw"]}
+style_key	pencil.wobble	{"default":1.5,"integer":false}

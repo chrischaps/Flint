@@ -1,0 +1,57 @@
+# The public surface of `living` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record living`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	living_prop	{"open":false}
+component	shallow_wooze	{"open":false}
+component_field	living_prop.lineage_seed	{"required":false,"type":"i64"}
+component_field	living_prop.phase_offset	{"required":false,"type":"f32"}
+component_field	living_prop.pose_ring	{"required":false,"type":"i32"}
+component_field	living_prop.stagger	{"required":false,"type":"enum","values":["none","per_level","per_branch"]}
+component_field	shallow_wooze.amplitude	{"default":0.03,"required":false,"type":"f32"}
+component_field	shallow_wooze.wavelength	{"default":1,"required":false,"type":"f32"}
+flag	render --sweep living.*
+flag	render --sweep wooze.*
+fn	debug::commit_living/0	()
+fn	debug::compare_living/2	(str, str)
+fn	debug::flip_living/0	()
+fn	debug::split_living/1	(bool)
+fn	debug::stop_comparing_living/0	()
+fn	living::clear_living/1	(str)
+fn	living::clear_living/2	(str, array)
+fn	living::freeze_living/1	(bool)
+fn	living::load_living_preset/1	(str)
+fn	living::save_living_preset/1	(str)
+fn	living::step_living/0	()
+fn	living::tune_living/1	(map)
+fn	living::tune_living/2	(map, num)
+fn	wooze::remove_wooze_zone/1	(str)
+fn	wooze::remove_wooze_zone/2	(str, num)
+fn	wooze::set_wooze/1	(map)
+fn	wooze::set_wooze/2	(map, num)
+fn	wooze::set_wooze_zone/2	(str, map)
+fn	wooze::set_wooze_zone/3	(str, map, num)
+fn	wooze::wooze_at/3	(num, num, num) -> map
+fn	wooze::wooze_beat/3	(num, num, num) -> map
+table	living	{"open":false}
+table	wooze	{"open":false}
+table_field	living.echoes	{"required":false,"type":"table"}
+table_field	living.echoes.alpha	{"required":false,"type":"f32"}
+table_field	living.echoes.count	{"required":false,"type":"i32"}
+table_field	living.echoes.spread	{"required":false,"type":"f32"}
+table_field	living.jitter_rate	{"required":false,"type":"f32"}
+table_field	living.row_rate	{"required":false,"type":"f32"}
+table_field	living.shadows	{"required":false,"type":"enum","values":["blended","drift"]}
+table_field	living.softness	{"required":false,"type":"f32"}
+table_field	living.species	{"required":false,"type":"table"}
+table_field	living.stagger	{"required":false,"type":"enum","values":["none","per_level","per_branch"]}
+table_field	living.variance	{"required":false,"type":"table"}
+table_field	living.variance.amount	{"required":false,"type":"f32"}
+table_field	living.variance.keep_size	{"required":false,"type":"bool"}
+table_field	living.variance.steady	{"required":false,"type":"f32"}
+table_field	wooze.amplitude	{"required":false,"type":"f32"}
+table_field	wooze.glide	{"required":false,"type":"f32"}
+table_field	wooze.jitter	{"required":false,"type":"f32"}
+table_field	wooze.preset	{"required":false,"type":"string"}
+table_field	wooze.step	{"required":false,"type":"f32"}
+table_field	wooze.zone	{"element":{"fields":{"amplitude":{"description":"How much of a prop's slow drift shows here","max":1,"min":0,"required":false,"type":"f32"},"center":{"description":"The middle of it, in world space","required":true,"type":"vec3"},"falloff":{"description":"Metres past the edge over which it fades out, smoothly. 0, the default, is a hard edge","min":0,"required":false,"type":"f32"},"glide":{"description":"How much of a step is spent easing here","max":1,"min":0,"required":false,"type":"f32"},"jitter":{"description":"How much of a prop's fast jitter shows here","max":4,"min":0,"required":false,"type":"f32"},"name":{"description":"What a script calls it, and what errors call it. Unset: 'zone <n>', its place in the list","required":false,"type":"string"},"radius":{"description":"A sphere's reach in metres from its center, more than 0","min":0,"required":false,"type":"f32"},"shape":{"description":"A sphere takes radius, a box takes size","required":true,"type":"enum","values":["sphere","box"]},"size":{"description":"A box's full width on each axis in metres, each more than 0. Boxes are axis-aligned","required":false,"type":"vec3"},"step":{"description":"Seconds between pose targets here","min":0.01,"required":false,"type":"f32"}},"type":"table"},"required":false,"type":"array"}

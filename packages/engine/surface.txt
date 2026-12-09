@@ -1,0 +1,1031 @@
+# The public surface of `engine` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record engine`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+archetype	character	{"components":["transform"]}
+callback	on_action	(action_name)
+callback	on_animation_end	(clip)
+callback	on_animation_event	(clip, event)
+callback	on_collision	(other_id, contact)
+callback	on_collision_exit	(other_id)
+callback	on_draw_ui	()
+callback	on_event	(name, data)
+callback	on_expression	(state)
+callback	on_init	()
+callback	on_interact	()
+callback	on_persist_migrate	(from)
+callback	on_scene_enter	()
+callback	on_scene_exit	()
+callback	on_sequence_cue	(sequence, cue)
+callback	on_trigger_enter	(other_id)
+callback	on_trigger_exit	(other_id)
+callback	on_ui	(element_id, event)
+callback	on_update	()
+command	asset
+command	asset import
+command	asset info
+command	asset list
+command	asset resolve
+command	asset where
+command	build
+command	bundle
+command	capture
+command	check
+command	dxc
+command	dxc notices
+command	dxc status
+command	edit
+command	entity
+command	entity create
+command	entity delete
+command	entity list
+command	entity show
+command	env
+command	examples
+command	export
+command	export web
+command	frame
+command	frame diff
+command	frame image
+command	frame open
+command	frame replay
+command	frame show
+command	goldens
+command	init
+command	music
+command	package
+command	package list
+command	package used
+command	play
+command	playtest
+command	prefab
+command	prefab view
+command	profile
+command	profile diff
+command	profile explain
+command	profile frame
+command	profile top
+command	query
+command	render
+command	scene
+command	scene create
+command	scene info
+command	scene list
+command	schema
+command	script
+command	script api
+command	script check
+command	serve
+command	spline-edit
+command	style
+command	style check
+command	style list
+command	style new
+command	style prelude
+command	validate
+component	asset_def	{"open":false}
+component	bounds	{"open":false}
+component	camera_tuning	{"open":false}
+component	interactable	{"open":false}
+component	light	{"open":false}
+component	lod	{"open":false}
+component	material	{"open":false}
+component	material_overrides	{"open":true}
+component	model	{"open":false}
+component	motion_hold	{"open":false}
+component	script	{"open":false}
+component	sky	{"open":false}
+component	spline	{"open":false}
+component	spline_mesh	{"open":false}
+component	style_mask	{"open":false}
+component	transform	{"open":false}
+component	visibility	{"open":false}
+component_field	asset_def.description	{"required":false,"type":"string"}
+component_field	asset_def.material_intent	{"required":false,"type":"string"}
+component_field	asset_def.name	{"required":false,"type":"string"}
+component_field	asset_def.size_class	{"required":false,"type":"string"}
+component_field	asset_def.tags	{"default":[],"element":{"type":"string"},"required":false,"type":"array"}
+component_field	asset_def.type	{"default":"texture","required":false,"type":"string"}
+component_field	asset_def.wear_level	{"required":false,"type":"f32"}
+component_field	bounds.max	{"default":[1,1,1],"required":false,"type":"vec3"}
+component_field	bounds.min	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	bounds.shape	{"required":false,"type":"enum","values":["box","sphere","capsule","cylinder"]}
+component_field	camera_tuning.fov_deg	{"default":65,"required":false,"type":"f32"}
+component_field	interactable.enabled	{"default":true,"required":false,"type":"bool"}
+component_field	interactable.interaction_type	{"default":"use","required":false,"type":"string"}
+component_field	interactable.prompt_text	{"default":"Interact","required":false,"type":"string"}
+component_field	interactable.range	{"default":3,"required":false,"type":"f32"}
+component_field	light.angular_size	{"required":false,"type":"f32"}
+component_field	light.cast_shadows	{"required":false,"type":"bool"}
+component_field	light.color	{"default":[1,1,1],"required":false,"type":"vec3"}
+component_field	light.direction	{"required":false,"type":"vec3"}
+component_field	light.inner_angle	{"required":false,"type":"f32"}
+component_field	light.inner_angle_deg	{"required":false,"type":"f32"}
+component_field	light.intensity	{"default":1,"required":false,"type":"f32"}
+component_field	light.outer_angle	{"required":false,"type":"f32"}
+component_field	light.outer_angle_deg	{"required":false,"type":"f32"}
+component_field	light.radius	{"required":false,"type":"f32"}
+component_field	light.range	{"required":false,"type":"f32"}
+component_field	light.source_radius	{"required":false,"type":"f32"}
+component_field	light.type	{"required":false,"type":"enum","values":["directional","point","spot"]}
+component_field	light.volumetric_color	{"required":false,"type":"vec3"}
+component_field	light.volumetric_intensity	{"required":false,"type":"f32"}
+component_field	lod.draw_distance	{"default":0,"required":false,"type":"f32"}
+component_field	lod.fade	{"default":0,"required":false,"type":"f32"}
+component_field	material.base_color_a	{"required":false,"type":"f32"}
+component_field	material.base_color_b	{"required":false,"type":"f32"}
+component_field	material.base_color_g	{"required":false,"type":"f32"}
+component_field	material.base_color_r	{"required":false,"type":"f32"}
+component_field	material.blend_mode	{"default":"alpha","required":false,"type":"enum","values":["alpha","additive","multiply"]}
+component_field	material.cast_shadows	{"default":true,"required":false,"type":"bool"}
+component_field	material.color	{"required":false,"type":"color"}
+component_field	material.emissive	{"required":false,"type":"color"}
+component_field	material.emissive_scale	{"default":1,"required":false,"type":"f32"}
+component_field	material.glow_surface	{"default":0,"required":false,"type":"f32"}
+component_field	material.metallic	{"default":0,"required":false,"type":"f32"}
+component_field	material.opacity	{"default":1,"required":false,"type":"f32"}
+component_field	material.roughness	{"default":0.7,"required":false,"type":"f32"}
+component_field	material.texture	{"kinds":["textures","specs"],"required":false,"type":"asset"}
+component_field	material.texture_scale	{"default":1,"required":false,"type":"f32"}
+component_field	material.unlit	{"default":false,"required":false,"type":"bool"}
+component_field	material.vertex_tint_b	{"required":false,"type":"f32"}
+component_field	material.vertex_tint_g	{"required":false,"type":"f32"}
+component_field	material.vertex_tint_r	{"required":false,"type":"f32"}
+component_field	model.asset	{"kinds":["models","specs"],"required":true,"type":"asset"}
+component_field	model.runtime	{"required":false,"type":"bool"}
+component_field	motion_hold.rate	{"default":12,"required":false,"type":"f32"}
+component_field	script.enabled	{"default":true,"required":false,"type":"bool"}
+component_field	script.source	{"default":"","kinds":["scripts"],"required":false,"type":"asset"}
+component_field	sky.ambient_ground	{"default":[0.06,0.05,0.04,1],"required":false,"type":"color"}
+component_field	sky.ambient_sky	{"default":[0.12,0.13,0.18,1],"required":false,"type":"color"}
+component_field	sky.cloud_coverage	{"default":0.35,"required":false,"type":"f32"}
+component_field	sky.cloud_density	{"default":0.25,"required":false,"type":"f32"}
+component_field	sky.cloud_drift_x	{"default":0.004,"required":false,"type":"f32"}
+component_field	sky.cloud_drift_y	{"default":0.0015,"required":false,"type":"f32"}
+component_field	sky.cloud_scale	{"default":0.9,"required":false,"type":"f32"}
+component_field	sky.cloud_tint	{"default":[1,1,1,0.85],"required":false,"type":"color"}
+component_field	sky.haze_color	{"default":[0.85,0.92,0.98,0.6],"required":false,"type":"color"}
+component_field	sky.horizon_color	{"default":[0.55,0.76,0.92,1],"required":false,"type":"color"}
+component_field	sky.star_opacity	{"default":0,"required":false,"type":"f32"}
+component_field	sky.sun_disc_size	{"default":0.035,"required":false,"type":"f32"}
+component_field	sky.sun_glow	{"default":1,"required":false,"type":"f32"}
+component_field	sky.zenith_color	{"default":[0.12,0.34,0.72,1],"required":false,"type":"color"}
+component_field	spline.file	{"kinds":["files"],"required":true,"type":"asset"}
+component_field	spline_mesh.chunk_size	{"required":false,"type":"i32"}
+component_field	spline_mesh.collider	{"required":false,"type":"bool"}
+component_field	spline_mesh.color	{"required":false,"type":"color"}
+component_field	spline_mesh.friction	{"required":false,"type":"f32"}
+component_field	spline_mesh.height	{"required":false,"type":"f32"}
+component_field	spline_mesh.metallic	{"required":false,"type":"f32"}
+component_field	spline_mesh.normal_texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	spline_mesh.offset	{"required":false,"type":"vec2"}
+component_field	spline_mesh.profile	{"element":{"type":"vec2"},"required":false,"type":"array"}
+component_field	spline_mesh.profile_closed	{"required":false,"type":"bool"}
+component_field	spline_mesh.restitution	{"required":false,"type":"f32"}
+component_field	spline_mesh.roughness	{"required":false,"type":"f32"}
+component_field	spline_mesh.smooth	{"required":false,"type":"bool"}
+component_field	spline_mesh.spline	{"required":true,"type":"entity"}
+component_field	spline_mesh.stripe_color	{"required":false,"type":"color"}
+component_field	spline_mesh.stripe_width	{"required":false,"type":"f32"}
+component_field	spline_mesh.texture	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	spline_mesh.texture_length	{"required":false,"type":"f32"}
+component_field	spline_mesh.width	{"required":false,"type":"f32"}
+component_field	style_mask.blend	{"required":false,"type":"f32"}
+component_field	style_mask.blend_source	{"required":false,"type":"enum","values":["own","tear","field"]}
+component_field	style_mask.enabled	{"default":true,"required":false,"type":"bool"}
+component_field	style_mask.style	{"default":"default","required":false,"type":"string"}
+component_field	transform.position	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	transform.rotation	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	transform.rotation_quat	{"required":false,"type":"vec4"}
+component_field	transform.scale	{"default":[1,1,1],"required":false,"type":"vec3"}
+component_field	transform.shear	{"required":false,"type":"table"}
+component_field	transform.shear.xy	{"required":false,"type":"f32"}
+component_field	transform.shear.xz	{"required":false,"type":"f32"}
+component_field	transform.shear.yx	{"required":false,"type":"f32"}
+component_field	transform.shear.yz	{"required":false,"type":"f32"}
+component_field	transform.shear.zx	{"required":false,"type":"f32"}
+component_field	transform.shear.zy	{"required":false,"type":"f32"}
+component_field	visibility.visible	{"default":true,"required":false,"type":"bool"}
+flag	--json
+flag	--project
+flag	asset import --name
+flag	asset import --tags
+flag	asset list --format
+flag	asset list --tag
+flag	asset list --type
+flag	asset resolve --max-cost
+flag	asset resolve --output-dir
+flag	asset resolve --schemas
+flag	asset resolve --strategy
+flag	asset resolve --style
+flag	asset where --scene
+flag	build --dry-run
+flag	build --engine-path
+flag	build --release
+flag	build --target
+flag	build --web
+flag	build --without
+flag	bundle --dry-run
+flag	bundle --list
+flag	bundle --name
+flag	bundle --out-dir
+flag	bundle --scene
+flag	capture --dry-run
+flag	capture --encode
+flag	capture --height
+flag	capture --no-disk-check
+flag	capture --no-sound
+flag	capture --out
+flag	capture --scale
+flag	capture --schemas
+flag	capture --shot
+flag	capture --strict
+flag	capture --take
+flag	capture --tolerance
+flag	capture --verify
+flag	capture --width
+flag	check --allow
+flag	check --api
+flag	check --load-report
+flag	check --schemas
+flag	check --strict
+flag	dxc notices --to
+flag	edit --anim-speed
+flag	edit --anim-time
+flag	edit --auto-orbit
+flag	edit --clip
+flag	edit --distance
+flag	edit --fov
+flag	edit --height
+flag	edit --layer
+flag	edit --log-format
+flag	edit --motion-hold
+flag	edit --no-animate
+flag	edit --no-grid
+flag	edit --no-inspector
+flag	edit --pitch
+flag	edit --pose-bone
+flag	edit --preset
+flag	edit --quiet
+flag	edit --render
+flag	edit --schemas
+flag	edit --seed
+flag	edit --sequence
+flag	edit --sequence-loop
+flag	edit --show-skeleton
+flag	edit --spline
+flag	edit --style
+flag	edit --style-time
+flag	edit --target
+flag	edit --watch
+flag	edit --width
+flag	edit --yaw
+flag	entity create --archetype
+flag	entity create --name
+flag	entity create --parent
+flag	entity create --props
+flag	entity create --scene
+flag	entity create --schemas
+flag	entity delete --recursive
+flag	entity delete --scene
+flag	entity delete --schemas
+flag	entity list --format
+flag	entity list --scene
+flag	entity list --schemas
+flag	entity show --attach
+flag	entity show --format
+flag	entity show --scene
+flag	entity show --schemas
+flag	env --book
+flag	env --check-book
+flag	env --group
+flag	env --set
+flag	examples --check
+flag	examples --dir
+flag	examples --schemas
+flag	examples --topic
+flag	export web --clean
+flag	export web --engine
+flag	export web --home
+flag	export web --meta
+flag	export web --name
+flag	export web --out
+flag	export web --player
+flag	export web --scene
+flag	frame diff --out
+flag	frame diff --tolerance
+flag	frame image --all
+flag	frame image --output
+flag	frame image --raw
+flag	frame image --step
+flag	frame image --target
+flag	frame open --compare
+flag	frame open --draws
+flag	frame open --entity
+flag	frame open --height
+flag	frame open --hide
+flag	frame open --outline
+flag	frame open --pass
+flag	frame open --profile
+flag	frame open --replay
+flag	frame open --scale
+flag	frame open --scene
+flag	frame open --schemas
+flag	frame open --scope
+flag	frame open --screenshot
+flag	frame open --skip
+flag	frame open --target
+flag	frame open --trace-frame
+flag	frame open --width
+flag	frame open --wipe
+flag	frame replay --draw-times
+flag	frame replay --draws
+flag	frame replay --hide
+flag	frame replay --out
+flag	frame replay --outline
+flag	frame replay --overdraw
+flag	frame replay --pass
+flag	frame replay --scene
+flag	frame replay --schemas
+flag	frame replay --skip
+flag	frame show --culled
+flag	frame show --draws
+flag	frame show --entity
+flag	frame show --hitch
+flag	frame show --pass
+flag	frame show --passes
+flag	frame show --sort
+flag	frame show --targets
+flag	frame show --top
+flag	goldens --bless
+flag	goldens --bless-drifted
+flag	goldens --bless-variant
+flag	goldens --case
+flag	goldens --fresh-pipelines
+flag	goldens --isolate
+flag	goldens --out-dir
+flag	goldens --require-gpu
+flag	goldens --require-packages
+flag	init --engine
+flag	init --engine-path
+flag	init --force
+flag	init --package
+flag	init --template
+flag	package list --built
+flag	package list --dir
+flag	package used --write
+flag	play --always-on-top
+flag	play --borderless
+flag	play --capture-dir
+flag	play --capture-frame-at
+flag	play --capture-on-hitch
+flag	play --capture-on-hitch-startup
+flag	play --compare
+flag	play --debug-mode
+flag	play --dump-query
+flag	play --dump-world
+flag	play --dump-world-at
+flag	play --exit-after
+flag	play --expression-listen
+flag	play --expression-timeline
+flag	play --frame-latency
+flag	play --frame-step
+flag	play --fullscreen
+flag	play --gpu
+flag	play --hdr-output
+flag	play --height
+flag	play --hitch-log
+flag	play --input-config
+flag	play --input-script
+flag	play --inspect-listen
+flag	play --list-gpus
+flag	play --list-keys
+flag	play --load-report
+flag	play --log-format
+flag	play --look
+flag	play --max-hitches
+flag	play --max-hitches-of
+flag	play --max-hitches-startup
+flag	play --motion-hold
+flag	play --msaa
+flag	play --music-volume
+flag	play --mute
+flag	play --no-activate
+flag	play --no-hot-reload
+flag	play --no-pacing
+flag	play --perf
+flag	play --perf-report
+flag	play --pixels-per-point
+flag	play --position
+flag	play --prewarm
+flag	play --procgen-defer
+flag	play --quality
+flag	play --quiet
+flag	play --record
+flag	play --record-fps
+flag	play --render-scale
+flag	play --repeat-pass
+flag	play --safe-area
+flag	play --save-dir
+flag	play --schemas
+flag	play --screenshot
+flag	play --screenshot-at
+flag	play --screenshot-every
+flag	play --seed
+flag	play --sfx-volume
+flag	play --skip-pass
+flag	play --sound-out
+flag	play --split
+flag	play --stats
+flag	play --strict-scripts
+flag	play --style
+flag	play --style-time
+flag	play --touch-controls
+flag	play --touch-device
+flag	play --trace
+flag	play --trace-on-hitch
+flag	play --trace-seconds
+flag	play --vsync
+flag	play --width
+flag	playtest --dump
+flag	playtest --exit-after
+flag	playtest --expression-timeline
+flag	playtest --frame-step
+flag	playtest --height
+flag	playtest --input-script
+flag	playtest --pixels-per-point
+flag	playtest --points-wide
+flag	playtest --render
+flag	playtest --report
+flag	playtest --save-from
+flag	playtest --schemas
+flag	playtest --screenshot
+flag	playtest --screenshot-at
+flag	playtest --screenshot-every
+flag	playtest --seed
+flag	playtest --strict
+flag	playtest --test-script
+flag	playtest --timeout
+flag	playtest --timings
+flag	playtest --width
+flag	prefab view --prefix
+flag	prefab view --schemas
+flag	profile diff --all
+flag	profile diff --limit
+flag	profile diff --thread
+flag	profile explain --limit
+flag	profile frame --min-ms
+flag	profile frame --thread
+flag	profile top --by-detail
+flag	profile top --frames
+flag	profile top --limit
+flag	profile top --sort
+flag	profile top --thread
+flag	query --attach
+flag	query --data
+flag	query --format
+flag	query --scene
+flag	query --schemas
+flag	render --ascii-text
+flag	render --ascii-text-ansi
+flag	render --boil-time
+flag	render --camera-path
+flag	render --columns
+flag	render --debug-mode
+flag	render --distance
+flag	render --every
+flag	render --expression-timeline
+flag	render --flip-json
+flag	render --flip-stats
+flag	render --fov
+flag	render --fps
+flag	render --frame-capture
+flag	render --frame-dt
+flag	render --frame-dump
+flag	render --frame-step
+flag	render --frames
+flag	render --gpu
+flag	render --gpu-time
+flag	render --gpu-time-json
+flag	render --grain-time
+flag	render --height
+flag	render --label
+flag	render --last-frame
+flag	render --list-effects
+flag	render --list-gpus
+flag	render --list-styles
+flag	render --load-report
+flag	render --look
+flag	render --mesh
+flag	render --msaa
+flag	render --no-grid
+flag	render --no-images
+flag	render --no-postprocess
+flag	render --no-shadows
+flag	render --no-tonemapping
+flag	render --orbit
+flag	render --oren-nayar
+flag	render --output
+flag	render --particle-time
+flag	render --pitch
+flag	render --pixels-per-point
+flag	render --quality
+flag	render --reference
+flag	render --reference-text
+flag	render --render-scale
+flag	render --repeat-pass
+flag	render --report
+flag	render --schemas
+flag	render --script-time
+flag	render --scripts
+flag	render --select
+flag	render --set
+flag	render --shadow-resolution
+flag	render --sheen-color
+flag	render --sheen-strength
+flag	render --sheet
+flag	render --show-normals
+flag	render --skip-pass
+flag	render --strict-scripts
+flag	render --strip
+flag	render --style
+flag	render --style-time
+flag	render --sweep
+flag	render --sweep-crop
+flag	render --sweep-scale
+flag	render --target
+flag	render --time
+flag	render --ui-focus
+flag	render --ui-show
+flag	render --variant
+flag	render --variants
+flag	render --watch
+flag	render --width
+flag	render --wireframe-overlay
+flag	render --yaw
+flag	render --zoom
+flag	scene create --name
+flag	schema --format
+flag	schema --list
+flag	schema --output
+flag	schema --schemas
+flag	script api --book
+flag	script api --check-book
+flag	script api --filter
+flag	script check --allow
+flag	script check --api
+flag	script check --schemas
+flag	serve --no-inspector
+flag	serve --schemas
+flag	serve --watch
+flag	spline-edit --schemas
+flag	style new --dir
+flag	style new --force
+flag	style new --inputs
+flag	style new --stage
+flag	style prelude --composed
+flag	style prelude --pass
+flag	validate --allow
+flag	validate --api
+flag	validate --dry-run
+flag	validate --fix
+flag	validate --format
+flag	validate --output-diff
+flag	validate --schemas
+flag	validate --strict
+fn	camera::get_camera_direction/0	() -> map
+fn	camera::get_camera_position/0	() -> map
+fn	camera::player/0	() -> entity
+fn	camera::set_camera_fov/1	(num)
+fn	camera::set_camera_ortho_height/1	(num)
+fn	camera::set_camera_orthographic/1	(bool)
+fn	camera::set_camera_position/3	(num, num, num)
+fn	camera::set_camera_roll/1	(num)
+fn	camera::set_camera_target/3	(num, num, num)
+fn	camera::set_mouse_look/1	(bool)
+fn	camera::set_player/1	(entity or ())
+fn	camera_2d::apply_camera_shake/0	()
+fn	camera_2d::camera_apply_shake/0	()
+fn	camera_2d::camera_follow/6	(entity, num, num, num, num, num)
+fn	camera_2d::camera_follow_position/0	() -> map
+fn	camera_2d::camera_follow_set/2	(num, num)
+fn	camera_2d::camera_shake/3	(num, num, num)
+fn	camera_2d::camera_shake_stop/0	()
+fn	camera_2d::follow_with_camera/6	(entity, num, num, num, num, num)
+fn	camera_2d::get_camera_follow_position/0	() -> map
+fn	camera_2d::set_camera_follow_position/2	(num, num)
+fn	camera_2d::shake_camera/3	(num, num, num)
+fn	camera_2d::stop_camera_shake/0	()
+fn	camera_rig::camera_path/2	(array, num) -> map
+fn	camera_rig::camera_path/3	(array, num, map) -> map
+fn	camera_rig::camera_path_length/1	(array) -> num
+fn	camera_rig::camera_path_length/2	(array, map) -> num
+fn	camera_rig::set_camera_on_path/2	(array, num)
+fn	camera_rig::set_camera_on_path/3	(array, num, map)
+fn	camera_rig::set_hand_held/1	(num)
+fn	camera_rig::set_hand_held/2	(num, map)
+fn	camera_rig::shake_view/3	(num, num, num)
+fn	camera_rig::shake_view/4	(num, num, num, map)
+fn	camera_rig::shot/2	(num, array) -> map
+fn	camera_rig::stop_view_shake/0	()
+fn	chunk::is_chunk_loaded/1	(str) -> bool
+fn	chunk::load_chunk/4	(str, num, num, str)
+fn	chunk::unload_chunk/1	(str)
+fn	data::load_data/1	(str) -> map
+fn	data::load_data/2	(str, bool) -> map
+fn	debug_view::debug_view_shown/1	(str) -> bool
+fn	debug_view::show_debug_view/2	(str, bool)
+fn	draw::draw_arc/11	(num, num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_arc/6	(num, num, num, num, num, map)
+fn	draw::draw_circle/4	(num, num, num, map)
+fn	draw::draw_circle/7	(num, num, num, num, num, num, num)
+fn	draw::draw_circle_ex/8	(num, num, num, num, num, num, num, int)
+fn	draw::draw_circle_outline/4	(num, num, num, map)
+fn	draw::draw_circle_outline/8	(num, num, num, num, num, num, num, num)
+fn	draw::draw_circle_outline_ex/9	(num, num, num, num, num, num, num, num, int)
+fn	draw::draw_line/5	(num, num, num, num, map)
+fn	draw::draw_line/9	(num, num, num, num, num, num, num, num, num)
+fn	draw::draw_line_ex/10	(num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_polygon/2	(array, map)
+fn	draw::draw_polygon/6	(array, num, num, num, num, int)
+fn	draw::draw_polygon_outline/2	(array, map)
+fn	draw::draw_polygon_outline/8	(array, num, num, num, num, num, bool, int)
+fn	draw::draw_rect/5	(num, num, num, num, map)
+fn	draw::draw_rect/8	(num, num, num, num, num, num, num, num)
+fn	draw::draw_rect_ex/10	(num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_rect_ex4/13	(num, num, num, num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_rect_gradient/14	(num, num, num, num, num, num, num, num, num, num, num, num, bool, int)
+fn	draw::draw_rect_gradient/5	(num, num, num, num, map)
+fn	draw::draw_rect_outline/5	(num, num, num, num, map)
+fn	draw::draw_rect_outline/9	(num, num, num, num, num, num, num, num, num)
+fn	draw::draw_rect_outline_ex/11	(num, num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_ring/11	(num, num, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_ring/7	(num, num, num, num, num, num, map)
+fn	draw::draw_sprite/5	(num, num, num, num, str)
+fn	draw::draw_sprite/6	(num, num, num, num, str, map)
+fn	draw::draw_sprite_ex/14	(num, num, num, num, str, num, num, num, num, num, num, num, num, int)
+fn	draw::draw_text/5	(num, num, str, num, map)
+fn	draw::draw_text/8	(num, num, str, num, num, num, num, num)
+fn	draw::draw_text_ex/9	(num, num, str, num, num, num, num, num, int)
+fn	draw::draw_text_opts/5	(num, num, str, num, map)
+fn	draw::draw_text_stroked/13	(num, num, str, num, num, num, num, num, num, num, num, num, num)
+fn	draw::draw_text_stroked_ex/14	(num, num, str, num, num, num, num, num, num, num, num, num, num, int)
+fn	draw::measure_text/2	(str, num) -> map
+fn	draw::measure_text/3	(str, num, map) -> map
+fn	draw::measure_text_ex/4	(str, num, str, num) -> map
+fn	draw::pop_clip/0	()
+fn	draw::pop_over_ui/0	()
+fn	draw::push_clip/4	(num, num, num, num)
+fn	draw::push_over_ui/0	()
+fn	draw::screen_height/0	() -> num
+fn	draw::screen_width/0	() -> num
+fn	draw_world::draw_line_3d/11	(num, num, num, num, num, num, num, num, num, num, num)
+fn	draw_world::draw_line_3d/7	(num, num, num, num, num, num, map)
+fn	draw_world::draw_line_3d_ex/12	(num, num, num, num, num, num, num, num, num, num, num, int)
+fn	draw_world::draw_world_line/11	(num, num, num, num, num, num, num, num, num, num, num)
+fn	draw_world::draw_world_line/7	(num, num, num, num, num, num, map)
+fn	draw_world::draw_world_text/6	(num, num, num, str, num, map)
+fn	entity::clear_material_override/2	(entity, str)
+fn	entity::clear_shear/1	(entity)
+fn	entity::despawn_entity/1	(entity)
+fn	entity::distance/2	(entity, entity) -> num
+fn	entity::entity_count_with/1	(str) -> int
+fn	entity::entity_exists/1	(entity?) -> bool
+fn	entity::entity_name/1	(entity) -> str
+fn	entity::find_entities_with/1	(str) -> array
+fn	entity::find_nearest_interactable/0	() -> map
+fn	entity::get_children/1	(entity) -> array
+fn	entity::get_component/2	(entity, str) -> map
+fn	entity::get_drawn_position/1	(entity) -> map
+fn	entity::get_entity/1	(str) -> entity
+fn	entity::get_field/3	(entity, str, str) -> any
+fn	entity::get_joint_target/1	(entity) -> num
+fn	entity::get_parent/1	(entity) -> entity
+fn	entity::get_position/1	(entity) -> map
+fn	entity::get_rotation/1	(entity) -> map
+fn	entity::get_rotation_quat/1	(entity) -> map
+fn	entity::get_scale/1	(entity) -> map
+fn	entity::get_shear/1	(entity) -> map
+fn	entity::get_world_position/1	(entity) -> map
+fn	entity::has_component/2	(entity, str) -> bool
+fn	entity::is_visible/1	(entity) -> bool
+fn	entity::rotate_local/4	(entity, num, num, num)
+fn	entity::self_entity/0	() -> entity
+fn	entity::set_field/4	(entity, str, str, any)
+fn	entity::set_joint_target/2	(entity, num)
+fn	entity::set_material_color/5	(entity, num, num, num, num)
+fn	entity::set_material_emissive/5	(entity, str, num, num, num)
+fn	entity::set_material_emissive/6	(entity, str, num, num, num, num)
+fn	entity::set_material_override/6	(entity, str, num, num, num, num)
+fn	entity::set_parent/2	(entity, entity)
+fn	entity::set_position/4	(entity, num, num, num)
+fn	entity::set_rotation/4	(entity, num, num, num)
+fn	entity::set_rotation_quat/5	(entity, num, num, num, num)
+fn	entity::set_scale/4	(entity, num, num, num)
+fn	entity::set_shear/2	(entity, map)
+fn	entity::set_visible/2	(entity, bool)
+fn	entity::spawn_entity/1	(str) -> entity
+fn	entity::this_entity/0	() -> entity
+fn	event::fire_event/1	(str)
+fn	event::fire_event_data/2	(str, map)
+fn	expression::expression/0	() -> map
+fn	field::field_at/2	(str, map) -> map
+fn	field::field_remove_zone/2	(str, str) -> bool
+fn	field::field_remove_zone/3	(str, str, num) -> bool
+fn	field::field_sample/3	(str, str, map) -> num
+fn	field::field_sample/5	(str, str, num, num, num) -> num
+fn	field::field_set/2	(str, map)
+fn	field::field_set/3	(str, map, num)
+fn	field::field_set_zone/3	(str, str, map)
+fn	field::field_set_zone/4	(str, str, map, num)
+fn	input::action_value/1	(str) -> num
+fn	input::action_vec2/1	(str) -> map
+fn	input::any_input_just_pressed/0	() -> bool
+fn	input::gamepad_connected/0	() -> bool
+fn	input::is_action_just_pressed/1	(str) -> bool
+fn	input::is_action_just_released/1	(str) -> bool
+fn	input::is_action_pressed/1	(str) -> bool
+fn	input::is_cursor_captured/0	() -> bool
+fn	input::is_mouse_just_pressed/1	(int) -> bool
+fn	input::is_mouse_pressed/1	(int) -> bool
+fn	input::is_touch_device/0	() -> bool
+fn	input::last_input_device/0	() -> str
+fn	input::mouse_delta_x/0	() -> num
+fn	input::mouse_delta_y/0	() -> num
+fn	input::mouse_wheel_x/0	() -> num
+fn	input::mouse_wheel_y/0	() -> num
+fn	input::mouse_x/0	() -> num
+fn	input::mouse_y/0	() -> num
+fn	input::rumble/3	(int, num, num)
+fn	input::rumble/4	(int, num, num, num)
+fn	input::safe_area/0	() -> map
+fn	input::set_cursor_captured/1	(bool)
+fn	input::set_touch_controls/1	(bool)
+fn	input::touch_controls_visible/0	() -> bool
+fn	log::log/1	(any)
+fn	log::log_error/1	(any)
+fn	log::log_info/1	(any)
+fn	log::log_warn/1	(any)
+fn	math::PI/0	() -> num
+fn	math::TAU/0	() -> num
+fn	math::abs/1	(num) -> num
+fn	math::atan2/2	(num, num) -> num
+fn	math::ceil/1	(num) -> num
+fn	math::clamp/3	(num, num, num) -> num
+fn	math::cos/1	(num) -> num
+fn	math::deg_to_rad/1	(num) -> num
+fn	math::floor/1	(num) -> num
+fn	math::forward_from_yaw/1	(num) -> map
+fn	math::lerp/3	(num, num, num) -> num
+fn	math::max/2	(num, num) -> num
+fn	math::min/2	(num, num) -> num
+fn	math::noise/1	(num) -> num
+fn	math::noise/2	(num, int) -> num
+fn	math::rad_to_deg/1	(num) -> num
+fn	math::random/0	() -> num
+fn	math::random_range/2	(num, num) -> num
+fn	math::right_from_yaw/1	(num) -> map
+fn	math::seed_random/1	(int)
+fn	math::sin/1	(num) -> num
+fn	math::sqrt/1	(num) -> num
+fn	math::wrap_angle/1	(num) -> num
+fn	persistence::persist_clear/0	()
+fn	persistence::persist_corrupt/0	() -> map
+fn	persistence::persist_get/1	(str) -> any
+fn	persistence::persist_has/1	(str) -> bool
+fn	persistence::persist_keys/0	() -> array
+fn	persistence::persist_load/1	(str)
+fn	persistence::persist_remove/1	(str)
+fn	persistence::persist_save/0	()
+fn	persistence::persist_save/1	(str)
+fn	persistence::persist_set/2	(str, any)
+fn	persistence::persist_set_version/1	(int)
+fn	persistence::persist_slot/0	() -> str
+fn	persistence::persist_slot/1	(str) -> bool
+fn	persistence::persist_slots/0	() -> array
+fn	persistence::persist_version/0	() -> int
+fn	post_process::draw_distance_scale/0	() -> num
+fn	post_process::get_draw_distance_scale/0	() -> num
+fn	post_process::get_lod_scale/0	() -> num
+fn	post_process::lod_scale/0	() -> num
+fn	post_process::set_bloom_intensity/1	(num)
+fn	post_process::set_chromatic_aberration/1	(num)
+fn	post_process::set_desaturation/1	(num)
+fn	post_process::set_dof/1	(num)
+fn	post_process::set_dof_focus/2	(num, num)
+fn	post_process::set_draw_distance_scale/1	(num)
+fn	post_process::set_exposure/1	(num)
+fn	post_process::set_fog_color/3	(num, num, num)
+fn	post_process::set_fog_density/1	(num)
+fn	post_process::set_lod_scale/1	(num)
+fn	post_process::set_post/2	(str, any)
+fn	post_process::set_radial_blur/1	(num)
+fn	post_process::set_render_mode/2	(int, num)
+fn	post_process::set_render_mode_params/4	(num, num, num, num)
+fn	post_process::set_ssao_intensity/1	(num)
+fn	post_process::set_tear/1	(num)
+fn	post_process::set_tear_shape/2	(num, bool)
+fn	post_process::set_vignette/1	(num)
+fn	quality::get_quality/0	() -> map
+fn	quality::get_quality/1	(str) -> any
+fn	quality::gpu_info/0	() -> map
+fn	quality::set_quality/1	(map) -> bool
+fn	quality::set_quality/2	(str, any) -> bool
+fn	scene::complete_transition/0	()
+fn	scene::current_scene/0	() -> str
+fn	scene::get_current_scene/0	() -> str
+fn	scene::is_transitioning/0	() -> bool
+fn	scene::load_scene/1	(str)
+fn	scene::module_enabled/1	(str) -> bool
+fn	scene::quit_game/0	()
+fn	scene::reload_scene/0	()
+fn	scene::transition_phase/0	() -> str
+fn	scene::transition_progress/0	() -> num
+fn	spline::spline_closest_point/4	(entity, num, num, num) -> map
+fn	spline::spline_point_attr/3	(entity, str, num) -> any
+fn	spline::spline_point_attr_span/3	(entity, str, num) -> map
+fn	spline::spline_sample_at/2	(entity, num) -> map
+fn	state::current_state/0	() -> str
+fn	state::get_current_state/0	() -> str
+fn	state::get_state_stack/0	() -> array
+fn	state::pop_state/0	()
+fn	state::push_state/1	(str)
+fn	state::register_state/2	(str, map)
+fn	state::replace_state/1	(str)
+fn	state::state_stack/0	() -> array
+fn	style::clear_entity_style/1	(entity)
+fn	style::clear_look/0	()
+fn	style::clear_look/1	(num)
+fn	style::clear_motion_hold/1	(entity)
+fn	style::get_entity_style/1	(entity) -> str
+fn	style::get_entity_style_variant/1	(entity) -> str
+fn	style::get_look/0	() -> str
+fn	style::get_motion_hold/1	(entity) -> num
+fn	style::get_style_param/2	(entity, str) -> any
+fn	style::list_looks/0	() -> array
+fn	style::prepare_look/1	(str)
+fn	style::reset_post_style/1	(str)
+fn	style::reset_style_history/0	()
+fn	style::set_camera_cut_detection/1	(bool)
+fn	style::set_entity_style/2	(entity, str)
+fn	style::set_look/1	(str)
+fn	style::set_look/2	(str, num)
+fn	style::set_motion_hold/2	(entity, num)
+fn	style::set_post_style/2	(str, bool)
+fn	style::set_post_style_param/3	(str, str, any)
+fn	style::set_style_param/3	(entity, str, any)
+fn	style::tween_post_style_param/4	(str, str, num, num)
+fn	style::tween_post_style_param/5	(str, str, num, num, str)
+fn	style::tween_style_param/4	(entity, str, any, num)
+fn	style::tween_style_param/5	(entity, str, any, num, str)
+fn	style_field::field_cone/6	(num, num, num, num, num, num)
+fn	style_field::field_cone/7	(num, num, num, num, num, num, num)
+fn	style_field::field_disc/4	(num, num, num, num)
+fn	style_field::field_disc/5	(num, num, num, num, num)
+fn	style_field::field_ring/5	(num, num, num, num, num)
+fn	style_field::field_ring/6	(num, num, num, num, num, num)
+fn	test::test_assert/2	(bool, str)
+fn	test::test_fail/1	(str)
+fn	test::test_log/2	(str, any)
+fn	test::test_pass/0	()
+fn	time::delta_time/0	() -> num
+fn	time::set_time_scale/1	(num)
+fn	time::total_time/0	() -> num
+fn	touch::is_swipe/1	(str) -> bool
+fn	touch::is_touching/1	(int) -> bool
+fn	touch::swipe_count/0	() -> int
+fn	touch::swipe_direction/1	(int) -> str
+fn	touch::swipe_x/1	(int) -> num
+fn	touch::swipe_y/1	(int) -> num
+fn	touch::tap_count/0	() -> int
+fn	touch::tap_x/1	(int) -> num
+fn	touch::tap_y/1	(int) -> num
+fn	touch::touch_count/0	() -> int
+fn	touch::touch_id/1	(int) -> int
+fn	touch::touch_just_ended/1	(int) -> bool
+fn	touch::touch_just_started/1	(int) -> bool
+fn	touch::touch_x/1	(int) -> num
+fn	touch::touch_y/1	(int) -> num
+fn	ui::load_ui/1	(str) -> int
+fn	ui::ui_editing/0	() -> bool
+fn	ui::ui_exists/1	(str) -> bool
+fn	ui::ui_focus/1	(str)
+fn	ui::ui_focused/0	() -> str
+fn	ui::ui_get_rect/1	(str) -> map
+fn	ui::ui_get_text/1	(str) -> str
+fn	ui::ui_get_value/1	(str) -> num
+fn	ui::ui_hide/1	(str)
+fn	ui::ui_hit/3	(str, num, num) -> bool
+fn	ui::ui_is_shown/1	(str) -> bool
+fn	ui::ui_reset_style/1	(str)
+fn	ui::ui_select/2	(str, int)
+fn	ui::ui_set_bg_color/5	(str, num, num, num, num)
+fn	ui::ui_set_class/2	(str, str)
+fn	ui::ui_set_color/5	(str, num, num, num, num)
+fn	ui::ui_set_enabled/2	(str, bool)
+fn	ui::ui_set_items/2	(str, array)
+fn	ui::ui_set_slider/2	(str, num)
+fn	ui::ui_set_style/3	(str, str, any)
+fn	ui::ui_set_style_array/3	(str, str, array)
+fn	ui::ui_set_text/2	(str, str)
+fn	ui::ui_set_visible/2	(str, bool)
+fn	ui::ui_show/1	(str)
+fn	ui::ui_token/1	(str) -> any
+fn	ui::unload_ui/1	(int)
+fn	view::ground_height/2	(num, num) -> any
+fn	view::raycast_meshes/7	(num, num, num, num, num, num, num) -> any
+fn	view::screen_to_ground/3	(num, num, num) -> any
+fn	view::screen_to_heightfield/2	(num, num) -> any
+fn	view::screen_to_mesh/2	(num, num) -> any
+fn	view::world_to_screen/3	(num, num, num) -> map
+style	edges_view
+style	mask_view
+style_key	edges_view.dim	{"default":0.3,"integer":false}
+style_key	edges_view.ghost	{"default":0.5,"integer":false}
+style_key	edges_view.threshold	{"default":1,"integer":false}
+style_key	mask_view.dim	{"default":0.35,"integer":false}
+style_key	mask_view.outline	{"default":1,"integer":false}
+style_key	mask_view.shading	{"default":0.8,"integer":false}
+table	camera	{"open":false}
+table	environment	{"open":false}
+table	field	{"open":true}
+table	post_process	{"open":false}
+table_field	camera.far	{"required":false,"type":"f32"}
+table_field	camera.fov	{"required":false,"type":"f32"}
+table_field	camera.near	{"required":false,"type":"f32"}
+table_field	camera.ortho_height	{"default":0,"required":false,"type":"f32"}
+table_field	camera.position	{"required":false,"type":"vec3"}
+table_field	camera.projection	{"default":"perspective","required":false,"type":"enum","values":["perspective","orthographic"]}
+table_field	camera.target	{"required":false,"type":"vec3"}
+table_field	environment.ambient_ground	{"required":false,"type":"vec3"}
+table_field	environment.ambient_sky	{"required":false,"type":"vec3"}
+table_field	environment.default_lights	{"required":false,"type":"bool"}
+table_field	environment.diffuse_wrap	{"required":false,"type":"f32"}
+table_field	environment.oren_nayar	{"required":false,"type":"f32"}
+table_field	environment.shadows	{"required":false,"type":"bool"}
+table_field	environment.sheen_color	{"required":false,"type":"vec3"}
+table_field	environment.sheen_strength	{"required":false,"type":"f32"}
+table_field	environment.skybox	{"kinds":["files"],"required":false,"type":"asset"}
+table_field	post_process.auto_exposure	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.bloom_enabled	{"default":true,"required":false,"type":"bool"}
+table_field	post_process.bloom_intensity	{"default":0.04,"required":false,"type":"f32"}
+table_field	post_process.bloom_soft_threshold	{"default":0.5,"required":false,"type":"f32"}
+table_field	post_process.bloom_threshold	{"default":1,"required":false,"type":"f32"}
+table_field	post_process.boil_on	{"default":2,"required":false,"type":"i32"}
+table_field	post_process.chromatic_aberration	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.desaturate	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.dither_enabled	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.dither_intensity	{"default":0.03,"required":false,"type":"f32"}
+table_field	post_process.dither_style	{"default":0,"required":false,"type":"i32"}
+table_field	post_process.dof_focus_distance	{"default":10,"required":false,"type":"f32"}
+table_field	post_process.dof_focus_range	{"default":5,"required":false,"type":"f32"}
+table_field	post_process.dof_strength	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.edge_depth	{"default":0.6,"required":false,"type":"f32"}
+table_field	post_process.edge_normal	{"default":2.5,"required":false,"type":"f32"}
+table_field	post_process.exposure	{"default":1,"required":false,"type":"f32"}
+table_field	post_process.exposure_center_weight	{"default":0.5,"required":false,"type":"f32"}
+table_field	post_process.exposure_max	{"default":4,"required":false,"type":"f32"}
+table_field	post_process.exposure_min	{"default":-4,"required":false,"type":"f32"}
+table_field	post_process.exposure_speed_brighten	{"default":3,"required":false,"type":"f32"}
+table_field	post_process.exposure_speed_darken	{"default":5,"required":false,"type":"f32"}
+table_field	post_process.film_grain	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.fog_color	{"default":[0.7,0.75,0.82],"required":false,"type":"vec3"}
+table_field	post_process.fog_density	{"default":0.02,"required":false,"type":"f32"}
+table_field	post_process.fog_enabled	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.fog_end	{"default":100,"required":false,"type":"f32"}
+table_field	post_process.fog_height_density	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.fog_height_enabled	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.fog_height_falloff	{"default":0.1,"required":false,"type":"f32"}
+table_field	post_process.fog_height_origin	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.fog_start	{"default":5,"required":false,"type":"f32"}
+table_field	post_process.fog_tint_color	{"default":[0.42,0.5,0.65],"required":false,"type":"vec3"}
+table_field	post_process.fog_tint_end	{"default":1000,"required":false,"type":"f32"}
+table_field	post_process.fog_tint_start	{"default":100,"required":false,"type":"f32"}
+table_field	post_process.fog_tint_strength	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.fxaa	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.grade_gain	{"default":[1,1,1],"required":false,"type":"vec3"}
+table_field	post_process.grade_gamma	{"default":[1,1,1],"required":false,"type":"vec3"}
+table_field	post_process.grade_lift	{"default":[0,0,0],"required":false,"type":"vec3"}
+table_field	post_process.look	{"required":false,"type":"string"}
+table_field	post_process.motion_hold	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.preload_looks	{"element":{"type":"string"},"required":false,"type":"array"}
+table_field	post_process.preload_styles	{"element":{"type":"string"},"required":false,"type":"array"}
+table_field	post_process.radial_blur	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.ssao_bias	{"default":0.025,"required":false,"type":"f32"}
+table_field	post_process.ssao_enabled	{"default":true,"required":false,"type":"bool"}
+table_field	post_process.ssao_intensity	{"default":1,"required":false,"type":"f32"}
+table_field	post_process.ssao_max_distance	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.ssao_radius	{"default":0.5,"required":false,"type":"f32"}
+table_field	post_process.ssao_samples	{"default":64,"required":false,"type":"i32"}
+table_field	post_process.styles	{"required":false,"type":"table"}
+table_field	post_process.tear	{"default":0,"required":false,"type":"f32"}
+table_field	post_process.tear_iris	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.tear_scale	{"default":3,"required":false,"type":"f32"}
+table_field	post_process.vignette_enabled	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.vignette_intensity	{"default":0.3,"required":false,"type":"f32"}
+table_field	post_process.vignette_smoothness	{"default":2,"required":false,"type":"f32"}
+table_field	post_process.volumetric_decay	{"default":0.98,"required":false,"type":"f32"}
+table_field	post_process.volumetric_density	{"default":1,"required":false,"type":"f32"}
+table_field	post_process.volumetric_enabled	{"default":false,"required":false,"type":"bool"}
+table_field	post_process.volumetric_max_distance	{"default":100,"required":false,"type":"f32"}
+table_field	post_process.volumetric_samples	{"default":32,"required":false,"type":"i32"}

@@ -1,0 +1,92 @@
+# The public surface of `particles` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record particles`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	particle_effect	{"open":false}
+component	particle_emitter	{"open":false}
+component_field	particle_effect.autoplay	{"default":true,"required":false,"type":"bool"}
+component_field	particle_effect.effect	{"default":"","kinds":["particles"],"required":false,"type":"asset"}
+component_field	particle_effect.emission_scale	{"default":1,"required":false,"type":"f32"}
+component_field	particle_effect.playing	{"default":false,"required":false,"type":"bool"}
+component_field	particle_effect.prewarm	{"required":false,"type":"any"}
+component_field	particle_effect.scale	{"default":1,"required":false,"type":"f32"}
+component_field	particle_effect.seed	{"default":0,"required":false,"type":"i32"}
+component_field	particle_emitter.alpha	{"required":false,"type":"any"}
+component_field	particle_emitter.angular_velocity	{"required":false,"type":"any"}
+component_field	particle_emitter.angular_velocity_max	{"required":false,"type":"f32"}
+component_field	particle_emitter.angular_velocity_min	{"required":false,"type":"f32"}
+component_field	particle_emitter.animate_frames	{"default":false,"required":false,"type":"bool"}
+component_field	particle_emitter.autoplay	{"default":true,"required":false,"type":"bool"}
+component_field	particle_emitter.blend_mode	{"default":"alpha","required":false,"type":"enum","values":["alpha","additive","premultiplied","multiply"]}
+component_field	particle_emitter.brightness	{"required":false,"type":"any"}
+component_field	particle_emitter.burst_count	{"default":0,"required":false,"type":"i32"}
+component_field	particle_emitter.bursts	{"element":{"type":"table"},"required":false,"type":"array"}
+component_field	particle_emitter.color	{"required":false,"type":"any"}
+component_field	particle_emitter.color_end	{"default":[1,1,1,0],"required":false,"type":"vec4"}
+component_field	particle_emitter.color_start	{"default":[1,1,1,1],"required":false,"type":"vec4"}
+component_field	particle_emitter.damping	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.direction	{"default":[0,1,0],"required":false,"type":"vec3"}
+component_field	particle_emitter.duration	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.emission_per_meter	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.emission_rate	{"default":10,"required":false,"type":"f32"}
+component_field	particle_emitter.extends	{"required":false,"type":"string"}
+component_field	particle_emitter.fade_far	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.fade_near	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.fog	{"default":false,"required":false,"type":"bool"}
+component_field	particle_emitter.forces	{"element":{"type":"table"},"required":false,"type":"array"}
+component_field	particle_emitter.frame_rate	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.frames_x	{"default":1,"required":false,"type":"i32"}
+component_field	particle_emitter.frames_y	{"default":1,"required":false,"type":"i32"}
+component_field	particle_emitter.gravity	{"default":[0,-9.81,0],"required":false,"type":"vec3"}
+component_field	particle_emitter.inherit_velocity	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.lifetime	{"required":false,"type":"any"}
+component_field	particle_emitter.lifetime_max	{"default":2,"required":false,"type":"f32"}
+component_field	particle_emitter.lifetime_min	{"default":1,"required":false,"type":"f32"}
+component_field	particle_emitter.lighting	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.local_axes	{"default":false,"required":false,"type":"bool"}
+component_field	particle_emitter.looping	{"default":true,"required":false,"type":"bool"}
+component_field	particle_emitter.max_particles	{"default":256,"required":false,"type":"i32"}
+component_field	particle_emitter.name	{"required":false,"type":"string"}
+component_field	particle_emitter.on_birth	{"required":false,"type":"table"}
+component_field	particle_emitter.on_death	{"required":false,"type":"table"}
+component_field	particle_emitter.on_life	{"required":false,"type":"table"}
+component_field	particle_emitter.playing	{"default":false,"required":false,"type":"bool"}
+component_field	particle_emitter.prewarm	{"required":false,"type":"any"}
+component_field	particle_emitter.random_start_frame	{"default":false,"required":false,"type":"bool"}
+component_field	particle_emitter.rotation	{"required":false,"type":"any"}
+component_field	particle_emitter.rotation_max	{"required":false,"type":"f32"}
+component_field	particle_emitter.rotation_min	{"required":false,"type":"f32"}
+component_field	particle_emitter.shape	{"default":"point","required":false,"type":"any"}
+component_field	particle_emitter.shape_angle	{"default":30,"required":false,"type":"f32"}
+component_field	particle_emitter.shape_axis_u	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	particle_emitter.shape_axis_v	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	particle_emitter.shape_extents	{"default":[0.5,0.5,0.5],"required":false,"type":"vec3"}
+component_field	particle_emitter.shape_offset	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	particle_emitter.shape_radius	{"required":false,"type":"f32"}
+component_field	particle_emitter.size	{"required":false,"type":"any"}
+component_field	particle_emitter.size_end	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.size_scale	{"required":false,"type":"any"}
+component_field	particle_emitter.size_start	{"default":0.1,"required":false,"type":"f32"}
+component_field	particle_emitter.soft_distance	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.sort	{"default":"none","required":false,"type":"enum","values":["none","back_to_front","youngest_first","oldest_first"]}
+component_field	particle_emitter.speed	{"required":false,"type":"any"}
+component_field	particle_emitter.speed_curve	{"required":false,"type":"any"}
+component_field	particle_emitter.speed_max	{"default":3,"required":false,"type":"f32"}
+component_field	particle_emitter.speed_min	{"default":1,"required":false,"type":"f32"}
+component_field	particle_emitter.spread	{"default":15,"required":false,"type":"f32"}
+component_field	particle_emitter.start_delay	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.stretch	{"default":0,"required":false,"type":"f32"}
+component_field	particle_emitter.texture	{"default":"","kinds":["particle-textures"],"required":false,"type":"asset"}
+component_field	particle_emitter.trail	{"required":false,"type":"table"}
+component_field	particle_emitter.world_space	{"default":true,"required":false,"type":"bool"}
+fn	particle::effect_alive/1	(int) -> bool
+fn	particle::effect_count/1	(int) -> int
+fn	particle::emit_burst/2	(entity, int)
+fn	particle::particle_count/1	(entity) -> int
+fn	particle::play_effect/4	(str, num, num, num) -> int
+fn	particle::play_effect/5	(str, num, num, num, num) -> int
+fn	particle::set_effect_param/3	(int, str, num)
+fn	particle::set_emission_rate/2	(entity, num)
+fn	particle::start_emitter/1	(entity)
+fn	particle::stop_effect/1	(int)
+fn	particle::stop_emitter/1	(entity)
