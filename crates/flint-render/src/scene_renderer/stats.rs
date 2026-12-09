@@ -228,6 +228,7 @@ impl SceneRenderer {
                 .as_ref()
                 .map_or(0.0, |t| t.timings().frame_ms),
             gpu_timestamps: self.gpu_timestamps(),
+            exposure: self.exposure_reading(),
             scene_resolution: self.scene_size().into(),
             style_targets: style_memory.count,
             style_target_bytes: style_memory.bytes,

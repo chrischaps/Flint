@@ -301,6 +301,16 @@ pub(crate) fn pass_knobs_row(knobs: Option<&str>) -> Option<Row> {
     })
 }
 
+/// F2's auto exposure row (#1920): `exposure +1.2 EV -> +2.0`, the adapted
+/// EV and its target as last read back; `None` while auto exposure is off,
+/// so a scene without it shows what it did.
+pub(crate) fn exposure_row(stats: &flint_render::RenderStats) -> Option<String> {
+    stats
+        .exposure
+        .as_ref()
+        .map(flint_render::auto_exposure::reading_words)
+}
+
 /// How long the last frame that created GPU objects stays named under
 /// `Alloc/frame`, seconds of game time.
 pub(crate) const LAST_ALLOC_SECS: f64 = 10.0;
@@ -523,6 +533,24 @@ mod gpu_alloc_tests {
         assert_eq!(row.text, "Pass knobs: repeating Scene x8");
         assert_eq!(row.tone, Tone::Alert);
         assert_eq!(pass_knobs_row(None), None);
+    }
+
+    /// #1920: with auto exposure read back, a row of the adapted EV and
+    /// its target; off, none.
+    #[test]
+    fn the_overlay_says_what_auto_exposure_adapted_to() {
+        let mut s = stats(GpuCalls::default());
+        assert_eq!(super::exposure_row(&s), None);
+        s.exposure = Some(flint_render::auto_exposure::ExposureState {
+            ev: 1.2,
+            scale: 1.2f32.exp2(),
+            primed: 1.0,
+            target_ev: 2.0,
+        });
+        assert_eq!(
+            super::exposure_row(&s).as_deref(),
+            Some("exposure +1.2 EV -> +2.0")
+        );
     }
 }
 

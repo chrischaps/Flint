@@ -561,6 +561,9 @@ pub struct PostProcessPipeline {
     /// What the composite binds as the meter's state when nothing meters:
     /// never read, since the composite then takes `exposure`.
     exposure_unit: CountedBuffer,
+    /// A replay's meter state for the next frame, and a host's ask to read
+    /// the meter back (#1920).
+    pub(crate) exposure_asks: crate::auto_exposure::Asks,
 }
 
 impl PostProcessPipeline {
@@ -1654,6 +1657,7 @@ impl PostProcessPipeline {
             fxaa: None,
             auto_exposure: std::sync::OnceLock::new(),
             exposure_unit,
+            exposure_asks: Default::default(),
         }
     }
 
@@ -2487,7 +2491,9 @@ impl PostProcessPipeline {
     /// Record the auto exposure meter for this frame over `scene` (#1891),
     /// building its pipelines and `resources`' buffers the first time, and
     /// return the state the composite reads. `dt` is the frame's step;
-    /// `settle` lands on the metered exposure at once.
+    /// `settle` lands on the metered exposure at once (unless a replay's
+    /// state says otherwise, #1920); `frame` says whether it is captured and
+    /// read back.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn meter_exposure<'r>(
         &self,
@@ -2499,6 +2505,7 @@ impl PostProcessPipeline {
         config: &PostProcessConfig,
         dt: f32,
         settle: bool,
+        frame: crate::auto_exposure::MeterFrame,
     ) -> &'r wgpu::Buffer {
         let pipelines = self
             .auto_exposure
@@ -2518,6 +2525,8 @@ impl PostProcessPipeline {
             &crate::auto_exposure::Metering::of(config),
             dt,
             settle,
+            &self.exposure_asks,
+            frame,
         );
         &targets.state
     }

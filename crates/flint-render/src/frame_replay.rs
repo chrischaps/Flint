@@ -173,6 +173,12 @@ pub struct ReplayRenderer {
     /// read in ([`read_feature_files`]). Left out when empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub feature_files: BTreeMap<String, crate::feature::InputFiles>,
+    /// What the auto exposure meter started the frame from (#1920): the
+    /// state it found and whether it settled, which a replay writes back
+    /// before its draw. Left out for a frame that didn't meter, and absent
+    /// in a capture from before it (a replay then settles at once).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<crate::auto_exposure::ExposureReplay>,
 }
 
 /// A palette copied in the frame's encoder, not yet read.
@@ -220,6 +226,9 @@ pub struct ReplayStateCapture {
     feature_staged: Vec<(String, StagedFile)>,
     /// The styles' history textures (#1136), copied beside the palettes.
     history: Vec<crate::stylize::history::StagedHistory>,
+    /// The meter's state as the frame found it, and whether it settled
+    /// (#1920).
+    exposure: Option<(StagedFile, bool)>,
     mapped: Arc<AtomicUsize>,
     failed: Arc<AtomicBool>,
     mapping: bool,
@@ -244,6 +253,7 @@ impl ReplayStateCapture {
                 .map(|(_, s)| s.buffer.size())
                 .sum::<u64>()
             + self.history.iter().map(|s| s.buffer.size()).sum::<u64>()
+            + self.exposure.as_ref().map_or(0, |(s, _)| s.buffer.size())
     }
 
     /// Ask for every palette to be mapped. Call once the frame is submitted.
@@ -257,7 +267,8 @@ impl ReplayStateCapture {
             .iter()
             .map(|s| &s.buffer)
             .chain(self.feature_staged.iter().map(|(_, s)| &s.buffer))
-            .chain(self.history.iter().map(|s| &s.buffer));
+            .chain(self.history.iter().map(|s| &s.buffer))
+            .chain(self.exposure.iter().map(|(s, _)| &s.buffer));
         for buffer in buffers {
             let (mapped, failed) = (self.mapped.clone(), self.failed.clone());
             buffer
@@ -275,7 +286,10 @@ impl ReplayStateCapture {
     pub fn ready(&self) -> bool {
         self.mapping
             && self.mapped.load(Ordering::Acquire)
-                == self.staged.len() + self.feature_staged.len() + self.history.len()
+                == self.staged.len()
+                    + self.feature_staged.len()
+                    + self.history.len()
+                    + usize::from(self.exposure.is_some())
     }
 
     /// Run the device's callbacks without waiting; whether it's ready.
@@ -347,6 +361,17 @@ impl ReplayStateCapture {
             s.buffer.unmap();
         }
         let mut renderer = self.renderer;
+        if let Some((s, settled)) = self.exposure {
+            let data = s
+                .buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| format!("auto exposure state: {e}"))?;
+            let state = *bytemuck::from_bytes::<crate::auto_exposure::ExposureState>(&data);
+            drop(data);
+            s.buffer.unmap();
+            renderer.exposure = Some(crate::auto_exposure::ExposureReplay { state, settled });
+        }
         renderer.skinning = index.clone();
         for ((feature, file), bytes) in files {
             renderer
@@ -374,6 +399,7 @@ impl ReplayStateCapture {
             staged: Vec::new(),
             feature_staged: Vec::new(),
             history: Vec::new(),
+            exposure: None,
             mapped: Arc::new(AtomicUsize::new(0)),
             failed: Arc::new(AtomicBool::new(false)),
             mapping: false,
@@ -396,6 +422,19 @@ impl ReplayStateCapture {
     ) {
         self.renderer.style_history = states;
         self.history = staged;
+    }
+
+    /// Keep the meter's state as the frame found it (#1920), copied out of
+    /// `before` in the frame's encoder, and whether the frame settled.
+    pub(crate) fn stage_exposure(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        before: &wgpu::Buffer,
+        settled: bool,
+    ) {
+        let staged = StagedFile::copy(device, encoder, "exposure", before);
+        self.exposure = Some((staged, settled));
     }
 }
 
@@ -862,12 +901,8 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
             out.push(format!("{name}: its reveal region (recorded as text only)"));
         }
     }
-    // The meter's adapted exposure stays on the GPU (#1891): a replay
-    // meters its frame afresh, settled, where the capture may have been
-    // part of the way through adapting
-    if config.auto_exposure {
-        out.push("auto exposure: metered afresh and settled at once".to_string());
-    }
+    // The auto exposure meter's state is captured since #1920
+    // (`renderer.exposure`), so a replay resumes the adaptation
     let runtime: Vec<String> = world
         .entities_with_component(flint_core::components::MODEL)
         .iter()

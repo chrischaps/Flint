@@ -1,0 +1,4 @@
+### Auto exposure is in a frame capture, and F2, `--perf` and F4 show the adapted EV (#1920)
+**Package.** engine
+**What changed.** A frame capture of a scene with `[post_process] auto_exposure = true` now keeps the meter's state (`replay/inputs.json`'s `renderer.exposure`: the EV the frame started from and whether it settled), so `flint frame replay` resumes the adaptation and a frame caught part of the way into the dark replays byte for byte. The `fresh_only` line "auto exposure: metered afresh and settled at once" is gone. While auto exposure is on, F2 shows `exposure +1.2 EV -> +2.0` (the adapted EV and the one it is heading for) under the triangle count, `--perf`'s line and `?perf=1` add the same words after the draws, and F4's Exposure section shows them under its widgets. They are read back a frame or two late, as the GPU times are, and never stall a frame. A capture made before this has no `exposure` and replays settled, as before.
+**What to do.** Nothing.
