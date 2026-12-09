@@ -359,6 +359,22 @@ impl SceneRenderer {
         self.pipelines.samples()
     }
 
+    /// How a 4x frame's colour is resolved (#1941): by shader on DX12,
+    /// whose own resolve isn't the same twice, by the render pass
+    /// everywhere else ([`MsaaResolve::for_backend`]).
+    ///
+    /// [`MsaaResolve::for_backend`]: crate::MsaaResolve::for_backend
+    pub fn msaa_resolve(&self) -> crate::MsaaResolve {
+        self.msaa.color_resolve()
+    }
+
+    /// Resolve a 4x frame's colour by `how` from the next frame: an A/B of
+    /// the two on one backend (tests, and a DX12 driver's resolve checked
+    /// again).
+    pub fn set_msaa_resolve(&mut self, how: crate::MsaaResolve) {
+        self.msaa.set_color_resolve(how);
+    }
+
     /// Draw the scene passes with `samples` MSAA samples, 1 or 4 (anything
     /// else is 1, with a warning). Rebuilds every scene pipeline, whose
     /// sample count is baked in, and drops the MSAA targets so the next
