@@ -74,7 +74,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod in_use;
+pub mod source;
 pub use in_use::{BuiltWithout, InUse, ListError, Listed, PackageList, Wanted};
+pub use source::{Fetched, FetchedPackage, Source};
 
 /// A package's manifest file name, in the package's own folder.
 pub const MANIFEST_FILE: &str = "package.toml";
@@ -379,6 +381,18 @@ pub struct Package {
     pub without: Without,
     /// The manifest it was read from.
     pub file: PathBuf,
+    /// Where a package from a source came from (ADR 0145 section 4, #2171):
+    /// the URL or `path <folder>` of its `[packages]` line, or `engine` for
+    /// a carried package written out again beside one that replaced what
+    /// it depends on. `None` for a package read where it lies: the engine
+    /// the game carries, or the game's own `packages/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The `[packages]` line a fetched copy was written for, as
+    /// [`Wanted::spelled`] writes it: a reader tells a line that moved
+    /// since the build by it.
+    #[serde(skip)]
+    pub fetched_for: Option<String>,
 }
 
 impl Package {
@@ -442,6 +456,8 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
             provides,
             without,
             file: file.to_path_buf(),
+            source: None,
+            fetched_for: None,
         }),
         _ => Err(p.problems),
     }
@@ -527,6 +543,16 @@ impl Packages {
     /// `packages/` (#1562), whose every package is `tier = "game"`, checked
     /// against each other as one set.
     pub fn read_with_game(dir: &Path, game: Option<&Path>) -> Packages {
+        Packages::read_for(dir, game, None)
+    }
+
+    /// [`read_with_game`](Self::read_with_game), then the packages `flint
+    /// build` fetched for the game at `root` (ADR 0145 section 4, #2171):
+    /// each in `.flint/packages/` that [`source::fetched_in`] lists, its
+    /// [`Package::source`] set, in place of the engine's package of that
+    /// name. A fetched kernel is refused: the kernel comes only with a whole
+    /// engine (section 11).
+    pub fn read_for(dir: &Path, game: Option<&Path>, root: Option<&Path>) -> Packages {
         let mut out = Packages {
             dir: dir.to_path_buf(),
             ..Packages::default()
@@ -535,10 +561,42 @@ impl Packages {
         if let Some(game) = game {
             out.read_folder(game, true);
         }
+        if let Some(root) = root {
+            for (row, file) in source::fetched_manifests(root) {
+                match read(&file) {
+                    Ok(p) if p.tier == Tier::Kernel => self_problem(
+                        &mut out.problems,
+                        &file,
+                        "the kernel comes with a whole engine, never from a source (ADR 0145 \
+                         section 11)",
+                    ),
+                    Ok(p) if p.name != row.name => self_problem(
+                        &mut out.problems,
+                        &file,
+                        &format!(
+                            "fetched as `{}`, and its manifest says `{}`: run `flint build`",
+                            row.name, p.name
+                        ),
+                    ),
+                    Ok(mut p) => {
+                        p.source = Some(row.source.clone());
+                        p.fetched_for = Some(row.wanted.clone());
+                        out.packages.retain(|q| q.name != p.name);
+                        out.packages.push(p);
+                    }
+                    Err(problems) => out.problems.extend(problems),
+                }
+            }
+        }
         out.packages
             .sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
         out.problems.extend(across(dir, &out.packages));
         out
+    }
+
+    /// The packages a source brought (#2171), by name.
+    pub fn sourced(&self) -> impl Iterator<Item = &Package> {
+        self.packages.iter().filter(|p| p.source.is_some())
     }
 
     fn read_folder(&mut self, dir: &Path, game: bool) {
@@ -608,6 +666,11 @@ impl Packages {
     }
 }
 
+/// A `bad-package` on a fetched manifest.
+fn self_problem(problems: &mut Vec<Diagnostic>, file: &Path, message: &str) {
+    problems.push(Diagnostic::error(codes::BAD_PACKAGE, message.to_string()).file(file));
+}
+
 /// The checks between manifests (see [`Packages::read`]).
 fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
     let mut problems = Vec::new();
@@ -634,8 +697,9 @@ fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
                 .field("package.name"),
             );
         }
+        // A fetched package's folder is `<name>-<version>` (#2171)
         let folder = p.dir().file_name().and_then(|f| f.to_str());
-        if folder.is_some_and(|f| f != p.name) {
+        if p.source.is_none() && folder.is_some_and(|f| f != p.name) {
             problems.push(
                 Diagnostic::error(
                     codes::BAD_PACKAGE,

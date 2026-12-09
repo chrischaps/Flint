@@ -1379,9 +1379,51 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
     );
     assert_eq!(
         bad["hint"],
-        format!("write `vehicle = \"{caret}\"` (the version on disk) or `vehicle = \"*\"`")
+        format!(
+            "write `vehicle = \"{caret}\"` (the version on disk) or `vehicle = \"*\"`; or run \
+             `flint build`, which fetches one the line admits from the engine repository's \
+             release tags (ADR 0145 section 5)"
+        )
     );
-    let o = flint(&game, &["build", "--dry-run"]);
+    // `flint build` looks the range up in the default source (#2171): here
+    // a local repository with no release, never the network
+    let source = game.join("no-releases");
+    std::fs::create_dir_all(&source).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ] {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(&source)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", said(&o));
+    }
+    let url = format!(
+        "file:///{}",
+        source
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let o = Command::new(FLINT)
+        .args(["build", "--dry-run"])
+        .current_dir(&game)
+        .env("FLINT_PACKAGE_SOURCE", &url)
+        .env("FLINT_PACKAGE_CACHE", game.join("cache"))
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
     assert!(
         said(&o).contains(&format!("`vehicle = \"{missed}\"`")),

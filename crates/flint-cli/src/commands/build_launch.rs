@@ -103,6 +103,12 @@ pub(super) fn plan(
     for p in own {
         for (name, features) in crate_features(p, player, cli, listed)? {
             let dir = normal(&p.dir().join("crates").join(&name));
+            // A game's own crate outside the engine's folder inherits from
+            // no workspace (ADR 0145 section 9); one from a source was
+            // written out with nothing inherited
+            if p.source.is_none() && dir.join("Cargo.toml").is_file() {
+                super::sources::refuse_inheriting(&dir, engine, &p.file)?;
+            }
             if !dir.join("Cargo.toml").is_file() {
                 bail!(
                     "{}'s [rust] names `{name}`, and {} has no Cargo.toml: a package's crate \

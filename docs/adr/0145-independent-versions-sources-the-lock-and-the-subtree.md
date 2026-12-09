@@ -214,8 +214,9 @@ toy = { version = "*", path = "../toy" }                                     # a
   repository". There is none until a package has an author outside this
   account. The table's keys leave room for one, and a registry would be a
   third key, not a new shape.
-- A URL is `https://`, `ssh://` or `git@host:path`, and never starts with
-  `-`. Git is run with an argument list and `--` before the URL, never
+- A URL is `https://`, `ssh://`, `git@host:path` or `file://` (a local
+  repository: a plain path ignores `--filter`, so the tests' throwaway
+  remotes are `file://` ones, #2171), and never starts with `-`. Git is run with an argument list and `--` before the URL, never
   through a shell. The commit each line resolved to is recorded in the lock
   (section 10).
 
@@ -730,6 +731,41 @@ The target folder was 6.4 GB after all of it.
 So the generated launcher (#1562) holds with two additions, both in section 9:
 the fetched crate's manifest written out and versioned apart, and a refusal
 of two copies at one number before cargo gives its own message.
+
+## As built: sources (#2171)
+
+Sections 4 to 7 and 9, in `crates/flint-cli/src/commands/build_source.rs`
+(a child module of `build`); flint-core only reads the table and the record
+(`package/source.rs`). Where it differs from the text above:
+
+- **The record of what was written** is `.flint/packages/sources.toml`, one
+  row a package (name, version, folder, source, tag, commit, Cargo version
+  and the `[packages]` line it was written for). Every reader of a game's
+  packages takes it (`Packages::read_for`), and a line that no longer
+  matches its row, or a sourced line with no row, is `bad-manifest` naming
+  `flint build`. It is not section 10's `flint.lock` (#2172): it holds paths
+  and is per machine.
+- **A dependent written out again** is `<version>+e<hash>`, the first 12
+  hex of a SHA-256 of the carried folder's files, not the engine commit: a
+  dev checkout's dependent can change with no commit, and the version must
+  change with it, or cargo reuses a stale build.
+- **A dry run fetches** (`flint build --dry-run`): the plan needs the
+  versions, so it mirrors, picks and writes `.flint/packages/` out as a
+  build does, and never touches the engine's tree.
+- **The mirror's folder** is `FLINT_PACKAGE_CACHE` when set (a row of
+  `flint_core::env`), else the user cache's `flint/git`. A test sets it:
+  `dirs::cache_dir()` reads the Known Folder on Windows, not
+  `%LOCALAPPDATA%`.
+- **A fetch happens** when there is no mirror, or when what the mirror holds
+  meets no line (once a run); a pinned tag or rev the mirror lacks fetches
+  too. `--offline` makes either an error naming the source.
+- **The web player** has no launcher for a sourced package yet: `flint build
+  --web` and `flint export web` refuse a game whose list names a source,
+  naming each package.
+- **Rust reads the tags as `package-releases.py list` does**, and a unit
+  test holds the two to one repository of tags, releases and not
+  (`the_tags_read_as_the_release_script_reads_them`). It found one
+  difference: the kernel's `engine` is its `api`.
 
 ## Decisions
 

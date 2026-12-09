@@ -485,6 +485,14 @@ vars! {
         Kind::Secret,
         default "the key in flint.toml's [providers.elevenlabs]",
         "The ElevenLabs provider's API key, over the config file's";
+    PACKAGE_SOURCE = "FLINT_PACKAGE_SOURCE", Assets,
+        Kind::Path,
+        default "flint.toml's [sources] default, else https://github.com/chrischaps/Flint",
+        "The git repository whose `<name>-v<version>` tags meet a bare [packages] requirement the carried engine doesn't (ADR 0145 section 5): https://, ssh://, git@host:path or file://";
+    PACKAGE_CACHE = "FLINT_PACKAGE_CACHE", Assets,
+        Kind::Path,
+        default "the user cache: %LOCALAPPDATA%\\flint\\git, or $XDG_CACHE_HOME/flint/git",
+        "The folder `flint build` keeps its bare git mirrors of package sources in, one a repository, shared by every game (ADR 0145 section 4)";
 
     REQUIRE_GPU = "FLINT_REQUIRE_GPU", Tests,
         Kind::Flag,

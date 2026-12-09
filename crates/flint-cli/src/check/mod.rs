@@ -429,7 +429,8 @@ fn manifest_problems(dirs: &[PathBuf]) -> Vec<Diagnostic> {
     let game = dirs
         .iter()
         .find_map(|d| flint_core::project::game_packages_beside(d));
-    flint_core::package::Packages::read_with_game(&engine, game.as_deref()).problems
+    let root = flint_core::project::game_root_of(dirs);
+    flint_core::package::Packages::read_for(&engine, game.as_deref(), root.as_deref()).problems
 }
 
 /// The `bad-manifest`s of a `[packages]` list the schemas couldn't be
