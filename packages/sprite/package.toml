@@ -26,6 +26,13 @@ tier = "standard"
 summary = "Sprites as billboards and 2D quads, with their 2D text, anchors, fills and parallax"
 engine = ">=0.1, <0.3"
 
+# What goes well with sprites (ADR 0145 section 8, #2173): `flint package
+# add` and `update` print these when a game doesn't list them, and never
+# add one. rig-2d needs rig, which a 2D game mostly leaves out
+[recommends]
+flipbook = "sprite sheets played as clips"
+rig-2d = "skinned 2D characters"
+
 [build]
 features = ["sprite"]
 
