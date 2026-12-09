@@ -10,13 +10,13 @@
 //! ```toml
 //! [package]
 //! name = "living"            # required: [a-z][a-z0-9-]*, unique; the key a game lists
-//! version = "0.1.0"          # required: semver; the workspace version until Phase 5
+//! version = "0.1.0"          # required: semver; the package's own (ADR 0145 section 1)
 //! tier = "feature"           # required: kernel | standard | feature | game
 //! summary = "Props that hold and glide, and the wooze field"   # required, one line
-//! engine = "^0.1"            # required except on the kernel: the engine API range
+//! engine = "^0.1"            # required except on the kernel: the engine API range, held to `api`
 //! # api = "0.1.0"            # the kernel's manifest only: the engine API version
 //!
-//! [requires]                 # other packages it needs: name = version requirement
+//! [requires]                 # other packages it needs: name = a requirement their version meets
 //! procgen = "*"
 //!
 //! [build]                    # how flint build turns it on (Phase 1)
@@ -515,7 +515,10 @@ impl Packages {
     /// a manifest that doesn't read is left out of `packages` and its
     /// mistakes are in `problems`. Then, across the manifests: a name used
     /// twice, a name other than its folder's, a requirement naming no
-    /// package, more than one kernel, and an item two packages provide.
+    /// package, more than one kernel, and an item two packages provide; and
+    /// since #2116 the versions on disk: an `engine` range the kernel's `api`
+    /// is outside, and a `[requires]` range the required package's version
+    /// is outside, each naming both numbers and both files.
     pub fn read(dir: &Path) -> Packages {
         Packages::read_with_game(dir, None)
     }
@@ -609,6 +612,12 @@ impl Packages {
 fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
     let mut problems = Vec::new();
     let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+    // The first kernel's engine API version, which every `engine` range is
+    // held to (a second kernel is its own mistake, below)
+    let kernel_api = packages
+        .iter()
+        .find(|p| p.tier == Tier::Kernel)
+        .and_then(|k| k.api.as_deref().map(|api| (k, api)));
     let mut seen: BTreeMap<&str, &Path> = BTreeMap::new();
     for p in packages {
         if let Some(first) = seen.insert(&p.name, &p.file) {
@@ -639,6 +648,52 @@ fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
                 .file(&p.file)
                 .field("package.name"),
             );
+        }
+        // The engine range, held to the kernel's `api` (ADR 0145 section 1)
+        if let (Some(range), Some((kernel, api))) = (&p.engine, kernel_api) {
+            if !admits(range, api) {
+                problems.push(
+                    Diagnostic::error(
+                        codes::BAD_PACKAGE,
+                        format!(
+                            "`engine = \"{range}\"` doesn't admit the engine API on disk: the \
+                             kernel's `api` is {api} ({})",
+                            near(dir, &kernel.file)
+                        ),
+                    )
+                    .file(&p.file)
+                    .field("package.engine")
+                    .hint(format!(
+                        "a range that admits {api} (`engine = \"{}\"`), or a kernel whose `api` \
+                         this range admits",
+                        caret(api)
+                    )),
+                );
+            }
+        }
+        for (wanted, range) in &p.requires {
+            let Some(needed) = packages.iter().find(|q| &q.name == wanted) else {
+                continue;
+            };
+            if !admits(range, &needed.version) {
+                problems.push(
+                    Diagnostic::error(
+                        codes::BAD_PACKAGE,
+                        format!(
+                            "requires `{wanted} = \"{range}\"`, and `{wanted}` is {} ({})",
+                            needed.version,
+                            near(dir, &needed.file)
+                        ),
+                    )
+                    .file(&p.file)
+                    .field(format!("requires.{wanted}"))
+                    .hint(format!(
+                        "a range that admits {} (`{wanted} = \"{}\"`)",
+                        needed.version,
+                        caret(&needed.version)
+                    )),
+                );
+            }
         }
         for wanted in p.requires.keys() {
             if !names.contains(&wanted.as_str()) {
@@ -706,6 +761,30 @@ fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
         }
     }
     problems
+}
+
+/// Whether the requirement `req` admits `version` (#2116): Cargo's rule,
+/// which `semver::VersionReq` applies (`^0.1` is `>=0.1.0, <0.2.0`), except
+/// that `"*"` admits every version, a pre-release too, as it always has
+/// (ADR 0136 decision 3: `"*"` is "any version"). A requirement or version
+/// that doesn't parse is admitted: its file's own check names it.
+pub fn admits(req: &str, version: &str) -> bool {
+    let (Ok(req), Ok(version)) = (
+        semver::VersionReq::parse(req),
+        semver::Version::parse(version),
+    ) else {
+        return true;
+    };
+    req.comparators.is_empty() || req.matches(&version)
+}
+
+/// The caret range on `version`'s breaking number, which a hint offers:
+/// `0.1.0` is `^0.1`, `1.2.3` is `^1.2` (#2116).
+pub fn caret(version: &str) -> String {
+    match semver::Version::parse(version) {
+        Ok(v) => format!("^{}.{}", v.major, v.minor),
+        Err(_) => "*".into(),
+    }
 }
 
 /// `an integer`, `a string`: a TOML type with its article.

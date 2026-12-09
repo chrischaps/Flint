@@ -11,9 +11,10 @@
 //! manifest is read (a name, a version requirement's syntax, `false`).
 //! [`InUse`] is that list held to the engine's manifests: the kernel, every
 //! standard package not set to `false`, every feature package listed, and
-//! what those require. A name no package has, a `false` that can't be, and a
-//! requirement left out are its errors, each a `bad-manifest` naming the
-//! line. With no `[packages]` key there is no `InUse` and every package is
+//! what those require. A name no package has, a `false` that can't be, a
+//! requirement left out and a version requirement the package's version on
+//! disk doesn't meet (#2116) are its errors, each a `bad-manifest` naming
+//! the line. `"*"` is any version, a pre-release too. With no `[packages]` key there is no `InUse` and every package is
 //! in, as before the key existed.
 //!
 //! A package the manifests don't know (a player newer than the project's
@@ -38,8 +39,9 @@ pub const TABLE: &str = "packages";
 /// What one line of `[packages]` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
-    /// A version requirement (`"*"`, `"^0.1"`), its syntax checked. Phase 1
-    /// stores it; nothing is held to it until packages version apart.
+    /// A version requirement (`"*"`, `"^0.1"`), its syntax checked when
+    /// read and held to the package's version on disk by [`InUse::resolve`]
+    /// (#2116).
     Version(String),
     /// `false`: a standard package left out.
     Off,
@@ -204,7 +206,30 @@ impl InUse {
                 continue;
             };
             match (&entry.wanted, package.tier) {
-                (Wanted::Version(_), _) => {
+                (Wanted::Version(req), _) => {
+                    // Held to the version on disk (#2116); the package is
+                    // still in, so what it requires is checked too
+                    if !super::admits(req, &package.version) {
+                        problems.push(
+                            problem(
+                                &entry.name,
+                                format!(
+                                    "`{} = \"{req}\"` asks for a version the engine doesn't \
+                                     have: `{}` is {} ({})",
+                                    entry.name,
+                                    entry.name,
+                                    package.version,
+                                    shown(&package.file)
+                                ),
+                            )
+                            .hint(format!(
+                                "write `{} = \"{}\"` (the version on disk) or `{} = \"*\"`",
+                                entry.name,
+                                super::caret(&package.version),
+                                entry.name
+                            )),
+                        );
+                    }
                     on.insert(package.name.clone());
                 }
                 (Wanted::Off, Tier::Standard) if !package.features.is_empty() => {

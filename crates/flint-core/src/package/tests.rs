@@ -609,3 +609,66 @@ fn a_style_and_a_look_are_named_by_the_packages_that_bring_them() {
     assert_eq!(look("../pencil/styles/graphite"), None);
     assert_eq!(look(""), None);
 }
+
+/// An `engine` range is held to the kernel's `api`, and a `[requires]`
+/// range to the required package's version, each naming both numbers and
+/// both files (#2116).
+#[test]
+fn a_range_the_versions_on_disk_miss_names_both_numbers() {
+    let read = folder(&[
+        (
+            "packages/living/package.toml",
+            &LIVING
+                .replace("engine = \"^0.1\"", "engine = \"^0.2\"")
+                .replace("procgen = \"*\"", "procgen = \"^0.3\""),
+        ),
+        ("packages/engine/package.toml", KERNEL),
+        ("packages/procgen/package.toml", PROCGEN),
+    ]);
+    let lines: Vec<String> = read.problems.iter().map(Diagnostic::one_line).collect();
+    assert_eq!(
+        lines,
+        [
+            "packages/living/package.toml: error[bad-package] field 'package.engine': \
+             `engine = \"^0.2\"` doesn't admit the engine API on disk: the kernel's `api` is \
+             0.1.0 (packages/engine/package.toml) (a range that admits 0.1.0 \
+             (`engine = \"^0.1\"`), or a kernel whose `api` this range admits)",
+            "packages/living/package.toml: error[bad-package] field 'requires.procgen': \
+             requires `procgen = \"^0.3\"`, and `procgen` is 0.1.0 \
+             (packages/procgen/package.toml) (a range that admits 0.1.0 \
+             (`procgen = \"^0.1\"`))",
+        ]
+    );
+    assert!(read.failed());
+
+    // Ranges the versions meet say nothing: `*`, a caret, a bound
+    let read = folder(&[
+        (
+            "packages/living/package.toml",
+            &LIVING
+                .replace("engine = \"^0.1\"", "engine = \">=0.1, <0.3\"")
+                .replace("procgen = \"*\"", "procgen = \"^0.1.0\""),
+        ),
+        ("packages/engine/package.toml", KERNEL),
+        ("packages/procgen/package.toml", PROCGEN),
+    ]);
+    assert!(read.problems.is_empty(), "{:#?}", read.problems);
+}
+
+/// `"*"` is any version, a pre-release too, though Cargo's `*` passes one
+/// over; a caret keeps Cargo's rule (ADR 0145 section 6).
+#[test]
+fn star_admits_every_version_and_a_caret_keeps_cargos_rule() {
+    assert!(admits("*", "0.3.0-rc.1"));
+    assert!(admits("*", "7.0.0"));
+    assert!(admits("^0.1", "0.1.9"));
+    assert!(!admits("^0.1", "0.2.0"));
+    assert!(!admits("^0.3", "0.3.0-rc.1"));
+    assert!(admits("^0.3.0-rc", "0.3.0-rc.1"));
+    assert!(
+        admits("not a range", "0.1.0"),
+        "its file's own check names it"
+    );
+    assert_eq!(caret("0.1.0"), "^0.1");
+    assert_eq!(caret("1.4.2"), "^1.4");
+}
