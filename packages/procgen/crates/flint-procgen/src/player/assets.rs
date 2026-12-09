@@ -185,10 +185,9 @@ pub fn collect_requests_of(
                 want(name, AssetKind::Model, position);
             }
         }
-        for comp_name in [comp::MATERIAL, comp::SPRITE] {
-            if let Some(tex) = world.view(id, comp_name).opt_str("texture") {
-                want(tex, AssetKind::Texture, position);
-            }
+        // Each texture a field its schemas type `asset` names (#1852)
+        for tex in world.asset_names(id, flint_core::project::AssetKind::Textures) {
+            want(tex, AssetKind::Texture, position);
         }
     }
     requests

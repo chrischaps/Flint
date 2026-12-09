@@ -5,6 +5,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))] // unit tests read their files off the disk and assert on TOML as written; the lib build still holds the rules (#761)
 
 mod archetype;
+mod asset_fields;
 mod component;
 pub mod lint;
 pub mod panel;
@@ -14,6 +15,7 @@ pub mod scene_rules;
 mod validation;
 
 pub use archetype::{ArchetypeSchema, ArchetypeVisual};
+pub use asset_fields::{AssetField, AssetFields};
 pub use component::{
     type_name_of, ComponentSchema, FieldSchema, FieldType, TableSchema, OLD_TYPE_NAMES, TYPE_NAMES,
 };

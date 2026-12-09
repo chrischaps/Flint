@@ -12,9 +12,9 @@
 mod module;
 mod screen_ui;
 
+use crate::components as comp;
 use crate::components::{PARALLAX, SCREEN_ANCHOR, UI_FILL};
 use crate::PACKAGE_NAME;
-use flint_core::components as comp;
 use flint_package::{Package, Registry, SceneCtx, Subsystem};
 
 pub use module::{SpriteModule, MODULE, SPRITE_MODULE};

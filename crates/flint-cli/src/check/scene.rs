@@ -26,16 +26,13 @@ use std::path::{Path, PathBuf};
 /// procgen spec first, `model.runtime`, a spline file that must parse), so
 /// the scene pass's `missing-asset` for one of them is left to it. A field
 /// that asks no more than that its file is there is no row: its schema says
-/// it (`kind = "files"`, [`file_references`], #1680).
+/// it (`kind = "files"`, [`schema_references`], #1680). Nor is a package's
+/// texture (`sprite.texture`, rig-2d's `sprite_mesh.texture`): its schema's
+/// `kind` includes `textures`, and it is asked as `material.texture` is
+/// (#1852), so no row names a package's component.
 pub(super) const ASSET_FIELDS: &[(&str, &str, AssetKind)] = &[
     ("model", "asset", AssetKind::Models),
     ("material", "texture", AssetKind::Textures),
-    // The sprite package's component (#1665), by the kernel's name for it
-    (
-        flint_core::components::SPRITE,
-        "texture",
-        AssetKind::Textures,
-    ),
     ("audio_source", "file", AssetKind::Audio),
     ("script", "source", AssetKind::Scripts),
     ("spline", "file", AssetKind::Files),
@@ -63,19 +60,25 @@ fn keys_of(field: &str) -> String {
     out
 }
 
-/// One value [`file_references`] found: `component.field` names `name`.
-struct FileReference {
+/// One value [`schema_references`] found: `component.field` names `name`,
+/// an asset of `kind`.
+struct SchemaReference {
     component: String,
     field: String,
     name: String,
+    kind: AssetKind,
 }
 
-/// Every file an entity names in a field whose schema says no more than
-/// that: an `asset` of `kind = "files"` (a terrain's maps, a grass ground's
-/// mask), whichever package's component it is (#1680). The list is the
-/// schemas' own, so this names no component, and a new field is in it with
-/// no change here. The rows of [`ASSET_FIELDS`] are not.
-fn file_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<FileReference> {
+/// Every asset an entity names in a field its schema types for this pass,
+/// whichever package's component it is: an `asset` of `kind = "files"` and
+/// nothing else (a terrain's maps, a grass ground's mask; #1680), and a
+/// component's own field whose kinds include `textures` (the sprite
+/// package's `sprite.texture`, rig-2d's `sprite_mesh.texture`; #1852), which
+/// is asked as a texture, a spec or a catalog entry as `material.texture`
+/// is, since the kernel loads it so (`FlintWorld::asset_names`). The list is
+/// the schemas' own, so this names no component, and a new field is in it
+/// with no change here. The rows of [`ASSET_FIELDS`] are not.
+fn schema_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<SchemaReference> {
     let mut components: Vec<&String> = def.components.keys().collect();
     components.sort_unstable();
     let mut found = Vec::new();
@@ -84,18 +87,28 @@ fn file_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<FileRefere
             continue;
         };
         for reference in flint_schema::references(schema, &def.components[component]) {
-            let files = matches!(
-                &reference.kind,
-                ReferenceKind::Asset(kinds) if kinds.as_slice() == [AssetKind::Files]
-            );
+            let ReferenceKind::Asset(kinds) = &reference.kind else {
+                continue;
+            };
+            let kind = if kinds.as_slice() == [AssetKind::Files] {
+                AssetKind::Files
+            } else if kinds.contains(&AssetKind::Textures)
+                && schema.get_field(&reference.field).is_some()
+            {
+                // A component's own field, as the kernel's loads read it
+                AssetKind::Textures
+            } else {
+                continue;
+            };
             let row = ASSET_FIELDS
                 .iter()
                 .any(|(c, f, _)| c == component && *f == reference.field);
-            if files && !row {
-                found.push(FileReference {
+            if !row {
+                found.push(SchemaReference {
                     component: component.clone(),
                     field: reference.field,
                     name: reference.name,
+                    kind,
                 });
             }
         }
@@ -103,13 +116,13 @@ fn file_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<FileRefere
     found
 }
 
-/// [`Asked`] of a scene: every [`file_references`] of the entities it
+/// [`Asked`] of a scene: every [`schema_references`] of the entities it
 /// writes. A prefab's are not here, since the pass asks nothing of an
 /// instance: what the scene pass says of one stands.
 fn asked_of(file: &SceneFile, registry: &SchemaRegistry) -> Asked {
     let mut asked = Asked::new();
     for (entity, def) in &file.entities {
-        for reference in file_references(def, registry) {
+        for reference in schema_references(def, registry) {
             asked.insert((
                 entity.clone(),
                 reference.component,
@@ -435,7 +448,15 @@ fn check_all(
         );
         drop(effects_span);
         timing::timed(Pass::Specs, || {
-            spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics)
+            spec_params(
+                scene,
+                scene_dir,
+                &file,
+                registry,
+                project,
+                memo,
+                &mut out.diagnostics,
+            )
         });
         // The components packages read beyond their schemas (#1697: a
         // terrain against its recipe), each package's if the project lets
@@ -533,6 +554,7 @@ fn spec_params(
     scene: &Path,
     scene_dir: &Path,
     file: &SceneFile,
+    registry: &SchemaRegistry,
     project: &Project,
     memo: &mut Memo,
     out: &mut Vec<Diagnostic>,
@@ -559,18 +581,20 @@ fn spec_params(
     names.sort_unstable();
     for entity in names {
         let def = &file.entities[entity];
-        for (component, field, kind) in ASSET_FIELDS {
-            if !matches!(kind, AssetKind::Models | AssetKind::Textures) {
-                continue;
-            }
-            let Some(name) = def
-                .components
-                .get(*component)
-                .and_then(|data| data.get(field))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
+        let rows = ASSET_FIELDS
+            .iter()
+            .filter(|(_, _, kind)| matches!(kind, AssetKind::Models | AssetKind::Textures))
+            .filter_map(|&(component, field, _)| {
+                let name = def.components.get(component)?.get(field)?.as_str()?;
+                Some((component.to_string(), field.to_string(), name.to_string()))
+            });
+        // A package's texture, which its schema types (#1852)
+        let textures = schema_references(def, registry)
+            .into_iter()
+            .filter(|r| r.kind == AssetKind::Textures)
+            .map(|r| (r.component, r.field, r.name));
+        for (component, field, name) in rows.chain(textures) {
+            let name = name.as_str();
             if to_be_made.contains(name) || in_catalog(name) {
                 continue;
             }
@@ -651,7 +675,7 @@ fn assets(
     let mut misses: Vec<((AssetKind, String), Diagnostic, Vec<String>)> = Vec::new();
     for entity in names {
         let def = &file.entities[entity];
-        let files = file_references(def, registry);
+        let files = schema_references(def, registry);
         let rows = ASSET_FIELDS.iter().filter_map(|&(component, field, kind)| {
             let data = def.components.get(component)?;
             // A mesh code uploads at run time has no file to find
@@ -662,7 +686,7 @@ fn assets(
         });
         let files = files.iter().map(|r| {
             let (component, field) = (r.component.as_str(), r.field.as_str());
-            (component, field, AssetKind::Files, r.name.as_str())
+            (component, field, r.kind, r.name.as_str())
         });
         for (component, field, kind, name) in rows.chain(files) {
             if name.is_empty() || to_be_made.contains(name) {

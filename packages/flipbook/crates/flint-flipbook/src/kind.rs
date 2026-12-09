@@ -39,7 +39,6 @@
 use crate::clip::{LoopMode, SpriteAnimClip};
 use flint_animation::animator;
 use flint_animation::{ClipKind, ClipNews, ClipPlaybackState, Playing};
-use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use std::collections::{BTreeSet, HashMap};
@@ -220,7 +219,7 @@ impl ClipKind for FlipbookKind {
         let book = self.books.get(clip)?;
         world
             .get_components(entity)?
-            .has(comp::SPRITE)
+            .has(crate::SPRITE)
             .then(|| book.period())
     }
 
@@ -326,13 +325,13 @@ impl ClipKind for FlipbookKind {
                 let started = p.shown.as_ref().is_none_or(|(c, _)| *c != shown.0);
                 if let Some(sheet) = book.clip.texture.as_deref().filter(|_| started) {
                     let worn = comps
-                        .get_field(comp::SPRITE, "texture")
+                        .get_field(crate::SPRITE, "texture")
                         .and_then(|t| t.as_str());
                     if worn != Some(sheet) {
-                        comps.set_field(comp::SPRITE, "texture", toml::Value::from(sheet));
+                        comps.set_field(crate::SPRITE, "texture", toml::Value::from(sheet));
                     }
                 }
-                comps.set_field(comp::SPRITE, "source_rect", book.rect(p.step));
+                comps.set_field(crate::SPRITE, "source_rect", book.rect(p.step));
                 p.shown = Some(shown);
             }
             if std::mem::take(&mut p.cut) {

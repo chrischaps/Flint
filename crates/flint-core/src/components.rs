@@ -5,7 +5,8 @@
 //! `flint_geometry::components` (ocean, water body, splines),
 //! `flint_wooze::components` (shallow wooze), `flint_living::components`
 //! (living props), `flint_music::components` (the music session) and
-//! `flint_sprite::components` (the 2D UI's anchors, fills and parallax), so
+//! `flint_sprite::components` (sprites, 2D text and their anchors, fills and
+//! parallax; #1852), so
 //! adding one rebuilds that crate's readers, not the engine. A player built
 //! without living props or music writes the names it says so by itself
 //! (`flint-player`'s `missing_features.rs`).
@@ -20,12 +21,6 @@ pub const MATERIAL: &str = "material";
 pub const MATERIAL_OVERRIDES: &str = "material_overrides";
 pub const MODEL: &str = "model";
 pub const BOUNDS: &str = "bounds";
-/// The sprite package's component (#1665), by the kernel's name for it: the
-/// one spelling the kernel's readers of its `texture` use (the texture
-/// loads, the player's late and missing textures, `flint check`'s asset
-/// fields) and the packages that read a sprite's size or rect (physics,
-/// flipbook).
-pub const SPRITE: &str = "sprite";
 pub const LIGHT: &str = "light";
 /// `visibility { visible = false }` keeps an entity and its descendants out of
 /// every draw, shadow, light and ray target (#628). See `FlintWorld::hidden_entities`.
@@ -69,10 +64,3 @@ pub const BONE_PROBE: &str = "bone_probe";
 
 // --- Procedural sky ---
 pub const SKY: &str = "sky";
-
-// --- UI ---
-/// The sprite package's 2D text (#1665), by the kernel's name for it: the
-/// renderer loads the fonts it names with the scene's textures
-/// (`SceneRenderer::load_ui_font`). Its anchors, fills and parallax are
-/// `flint_sprite::components`'.
-pub const UI_TEXT: &str = "ui_text";

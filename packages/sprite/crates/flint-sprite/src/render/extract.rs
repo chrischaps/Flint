@@ -5,9 +5,9 @@
 //! are collected for the batches.
 
 use super::pipeline::Sprite2dInstanceGpu;
+use crate::components as comp;
 use crate::components::{PARALLAX, SCREEN_ANCHOR, UI_FILL};
 use crate::layout::{anchor_origin, apply_fill, FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES};
-use flint_core::components as comp;
 use flint_ecs::{ComponentView, FlintWorld};
 use flint_render::feature::{Billboard, EntityCx};
 use flint_render::{BitmapFont, Glyph, TEXT_ALIGNS};

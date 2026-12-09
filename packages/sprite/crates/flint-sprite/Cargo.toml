@@ -18,8 +18,9 @@ player = ["dep:flint-package", "dep:flint-script"]
 # The kernel only (#1624's rule). Its whole crate is the render half, as
 # panels' is (ADR 0141 section 12): nothing but the renderer reads a sprite
 # to draw it, and the readers that need only its name (physics' 2D sizes,
-# flipbook's rects, the kernel's texture loads) take
-# `flint_core::components::SPRITE`, so flint-render isn't behind a feature.
+# flipbook's rects) spell it themselves, as `flint_sprite::components::SPRITE`
+# does, so flint-render isn't behind a feature. The kernel loads its texture
+# and a `ui_text`'s font by their schemas' asset kinds, naming neither (#1852).
 [dependencies]
 flint-core = { workspace = true }
 flint-ecs = { workspace = true }

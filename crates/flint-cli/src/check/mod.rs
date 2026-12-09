@@ -29,7 +29,7 @@
 //! | the scene builds | new | `scene-load` |
 //! | each inline `particle_emitter` against the emitter's reader (its keys, its values parse and resolve); replaces the schema's form checks of it | new (#690, [`scene`]) | `bad-emitter` |
 //! | every particle effect file a scene can see, and every one a folder holds, loads as the loader loads it; a `particle_effect` whose file doesn't is an error at the entity | new (#1724, [`effects`]) | `bad-effect` `missing-asset` |
-//! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`], and each field a schema types `asset` with `kind = "files"`, #1680) | `missing-asset` |
+//! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`], and each field a schema types `asset` with `kind = "files"`, #1680, or a component's own texture, #1852) | `missing-asset` |
 //! | the procgen spec behind a model or texture parses | new | `bad-spec` |
 //! | the input config is there and parses | new | `missing-asset` `bad-input-config` |
 //! | every other file a scene, prefab, effect, glyph set, chunk, style or script names | `flint bundle` | `missing-file` `toml-parse` |

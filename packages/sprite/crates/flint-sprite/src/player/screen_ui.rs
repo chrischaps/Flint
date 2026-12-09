@@ -3,8 +3,8 @@
 //! The sprite package's since #1665, with the components: it was
 //! flint-script's.
 
+use crate::components::UI_TEXT;
 use crate::components::{SCREEN_ANCHOR, UI_FILL};
-use flint_core::components::UI_TEXT;
 use flint_script::api::builder::kind::{Entity, Num, Str};
 use flint_script::api::Module;
 use flint_script::ScriptModule;
