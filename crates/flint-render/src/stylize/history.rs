@@ -22,6 +22,12 @@
 //! that don't fit are no past: the frame draws fresh and says why
 //! ([`SceneRenderer::take_style_history_notes`](crate::SceneRenderer::take_style_history_notes)).
 //!
+//! A frame drawn as several views (ADR 0120's comic panels) keeps a
+//! history a view (#1913), so a capture of one holds each view's under its
+//! name ([`StyleHistoryState::view`], #1938, the files under
+//! `history/<view>/`), and a replay hands each back to the view of that
+//! name, at that view's draw.
+//!
 //! Nothing here runs on a frame nobody captures or replays.
 
 use crate::gpu_counts::{CountedBuffer, CountedDevice};
@@ -35,6 +41,10 @@ use std::sync::{Arc, Mutex};
 #[serde(default)]
 pub struct StyleHistoryState {
     pub style: String,
+    /// The view of the frame it is the history of (a comic panel's name,
+    /// #1938); `None`, and left out, for the frame's own view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
     pub parts: Vec<HistoryPart>,
 }
 
@@ -99,9 +109,12 @@ pub struct HistoryExport<'a> {
     pub(crate) encoder: &'a mut wgpu::CommandEncoder,
     /// The style asked.
     pub(crate) style: String,
-    /// The number of the frame captured ([`StyleFrame::frame`](super::StyleFrame::frame)):
-    /// a part whose last frame is another wasn't drawn by it (the style or
-    /// its edges were off), and is left out.
+    /// The view whose history it is (#1938); `None` the frame's own.
+    pub(crate) view: Option<String>,
+    /// The number of the frame captured ([`StyleFrame::frame`](super::StyleFrame::frame)),
+    /// as the view counts its frames: a part whose last frame is another
+    /// wasn't drawn by it (the style or its edges were off), and is left
+    /// out.
     pub frame: u64,
     pub(crate) parts: Vec<HistoryPart>,
     pub(crate) staged: Vec<StagedHistory>,
@@ -112,12 +125,14 @@ impl<'a> HistoryExport<'a> {
         device: &'a wgpu::Device,
         encoder: &'a mut wgpu::CommandEncoder,
         style: &str,
+        view: Option<&str>,
         frame: u64,
     ) -> Self {
         Self {
             device,
             encoder,
             style: style.to_string(),
+            view: view.map(str::to_string),
             frame,
             parts: Vec::new(),
             staged: Vec::new(),
@@ -178,7 +193,16 @@ impl<'a> HistoryExport<'a> {
                         depth_or_array_layers: 1,
                     },
                 );
-                let file = format!("history/{}.{name}.{tex}.bin", self.style);
+                // A view's under a folder of its own (#1938): every view of
+                // a style names the same parts and textures
+                let file = match &self.view {
+                    Some(view) => format!(
+                        "history/{}/{}.{name}.{tex}.bin",
+                        file_safe(view),
+                        self.style
+                    ),
+                    None => format!("history/{}.{name}.{tex}.bin", self.style),
+                };
                 part.textures.push(HistoryTexture {
                     name: tex.to_string(),
                     format: format!("{:?}", texture.format()),
@@ -206,10 +230,31 @@ impl<'a> HistoryExport<'a> {
         } else {
             Some(StyleHistoryState {
                 style: self.style,
+                view: self.view,
                 parts: self.parts,
             })
         };
         (state, self.staged)
+    }
+}
+
+/// `name` as one plain file name: what isn't a letter, a digit, `-` or `_`
+/// becomes `_` (a panel's name is a TOML key, so usually nothing does).
+fn file_safe(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "_".into()
+    } else {
+        safe
     }
 }
 
@@ -249,12 +294,18 @@ impl ImportedHistory {
         self.state.parts.iter().find(|p| p.name == name && p.used)
     }
 
-    /// Say `line` about this style's history.
+    /// Say `line` about this style's history; a view's line is led by the
+    /// view's name (#1938: `close: ascii: ...`).
     pub fn say(&self, line: impl Into<String>) {
+        let line = line.into();
+        let line = match &self.state.view {
+            Some(view) => format!("{view}: {line}"),
+            None => line,
+        };
         self.notes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(line.into());
+            .push(line);
     }
 
     /// Part `part`'s texture `name` written into `texture`, when the
@@ -373,6 +424,7 @@ mod tests {
     fn a_state_reads_back_as_written_and_takes_what_a_later_engine_adds() {
         let state = StyleHistoryState {
             style: "ascii".into(),
+            view: None,
             parts: vec![HistoryPart {
                 name: "tone".into(),
                 key: serde_json::json!({"grid": [3, 2]}),
@@ -390,8 +442,26 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         let back: StyleHistoryState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, state);
+        // The frame's own view writes no `view`, as before #1938
+        assert!(!json.contains("\"view\""), "{json}");
         let later: StyleHistoryState =
             serde_json::from_str(r#"{"style":"ascii","later":1}"#).unwrap();
         assert_eq!(later.style, "ascii");
+        assert_eq!(later.view, None);
+        let panel = StyleHistoryState {
+            view: Some("close".into()),
+            ..state
+        };
+        let back: StyleHistoryState =
+            serde_json::from_str(&serde_json::to_string(&panel).unwrap()).unwrap();
+        assert_eq!(back, panel);
+    }
+
+    #[test]
+    fn a_view_name_is_one_plain_file_name() {
+        assert_eq!(file_safe("close"), "close");
+        assert_eq!(file_safe("wide-2_b"), "wide-2_b");
+        assert_eq!(file_safe("../up"), "___up");
+        assert_eq!(file_safe(""), "_");
     }
 }

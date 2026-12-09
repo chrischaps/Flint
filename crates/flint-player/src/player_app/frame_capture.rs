@@ -379,10 +379,10 @@ impl FrameCaptures {
     }
 
     /// Last in the frame's encoder: the bone palettes as the frame drew
-    /// with them.
+    /// with them, and each view's style history (#1938).
     pub(crate) fn record_replay(
         &mut self,
-        renderer: &flint_render::SceneRenderer,
+        renderer: &mut flint_render::SceneRenderer,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         world: &flint_ecs::FlintWorld,

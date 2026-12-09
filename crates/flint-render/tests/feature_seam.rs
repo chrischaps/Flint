@@ -1257,7 +1257,7 @@ fn a_capture_holds_the_toys_section() {
         "{said:?}"
     );
     // A renderer with none writes no section
-    let kernel = gpu.renderer(&world, &[]);
+    let mut kernel = gpu.renderer(&world, &[]);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let none = kernel.capture_replay_state(gpu.device, &mut encoder, &world);
     gpu.queue.submit([encoder.finish()]);

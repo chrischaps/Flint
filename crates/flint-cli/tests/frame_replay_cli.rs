@@ -988,6 +988,141 @@ fn edit_inputs(cap: &Path, f: impl FnOnce(&mut Value)) {
     std::fs::write(&path, serde_json::to_string_pretty(&inputs).unwrap()).unwrap();
 }
 
+/// #1938: the moving ASCII bench laid out as a comic page of two panels, each
+/// drawing whole-frame ASCII with a history of its own. `wide` follows the
+/// orbiting frame camera; `close` looks at the clearing from a fixed place,
+/// so its past differs from the wide panel's in every cell.
+#[test]
+fn a_panelled_ascii_frame_replays_byte_for_byte_from_each_panels_history() {
+    let dir = tmp("ascii-panels-history");
+    let scene = moving_ascii_scene(&dir);
+    let text = std::fs::read_to_string(&scene).unwrap();
+    std::fs::write(
+        &scene,
+        format!(
+            "{text}\n[panels]\ngutter = 6\nborder = 2\n\n\
+             [panels.panel.wide]\nrect = [0.0, 0.0, 0.6, 1.0]\n\n\
+             [panels.panel.close]\nrect = [0.6, 0.0, 0.4, 1.0]\n\
+             position = [2.4, 1.2, 6.8]\ntarget = [0.6, 0.6, 4.2]\nfov = 40.0\n"
+        ),
+    )
+    .unwrap();
+    let s = schemas();
+    let examples = s.join("examples");
+    let cap = dir.join("panels.flintframe");
+    let o = flint(&[
+        &"render",
+        &scene,
+        &"--schemas",
+        &s,
+        &"--schemas",
+        &examples,
+        &"--width",
+        &"320",
+        &"--height",
+        &"180",
+        &"--no-grid",
+        &"--script-time",
+        &"0..1",
+        &"--fps",
+        &"30",
+        &"-o",
+        &dir.join("frames/f-%05d.png"),
+        &"--frame-capture",
+        &cap,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+    let m = manifest(&cap);
+    let files: Vec<&str> = m["replay"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    // Each panel's history under its own name, none for the page's own view
+    for view in ["wide", "close"] {
+        for part in ["tone.cells", "tone.depths", "edges.cells", "edges.slots"] {
+            let file = format!("replay/history/{view}/ascii.{part}.bin");
+            assert!(
+                files.contains(&file.as_str()),
+                "{file} not listed: {files:?}"
+            );
+            assert!(cap.join(&file).is_file(), "no {file}");
+        }
+    }
+    assert!(
+        !files.iter().any(|f| f.starts_with("replay/history/ascii.")),
+        "{files:?}"
+    );
+    let inputs: Value =
+        serde_json::from_str(&std::fs::read_to_string(cap.join("replay/inputs.json")).unwrap())
+            .unwrap();
+    let mut views: Vec<&str> = inputs["renderer"]["style_history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["view"].as_str().unwrap())
+        .collect();
+    views.sort();
+    assert_eq!(views, ["close", "wide"]);
+
+    let replay_of = |cap: &Path, out: &str| {
+        json(&flint(&[
+            &"--json",
+            &"frame",
+            &"replay",
+            &cap,
+            &"--schemas",
+            &s,
+            &"--schemas",
+            &examples,
+            &"--out",
+            &dir.join(out),
+        ]))
+    };
+    let whole = replay_of(&cap, "whole.flintframe");
+    assert_eq!(whole["identical"], true, "{whole:#}");
+    assert_eq!(whole["final"]["differing"], 0);
+    let mut said: Vec<&str> = whole["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "close: ascii: edge history taken from the capture",
+            "close: ascii: tone history taken from the capture",
+            "wide: ascii: edge history taken from the capture",
+            "wide: ascii: tone history taken from the capture",
+        ]
+    );
+
+    // The panels' pasts swapped: each panel draws from the other's, and the
+    // page is off where a panel's past isn't its own
+    let swapped = dir.join("swapped.flintframe");
+    copy_dir(&cap, &swapped);
+    edit_inputs(&swapped, |i| {
+        for h in i["renderer"]["style_history"].as_array_mut().unwrap() {
+            let other = if h["view"] == "wide" { "close" } else { "wide" };
+            h["view"] = serde_json::json!(other);
+        }
+    });
+    let crossed = replay_of(&swapped, "swapped-replay.flintframe");
+    let off = crossed["final"]["differing"].as_u64().unwrap();
+    assert!(
+        off > 500,
+        "only {off} pixels off with the panels' pasts swapped"
+    );
+}
+
 /// A copy of the folder `from` at `to`.
 fn copy_dir(from: &Path, to: &Path) {
     let _ = std::fs::remove_dir_all(to);
