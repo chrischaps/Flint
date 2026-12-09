@@ -209,6 +209,12 @@ pub struct RangeTile {
     /// Where its (u, v) reads its splat map, a window cut from the range's:
     /// `[u scale, u offset, v scale, v offset]`.
     pub splat_window: [f32; 4],
+    /// The range's splat map's texels a side (#1923).
+    pub splat_texels: u32,
+    /// The range's texel (column, row) the window's first is (#1923): where
+    /// the window lies in the whole map, so the grass can lay the tiles'
+    /// windows back into it.
+    pub splat_from: [u32; 2],
 }
 
 impl RangeTile {

@@ -228,6 +228,40 @@ impl SceneRenderer {
         Some(read)
     }
 
+    /// The meter's state as last read back (#1920): the adapted EV and its
+    /// target, a frame or two late; `None` while auto exposure is off or
+    /// before a reading came. Readings are taken while the GPU timer is on
+    /// or a frame was [asked](Self::ask_exposure_reading).
+    pub fn exposure_reading(&self) -> Option<crate::auto_exposure::ExposureState> {
+        if !self.postprocess_config.auto_exposure {
+            return None;
+        }
+        self.postprocess_resources
+            .as_ref()?
+            .exposure
+            .get()?
+            .readout
+            .latest()
+    }
+
+    /// Read the meter back after the next frame that meters (F4's Exposure
+    /// section asks each frame it shows). Never waits on the GPU.
+    pub fn ask_exposure_reading(&self) {
+        if let Some(pp) = &self.postprocess_pipeline {
+            pp.exposure_asks.ask_reading();
+        }
+    }
+
+    /// Start the next frame's meter from a captured frame's state (#1920,
+    /// `ReplayRenderer::exposure`), stepping or settling as that frame did;
+    /// `None` meters as a fresh frame does. Taken by the next frame that
+    /// meters, so a replay hands it before each draw.
+    pub fn import_exposure(&mut self, state: Option<crate::auto_exposure::ExposureReplay>) {
+        if let Some(pp) = &self.postprocess_pipeline {
+            pp.exposure_asks.import(state);
+        }
+    }
+
     /// The configuration drawn: [`post_process_config`](Self::post_process_config)
     /// with the quality settings' caps applied.
     pub fn effective_post_process_config(&self) -> &PostProcessConfig {

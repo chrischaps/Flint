@@ -1,0 +1,17 @@
+# The public surface of `kuwahara` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record kuwahara`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+look	ink_wash
+style	kuwahara
+style_key	kuwahara.anisotropy	{"default":1,"integer":false}
+style_key	kuwahara.boil	{"default":0,"integer":false}
+style_key	kuwahara.hardness	{"default":8,"integer":false}
+style_key	kuwahara.radius	{"default":4,"integer":true}
+style_key	kuwahara.sharpness	{"default":8,"integer":false}
+table_field	post_process.kuwahara_anisotropy	{"required":false,"type":"f32"}
+table_field	post_process.kuwahara_boil	{"required":false,"type":"f32"}
+table_field	post_process.kuwahara_enabled	{"required":false,"type":"bool"}
+table_field	post_process.kuwahara_hardness	{"required":false,"type":"f32"}
+table_field	post_process.kuwahara_radius	{"required":false,"type":"i32"}
+table_field	post_process.kuwahara_sharpness	{"required":false,"type":"f32"}

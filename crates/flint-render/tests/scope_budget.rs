@@ -183,6 +183,10 @@ impl RenderFeature for Places {
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
     }
+
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
     fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
     fn submitted(&mut self) {}
     fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {

@@ -113,7 +113,7 @@ pub fn cut(
         minus_z: (0..n).map(|c| at(c0 + c, r0 - 1)).collect(),
         plus_z: (0..n).map(|c| at(c0 + c, r0 + n)).collect(),
     };
-    let (splat, splat_window) = splat_cut(maps, tiles, tile);
+    let (splat, splat_window, splat_from) = splat_cut(maps, tiles, tile);
     Ok((
         Heightmap::from_raw(own, n as u32, n as u32),
         splat,
@@ -122,6 +122,8 @@ pub fn cut(
             tiles,
             ring,
             splat_window,
+            splat_texels: maps.resolution,
+            splat_from,
         },
     ))
 }
@@ -130,8 +132,9 @@ pub fn cut(
 /// centred at `(k + 0.5) / resolution` of the range) a tile's bilinear reads
 /// reach, one more either side, and the window that maps the tile's (u, v)
 /// into them: the tile reads the same texels at the same place as the range
-/// would, so the blend is one across the border.
-fn splat_cut(maps: &TerrainMaps, tiles: u32, tile: [u32; 2]) -> (SplatWeights, [f32; 4]) {
+/// would, so the blend is one across the border. Last, the range's texel
+/// the window's first is (#1923).
+fn splat_cut(maps: &TerrainMaps, tiles: u32, tile: [u32; 2]) -> (SplatWeights, [f32; 4], [u32; 2]) {
     let size = maps.resolution as i64;
     let texels = maps.resolution as f64;
     // The texels along one axis from the tile's start to its end, and the
@@ -156,7 +159,7 @@ fn splat_cut(maps: &TerrainMaps, tiles: u32, tile: [u32; 2]) -> (SplatWeights, [
         rgba.extend_from_slice(&maps.splat[row + x0 as usize * 4..row + x1 as usize * 4]);
     }
     let splat = SplatWeights::new(w, h, rgba).expect("a window of whole texels");
-    (splat, [su, ou, sv, ov])
+    (splat, [su, ou, sv, ov], [x0 as u32, z0 as u32])
 }
 
 #[cfg(test)]

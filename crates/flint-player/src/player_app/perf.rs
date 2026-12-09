@@ -502,6 +502,10 @@ pub(crate) struct PerfContext {
     /// words: with them a frame does less or more work than the game's, so
     /// the line and the readout say so (#1412). `None` for none.
     pub pass_knobs: Option<String>,
+    /// What auto exposure adapted to and is heading for (#1920),
+    /// `exposure +1.2 EV -> +2.0` (`auto_exposure::reading_words`), read
+    /// back a frame or two late; `None` while it is off.
+    pub exposure: Option<String>,
 }
 
 /// The mean frame's calls into WebGPU, counted by the page (`?perf`
@@ -964,6 +968,9 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
         c.draw_calls,
         count(c.triangles)
     ));
+    if let Some(e) = &c.exposure {
+        line(e.clone());
+    }
     if let Some(w) = &c.webgpu {
         line(format!(
             "webgpu {:.1} submits, {:.1} passes, {:.1} bind groups a frame",
@@ -1211,6 +1218,10 @@ pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
         c.draw_calls,
         count(c.triangles)
     ));
+    // What auto exposure adapted to (#1920), after the frame's GPU
+    if let Some(e) = &c.exposure {
+        parts.push(e.clone());
+    }
     if let Some(w) = &c.webgpu {
         parts.push(format!(
             "webgpu/frame submit {:.1} pass {:.1} bindgroup {:.1} write {:.1} ({:.1} KB) buffer {:.1}",
@@ -1374,6 +1385,10 @@ impl super::PlayerApp {
                     .vsync_period()
                     .map(|secs| (secs * 1000.0) as f32),
                 pass_knobs: self.pass_knob_words(),
+                exposure: stats
+                    .exposure
+                    .as_ref()
+                    .map(flint_render::auto_exposure::reading_words),
             },
         ))
     }
@@ -1638,6 +1653,7 @@ mod tests {
             }),
             refresh_ms: Some(1000.0 / 60.0),
             pass_knobs: None,
+            exposure: None,
             gpu_calls: Some(GpuCallsPerFrame {
                 buffers: 0.0,
                 bind_groups: 0.5,
@@ -1961,6 +1977,22 @@ mod tests {
                 "knobs  skipping Style edges; repeating Scene x8: not the game's frame\nframe "
             ),
             "{text}"
+        );
+    }
+
+    /// #1920: with auto exposure on, the line and the readout say what it
+    /// adapted to, after the draws; off, nothing.
+    #[test]
+    fn the_line_says_what_auto_exposure_adapted_to() {
+        let (s, mut c) = sample();
+        assert!(!summary_line(&s, &c).contains("exposure"));
+        c.exposure = Some("exposure +1.2 EV -> +2.0".into());
+        let line = summary_line(&s, &c);
+        assert!(line.contains(" tris | exposure +1.2 EV -> +2.0"), "{line}");
+        assert!(
+            readout(&s, &c).contains(" tris\nexposure +1.2 EV -> +2.0"),
+            "{}",
+            readout(&s, &c)
         );
     }
 

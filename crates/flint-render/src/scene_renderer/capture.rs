@@ -421,8 +421,20 @@ impl SceneRenderer {
             // names now and their bytes once read back
             features,
             feature_files: Default::default(),
+            // Below, from the GPU
+            exposure: None,
         };
         capture.renderer = renderer;
+        // The auto exposure meter's state as the frame found it (#1920),
+        // kept aside before its step while the frame was captured
+        if let Some((before, settled)) = self
+            .postprocess_resources
+            .as_ref()
+            .and_then(|r| r.exposure.get())
+            .and_then(|t| t.captured())
+        {
+            capture.stage_exposure(device, encoder, before, settled);
+        }
         // Each style's frame-to-frame history (#1136): the textures it read
         // as last frame's, which the frame left as they were
         {

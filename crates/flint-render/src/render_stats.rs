@@ -81,6 +81,12 @@ pub struct RenderStats {
     /// they don't, a reader says so in place of `gpu_passes`.
     #[serde(skip)]
     pub gpu_timestamps: crate::gpu_timer::TimestampHealth,
+    /// The auto exposure meter as last read back (#1920): its adapted EV
+    /// and target, a frame or two late, like the GPU times; `None` while
+    /// auto exposure is off or before a reading. F2 and `--perf` say it
+    /// with `auto_exposure::reading_words`.
+    #[serde(skip)]
+    pub exposure: Option<crate::auto_exposure::ExposureState>,
     // Stylize memory (#302): the textures the style chain holds (pings,
     // the display stage's input, styles' own intermediates), made since
     // the last resize.

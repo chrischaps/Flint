@@ -44,7 +44,8 @@
 #   crate the engine manifest lists since #1591), the crate graph holds
 #   the one dependency rule (scripts/package-deps-check.py, #1624), and a
 #   release changes only its folder (scripts/package-releases.py
-#   --self-test, #2117).
+#   --self-test, #2117), and the bump check's rules (scripts/package-api-check.py
+#   --self-test, #2118; --full runs the check itself on the flint it built).
 #
 # Formatting is rustfmt's defaults at edition 2021 (rustfmt.toml). Fix a failure
 # with `cargo fmt --all`; one file alone is `rustfmt <file>`.
@@ -165,6 +166,13 @@ echo "ci: scripts/package-deps-check.py --self-test"
 echo "ci: scripts/package-releases.py --self-test"
 "$py" scripts/package-releases.py --self-test
 
+# A breaking change needs its bump (#2118, ADR 0145 section 3): each
+# classification (removed, changed, added), the bump rules, surface.txt's
+# round trip and the baseline from tags and the base, with no build. The
+# check itself needs a flint: under --full below, and CI's headless job
+echo "ci: scripts/package-api-check.py --self-test"
+"$py" scripts/package-api-check.py --self-test
+
 # The book is its own repository (#1753), cloned at docs/book; its CI checks
 # out Flint main and runs the book's checks. With a clone here they run too,
 # so a change the book describes can be checked before its companion PR
@@ -211,6 +219,12 @@ if [ "${1:-}" = "--full" ]; then
     py=python3
     "$py" --version >/dev/null 2>&1 || py=python
     "$py" scripts/docs-check.py
+    # The bump check's data half against that flint (a package it lacks is
+    # skipped, saying so), then the Rust half, which says it skipped
+    # without `cargo semver-checks` (CI's package api (Rust) job runs it)
+    echo "ci: scripts/package-api-check.py"
+    "$py" scripts/package-api-check.py
+    "$py" scripts/package-api-check.py --rust
     echo "ci: scripts/wasm-check.sh"
     bash scripts/wasm-check.sh
     echo "ci: scripts/package-check.sh --build"

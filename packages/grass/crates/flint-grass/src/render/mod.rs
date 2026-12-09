@@ -39,6 +39,7 @@ use flint_render::gpu_counts::CountedQueue;
 use pipeline::{GrassDrawArgsPair, GrassPipeline};
 use serde::{Deserialize, Serialize};
 use state::GrassRenderer;
+pub use state::TerrainPatch;
 use std::sync::Arc;
 
 /// The package's name: the feature's, its capture section's.
@@ -323,6 +324,10 @@ impl RenderFeature for GrassFeature {
 
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
+    }
+
+    fn texture_bytes(&self) -> u64 {
+        0
     }
 
     fn entity_components(&self) -> &'static [&'static str] {

@@ -1,0 +1,59 @@
+# The public surface of `reality` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record reality`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+flag	render --mode-mix
+flag	render --mode-params
+flag	render --render-mode
+style	blood
+style	drunk
+style	matrix
+style	tron
+style	underwater
+style_key	blood.knee	{"default":0.18,"integer":false}
+style_key	blood.shadow	{"default":[0.02,0,0.004]}
+style_key	blood.shadow_b	{"default":0.004,"integer":false}
+style_key	blood.shadow_g	{"default":0,"integer":false}
+style_key	blood.shadow_r	{"default":0.02,"integer":false}
+style_key	blood.spare_red	{"default":3,"integer":false}
+style_key	blood.strength	{"default":0.85,"integer":false}
+style_key	blood.tint	{"default":[1.45,0.2,0.24]}
+style_key	blood.tint_b	{"default":0.24,"integer":false}
+style_key	blood.tint_g	{"default":0.2,"integer":false}
+style_key	blood.tint_r	{"default":1.45,"integer":false}
+style_key	drunk.ghost	{"default":1,"integer":false}
+style_key	drunk.speed	{"default":1,"integer":false}
+style_key	drunk.sway	{"default":1,"integer":false}
+style_key	matrix.cell_h	{"default":12,"integer":false}
+style_key	matrix.cell_w	{"default":8,"integer":false}
+style_key	matrix.fall	{"default":1,"integer":false}
+style_key	matrix.glow	{"default":0.6,"integer":false}
+style_key	matrix.ground	{"default":[0,0.025,0.005]}
+style_key	matrix.ground_b	{"default":0.005,"integer":false}
+style_key	matrix.ground_g	{"default":0.025,"integer":false}
+style_key	matrix.ground_r	{"default":0,"integer":false}
+style_key	matrix.head	{"default":[0.7,1,0.8]}
+style_key	matrix.head_b	{"default":0.8,"integer":false}
+style_key	matrix.head_g	{"default":1,"integer":false}
+style_key	matrix.head_r	{"default":0.7,"integer":false}
+style_key	matrix.ink	{"default":[0.15,1,0.3]}
+style_key	matrix.ink_b	{"default":0.3,"integer":false}
+style_key	matrix.ink_g	{"default":1,"integer":false}
+style_key	matrix.ink_r	{"default":0.15,"integer":false}
+style_key	matrix.rate	{"default":6,"integer":false}
+style_key	tron.dim	{"default":0.08,"integer":false}
+style_key	tron.edges	{"default":0.9,"integer":false}
+style_key	tron.glow	{"default":[0.1,0.9,1]}
+style_key	tron.glow_b	{"default":1,"integer":false}
+style_key	tron.glow_g	{"default":0.9,"integer":false}
+style_key	tron.glow_r	{"default":0.1,"integer":false}
+style_key	tron.grid	{"default":0.5,"integer":false}
+style_key	tron.pulse	{"default":2,"integer":false}
+style_key	tron.reach	{"default":50,"integer":false}
+style_key	tron.sky_dim	{"default":0.05,"integer":false}
+style_key	tron.spacing	{"default":2,"integer":false}
+style_key	underwater.churn	{"default":0.3,"integer":false}
+style_key	underwater.daylight	{"default":1,"integer":false}
+style_key	underwater.depth	{"default":0.4,"integer":false}
+style_key	underwater.glow	{"default":0,"integer":false}
+style_key	underwater.sway	{"default":1,"integer":false}
