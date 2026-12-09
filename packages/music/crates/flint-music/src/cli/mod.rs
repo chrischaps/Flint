@@ -90,7 +90,7 @@ static RHYTHM: OnceLock<&'static dyn RhythmSuites> = OnceLock::new();
 
 /// The rhythm package's rules for `music validate`, given once a run before
 /// the line runs; a second call keeps the first.
-pub fn judge_rhythm_suites_with(rules: &'static dyn RhythmSuites) {
+pub(crate) fn judge_rhythm_suites_with(rules: &'static dyn RhythmSuites) {
     let _ = RHYTHM.set(rules);
 }
 
