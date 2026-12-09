@@ -36,8 +36,8 @@ mod tests {
         // Said at t=10 (between frames): its clock starts at the next paint
         note.say("F3", "no debug panels in this scene");
         assert!(frame_at(&mut note, &ctx, 10.0));
-        assert_eq!(note.strength(10.0 + HOLD - 0.01), Some(1.0), "held");
-        let mid = note.strength(10.0 + HOLD + FADE / 2.0).unwrap();
+        assert_eq!(note.strength(10.0 + HOLD - 0.01, HOLD), Some(1.0), "held");
+        let mid = note.strength(10.0 + HOLD + FADE / 2.0, HOLD).unwrap();
         assert!(mid > 0.0 && mid < 1.0, "fading: {mid}");
         assert!(frame_at(&mut note, &ctx, 10.0 + HOLD + FADE / 2.0));
         assert!(
@@ -59,6 +59,6 @@ mod tests {
             Some(("F4", "no renderer active — nothing to tune"))
         );
         frame_at(&mut note, &ctx, HOLD + 0.1);
-        assert_eq!(note.strength(2.0 * HOLD), Some(1.0), "its own hold");
+        assert_eq!(note.strength(2.0 * HOLD, HOLD), Some(1.0), "its own hold");
     }
 }

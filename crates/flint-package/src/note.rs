@@ -49,14 +49,14 @@ impl Note {
 
     /// The note's strength at egui time `now` (1 held, falling to 0 over the
     /// fade), starting its clock on the first call. Clears it once it's done.
-    pub fn strength(&mut self, now: f64) -> Option<f32> {
+    pub fn strength(&mut self, now: f64, hold: f64) -> Option<f32> {
         let shown = self.shown.as_mut()?;
         let age = now - *shown.since.get_or_insert(now);
-        if age >= HOLD + FADE {
+        if age >= hold + FADE {
             self.shown = None;
             return None;
         }
-        let fading = ((age - HOLD) / FADE).clamp(0.0, 1.0);
+        let fading = ((age - hold) / FADE).clamp(0.0, 1.0);
         // Ease out: the note lingers, then goes
         Some((1.0 - fading * fading) as f32)
     }
@@ -65,7 +65,7 @@ impl Note {
     /// input. `top`: points from the top edge.
     pub fn paint(&mut self, ctx: &egui::Context, top: f32) {
         let now = ctx.input(|i| i.time);
-        let Some(a) = self.strength(now) else {
+        let Some(a) = self.strength(now, HOLD) else {
             return;
         };
         let Some(shown) = &self.shown else {
