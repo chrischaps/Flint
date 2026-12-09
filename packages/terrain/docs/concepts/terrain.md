@@ -869,14 +869,21 @@ position = [-16000, -150, -16000]   # centred on the playable ground
 spec = "peaks.terrain.toml"         # 2049 x 2049 over 32 km: 15.6 m texels
 far = true
 far_blend = 1000.0                  # metres to rise from the ground's border to its own heights
+far_reach = 3000.0                  # its recipe's forest, as cards, out to this far from the ground
 lod_distance = 2000.0               # here, measured from the playable ground
 ```
 
 ![From the top of the Mountain, its forest below and a valley running on down the fall line to a snowy range on the horizon](../images/terrain-far-ring.jpg)
 
-*The terrain package's golden `terrain-far-ring`, from the Mountain example's headwall. Everything past the forest's edge is the far ring: one draw.*
+*The terrain package's golden `terrain-far-ring`, from the Mountain example's headwall. Everything past the Mountain's own snow is the far ring: one draw, and the stands of pines in the valley its cards.*
 
-**It is only seen.** It has no collider and isn't part of the scene's ground: `terrain_height` and the other ground calls, grass, physics and the playtest's ground never see it. It places none of its recipe's `[[scatter]]` and casts no shadow (it lies past the last cascade). Its colour comes from its recipe's splat rules and layers, as any terrain's does, and the scene's fog fades it into the sky with distance.
+**It is only seen.** It has no collider and isn't part of the scene's ground: `terrain_height` and the other ground calls, grass, physics and the playtest's ground never see it. It casts no shadow (it lies past the last cascade). Its colour comes from its recipe's splat rules and layers, as any terrain's does, and the scene's fog fades it into the sky with distance.
+
+**Its forest runs on** (Flint#1944). Where the playable ground's trees stop at its border, the ring's own `[[scatter]]` carries them on: its rules are placed off the playable ground and out to `far_reach` metres from it (default 3000; 0 places none), thinning to none over the last half, and every tree is an [impostor](#trees-past-a-distance) card alone, whatever the rule's `impostor` says: no entity, no collider, no shadow. A rule's tests read the heights the ring draws, as the ring's own share of its recipe's height (so a treeline written in the recipe's terms holds where the ring leans on the border), and each card stands on the triangle drawn under it. A rule's `impostor.thin` thins the cards with distance as it does anywhere, and a card that no camera on the playable ground would draw is never placed. The Mountain's `peaks.terrain.toml` ends with one rule, the same pine as the slope's, a little sparser and in clumps (`noise_amount = 1.8`) so the valley reads as stands and openings, thinned past 500 m. From the headwall at 1080p its 22,445 cards add 0.085 ms of GPU time on an RTX 5070 laptop (the ring with them, 0.475), and they are placed in about 0.2 s of the load.
+
+![From the Mountain's glade looking east: its own pines run to its edge and the far ring's carry the forest on up the valley side](../images/terrain-far-forest.jpg)
+
+*The terrain package's golden `terrain-far-forest`. Past the slope's edge, 900 m off, every tree is the far ring's card.*
 
 **One mesh, coarser with distance.** The ring is cut into chunks of its `chunk_resolution`, and each chunk takes one step through its samples for good, by how far it lies from the playable ground: every sample within `lod_distance`, every second out to twice that, every fourth to four times, every eighth past. A cell then covers about the same share of the screen near and far. Where two steps meet, each side hangs a skirt as deep as the slit can open. The player never leaves the playable ground, so the steps are fixed when the scene loads, and the whole ring is one mesh: the Mountain's is 628,536 triangles, 7% of what its 2049 x 2049 grid makes whole, built in about 90 ms at the load.
 

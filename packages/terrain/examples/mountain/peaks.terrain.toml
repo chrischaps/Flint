@@ -2,7 +2,7 @@
 # to the horizon, which no one ever reaches. The scene marks the terrain
 # made from it `far = true`, so it is drawn as one mesh with a hole where the
 # Mountain is, stitched to the Mountain's border, and is no one's ground: no
-# collider, no forest, no shadow.
+# collider, no shadow, and its forest (the last rule here) only cards.
 #
 # 32 km a side, centred on the Mountain (the scene puts its corner at
 # (-16000, -150, -16000)), at 15.6 m texels. From the Mountain outward:
@@ -193,3 +193,30 @@ layer = 3
 height_min = 0.0
 height_max = 1.0
 slope_min = 0.9
+
+# --- the forest -------------------------------------------------------------
+#
+# The Mountain's pines run on past its border (#1944): the same pine, every
+# one a card alone (a far ring spawns nothing: no entity, no collider, no
+# shadow), on the heights the ring draws, from the border out to the
+# scene's `far_reach`. The band is the Mountain's treeline in this ring's
+# terms (y 190 is 0.1 of 3400 m over the corner's -150), thinning as it
+# climbs as the Mountain's does; the valley's floor grows them too, which
+# the Mountain's glade keeps bare. Sparser than the Mountain's, and in
+# clumps (noise_amount over 1.4 opens glades), so the valley reads as stands
+# and openings. Past 500 m from the camera the cards thin by rank and the
+# ones left widen, as a forest seen from afar does: 22,445 cards, which add
+# 0.085 ms of GPU time from the headwall (thinned past 800 m, 0.125)
+[[scatter]]
+name = "pines"
+model = "../../../../tests/fixtures/scenes/models/pine.glb"
+density = 0.008
+spacing = 6.0
+height_max = 0.1
+height_fade = 0.4
+slope_max = 0.55
+noise_amount = 1.8
+noise_scale = 70.0
+scale = [2.0, 3.6]
+sink = 0.3
+impostor = { mesh = false, thin = 500.0 }

@@ -130,6 +130,7 @@ mod tests {
                 // A far ring's (#1890), read by `far::FarRing::of`
                 "far" => Some(toml::Value::Boolean(false)),
                 "far_blend" => float(far::DEFAULT_BLEND),
+                "far_reach" => float(far::DEFAULT_REACH),
                 _ => None,
             }
         };
