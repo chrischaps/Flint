@@ -382,6 +382,10 @@ impl RenderFeature for SpriteFeature {
         Vec::new()
     }
 
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     fn listed(&self, _: Place, list: &mut dyn FnMut(Listed)) -> bool {
         for step in &self.steps {
             list(match *step {

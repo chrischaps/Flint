@@ -1105,6 +1105,10 @@ impl RenderFeature for OceanFeature {
         out
     }
 
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
 
     fn submitted(&mut self) {}
