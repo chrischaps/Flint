@@ -480,6 +480,7 @@ impl RigFeature {
                     index: 0,
                     mesh: Some(MeshRef {
                         vertex: gpu_mesh.vertex_buffer.clone(),
+                        vertex_offset: 0,
                         index: gpu_mesh.index_buffer.clone(),
                         index_count: gpu_mesh.index_count,
                         model: model_matrix,
@@ -579,6 +580,7 @@ impl RigFeature {
                     index,
                     mesh: Some(MeshRef {
                         vertex: gpu_mesh.vertex_buffer.clone(),
+                        vertex_offset: 0,
                         index: gpu_mesh.index_buffer.clone(),
                         index_count: gpu_mesh.index_count,
                         model: model_matrix,
