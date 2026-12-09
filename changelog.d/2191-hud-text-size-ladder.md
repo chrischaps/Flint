@@ -1,0 +1,4 @@
+### `draw_text` at a size that moves no longer hitches, and grows without steps (#2191)
+**Package.** engine
+**What changed.** HUD text (`draw_text` and UI documents' text) at a size between rungs of a ladder (every quarter point below 24 pt, a 16th of an octave above) is laid out at the nearest rung and scaled to the size asked for. A smoothly changing size used to make new glyphs every frame until egui rebuilt every font in one frame (a 26 ms `hud` hitch); now it makes none once its rungs exist. `measure_text` scales the same way, so it still returns the drawn width. Whole and quarter-point sizes draw exactly as before. Between rungs, each glyph lands on a whole pixel, so letters can sit up to half a pixel off where they were. Text at size 0 or less now draws nothing and measures 0 by 0; before, a debug build panicked on it.
+**What to do.** Nothing. A HUD that rounds its sizes to whole points to avoid the hitch can stop rounding.
