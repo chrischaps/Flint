@@ -301,7 +301,9 @@ fn a_left_out_packages_component_and_a_broken_scene_rule_carry_flint_checks_word
         &game,
         "scenes/grove.scene.toml",
         "[scene]\nname = \"grove\"\n\n[entities.oak.transform]\nposition = [0.0, 0.0, 0.0]\n\n\
-         [entities.oak.living_prop]\nlineage_seed = 3\n",
+         [entities.oak.living_prop]\nlineage_seed = 3\n\n\
+         [entities.birch.transform]\nposition = [2.0, 0.0, 0.0]\n\n\
+         [entities.birch.living_prop]\nlineage_seed = 4\n",
     );
     let o = flint(&game, &["--json", "describe", "--files"]);
     assert!(o.status.success(), "{}", said(&o));
@@ -339,7 +341,7 @@ fn a_left_out_packages_component_and_a_broken_scene_rule_carry_flint_checks_word
         living.iter().any(|(code, _)| code == "unlisted-package"),
         "{living:?}"
     );
-    let check_living = says("oak", "living_prop");
+    let check_living = says("birch", "living_prop");
     assert!(!check_living.is_empty(), "{checked:#}");
     for (_, message) in &living {
         assert!(
@@ -347,6 +349,20 @@ fn a_left_out_packages_component_and_a_broken_scene_rule_carry_flint_checks_word
             "{message} not in {check_living:?}"
         );
     }
+
+    // `flint check` folds the two props into one line on the first by name
+    // and names the other; each carries the flag (#2228)
+    let folded: Vec<&Value> = checked["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "unlisted-package" && d["component"] == "living_prop")
+        .collect();
+    assert_eq!(folded.len(), 1, "{checked:#}");
+    assert_eq!(folded[0]["entity"], "birch");
+    assert_eq!(folded[0]["others"], serde_json::json!(["oak"]));
+    let birch = flags("scenes/grove.scene.toml", "birch", "living_prop");
+    assert_eq!(birch, living, "both props carry the one line");
 
     let crate_collider = flags("scenes/track.scene.toml", "crate", "collider");
     assert!(
