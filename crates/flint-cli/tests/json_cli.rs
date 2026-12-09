@@ -297,6 +297,11 @@ fn every_command_answers_with_one_json_document() {
     let described = ok(&dir, &["describe"]);
     assert_eq!(described["valid"], true);
     assert!(described["packages"].is_array() && described["script_api"].is_array());
+    // And the project's files (#2185)
+    let files = ok(&dir, &["describe", "--files"]);
+    assert!(files["project"]["files"].is_array(), "{files:#}");
+    let one = ok(&dir, &["describe", "--file", "scenes/main.scene.toml"]);
+    assert_eq!(one["project"]["file"], "scenes/main.scene.toml");
     // What the scaffold uses (#1334): no feature package
     run("package used");
     assert!(ok(&dir, &["package", "used"])["lines"].is_array());

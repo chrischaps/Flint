@@ -275,6 +275,31 @@ impl Api {
     /// in a parameter [`names_a`] reads, in a declared form at the call's
     /// arity (#2018). An empty or blank string names nothing, as
     /// `set_look("")` takes the look off.
+    /// The file `call` loads, when it is a [`LOADS_A_FILE`] function given
+    /// a plain string literal for the path (#2185).
+    fn loaded_by(&self, call: &CallSite) -> Option<Loaded> {
+        let (_, param) = LOADS_A_FILE.iter().find(|(f, _)| *f == call.name)?;
+        let entries = self.declared.get(&call.name)?;
+        let n = call.args.len();
+        let native = if call.method { n + 1 } else { n };
+        let skip = native - n;
+        entries
+            .iter()
+            .filter(|e| e.params.len() == native)
+            .find_map(|e| {
+                let i = e.params.iter().position(|p| p.name == *param)?;
+                let given = call.strs.get(i.checked_sub(skip)?)?.as_ref()?;
+                let path = given.trim();
+                (!path.is_empty()).then(|| Loaded {
+                    function: call.name.clone(),
+                    path: path.to_string(),
+                    found: None,
+                    line: call.line,
+                    column: call.col,
+                })
+            })
+    }
+
     fn named_by(&self, call: &CallSite) -> Vec<Named> {
         let Some(entries) = self.declared.get(&call.name) else {
             return Vec::new();
@@ -433,7 +458,42 @@ pub struct Checked {
     /// `set_look("graphite")`. What `flint package used` maps to the
     /// packages whose style or look the name is.
     pub names: BTreeMap<PathBuf, BTreeSet<Named>>,
+    /// Each file's calls of the engine's declared functions, each name
+    /// with its module (#2185): what `flint describe --files` joins to the
+    /// document's `script_api[]`. A function the file defines itself, or
+    /// calls through an import's alias, is not the engine's.
+    pub calls: BTreeMap<PathBuf, BTreeMap<String, String>>,
+    /// Each file's files named by a string literal where a declared
+    /// function loads one ([`LOADS_A_FILE`]: `load_ui("ui/hud.ui.toml")`),
+    /// and the modules it imports, in the order written (#2185).
+    pub loads: BTreeMap<PathBuf, Vec<Loaded>>,
 }
+
+/// A file a script loads by a string literal, or a module it imports.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Loaded {
+    /// The function given it (`load_ui`), or `import`.
+    pub function: String,
+    /// The literal, as written: `load_ui`'s and `load_data`'s are from the
+    /// project root, an import's is a module name.
+    pub path: String,
+    /// The file found: an import's module through the scripts search;
+    /// `None` for the others, whose path the host joins at run time, or a
+    /// module that isn't there.
+    pub found: Option<PathBuf>,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// The functions that load a file a script names, and the parameter that
+/// names it (#2185). A function that loads a file adds a row; a test holds
+/// each row to a declared function with that parameter.
+pub const LOADS_A_FILE: &[(&str, &str)] = &[
+    ("load_ui", "layout_path"),
+    ("load_data", "path"),
+    ("load_scene", "path"),
+    ("load_chunk", "path"),
+];
 
 /// What a string literal a script passes names, by the parameter it fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -626,6 +686,18 @@ impl Run<'_> {
             let Some(name) = &import.path else {
                 continue;
             };
+            let resolved = file.base.file_path(name).ok();
+            self.out
+                .loads
+                .entry(path.clone())
+                .or_default()
+                .push(Loaded {
+                    function: "import".into(),
+                    path: name.clone(),
+                    found: resolved.filter(|p| vfs::is_file(p)),
+                    line: import.line,
+                    column: import.col,
+                });
             match file.base.file_path(name) {
                 Ok(module_path) => {
                     let fns = self.module_fns(&module_path);
@@ -684,6 +756,15 @@ impl Run<'_> {
                         .entry(path.clone())
                         .or_default()
                         .insert(module.to_string());
+                    self.out
+                        .calls
+                        .entry(path.clone())
+                        .or_default()
+                        .insert(call.name.clone(), module.to_string());
+                }
+                // A file it loads by a literal (#2185)
+                if let Some(loaded) = self.checker.api.loaded_by(call) {
+                    self.out.loads.entry(path.clone()).or_default().push(loaded);
                 }
                 // A style or look it names by a literal (#2018)
                 let named = self.checker.api.named_by(call);
@@ -705,6 +786,10 @@ impl Run<'_> {
             if let Some(d) = self.judge(call, &own, &modules, &seen, fast) {
                 found.extend(d.into_iter().map(|d| d.file(path).at(call.line, call.col)));
             }
+        }
+        // In the order written: the walk visits the top level, then each fn
+        if let Some(loads) = self.out.loads.get_mut(path) {
+            loads.sort_by_key(|l| (l.line, l.column));
         }
         if !file.module {
             found.extend(callbacks(path, source, ast, &seen));

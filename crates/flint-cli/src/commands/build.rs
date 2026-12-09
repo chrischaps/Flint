@@ -1318,10 +1318,19 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
         launch::remove_stale(&plan.parked)?;
         return build_runs(plan);
     };
+    // Another game's launcher left in the workspace with one of this
+    // game's packages at its version, from another folder: Flint's words,
+    // not cargo's (ADR 0145 section 9, #2174). Asked under the lock, so a
+    // build running beside this one has parked its launcher first
+    launch::refuse_clashes(launch, &plan.engine)?;
     // Back from the last build, with its files' times, so cargo finds the
     // launcher as it compiled it and relinks nothing when nothing changed
     launch::unpark(&plan.parked, &launch.dir)?;
     launch::write(launch)?;
+    // The binaries in the target folder may be another launcher's, which
+    // a fresh launcher wouldn't replace (#2174)
+    let bins: Vec<PathBuf> = plan.bins().iter().map(|b| b.path.clone()).collect();
+    launch::relink_unless_ours(launch, &bins)?;
     // The launcher joins the engine's lock while cargo runs; the lock goes
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
     let lock = plan.engine.join("Cargo.lock");
@@ -1339,6 +1348,7 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let parked = launch::park(&launch.dir, &plan.parked);
     let built = built?;
     parked?;
+    launch::record_linked(launch, &bins)?;
     Ok(built)
 }
 
