@@ -1717,10 +1717,16 @@ fn written_manifest(
             }
         }
     }
+    // `[package]` first, as a person writes one; the rest in name order
+    let mut head = toml::Table::new();
+    if let Some(p) = t.remove("package") {
+        head.insert("package".into(), p);
+    }
     Ok(format!(
         "{WRITTEN} for the engine at {} (ADR 0145 section 9, #2171):\n\
-         # the original is Cargo.toml.orig beside it. Written again each build.\n\n{}",
+         # the original is Cargo.toml.orig beside it. Written again each build.\n\n{}\n{}",
         project::shown(&engine.root),
+        toml::to_string(&head)?,
         toml::to_string(&t)?
     ))
 }
