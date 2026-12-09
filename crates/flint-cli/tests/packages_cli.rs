@@ -538,7 +538,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(
         stdout(&o).contains(
             "left out  animation, ascii, audio, contour, display-bloom, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
-             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, living, music, rhythm, rig-2d, vehicle"
+             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, living, music, rig-2d, vehicle"
         ),
         "{}",
         said(&o)
@@ -547,7 +547,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
 
 /// #1335's first done-when: in a project listing only `procgen`, `flint
 /// build --dry-run` prints a cargo command with `--no-default-features`
-/// and none of `living`, `music` or `rhythm`, and builds nothing.
+/// and none of `living` or `music`, and builds nothing.
 #[test]
 fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
     let game = game("build_procgen");
@@ -564,11 +564,11 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
     );
     assert!(line.contains(" --no-default-features "), "{line}");
     assert!(line.contains("flint-player/procgen"), "{line}");
-    for left_out in ["living", "music", "rhythm"] {
+    for left_out in ["living", "music"] {
         assert!(!line.contains(left_out), "{left_out}: {line}");
     }
     assert!(
-        text.contains("left out  ai, living, music, rhythm"),
+        text.contains("left out  ai, living, music, rig-2d"),
         "{text}"
     );
     assert!(text.contains("--dry-run built nothing"), "{text}");
@@ -679,14 +679,14 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         .and_then(|rest| rest.split(' ').next())
         .unwrap();
     let features: Vec<&str> = features.split(',').collect();
-    for out in ["procgen", "living", "music", "rhythm"] {
+    for out in ["procgen", "living", "music"] {
         assert!(!features.contains(&out), "{out}: {line}");
     }
     for kept in ["physics", "debug-hud", "frame-history", "sound"] {
         assert!(features.contains(&kept), "{kept}: {line}");
     }
     assert!(
-        text.contains("left out  procgen, ai, living, music, rhythm, rig-2d, vehicle"),
+        text.contains("left out  procgen, ai, living, music, rig-2d, vehicle"),
         "{text}"
     );
     assert!(text.contains("--dry-run built nothing"), "{text}");
@@ -705,7 +705,7 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         .collect();
     assert_eq!(
         lacks,
-        ["procgen", "living", "music", "rhythm", "rig-2d", "vehicle"],
+        ["procgen", "living", "music", "rig-2d", "vehicle"],
         "ai has no part in the player, so the player never lacks it"
     );
     let dist = doc["dist"].as_str().unwrap();
@@ -929,7 +929,7 @@ fn a_terrains_grass_keys_are_the_grass_packages() {
 #[test]
 fn the_default_flint_has_every_package_a_project_lists() {
     let game = game("build_default");
-    set_packages(&game, "living = \"*\"\nmusic = \"*\"\nrhythm = \"*\"\n");
+    set_packages(&game, "living = \"*\"\nmusic = \"*\"\n");
     let doc = json(&flint(&game, &["check", "--json"]));
     assert!(with_code(&doc, "unbuilt-package").is_empty(), "{doc:#}");
 }
@@ -949,6 +949,12 @@ fn music_game(name: &str, session: &str) -> PathBuf {
         ),
     )
     .unwrap();
+    // The files CHARTED names, so the scene's only finding is what a test
+    // plants (their contents are the music and rhythm packages' to judge)
+    std::fs::create_dir_all(game.join("music")).unwrap();
+    for file in ["tempo_change.suite.toml", "tempo_change.chart.toml"] {
+        std::fs::write(game.join("music").join(file), "").unwrap();
+    }
     game
 }
 
@@ -965,41 +971,23 @@ fn used_names(doc: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// #1581's done-when: a `music_session` that sets `chart` uses rhythm,
-/// which the scan names with the field as the use and `--write` lists; a
-/// session with no chart uses music alone.
+/// Where the rhythm package lives (#2175): the kernel's `[outside]`.
+const RHYTHM_LINE: &str =
+    "rhythm = { version = \"^0.1\", git = \"https://github.com/chrischaps/flint-rhythm\" }";
+
+/// A `music_session` that sets `chart` writes a field the rhythm package
+/// reads (#1581), and rhythm left the engine (#2175): the scan names the
+/// music it plays on and no package the engine doesn't carry.
 #[test]
-fn package_used_names_rhythm_for_a_music_session_with_a_chart() {
+fn package_used_names_music_for_a_music_session_with_a_chart() {
     let game = music_game("used_chart", CHARTED);
     let doc = json(&flint(&game, &["package", "used", "--json"]));
-    // Both play on the audio package's mixer, which comes with them (#1619)
-    assert_eq!(used_names(&doc), ["audio", "music", "rhythm"], "{doc:#}");
-    let rhythm = &doc["packages"][2];
-    assert_eq!(
-        rhythm["uses"],
-        serde_json::json!([{
-            "file": "scenes/main.scene.toml",
-            "kind": "field",
-            "item": "music_session.chart",
-        }]),
-        "{doc:#}"
-    );
+    // It plays on the audio package's mixer, which comes with it (#1619)
+    assert_eq!(used_names(&doc), ["audio", "music"], "{doc:#}");
     assert_eq!(
         doc["lines"],
-        serde_json::json!(["audio = \"*\"", "music = \"*\"", "rhythm = \"*\""])
+        serde_json::json!(["audio = \"*\"", "music = \"*\""])
     );
-    let text = stdout(&flint(&game, &["package", "used"]));
-    assert!(
-        text.contains("field music_session.chart in scenes/main.scene.toml"),
-        "{text}"
-    );
-
-    let o = flint(&game, &["package", "used", "--write"]);
-    assert!(o.status.success(), "{}", said(&o));
-    let manifest = std::fs::read_to_string(game.join("flint.toml")).unwrap();
-    assert!(manifest.contains("music = \"*\""), "{manifest}");
-    assert!(manifest.contains("rhythm = \"*\""), "{manifest}");
-
     let plain = music_game(
         "used_no_chart",
         "manifest = \"music/tempo_change.suite.toml\"",
@@ -1008,37 +996,43 @@ fn package_used_names_rhythm_for_a_music_session_with_a_chart() {
     assert_eq!(used_names(&doc), ["audio", "music"], "{doc:#}");
 }
 
-/// #1581's done-when: with only `music` listed, `flint check` says the
-/// chart is rhythm's, once for the file, with `rhythm = "*"` as the line
-/// to add; with rhythm listed, or with no chart, it says nothing of it.
+/// #2175's done-when: an engine-only flint given a chart scene names the
+/// package that reads it and where it lives, once for the file, with the
+/// source line to add, whether or not the game has a `[packages]` list;
+/// a session with no chart says nothing of it.
 #[test]
-fn check_names_rhythm_for_a_chart_with_only_music_listed() {
+fn check_names_rhythm_and_where_it_lives_for_a_chart() {
     let game = music_game("check_chart", CHARTED);
-    set_packages(&game, "music = \"*\"\n");
-    let o = flint(&game, &["check", "scenes/main.scene.toml", "--json"]);
-    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-    let doc = json(&o);
-    let unlisted = with_code(&doc, "unlisted-package");
-    assert_eq!(unlisted.len(), 1, "{doc:#}");
-    let chart = unlisted[0];
-    assert_eq!(chart["entity"], "band", "{chart:#}");
-    assert_eq!(chart["component"], "music_session");
-    assert_eq!(chart["field"], "chart");
-    assert_eq!(
-        chart["message"],
-        "the field `music_session.chart` is the `rhythm` package's, and [packages] doesn't \
-         list it (1 other entity too)"
-    );
-    assert!(
-        chart["hint"]
-            .as_str()
-            .unwrap()
-            .starts_with("add `rhythm = \"*\"` under [packages] in "),
-        "{chart:#}"
-    );
+    for list in [Some("music = \"*\"\n"), None] {
+        match list {
+            Some(lines) => set_packages(&game, lines),
+            None => remove_packages(&game),
+        }
+        let o = flint(&game, &["check", "scenes/main.scene.toml", "--json"]);
+        assert_eq!(o.status.code(), Some(1), "{list:?}: {}", said(&o));
+        let doc = json(&o);
+        let unlisted = with_code(&doc, "unlisted-package");
+        assert_eq!(unlisted.len(), 1, "{list:?}: {doc:#}");
+        let chart = unlisted[0];
+        assert_eq!(chart["entity"], "band", "{chart:#}");
+        assert_eq!(chart["component"], "music_session");
+        assert_eq!(chart["field"], "chart");
+        assert_eq!(
+            chart["message"],
+            "the field `music_session.chart` is read by the `rhythm` package, which this \
+             engine doesn't carry: it lives at https://github.com/chrischaps/flint-rhythm \
+             (1 other entity too)"
+        );
+        let hint = chart["hint"].as_str().unwrap();
+        assert!(
+            hint.starts_with(&format!("add `{RHYTHM_LINE}` under [packages] in ")),
+            "{hint}"
+        );
+        assert!(hint.ends_with("then run `flint build`"), "{hint}");
+    }
     let text = stdout(&flint(&game, &["check", "scenes/main.scene.toml"]));
     assert!(text.contains("error[unlisted-package]"), "{text}");
-    assert!(text.contains("rhythm = \"*\""), "{text}");
+    assert!(text.contains(RHYTHM_LINE), "{text}");
 
     // `flint validate` says it too, from the same pass
     let o = flint(
@@ -1047,13 +1041,6 @@ fn check_names_rhythm_for_a_chart_with_only_music_listed() {
     );
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
     assert!(stdout(&o).contains("`music_session.chart`"), "{}", said(&o));
-
-    set_packages(&game, "music = \"*\"\nrhythm = \"*\"\n");
-    let doc = json(&flint(
-        &game,
-        &["check", "scenes/main.scene.toml", "--json"],
-    ));
-    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
 
     let plain = music_game(
         "check_no_chart",
@@ -1065,6 +1052,43 @@ fn check_names_rhythm_for_a_chart_with_only_music_listed() {
         &["check", "scenes/main.scene.toml", "--json"],
     ));
     assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+}
+
+/// #2175's done-when: a game listing `rhythm = "*"` asks the engine for a
+/// package it doesn't carry, and hears one error whose hint is the line
+/// to write, from `flint check` and from `flint build`.
+#[test]
+fn rhythm_star_is_one_error_whose_hint_is_the_line_to_write() {
+    let game = music_game("rhythm_star", CHARTED);
+    set_packages(&game, "music = \"*\"\nrhythm = \"*\"\n");
+    let o = flint(&game, &["check", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let doc = json(&o);
+    let errors: Vec<&serde_json::Value> = doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{doc:#}");
+    assert_eq!(errors[0]["field"], "packages.rhythm", "{doc:#}");
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/chrischaps/flint-rhythm"),
+        "{doc:#}"
+    );
+    assert_eq!(
+        errors[0]["hint"],
+        format!("write `{RHYTHM_LINE}` in its place, then run `flint build`"),
+        "{doc:#}"
+    );
+
+    let o = flint(&game, &["build", "--dry-run", "--json"]);
+    assert!(!o.status.success(), "{}", said(&o));
+    let all = format!("{}{}", stdout(&o), said(&o));
+    assert!(all.contains(RHYTHM_LINE), "{all}");
 }
 
 /// A `flint init` blank project with one scene of two terrains, each

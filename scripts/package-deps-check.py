@@ -18,7 +18,7 @@ member no manifest names (`tools/arch-analyzer`, a generated
      writes from the manifests, ADR 0137 section 5), and it is `optional`.
   2. A crate of package P depends only on the kernel, on P's own crates,
      on crates of a package P's `[requires]` names (as written, not closed
-     over: rhythm uses audio's crate, so rhythm lists audio though music
+     over: rig-2d uses animation's crate, so rig-2d lists animation though rig
      already requires it), and, as an `optional` dependency that only
      features P's `[with.Q] features` names turn on, on crates of Q. A
      crate's `[with.Q]` part is Q's edge wherever it is turned on: a crate
@@ -378,7 +378,8 @@ def self_test(meta, packages):
     """Each way an edge can break the rule, planted in a copy of the real
     graph (no cargo build, no GitHub): each must fail naming its edge, and
     the allowed ones must pass. Done-when #1624: flint-physics in
-    flint-render, and music on rhythm's crate."""
+    flint-render, and music on another package's crate (rhythm's until it
+    left the engine, #2175; living's since)."""
     import copy
 
     def crate(m, name):
@@ -396,12 +397,12 @@ def self_test(meta, packages):
     cases.append(("flint-render gains flint-physics (#1624's done-when)",
                   lambda m: plant(m, "flint-render", "flint-physics"), None, open_,
                   "flint-render (the kernel) has a dependency on flint-physics"))
-    cases.append(("flint-music gains flint-rhythm (#1624's done-when)",
-                  lambda m: plant(m, "flint-music", "flint-rhythm"), None, open_,
-                  "add `rhythm = \"*\"` to its [requires]"))
-    cases.append(("... and passes once music requires rhythm (as written)",
-                  lambda m: plant(m, "flint-music", "flint-rhythm"),
-                  lambda p: p["music"]["requires"].append("rhythm"), open_, None))
+    cases.append(("flint-music gains flint-living (#1624's done-when)",
+                  lambda m: plant(m, "flint-music", "flint-living"), None, open_,
+                  "add `living = \"*\"` to its [requires]"))
+    cases.append(("... and passes once music requires living (as written)",
+                  lambda m: plant(m, "flint-music", "flint-living"),
+                  lambda p: p["music"]["requires"].append("living"), open_, None))
     cases.append(("a kernel crate's optional dependency is still held",
                   lambda m: plant(m, "flint-script", "flint-physics", optional=True), None, open_,
                   "flint-script (the kernel) has a dependency on flint-physics"))
@@ -419,9 +420,9 @@ def self_test(meta, packages):
                 d["optional"] = False
     cases.append(("a generated line that isn't optional", not_optional, None, open_,
                   "inside its package-sync block, but not as `optional`"))
-    cases.append(("[requires] is not closed over: rhythm-game's audio",
-                  None, lambda p: p["rhythm"]["requires"].remove("audio"), open_,
-                  "flint-rhythm-game (the `rhythm` package) has a dependency on flint-audio"))
+    cases.append(("[requires] is not closed over: rig-2d's animation, which rig requires",
+                  None, lambda p: p["rig-2d"]["requires"].remove("animation"), open_,
+                  "flint-rig-2d (the `rig-2d` package) has a dependency on flint-animation"))
     cases.append(("a [with] part's dependency turned on by default",
                   lambda m: crate(m, "flint-procgen")["features"].setdefault("default", []).append("terrain"), None,
                   open_, "doesn't name turn it on: `default`"))

@@ -203,6 +203,10 @@ impl SceneSchemas {
         if registry.packages().is_none() {
             registry.set_packages(dirs.packages.clone());
         }
+        // And where each package the engine doesn't carry lives (#2175)
+        if registry.outside().is_empty() {
+            registry.set_outside(flint_core::package::outside_for(&dirs.dirs));
+        }
         let mut constraints = ConstraintRegistry::new();
         let mut problems = registry.game_lints();
         for dir in &dirs.dirs {

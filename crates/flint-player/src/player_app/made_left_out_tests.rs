@@ -60,10 +60,6 @@ const MANIFESTS: &[(&str, &str)] = &[
         "procgen",
         include_str!("../../../../packages/procgen/package.toml"),
     ),
-    (
-        "rhythm",
-        include_str!("../../../../packages/rhythm/package.toml"),
-    ),
 ];
 
 /// The game, with the engine at `engine/`, its `flint.toml` ending in

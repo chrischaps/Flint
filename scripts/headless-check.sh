@@ -49,7 +49,7 @@ echo "headless flint-cli tree for Linux: no device crates" \
 
 # The packages' crates (packages/<name>/package.toml) a flint-cli with no
 # package feature leaves out
-CLI_OPTIONAL='^(flint-music|flint-rhythm|flint-input-capture|flint-rhythm-game|flint-living|flint-wooze|flint-procgen|flint-procgen-cli|flint-asset-gen|flint-procgen-ai|flint-ai-core|flint-debug-ui|flint-particles|flint-terrain) v'
+CLI_OPTIONAL='^(flint-music|flint-living|flint-wooze|flint-procgen|flint-procgen-cli|flint-asset-gen|flint-procgen-ai|flint-ai-core|flint-debug-ui|flint-particles|flint-terrain) v'
 found=$(printf '%s\n' "$tree" | grep -E "$CLI_OPTIONAL" | sort -u || true)
 if [ -n "$found" ]; then
     echo "flint-cli with no default features links a package's crate:" >&2
@@ -77,7 +77,7 @@ if [ -n "$found" ]; then
 fi
 echo "smallest flint-viewer: no flint-wooze, no flint-procgen, no flint-debug-ui, no flint-particles, no flint-terrain"
 
-OPTIONAL='^(flint-music|flint-rhythm|flint-input-capture|flint-rhythm-game|flint-procgen|flint-living|flint-wooze|flint-debug-ui|flint-particles|flint-terrain) v'
+OPTIONAL='^(flint-music|flint-procgen|flint-living|flint-wooze|flint-debug-ui|flint-particles|flint-terrain) v'
 player=$(cargo tree -p flint-player --no-default-features -e normal --prefix none)
 found=$(printf '%s\n' "$player" | grep -E "$OPTIONAL" | sort -u || true)
 if [ -n "$found" ]; then

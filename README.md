@@ -73,7 +73,7 @@ trunk serve
 
 The book's [Architecture Overview](https://docs.chaps.dev/flint/architecture/overview.html) draws how these fit together.
 
-- `crates/` and `packages/*/crates/` hold the 56-crate workspace: the `flint` CLI, `flint-player`, the wgpu renderer, Rapier physics, Kira audio, Rhai scripting, animation, particles, terrain, the query language and the editors
+- `crates/` and `packages/*/crates/` hold the 53-crate workspace: the `flint` CLI, `flint-player`, the wgpu renderer, Rapier physics, Kira audio, Rhai scripting, animation, particles, terrain, the query language and the editors
 - `schemas/` defines the engine's components and archetypes in TOML
 - [flint-examples](https://github.com/chrischaps/flint-examples) has the showcase scenes, scripts and effects, in a repository of their own
 - [flint-book](https://github.com/chrischaps/flint-book) is the mdBook source for [docs.chaps.dev/flint](https://docs.chaps.dev/flint), a repository of its own cloned at `docs/book` to work on it; a package's pages stay in its folder, `packages/<name>/docs/`

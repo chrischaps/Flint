@@ -1024,13 +1024,14 @@ fn a_field_entry_is_a_declared_field_of_a_required_packages_component() {
     let inv = Inventory::of_repo();
     assert!(problems(&engine_packages(), &inv).is_empty());
     let mut packages = engine_packages();
-    let rhythm = packages
+    // Rhythm, whose fields these were, lives outside the engine since #2175
+    let vehicle = packages
         .packages
         .iter_mut()
-        .find(|p| p.name == "rhythm")
+        .find(|p| p.name == "vehicle")
         .unwrap();
-    rhythm.provides.fields.push("music_session.chrat".into());
-    rhythm.provides.fields.push("living_prop.pose_ring".into());
+    vehicle.provides.fields.push("collider.frictoin".into());
+    vehicle.provides.fields.push("living_prop.pose_ring".into());
     let music = packages
         .packages
         .iter_mut()
@@ -1046,8 +1047,8 @@ fn a_field_entry_is_a_declared_field_of_a_required_packages_component() {
     grass.provides.fields.push("terrain.gras.*".into());
     let found = problems(&packages, &inv);
     for want in [
-        "packages/rhythm/package.toml: provides.fields lists `music_session.chrat`, and the tree has no field of that name",
-        "packages/rhythm/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it neither requires nor has a `[with]` part for",
+        "packages/vehicle/package.toml: provides.fields lists `collider.frictoin`, and the tree has no field of that name",
+        "packages/vehicle/package.toml: provides.fields lists `living_prop.pose_ring`, and `living_prop` is the `living` package's, which it neither requires nor has a `[with]` part for",
         "packages/grass/package.toml: provides.fields lists `terrain.gras.*`, and the tree has no field of that name",
         "packages/music/package.toml: provides.fields lists `music_session.events`, of its own component: its components' fields are its already",
     ] {

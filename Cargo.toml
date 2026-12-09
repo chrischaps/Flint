@@ -151,11 +151,6 @@ web-time = "1.1"
 # no-op there (rusty-xinput is a Windows-only dep) but must stay on: gilrs-core
 # 0.6.7's "needs xinput or wgi" compile_error is not gated to Windows.
 gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
-# Direct motor access for the haptics rumble path: gilrs's high-level ff
-# server quantizes commands to a 50 ms tick; gilrs-core's FfDevice is a
-# synchronous XInputSetState. Same crate gilrs already depends on. Native
-# only (flint-input-capture's rumble path); a browser can't drive motors this way.
-gilrs-core = { version = "0.6", default-features = false, features = ["xinput"] }
 # The frame's own XInput read (#1847): gilrs's XInput thread reads every
 # 10 ms, so the player reads the pads itself at its poll. The loader gilrs-core
 # already uses, so nothing new is built. Windows only.
@@ -236,17 +231,12 @@ flint-first-person = { path = "packages/first-person/crates/flint-first-person" 
 flint-package = { path = "crates/flint-package" }
 # The crates that open devices take default-features = false here, so a
 # dependent says which devices it wants (#221): `device` (sound) on
-# flint-audio, flint-music, flint-rhythm and flint-rhythm-game, `gamepad` on
-# flint-input-capture and flint-rhythm-game, and
-# `audio` / `gamepad` / `debug-hud` on flint-player.
+# flint-audio and flint-music, and `audio` / `gamepad` / `debug-hud` on
+# flint-player. (The rhythm package's crates, whose `device` and `gamepad`
+# were here too, live in chrischaps/flint-rhythm since #2175.)
 flint-audio = { path = "packages/audio/crates/flint-audio", default-features = false }
 flint-audio-worklet = { path = "packages/audio/crates/flint-audio-worklet" }
 flint-music = { path = "packages/music/crates/flint-music", default-features = false }
-flint-rhythm = { path = "packages/rhythm/crates/flint-rhythm", default-features = false }
-flint-input-capture = { path = "packages/rhythm/crates/flint-input-capture", default-features = false }
-# The rhythm package's parts (#1556): `player`, the chart judge's
-# subsystem, and `cli`, `flint music calibrate|chart`
-flint-rhythm-game = { path = "packages/rhythm/crates/flint-rhythm-game", default-features = false }
 # The animation package's core (ADR 0139, #1620): its `player` feature is the
 # subsystem, the `animation` and `tween` modules and the clip-kind point
 flint-animation = { path = "packages/animation/crates/flint-animation", default-features = false }

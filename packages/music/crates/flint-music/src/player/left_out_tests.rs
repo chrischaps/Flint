@@ -20,7 +20,6 @@ const MANIFESTS: &[(&str, &str)] = &[
         "procgen",
         include_str!("../../../../../procgen/package.toml"),
     ),
-    ("rhythm", include_str!("../../../../../rhythm/package.toml")),
 ];
 
 const SCENE: &str = "game/scenes/band.scene.toml";

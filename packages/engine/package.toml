@@ -27,6 +27,17 @@ tier = "kernel"
 summary = "The kernel: what every game links"
 api = "0.1.0"
 
+# The packages the engine doesn't carry, and where each lives (ADR 0145
+# section 12, #2175). A game writing `rhythm = "*"` is told the line to
+# write instead, and a scene writing a field one of them gives its meaning
+# (a schema field's `package = "rhythm"`) is told where it lives. A
+# package's own repository widens its `engine` range on a kernel release;
+# `version` here is the range a new line asks for. `commands` are the ones
+# it adds, as its `[provides] commands` words them: an engine-only flint
+# asked for one names the package and the line, not an unknown command.
+[outside]
+rhythm = { git = "https://github.com/chrischaps/flint-rhythm", version = "^0.1", commands = ["music calibrate", "music chart"] }
+
 [provides]
 crates = [
     # kernel

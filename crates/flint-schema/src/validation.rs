@@ -671,6 +671,7 @@ mod tests {
                 description: None,
                 min: None,
                 max: None,
+                package: None,
             },
         );
         fields.insert(
@@ -682,6 +683,7 @@ mod tests {
                 description: None,
                 min: Some(0.0),
                 max: Some(180.0),
+                package: None,
             },
         );
         fields.insert(
@@ -695,6 +697,7 @@ mod tests {
                 description: None,
                 min: None,
                 max: None,
+                package: None,
             },
         );
 
@@ -780,6 +783,7 @@ mod tests {
             description: None,
             min: None,
             max: None,
+            package: None,
         }
     }
 

@@ -244,6 +244,24 @@ impl InUse {
                     problems.push(unfetched(&entry.name, src, "it isn't fetched"));
                     continue;
                 }
+                // One the engine doesn't carry, which the kernel says where
+                // to find (rhythm, #2175): the line that brings it in
+                if let Some(at) = packages.outside(&entry.name) {
+                    problems.push(
+                        problem(
+                            &entry.name,
+                            format!(
+                                "the engine doesn't carry `{}`: it lives in its own repository, {}",
+                                entry.name, at.git
+                            ),
+                        )
+                        .hint(format!(
+                            "write `{}` in its place, then run `flint build`",
+                            at.line(&entry.name)
+                        )),
+                    );
+                    continue;
+                }
                 let all: Vec<&str> = names().collect();
                 problems.push(
                     problem(
