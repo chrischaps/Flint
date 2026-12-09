@@ -90,24 +90,6 @@ impl ScriptModule for VehicleModule {
                 ));
         });
 
-        m.func(
-            "vehicle_wheels",
-            "A vehicle's wheels, each a map of its entity, contact, ground (an id or -1), normal, compression (0 to 1), slip (degrees), steer and drive.",
-        )
-        .arg("id", Entity)
-        .returns(Array, "one map a wheel, in the children's order; empty for an entity that isn't a vehicle")
-        .run(|call, (id,)| {
-            let children = match call.world() {
-                Ok(world) if world.get_component(id, VEHICLE).is_some() => world.children(id).to_vec(),
-                _ => Vec::new(),
-            };
-            children
-                .into_iter()
-                .filter_map(|c| wheel_map(call, c))
-                .map(Dynamic::from)
-                .collect::<rhai::Array>()
-        });
-
         m.func("vehicle_ids", "The scene's vehicles.")
             .returns(Array, "their ids, in id order")
             .run(|call, ()| match call.world() {
