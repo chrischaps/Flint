@@ -498,6 +498,24 @@ def kernel_edits(api, base_commit):
     return edits, said
 
 
+def record_surfaces(names):
+    """A release records the surface it releases (#2118): each released
+    package's `packages/<name>/surface.txt`, from a `flint` built with every
+    package, which `scripts/package-api-check.py` holds the next PRs to."""
+    names = sorted(set(names))
+    command = ["scripts/package-api-check.py", "--record", *names]
+    flint = next((p for p in (REPO / "target/debug/flint.exe", REPO / "target/debug/flint") if p.is_file()), None)
+    if flint is None or not (REPO / command[0]).is_file():
+        print(f"package-release: record what it releases with a flint built with every package: "
+              f"python3 {' '.join(command)}")
+        return
+    p = run([sys.executable, *command, "--flint", str(flint)], check=False)
+    sys.stdout.write(p.stdout)
+    if p.returncode != 0:
+        print(f"package-release: recording the surface failed; run it again once flint is built: "
+              f"python3 {' '.join(command)}\n{p.stderr.strip()}", file=sys.stderr)
+
+
 def release(args):
     name, ver, engine, dry, base, no_lock = (
         args["name"], args["version"], args.get("engine"), args.get("dry_run"),
@@ -579,6 +597,9 @@ def release(args):
             raise Refused(f"the release wrote outside {folder} (" + ", ".join(outside) + "): put back, nothing released")
     for line in said:
         print(f"package-release: {line}")
+    record_surfaces([name] + [
+        p.split("/")[1] for p in edits if p.startswith("packages/") and p.endswith("/package.toml") and p != path
+    ])
     print(f"package-release: commit it and open a PR; after the merge package-release.yml tags {tag}")
     if name == KERNEL:
         print("package-release: a kernel release's PR runs the package matrix: bash scripts/package-check.sh --build, and each package's tests")

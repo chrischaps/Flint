@@ -1,0 +1,99 @@
+# The public surface of `audio` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record audio`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	audio_source	{"open":false}
+component	audio_trigger	{"open":false}
+component_field	audio_source.autoplay	{"default":true,"required":false,"type":"bool"}
+component_field	audio_source.bus	{"default":"sfx","required":false,"type":"string"}
+component_field	audio_source.doppler	{"required":false,"type":"f32"}
+component_field	audio_source.file	{"kinds":["audio"],"required":false,"type":"asset"}
+component_field	audio_source.group	{"required":false,"type":"string"}
+component_field	audio_source.loop	{"default":false,"required":false,"type":"bool"}
+component_field	audio_source.max_distance	{"default":25,"required":false,"type":"f32"}
+component_field	audio_source.min_distance	{"default":1,"required":false,"type":"f32"}
+component_field	audio_source.pitch	{"default":1,"required":false,"type":"f32"}
+component_field	audio_source.rolloff	{"default":2,"required":false,"type":"f32"}
+component_field	audio_source.send	{"required":false,"type":"string"}
+component_field	audio_source.send_volume	{"default":1,"required":false,"type":"f32"}
+component_field	audio_source.spatial	{"default":true,"required":false,"type":"bool"}
+component_field	audio_source.volume	{"default":1,"required":false,"type":"f32"}
+component_field	audio_trigger.bus	{"default":"sfx","required":false,"type":"string"}
+component_field	audio_trigger.enabled	{"default":true,"required":false,"type":"bool"}
+component_field	audio_trigger.group	{"required":false,"type":"string"}
+component_field	audio_trigger.impulse_volume	{"required":false,"type":"vec2"}
+component_field	audio_trigger.max_distance	{"default":25,"required":false,"type":"f32"}
+component_field	audio_trigger.max_same	{"required":false,"type":"i32"}
+component_field	audio_trigger.min_distance	{"default":1,"required":false,"type":"f32"}
+component_field	audio_trigger.min_gap	{"default":0,"required":false,"type":"f32"}
+component_field	audio_trigger.on_collision	{"required":false,"type":"string"}
+component_field	audio_trigger.on_enter	{"required":false,"type":"string"}
+component_field	audio_trigger.on_exit	{"required":false,"type":"string"}
+component_field	audio_trigger.on_interact	{"required":false,"type":"string"}
+component_field	audio_trigger.pitch	{"default":1,"required":false,"type":"f32"}
+component_field	audio_trigger.pitch_spread	{"default":0,"required":false,"type":"f32"}
+component_field	audio_trigger.rolloff	{"default":2,"required":false,"type":"f32"}
+component_field	audio_trigger.send	{"required":false,"type":"string"}
+component_field	audio_trigger.send_volume	{"default":1,"required":false,"type":"f32"}
+component_field	audio_trigger.volume	{"default":1,"required":false,"type":"f32"}
+fn	audio::audio_buses/0	() -> array
+fn	audio::audio_heard_pitch/1	(entity) -> num
+fn	audio::audio_level/0	() -> map
+fn	audio::audio_level/1	(entity) -> map
+fn	audio::audio_output_latency/0	() -> num
+fn	audio::audio_pitch/1	(entity) -> num
+fn	audio::audio_position/1	(entity) -> num
+fn	audio::audio_volume/1	(entity) -> num
+fn	audio::bus_duck_db/1	(str) -> num
+fn	audio::bus_level/1	(str) -> map
+fn	audio::bus_lowpass/1	(str) -> num
+fn	audio::bus_volume/1	(str) -> num
+fn	audio::is_sound_playing/1	(int) -> bool
+fn	audio::listener_position/0	() -> any
+fn	audio::play_audio/1	(entity)
+fn	audio::play_sound/1	(str) -> int
+fn	audio::play_sound/2	(str, any) -> int
+fn	audio::play_sound/3	(str, num, num) -> int
+fn	audio::play_sound_at/5	(str, num, num, num, any) -> int
+fn	audio::play_sound_at/6	(str, num, num, num, num, num) -> int
+fn	audio::play_sound_on/2	(entity, str) -> int
+fn	audio::play_sound_on/3	(entity, str, any) -> int
+fn	audio::playing_sounds/0	() -> array
+fn	audio::playing_sounds/1	(map) -> array
+fn	audio::set_audio_lowpass/1	(num)
+fn	audio::set_audio_lowpass/2	(num, num)
+fn	audio::set_bus_echo/2	(str, num)
+fn	audio::set_bus_echo/3	(str, num, num)
+fn	audio::set_bus_lowpass/2	(str, num)
+fn	audio::set_bus_lowpass/3	(str, num, num)
+fn	audio::set_bus_reverb/2	(str, num)
+fn	audio::set_bus_reverb/3	(str, num, num)
+fn	audio::set_bus_volume/2	(str, num)
+fn	audio::set_bus_volume/3	(str, num, num)
+fn	audio::set_listener_to_camera/1	(bool)
+fn	audio::set_sound_pitch/2	(int, num)
+fn	audio::set_sound_pitch/3	(int, num, num)
+fn	audio::set_sound_position/4	(int, num, num, num)
+fn	audio::set_sound_volume/2	(int, num)
+fn	audio::set_sound_volume/3	(int, num, num)
+fn	audio::set_user_bus_volume/2	(str, num)
+fn	audio::sound_heard_pitch/1	(int) -> num
+fn	audio::sound_level/1	(int) -> map
+fn	audio::sound_pitch/1	(int) -> num
+fn	audio::sound_position/1	(int) -> num
+fn	audio::sound_volume/1	(int) -> num
+fn	audio::sounds_playing/0	() -> int
+fn	audio::sounds_playing/1	(str) -> int
+fn	audio::sounds_started/0	() -> int
+fn	audio::sounds_started/1	(str) -> int
+fn	audio::stop_audio/1	(entity)
+fn	audio::stop_audio/2	(entity, num)
+fn	audio::stop_sound/1	(any)
+fn	audio::stop_sound/2	(any, num)
+fn	audio::stop_sound_group/1	(str)
+fn	audio::stop_sound_group/2	(str, num)
+fn	audio::stop_sounds/0	()
+fn	audio::stop_sounds/1	(map)
+fn	audio::user_bus_volume/1	(str) -> num
+table	audio	{"open":false}
+table_field	audio.buses	{"required":false,"type":"table"}

@@ -1,0 +1,69 @@
+# The public surface of `physics` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record physics`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	collider	{"open":false}
+component	joint	{"open":false}
+component	rigidbody	{"open":false}
+component_field	collider.double_sided	{"default":false,"required":false,"type":"bool"}
+component_field	collider.friction	{"default":0.5,"required":false,"type":"f32"}
+component_field	collider.friction_combine	{"default":"average","required":false,"type":"enum","values":["average","min","multiply","max"]}
+component_field	collider.is_sensor	{"default":false,"required":false,"type":"bool"}
+component_field	collider.layer	{"default":"default","required":false,"type":"string"}
+component_field	collider.mask	{"element":{"type":"string"},"required":false,"type":"array"}
+component_field	collider.model	{"kinds":["models","specs"],"required":false,"type":"asset"}
+component_field	collider.offset	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	collider.restitution	{"default":0,"required":false,"type":"f32"}
+component_field	collider.restitution_combine	{"default":"average","required":false,"type":"enum","values":["average","min","multiply","max"]}
+component_field	collider.rotation	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	collider.shape	{"default":"box","required":false,"type":"enum","values":["box","sphere","capsule","cylinder","sprite","mesh","convex"]}
+component_field	collider.size	{"default":[1,1,1],"required":false,"type":"vec3"}
+component_field	joint.anchor	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	joint.axis	{"default":[1,0,0],"required":false,"type":"vec3"}
+component_field	joint.contacts_enabled	{"default":false,"required":false,"type":"bool"}
+component_field	joint.limits	{"default":[0,0],"required":false,"type":"vec2"}
+component_field	joint.motor_axis	{"default":"x","required":false,"type":"enum","values":["x","y","z"]}
+component_field	joint.motor_damping	{"default":0,"required":false,"type":"f32"}
+component_field	joint.motor_max_force	{"default":0,"required":false,"type":"f32"}
+component_field	joint.motor_model	{"default":"acceleration","required":false,"type":"enum","values":["acceleration","force"]}
+component_field	joint.motor_stiffness	{"default":0,"required":false,"type":"f32"}
+component_field	joint.motor_target	{"default":0,"required":false,"type":"f32"}
+component_field	joint.parent	{"default":"","required":false,"type":"entity"}
+component_field	joint.type	{"default":"hinge","required":false,"type":"enum","values":["hinge","prismatic","slider","spherical","ball","fixed"]}
+component_field	rigidbody.angular_damping	{"default":0,"required":false,"type":"f32"}
+component_field	rigidbody.body_type	{"default":"static","required":false,"type":"enum","values":["static","dynamic","kinematic","kinematic_position","kinematic_velocity"]}
+component_field	rigidbody.ccd	{"default":false,"required":false,"type":"bool"}
+component_field	rigidbody.gravity_scale	{"default":1,"required":false,"type":"f32"}
+component_field	rigidbody.linear_damping	{"default":0,"required":false,"type":"f32"}
+component_field	rigidbody.mass	{"default":1,"required":false,"type":"f32"}
+component_field	rigidbody.mode_2d	{"default":false,"required":false,"type":"bool"}
+component_field	rigidbody.soft_ccd	{"default":0,"required":false,"type":"f32"}
+fn	nav::find_path/6	(num, num, num, num, num, num) -> array
+fn	nav::find_path/7	(num, num, num, num, num, num, map) -> array
+fn	nav::move_along_path/3	(entity, array, num) -> map
+fn	physics::apply_force/4	(entity, num, num, num)
+fn	physics::apply_impulse/4	(entity, num, num, num)
+fn	physics::apply_torque/4	(entity, num, num, num)
+fn	physics::apply_torque_impulse/4	(entity, num, num, num)
+fn	physics::collision_layers/0	() -> array
+fn	physics::get_angular_velocity/1	(entity) -> map
+fn	physics::get_collider_extents/1	(entity) -> map
+fn	physics::get_gravity/0	() -> map
+fn	physics::get_joint_position/1	(entity) -> num
+fn	physics::get_velocity/1	(entity) -> map
+fn	physics::move_character/4	(entity, num, num, num) -> map
+fn	physics::move_character/5	(entity, num, num, num, any) -> map
+fn	physics::raycast/7	(num, num, num, num, num, num, num) -> map
+fn	physics::raycast/8	(num, num, num, num, num, num, num, any) -> map
+fn	physics::set_angular_velocity/4	(entity, num, num, num)
+fn	physics::set_collision_layer/2	(entity, str)
+fn	physics::set_collision_mask/2	(entity, any)
+fn	physics::set_gravity/3	(num, num, num)
+fn	physics::set_velocity/4	(entity, num, num, num)
+fn	physics_2d::get_velocity_2d/1	(entity) -> map
+fn	physics_2d::overlap_rect/4	(num, num, num, num) -> array
+fn	physics_2d::raycast_2d/5	(num, num, num, num, num) -> map
+fn	physics_2d::raycast_2d/6	(num, num, num, num, num, any) -> map
+fn	physics_2d::set_velocity_2d/3	(entity, num, num)
+table	physics	{"open":false}
+table_field	physics.gravity	{"required":false,"type":"vec3"}
