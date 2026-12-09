@@ -1086,6 +1086,7 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::SetCameraCutDetection { .. }
         | C::SetLook { .. }
         | C::PrepareLook { .. }
+        | C::ShowDebugView { .. }
         | C::SetQuality { .. }
         | C::ResetPostStyle { .. }
         | C::LoadScene { .. }

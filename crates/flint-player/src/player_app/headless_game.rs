@@ -102,6 +102,10 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
         "set_camera_cut_detection",
         "a capture has no camera-cut detection to switch",
     ),
+    noted(
+        "show_debug_view",
+        "a still draws a package's view with --debug-mode <view>",
+    ),
     noted("save_living_preset", "a capture writes no files"),
     noted("commit_living", "a capture writes no files"),
     noted("compare_living", "the A/B view is the player's window"),

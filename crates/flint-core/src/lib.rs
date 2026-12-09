@@ -24,6 +24,7 @@ pub mod bundle;
 pub mod callbacks;
 pub mod collision_layers;
 pub mod components;
+pub mod debug_view;
 pub mod diagnostic;
 pub mod env;
 mod error;

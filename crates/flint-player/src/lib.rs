@@ -123,8 +123,13 @@ pub fn settle_scene(
 /// script check` list and check against this one.
 pub fn script_system() -> flint_script::ScriptSystem {
     let mut system = flint_script::ScriptSystem::new();
-    for module in packages::registry().modules() {
+    let registry = packages::registry();
+    for module in registry.modules() {
         system.declare_module(module);
+    }
+    // The views `show_debug_view` names (#1859)
+    if let Some(views) = registry.debug_views() {
+        system.set_debug_views(views.names());
     }
     system
 }
