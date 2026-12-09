@@ -475,6 +475,10 @@ pub struct PlayerApp {
 
     // Optional gamepad backend
     gilrs: Option<Gilrs>,
+    /// The frame's own read of the pads (#1847): on Windows the buttons and
+    /// axes come from `XInputGetState` at the poll, not from gilrs's 10 ms
+    /// thread, which keeps the connections. `None` elsewhere.
+    frame_read: Option<flint_runtime::pad_read::FrameRead>,
     /// A script's `rumble()`s playing now, through `gilrs` (#748).
     pad_rumble: flint_runtime::PadRumble,
     /// A subsystem holds the pads (`subsystem::Pads::take`): the frame skips

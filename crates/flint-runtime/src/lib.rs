@@ -22,6 +22,7 @@ mod event;
 mod event_bus;
 mod input;
 pub mod pad;
+pub mod pad_read;
 pub mod persist;
 pub mod response;
 pub mod rumble;
