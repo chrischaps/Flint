@@ -674,10 +674,17 @@ def tag(args):
         _RELEASES.clear()
         print(f"package-release: tagged {t} on {after[:12]}")
         if remote:
-            p = run(["git", "push", remote, f"refs/tags/{t}"], check=False)
-            if p.returncode != 0:
+            # Asked first: a tag made again within the same second is the
+            # same object, which git pushes as "up to date", not refused
+            # (CI's Linux runner did, #2118)
+            there = run(["git", "ls-remote", "--tags", remote, f"refs/tags/{t}"], check=False).stdout.strip()
+            p = run(["git", "push", remote, f"refs/tags/{t}"], check=False) if not there else None
+            if p is None or p.returncode != 0:
                 git("tag", "-d", t)
-                why = p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "rejected"
+                if p is None:
+                    why = "it has the tag already"
+                else:
+                    why = p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "rejected"
                 taken.append(f"{n} {number(m)} is taken: {remote} refused {t} ({why}); another release pushed it first")
             else:
                 print(f"package-release: pushed {t} to {remote}")
